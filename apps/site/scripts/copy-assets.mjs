@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withReadableAliases } from './contrast.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const siteDir = resolve(__dirname, '..');
@@ -27,7 +28,7 @@ function copyCssDir(src, dest) {
     if (entry.isDirectory()) {
       copyCssDir(srcPath, destPath);
     } else if (entry.name.endsWith('.css')) {
-      const cleaned = sanitizeCss(readFileSync(srcPath, 'utf8'));
+      const cleaned = withReadableAliases(sanitizeCss(readFileSync(srcPath, 'utf8')));
       writeFileSync(destPath, cleaned);
     }
   }
@@ -36,7 +37,12 @@ function copyCssDir(src, dest) {
 if (existsSync(cssSrc)) {
   rmSync(publicCss, { recursive: true, force: true });
   copyCssDir(cssSrc, publicCss);
+  const notices = ['sora', 'jetbrains-mono'].map((font) => {
+    const license = join(siteDir, 'node_modules', '@fontsource-variable', font, 'LICENSE');
+    return `${font}\n${readFileSync(license, 'utf8')}`;
+  });
+  writeFileSync(join(siteDir, 'public', 'assets', 'font-licenses.txt'), notices.join('\n\n'));
   console.log('Copied sanitized Turbo Themes CSS assets (.css only)');
 } else {
-  console.warn('Warning: @lgtm-hq/turbo-themes CSS dist not found at', cssSrc);
+  throw new Error(`@lgtm-hq/turbo-themes CSS dist not found at ${cssSrc}; run bun install`);
 }

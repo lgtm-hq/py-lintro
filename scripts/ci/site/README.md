@@ -8,6 +8,7 @@
 | `check.sh`                      | `astro check` and dependency install                                       |
 | `test.sh`                       | Vitest with coverage                                                       |
 | `test-python.sh`                | Pytest for `tests/scripts/ci/`                                             |
+| `test-a11y.sh`                  | Build with the Pages base and run Playwright + axe WCAG AA checks          |
 | `test-all.sh`                   | `test.sh` + `test-python.sh`                                               |
 | `prepare-lychee-action-args.sh` | Strip duplicate lychee flags for `lychee-action`                           |
 | `preview-serve.sh`              | `astro preview` with `ASTRO_BASE` from `defaults.env`                      |
@@ -57,3 +58,21 @@ fixture for verification; normal development and CI leave it unset.
 
 Generated docs, product data, theme CSS and Pagefind output remain untracked. The `dev`,
 `build`, `check` and `test` scripts regenerate their prerequisites.
+
+## Rendered accessibility
+
+Run `./scripts/ci/site/test-a11y.sh` to build and serve `dist/` under the GitHub Pages
+base path, then check it with Chromium and axe. The suite covers 390px and 1280px
+viewports, representative light/dark palettes on docs and interactive pages, and every
+exported TurboThemes flavor on the homepage. It exercises keyboard navigation, search,
+mobile disclosure, the config builder, reduced motion, redirects, and every built local
+link, fragment and asset. CI uploads the Playwright report and failure traces.
+
+The site derives readable syntax and heading aliases from each installed palette;
+passing colors stay unchanged and failing text colors are minimally mixed toward black
+or white. Exported `--turbo-*` tokens retain their original values. Sora Variable and
+JetBrains Mono Variable are self-hosted with their OFL-1.1 licenses intact.
+
+Automated scans and keyboard checks provide regression evidence. They do not replace
+manual assistive-technology testing or establish a formal WCAG conformance
+certification.

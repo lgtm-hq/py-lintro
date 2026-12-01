@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import inspect
 import io
 import json
 import re
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +138,33 @@ def command_tree(command: click.Command, source_root: Path) -> list[dict[str, An
     return records
 
 
+def option_parameters(method: Any) -> dict[str, inspect.Parameter]:
+    """Include literal keyword options validated by a kwargs-based setter.
+
+    Args:
+        method: Plugin option setter, inspected without invoking it.
+
+    Returns:
+        Named parameters and literal kwargs keys used by the setter.
+    """
+    parameters = dict(inspect.signature(method).parameters)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "kwargs"
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            key = node.slice.value
+            parameters.setdefault(
+                key,
+                inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY, default=None),
+            )
+    return parameters
+
+
 def tool_details(source_root: Path) -> dict[str, Any]:
     """Read built-in definitions and option signatures without running tools.
 
@@ -175,7 +204,7 @@ def tool_details(source_root: Path) -> dict[str, Any]:
         method = cls.set_options
         docs = inspect.getdoc(method) or ""
         parameters = []
-        for key, parameter in inspect.signature(method).parameters.items():
+        for key, parameter in option_parameters(method).items():
             if key == "self" or parameter.kind in (
                 parameter.VAR_KEYWORD,
                 parameter.VAR_POSITIONAL,

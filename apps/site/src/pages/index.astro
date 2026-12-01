@@ -10,7 +10,7 @@ import ShowcasePreferences from '../components/ShowcasePreferences.astro';
 import ToolStrip from '../components/home/ToolStrip.astro';
 import { TOOL_COUNT, FIXER_COUNT } from '../data/tools-catalog';
 import { MCP_TOOLS } from '../data/home-content';
-import { LINTRO_VERSION } from '../data/lintro-version';
+import { LINTRO_VERSION, PYTHON_REQUIREMENT } from '../data/lintro-version';
 ---
 
 <BaseLayout
@@ -29,7 +29,7 @@ import { LINTRO_VERSION } from '../data/lintro-version';
       <p class="release-meta">
         <span>v{LINTRO_VERSION}</span>
         <span>MIT licensed</span>
-        <span>Python 3.11+</span>
+        <span>Python {PYTHON_REQUIREMENT}</span>
       </p>
     </header>
     <ShowcasePreferences />

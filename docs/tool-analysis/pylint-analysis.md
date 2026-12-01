@@ -138,11 +138,11 @@ behaviour, not a Lintro choice.
 ## Configuration Strategy
 
 pylint is fully native-config driven — see
-[configuration.md](../configuration.md#pylint) for the option syntax. Lintro injects
-nothing into the check set; `--tool-options pylint:disable=` / `pylint:enable=` are
-forwarded straight to `--disable=` / `--enable=` (the glued form is load-bearing; pylint
-exits 32 on a space-separated value). Multiple values are written pipe-separated in
-`--tool-options` and rejoined with commas for pylint.
+[configuration.md](../configuration.md#pylint-configuration) for the option syntax.
+Lintro injects nothing into the check set; `--tool-options pylint:disable=` /
+`pylint:enable=` are forwarded straight to `--disable=` / `--enable=` (the glued form is
+load-bearing; pylint exits 32 on a space-separated value). Multiple values are written
+pipe-separated in `--tool-options` and rejoined with commas for pylint.
 
 ## Recommendations
 

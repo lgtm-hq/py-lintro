@@ -19,7 +19,11 @@ apps/site/.astro/
 apps/site/coverage/
 apps/site/dist/
 apps/site/public/assets/css/
+apps/site/public/assets/font-licenses.txt
 apps/site/node_modules/
 # Docs content + route map generated from docs/ by migrate-docs-content.py
 apps/site/src/content/docs/
 apps/site/src/generated/
+# Generated browser evidence, never source input for lint tools.
+apps/site/playwright-report/
+apps/site/test-results/

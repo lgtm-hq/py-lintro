@@ -5,6 +5,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { TOOLS, TOOL_COUNT, FIXER_COUNT } from '../src/data/tools-catalog';
+import { MCP_TOOLS, MCP_RESPONSES } from '../src/data/home-content';
+import { toolCommand } from '../src/lib/catalog-detail';
 
 const docs = new URL('../src/content/docs/', import.meta.url).pathname;
 const read = (path) => readFileSync(`${docs}${path}`, 'utf8');
@@ -21,6 +24,36 @@ const pages = walk(docs).map((path) => ({
   path: path.slice(docs.length),
   text: readFileSync(path, 'utf8'),
 }));
+
+describe('current product facts drive reader-facing capabilities', () => {
+  it('uses the complete snapshot for counts, commands and MCP examples', () => {
+    expect(TOOL_COUNT).toBe(snapshot.tools.length);
+    expect(FIXER_COUNT).toBe(snapshot.tools.filter(({ fixes }) => fixes).length);
+    expect([...MCP_TOOLS].sort()).toEqual(Object.keys(MCP_RESPONSES).sort());
+    const commands = new Set(snapshot.commands.map(({ name }) => name));
+    for (const tool of TOOLS) {
+      const command = toolCommand(tool).split(' ')[1];
+      expect(commands.has(command), tool.registeredName).toBe(true);
+      if (tool.category === 'test') expect(command).toBe('test');
+      if (tool.category === 'ai') expect(command).toBe('review');
+    }
+    expect(snapshot.aiConfig.defaults.enabled).toBe(false);
+  });
+
+  it('publishes the supported pip-audit ignore option from kwargs validation', () => {
+    const tool = snapshot.tools.find(({ name }) => name === 'pip_audit');
+    expect(tool.options.map(({ name }) => name)).toContain('ignore_vulns');
+    expect(read('tools/pip-audit.md')).toContain('| `ignore_vulns`');
+    expect(read('tools/pip-audit.md')).not.toContain(
+      'No Lintro automatic remediation or ignore_vulns'
+    );
+  });
+
+  it('does not reintroduce literal custom-anchor headings in the configuration source', () => {
+    const source = readFileSync(new URL('../../../docs/configuration.md', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/^#+ .*\{#[^}]+\}/m);
+  });
+});
 
 describe('tool option surfaces (lintro/config/tool_config.py, lintro/utils/config.py)', () => {
   it('sends every tool page to the pyproject table and the CLI flag, never a YAML options key', () => {

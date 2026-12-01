@@ -1,0 +1,141 @@
+import { expect, test } from '@playwright/test';
+import { flavors } from '@lgtm-hq/turbo-themes/tokens';
+import { SitePage } from './site-page';
+
+const samples = ['github-light', 'catppuccin-mocha', 'catppuccin-latte', 'dracula'];
+const routes = [
+  '',
+  'docs/',
+  'docs/start/getting-started/',
+  'docs/guides/configuration/',
+  'docs/tools/',
+  'docs/tools/pip-audit/',
+  'docs/reference/cli/',
+  'ai/',
+  'mcp/',
+  'compare/',
+  'config-builder/',
+];
+
+for (const theme of flavors.filter(({ id }) => samples.includes(id))) {
+  for (const route of routes) {
+    test(`${theme.id}: ${route || 'homepage'} meets WCAG AA`, async ({ page }) => {
+      const site = new SitePage(page);
+      await site.open(route);
+      await site.selectTheme(theme.label, theme.id);
+      await site.assertAccessible();
+    });
+  }
+
+  test(`${theme.id}: keyboard controls, menus, search and simulator`, async ({
+    page,
+  }, testInfo) => {
+    const site = new SitePage(page);
+    await site.open();
+    await site.selectTheme(theme.label, theme.id);
+    await site.themeTrigger.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator(':focus')).toHaveAttribute('role', 'option');
+    await page.keyboard.press('Escape');
+    await expect(site.themeTrigger).toBeFocused();
+    if (testInfo.project.name === 'mobile') {
+      const menu = page.getByLabel('Navigation menu');
+      await menu.click();
+      await site.assertAccessible();
+      await page
+        .getByRole('navigation', { name: 'Mobile navigation' })
+        .getByRole('link', { name: 'Tools', exact: true })
+        .click();
+      await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeHidden();
+      await expect(page).toHaveURL(/#tools$/);
+      await menu.click();
+      await menu.press('Escape');
+      await expect(menu).toBeFocused();
+    }
+    await page.getByRole('tab', { name: 'Check', exact: true }).focus();
+    for (const name of ['Format', 'Watch', 'Review', 'MCP', 'Check']) {
+      await page.keyboard.press('ArrowRight');
+      await expect(
+        page.getByRole('tablist', { name: 'Commands' }).getByRole('tab', { name, exact: true })
+      ).toHaveAttribute('aria-selected', 'true');
+      await site.assertAccessible();
+    }
+    await page.getByRole('searchbox', { name: 'Search tools' }).fill('pytest');
+    await page.getByRole('option', { name: /pytest/ }).click();
+    await expect(page.locator('#detail-command')).toHaveText('lintro test');
+    await site.search('configuration');
+    await site.assertAccessible();
+    await page.keyboard.press('Escape');
+    await expect(site.searchTrigger).toBeFocused();
+  });
+
+  test(`${theme.id}: config builder updates YAML and gates AI settings`, async ({ page }) => {
+    const site = new SitePage(page);
+    await site.open('config-builder/');
+    await site.selectTheme(theme.label, theme.id);
+    await page.getByLabel('Shared line length', { exact: true }).fill('100');
+    await expect(page.getByLabel('Generated YAML')).toContainText('line_length: 100');
+    await page.getByRole('checkbox', { name: /Enable AI/ }).check();
+    await expect(page.getByRole('combobox', { name: /Provider/ })).toBeEnabled();
+    await site.assertAccessible();
+    await page.getByRole('button', { name: /Reset/ }).click();
+    await expect(page.getByRole('combobox', { name: /Provider/ })).toBeDisabled();
+  });
+}
+
+for (const theme of flavors) {
+  test(`exported flavor ${theme.id} renders accessible homepage`, async ({ page }) => {
+    const site = new SitePage(page);
+    await site.open();
+    await site.selectTheme(theme.label, theme.id);
+    await site.assertAccessible();
+  });
+}
+
+test('retired links keep fragments and all loaded assets use the Pages base', async ({
+  page,
+  baseURL,
+}) => {
+  const failed: string[] = [];
+  page.on('response', (response) => {
+    if (response.status() >= 400) failed.push(response.url());
+  });
+  const site = new SitePage(page);
+  await site.open('docs/getting-started/getting-started/#installation');
+  await expect(page).toHaveURL(/\/docs\/start\/getting-started\/installation\/#installation$/);
+  await site.search('ruff');
+  expect(failed).toEqual([]);
+  const urls = await page
+    .locator('link[rel="stylesheet"], script[src]')
+    .evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute('href') || element.getAttribute('src'))
+    );
+  for (const url of urls) expect(url?.startsWith(new URL(baseURL!).pathname)).toBe(true);
+});
+
+test('skip link, focus indication and reduced motion support keyboard reading', async ({
+  page,
+}) => {
+  const site = new SitePage(page);
+  await site.open();
+  await page.keyboard.press('Tab');
+  const skip = page.getByRole('link', { name: 'Skip to content' });
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport();
+  await skip.press('Enter');
+  await expect(page.getByRole('main')).toBeFocused();
+  await site.themeTrigger.focus();
+  const focus = await site.themeTrigger.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { width: parseFloat(style.outlineWidth), style: style.outlineStyle };
+  });
+  expect(focus.width).toBeGreaterThanOrEqual(2);
+  expect(focus.style).not.toBe('none');
+  const motion = await page.evaluate(() => ({
+    reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    animations: document.getAnimations().filter((animation) => animation.playState === 'running')
+      .length,
+  }));
+  expect(motion.reduced).toBe(true);
+  expect(motion.animations).toBe(0);
+});

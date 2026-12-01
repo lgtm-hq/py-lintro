@@ -15,19 +15,19 @@
 
 /* Bind Astro Shiki css-variables tokens to the active theme's syntax palette. */
 [data-theme] {
-  --astro-code-color-text: var(--turbo-syntax-fg, var(--turbo-code-block-fg));
+  --astro-code-color-text: var(--site-syntax-fg, var(--turbo-code-block-fg));
   --astro-code-color-background: var(--turbo-syntax-bg, var(--turbo-code-block-bg));
-  --astro-code-token-constant: var(--turbo-syntax-number);
-  --astro-code-token-string: var(--turbo-syntax-string);
-  --astro-code-token-comment: var(--turbo-syntax-comment);
-  --astro-code-token-keyword: var(--turbo-syntax-keyword);
-  --astro-code-token-parameter: var(--turbo-syntax-variable);
-  --astro-code-token-function: var(--turbo-syntax-function);
-  --astro-code-token-string-expression: var(--turbo-syntax-string);
-  --astro-code-token-punctuation: var(--turbo-syntax-punctuation);
+  --astro-code-token-constant: var(--site-syntax-number);
+  --astro-code-token-string: var(--site-syntax-string);
+  --astro-code-token-comment: var(--site-syntax-comment);
+  --astro-code-token-keyword: var(--site-syntax-keyword);
+  --astro-code-token-parameter: var(--site-syntax-variable);
+  --astro-code-token-function: var(--site-syntax-function);
+  --astro-code-token-string-expression: var(--site-syntax-string);
+  --astro-code-token-punctuation: var(--site-syntax-punctuation);
   --astro-code-token-link: var(--turbo-accent-link, var(--wb-accent));
   --astro-code-background: var(--turbo-syntax-bg, var(--turbo-code-block-bg));
-  --astro-code-foreground: var(--turbo-syntax-fg, var(--turbo-code-block-fg));
+  --astro-code-foreground: var(--site-syntax-fg, var(--turbo-code-block-fg));
 }
 
 /* ── Shell ─────────────────────────────────────────────────────────────── */
@@ -462,7 +462,7 @@
   border-radius: var(--wb-radius);
   border: 1px solid var(--wb-chrome-hair);
   background-color: var(--turbo-syntax-bg, var(--wb-terminal)) !important;
-  color: var(--turbo-syntax-fg, var(--turbo-code-block-fg));
+  color: var(--site-syntax-fg, var(--turbo-code-block-fg));
   font-size: 0.9rem;
   line-height: 1.6;
   overflow-x: auto;

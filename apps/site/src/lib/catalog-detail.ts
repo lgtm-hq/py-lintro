@@ -16,6 +16,7 @@ export function toolFamily(tool: CatalogTool): string {
 
 /** Use the actual registered identifier when composing a command. */
 export function toolCommand(tool: CatalogTool, format = false): string {
+  if (tool.category === 'test') return 'lintro test';
   if (tool.category === 'ai')
     return 'lintro review --advisory-only --tool-options idiom-review:enabled=true';
   return (

@@ -205,6 +205,28 @@ def parse_commands(paths: list[str]) -> list[dict[str, object]]:
     return cast(list[dict[str, object]], parse_reference(paths)["commands"])
 
 
+def parse_mcp_tools(paths: list[str]) -> list[str]:
+    """Read declared MCP tool names without importing the optional MCP runtime.
+
+    Args:
+        paths: Product source paths.
+
+    Returns:
+        Sorted names declared by MCP tool specifications.
+    """
+    names: set[str] = set()
+    for path in paths:
+        if not path.startswith("lintro/mcp/"):
+            continue
+        for node in ast.walk(ast.parse(git_read(path))):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "McpToolSpec":
+                for keyword in node.keywords:
+                    name = literal(keyword.value)
+                    if keyword.arg == "name" and isinstance(name, str):
+                        names.add(name)
+    return sorted(names)
+
+
 def main() -> None:
     """Write reproducible product data for the static website."""
     paths = [str(path.relative_to(BASELINE)) for path in BASELINE.rglob("*.py")]
@@ -212,15 +234,29 @@ def main() -> None:
     tools = parse_tools(paths)
     for tool in tools:
         tool.update(reference["toolDetails"].pop(str(tool["name"])))
+    if reference["toolDetails"]:
+        raise RuntimeError(
+            f"Snapshot omitted registered tools: {reference['toolDetails']}",
+        )
     reference.pop("toolDetails")
     data = {
         "ref": PRODUCT_REF,
         "version": tomllib.loads(git_read("pyproject.toml"))["project"]["version"],
+        "requiresPython": tomllib.loads(git_read("pyproject.toml"))["project"][
+            "requires-python"
+        ],
         "tools": tools,
+        "mcpTools": parse_mcp_tools(paths),
         **reference,
     }
     DEST.parent.mkdir(parents=True, exist_ok=True)
     DEST.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    # Browser examples need these facts, not the full CLI/schema reference payload.
+    facts = {key: data[key] for key in ("version", "requiresPython", "mcpTools")}
+    DEST.with_name("product-facts.json").write_text(
+        json.dumps(facts, indent=2) + "\n",
+        encoding="utf-8",
+    )
     print(f"Product snapshot: {data['version']}; {len(data['tools'])} tools")
 
 

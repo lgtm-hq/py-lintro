@@ -232,7 +232,7 @@ export async function splitAiArticle(article, source) {
     '<ol class="ai-task-path">',
     ...steps.map(
       ([slug, title, description], index) =>
-        `<li><a href="${root}${slug}/"><span class="ai-task-number" aria-hidden="true">0${index + 1}</span><span><strong>${title}</strong><small>${description}</small></span><span class="ai-task-arrow" aria-hidden="true">↗</span></a></li>`
+        `<li><a href="./${slug}/"><span class="ai-task-number" aria-hidden="true">0${index + 1}</span><span><strong>${title}</strong><small>${description}</small></span><span class="ai-task-arrow" aria-hidden="true">↗</span></a></li>`
     ),
     '</ol>',
     '',

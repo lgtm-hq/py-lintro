@@ -156,8 +156,8 @@ own; see the execution-failure entry under "Design decisions".
 ## Configuration Strategy
 
 import-linter is fully native-config driven — see
-[configuration.md](../configuration.md#import-linter) for the contract syntax. Lintro
-injects nothing into the contract set.
+[configuration.md](../configuration.md#import-linter-configuration) for the contract
+syntax. Lintro injects nothing into the contract set.
 
 ## Recommendations
 

@@ -56,6 +56,16 @@ const links = [
 </header>
 <script>
   document.querySelectorAll<HTMLDetailsElement>('.mobile-menu').forEach((menu) => {
+    menu.querySelectorAll<HTMLAnchorElement>('nav a').forEach((link) => {
+      link.addEventListener('click', () => {
+        menu.open = false;
+        if (link.pathname === location.pathname && link.hash) {
+          const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+          target?.setAttribute('tabindex', '-1');
+          target?.focus({ preventScroll: true });
+        }
+      });
+    });
     menu.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         menu.open = false;

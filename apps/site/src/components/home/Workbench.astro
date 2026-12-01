@@ -1,5 +1,6 @@
 ---
 import { FIXER_COUNT, TOOL_COUNT } from '../../data/tools-catalog';
+import { MCP_TOOLS } from '../../data/home-content';
 const tabs = [
   { key: 'check', label: 'Check' },
   { key: 'format', label: 'Format' },
@@ -283,7 +284,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     <div class="bench-cmd">
       <pre tabindex="0"><span class="prompt">$</span> lintro mcp <span class="flag">--workspace .</span></pre>
       <p class="note">
-        <b>Give your coding agent the same tools.</b> Seven MCP tools over stdio, returning
+        <b>Give your coding agent the same tools.</b> {MCP_TOOLS.length} MCP tools over stdio, returning
         structured findings from the same serializer that feeds JSON and SARIF.
       </p>
       <dl>

@@ -1,3 +1,5 @@
+import { PYTHON_REQUIREMENT } from './lintro-version';
+
 /** Commands from the frozen installation and distribution guides. */
 export interface InstallMethod {
   label: string;
@@ -8,12 +10,12 @@ export const INSTALL_METHODS = {
   uv: {
     label: 'uv',
     cmd: "uv pip install 'lintro[full]'",
-    note: 'Python 3.11+ and an active environment. The full extra includes Python tools; external tools need separate installation. Then run <code>lintro init</code>, <code>lintro doctor</code>, and <code>lintro install --profile recommended</code>.',
+    note: `Python ${PYTHON_REQUIREMENT} and an active environment. The full extra includes Python tools; external tools need separate installation. Then run <code>lintro init</code>, <code>lintro doctor</code>, and <code>lintro install --profile recommended</code>.`,
   },
   pip: {
     label: 'pip',
     cmd: 'pip install lintro',
-    note: 'Python 3.11+ in a virtual environment. Installs the CLI; detects tools already installed. Add <code>lintro[full]</code> for bundled Python tools.',
+    note: `Python ${PYTHON_REQUIREMENT} in a virtual environment. Installs the CLI; detects tools already installed. Add <code>lintro[full]</code> for bundled Python tools.`,
   },
   bun: {
     label: 'bun',

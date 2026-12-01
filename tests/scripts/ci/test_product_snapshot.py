@@ -188,6 +188,8 @@ def test_tool_reference_preserves_nondefault_and_inherited_options(
     assert_that(options["config"]["default"]).is_none()
     assert_that(options["config"]["description"]).contains("--config")
     assert_that(options).does_not_contain_key("self", "kwargs")
+    pip_audit = {option["name"] for option in tools["pip_audit"]["options"]}
+    assert_that(pip_audit).contains("ignore_vulns", "timeout")
     for name in ("tsc", "vue-tsc"):
         inherited = tools[name]
         assert_that(inherited["optionSource"]).is_equal_to(

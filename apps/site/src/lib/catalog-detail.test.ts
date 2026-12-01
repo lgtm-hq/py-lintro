@@ -32,4 +32,9 @@ describe('tool explorer metadata', () => {
       'lintro review --advisory-only --tool-options idiom-review:enabled=true'
     );
   });
+  it('runs pytest through the test command in either catalog mode', () => {
+    const tool = TOOLS.find((item) => item.category === 'test')!;
+    expect(toolCommand(tool)).toBe('lintro test');
+    expect(toolCommand(tool, true)).toBe('lintro test');
+  });
 });

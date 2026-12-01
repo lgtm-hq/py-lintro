@@ -21,6 +21,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.183.4] - 2026-11-30
+
+### Fixed
+
+- **incremental**: record files as checked only after the tool has run (#3583) (884a149)
+
 ## [0.183.3] - 2026-11-20
 
 ### Fixed

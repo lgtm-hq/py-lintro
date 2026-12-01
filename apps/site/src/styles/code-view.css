@@ -1,7 +1,7 @@
 /* Plain view is an explicit reader preference, using the exported plain code role. */
 .prose pre[data-code-view='plain'] code,
 .prose pre[data-code-view='plain'] code span {
-  color: var(--turbo-syntax-fg) !important;
+  color: var(--site-syntax-fg) !important;
 }
 .code-actions {
   display: flex;

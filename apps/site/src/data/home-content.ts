@@ -1,23 +1,17 @@
+import snapshot from '../generated/product-facts.json';
+
 /** Example payloads and helpers shared by the homepage MCP console (server and client). */
 
 /** Placeholder replaced with the built version by `withVersion`. */
 export const VERSION_TOKEN = '__LINTRO_VERSION__';
 
-export const MCP_TOOLS = [
-  'lintro_ping',
-  'lintro_check',
-  'lintro_format',
-  'lintro_review',
-  'lintro_list_tools',
-  'lintro_versions',
-  'lintro_doctor',
-] as const;
+export const MCP_TOOLS = snapshot.mcpTools as McpToolName[];
 
-export type McpToolName = (typeof MCP_TOOLS)[number];
+export type McpToolName = keyof typeof MCP_RESPONSES;
 
 export const MCP_DEFAULT_TOOL: McpToolName = 'lintro_check';
 
-export const MCP_RESPONSES: Record<McpToolName, string> = {
+export const MCP_RESPONSES = {
   lintro_ping: `{\n  "status": "ok",\n  "lintro_version": "${VERSION_TOKEN}",\n  "workspace": "/path/to/repo"\n}`,
   lintro_check:
     '{\n  "findings": [\n    {\n      "tool": "ruff",\n      "file": "/path/to/repo/bad.py",\n      "line": 1,\n      "column": 8,\n      "rule": "F401",\n      "severity": "WARNING",\n      "message": "`os` imported but unused",\n      "fixable": true,\n      "doc_url": "https://docs.astral.sh/ruff/rules/unused-import/"\n    }\n  ],\n  "tools": [{ "tool": "ruff", "status": "issues", "issue_count": 1, "duration": 0.47 }],\n  "summary": { "total_findings": 1, "tools_run": 1, "success": false }\n}',

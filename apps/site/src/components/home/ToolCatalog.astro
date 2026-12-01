@@ -254,7 +254,7 @@ const initial = catalogTools[0]!;
     text('detail-family', toolFamily(tool));
     text('detail-description', tool.target);
     text('detail-purpose', TOOL_PURPOSE_LABELS[tool.category]);
-    text('detail-check', tool.category === 'ai' ? 'Review' : 'Check');
+    text('detail-check', tool.category === 'ai' ? 'Review' : tool.category === 'test' ? 'Test' : 'Check');
     text('detail-patterns', tool.patterns.join(' · ') || 'Project-level analysis');
     text('detail-config', tool.nativeConfigs.join(' · ') || 'See the tool reference');
     text('detail-copy-status', '');

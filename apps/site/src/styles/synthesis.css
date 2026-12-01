@@ -102,6 +102,10 @@ html.synthesis-site button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
+/* Opacity mixes readable ink back into the surface, breaking contrast on hover. */
+html.synthesis-site button:enabled:hover {
+  opacity: 1;
+}
 html.synthesis-site .header-nav {
   gap: 1.4rem;
 }
@@ -180,7 +184,7 @@ html.synthesis-site .showcase .bench-cmd .note b {
 }
 html.synthesis-site .showcase .bench-cmd pre {
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   padding: 1rem;
   border-radius: 0.8rem;
   white-space: pre-wrap;
@@ -236,11 +240,11 @@ html.synthesis-site .showcase .bench-out {
   margin: 0.75rem 0.75rem 0.75rem 0;
   border-radius: 1.15rem;
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   border: 1px solid var(--turbo-panel-border);
 }
 html.synthesis-site .showcase .bench-out pre {
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   background: transparent;
 }
 html.synthesis-site .showcase .run-line {
@@ -280,7 +284,7 @@ html.synthesis-site #install-cmd {
   display: block;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   background: var(--turbo-syntax-bg);
   line-height: 1.7;
 }
@@ -546,7 +550,7 @@ html.synthesis-site .ai-copy :is(h2, h3) {
   min-width: 0;
   margin: 0.8rem 0.8rem 0.8rem 0;
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   border-radius: 1.2rem;
   overflow: clip;
   border: 1px solid var(--turbo-panel-border);
@@ -577,12 +581,12 @@ html.synthesis-site .ai-copy :is(h2, h3) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
 }
 .example-status {
   padding: 0.5rem 1.5rem 1.25rem;
   font-size: 0.75rem;
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
 }
 
 /* Tables use the palette's complete table role family. */
@@ -725,14 +729,14 @@ html.synthesis-site .page-intro h1 {
 .builder-preview {
   min-width: 0;
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   border-left: 1px solid var(--turbo-panel-border);
 }
 .builder-preview > :is(p, a) {
   display: block;
   margin: 0 1.5rem 1rem;
   font-size: 0.8rem;
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
 }
 html.synthesis-site .mcp-page .split {
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
@@ -748,13 +752,13 @@ html.synthesis-site .mcp-page :is(th, td) {
 }
 html.synthesis-site .mcp-page :is(.term, .codebox, .console) {
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   border-color: var(--turbo-panel-border);
   border-radius: 1rem;
 }
 html.synthesis-site .mcp-page pre {
   background: var(--turbo-syntax-bg);
-  color: var(--turbo-syntax-fg);
+  color: var(--site-syntax-fg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -783,42 +787,42 @@ html.synthesis-site .mcp-page select {
   border-color: var(--turbo-text-secondary);
 }
 
-/* Syntax colours remain authentic; Plain code is an explicit reading preference. */
+/* Palette-derived ink meets AA on the explicit syntax surface; Plain code is optional. */
 html.synthesis-site .synthesis-surface .syntax-function {
-  color: var(--turbo-syntax-function);
+  color: var(--site-syntax-function);
 }
 html.synthesis-site .synthesis-surface .syntax-comment {
-  color: var(--turbo-syntax-comment);
+  color: var(--site-syntax-comment);
 }
 html.synthesis-site .synthesis-surface .syntax-string {
-  color: var(--turbo-syntax-string);
+  color: var(--site-syntax-string);
 }
 html.synthesis-site .synthesis-surface .syntax-number {
-  color: var(--turbo-syntax-number);
+  color: var(--site-syntax-number);
 }
 html.synthesis-site .synthesis-surface .syntax-keyword {
-  color: var(--turbo-syntax-keyword);
+  color: var(--site-syntax-keyword);
 }
 html.synthesis-site .synthesis-surface .syntax-operator {
-  color: var(--turbo-syntax-operator);
+  color: var(--site-syntax-operator);
 }
 html.synthesis-site .synthesis-surface .syntax-inserted {
-  color: var(--turbo-syntax-inserted);
+  color: var(--site-syntax-inserted);
 }
 html.synthesis-site .synthesis-surface .syntax-deleted {
-  color: var(--turbo-syntax-deleted);
+  color: var(--site-syntax-deleted);
 }
 html.synthesis-site .synthesis-surface pre .key {
-  color: var(--turbo-syntax-function);
+  color: var(--site-syntax-function);
 }
 html.synthesis-site .synthesis-surface pre .hi {
-  color: var(--turbo-syntax-string);
+  color: var(--site-syntax-string);
 }
 html.synthesis-site .synthesis-surface pre .ok {
-  color: var(--turbo-syntax-inserted);
+  color: var(--site-syntax-inserted);
 }
 html.synthesis-site .synthesis-surface pre .er {
-  color: var(--turbo-syntax-deleted);
+  color: var(--site-syntax-deleted);
 }
 html.synthesis-site .synthesis-surface [data-code-view='plain'] {
   color: var(--turbo-code-block-fg);
@@ -1143,4 +1147,53 @@ html.synthesis-site .docs-config-topics :is(h2, p) {
     min-height: 44px;
     min-width: 44px;
   }
+}
+
+/* Code colors are measured against one explicit surface in every palette. */
+html.synthesis-site .showcase .bench-out,
+html.synthesis-site .synthesis-surface pre,
+html.synthesis-site .codebox {
+  background: var(--turbo-syntax-bg);
+  color: var(--site-syntax-fg);
+}
+html.synthesis-site .showcase .bench-out :is(.dim, .sim-foot) {
+  color: var(--site-syntax-comment);
+}
+html.synthesis-site .showcase :is(.flag, .key),
+html.synthesis-site .codebox .key {
+  color: var(--site-syntax-keyword);
+}
+html.synthesis-site .showcase .ok {
+  color: var(--site-syntax-inserted);
+}
+html.synthesis-site .showcase .wr {
+  color: var(--site-syntax-number);
+}
+html.synthesis-site .showcase .er {
+  color: var(--site-syntax-deleted);
+}
+html.synthesis-site .showcase .hi,
+html.synthesis-site .codebox .hi {
+  color: var(--site-syntax-string);
+}
+html.synthesis-site .synthesis-surface .code-caption {
+  color: var(--wb-ink);
+}
+html.synthesis-site h1 {
+  color: var(--site-heading-h1);
+}
+html.synthesis-site h2 {
+  color: var(--site-heading-h2);
+}
+html.synthesis-site h3 {
+  color: var(--site-heading-h3);
+}
+html.synthesis-site h4 {
+  color: var(--site-heading-h4);
+}
+html.synthesis-site h5 {
+  color: var(--site-heading-h5);
+}
+html.synthesis-site h6 {
+  color: var(--site-heading-h6);
 }

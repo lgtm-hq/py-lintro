@@ -1,4 +1,5 @@
 ---
+import { MCP_TOOLS } from '../data/home-content';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import McpConsole from '../components/home/McpConsole.astro';
 import ShowcasePreferences from '../components/ShowcasePreferences.astro';
@@ -6,7 +7,7 @@ import ShowcasePreferences from '../components/ShowcasePreferences.astro';
 
 <BaseLayout
   title="MCP server · explore the interface"
-  description="Explore Lintro’s seven MCP tools, example structured responses and client configuration."
+  description={`Explore Lintro’s ${MCP_TOOLS.length} MCP tools, example structured responses and client configuration.`}
 >
   <div class="container synthesis-page">
     <header class="page-intro">

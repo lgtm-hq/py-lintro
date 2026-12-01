@@ -52,7 +52,7 @@ const notes = {
   oxlint:
     'Checks JS/TS and declared framework patterns. Type-aware mode needs its native backend; consult the detailed Oxc analysis for framework and path-alias constraints. Standard native fixes are supported; dangerous fix flags are not exposed.',
   'pip-audit':
-    'Audits requirements files and project manifests with strict dependency collection. No Lintro automatic remediation or ignore_vulns option is exposed. Dependency resolution and advisory access can require a network connection.',
+    'Audits requirements files and project manifests with strict dependency collection. No Lintro automatic remediation is exposed. Use ignore_vulns to pass advisory IDs through --ignore-vuln; pair each exception with a time-boxed .osv-scanner.toml entry. Dependency resolution and advisory access can require a network connection.',
   prettier:
     'This wrapper assigns JS/TS/Vue to Oxfmt; selecting only Prettier does not add those file patterns. A failed pre-write check aborts the batch. Astro formatting may require the project’s native Prettier plugin. Set formatting width with native printWidth: enforce.line_length is not passed to Prettier, and without a native config Lintro injects a generated config (built-in proseWrap: always plus defaults.prettier).',
   pydoclint:

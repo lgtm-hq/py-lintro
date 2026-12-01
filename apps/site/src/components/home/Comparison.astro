@@ -1,4 +1,5 @@
 ---
+import { MCP_TOOLS } from '../../data/home-content';
 import { TOOL_COUNT } from '../../data/tools-catalog';
 interface Props {
   showHeader?: boolean;
@@ -55,7 +56,7 @@ const rows = [
   {
     label: 'MCP interface',
     values: [
-      'Seven tools over stdio',
+      `${MCP_TOOLS.length} tools over stdio`,
       'Not assessed',
       'Not assessed',
       'Not assessed',
