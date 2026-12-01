@@ -1240,7 +1240,7 @@ html .smart-link-label {
 .js .docs-toc.js-only {
   display: block !important;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .js .docs-toc.js-only {
     display: none !important;
   }

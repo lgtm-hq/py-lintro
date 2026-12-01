@@ -139,3 +139,18 @@ test('skip link, focus indication and reduced motion support keyboard reading', 
   expect(motion.reduced).toBe(true);
   expect(motion.animations).toBe(0);
 });
+
+test('social preview image is served and the contents rail follows its layout breakpoint', async ({
+  page,
+}) => {
+  const site = new SitePage(page);
+  await site.open('docs/start/getting-started/installation/');
+  const image = await page.locator('meta[property="og:image"]').getAttribute('content');
+  const response = await page.request.get(new URL(image!).pathname);
+  expect(response.ok()).toBe(true);
+  expect(response.headers()['content-type']).toContain('image/png');
+  await page.setViewportSize({ width: 1140, height: 900 });
+  await expect(page.locator('.docs-toc')).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator('.docs-toc')).toBeVisible();
+});
