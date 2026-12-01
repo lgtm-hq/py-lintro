@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
 import { flavors } from '@lgtm-hq/turbo-themes/tokens';
 import { SitePage } from './site-page';
+import { readFileSync } from 'node:fs';
+
+const product: { tools: unknown[] } = JSON.parse(
+  readFileSync(new URL('../src/generated/product-snapshot.json', import.meta.url), 'utf8')
+);
 
 const samples = ['github-light', 'catppuccin-mocha', 'catppuccin-latte', 'dracula'];
 const routes = [
@@ -145,6 +150,10 @@ test('social preview image is served and the contents rail follows its layout br
 }) => {
   const site = new SitePage(page);
   await site.open('docs/start/getting-started/installation/');
+  await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute(
+    'content',
+    `Lintro — One CLI for ${product.tools.length} linters, formatters, and type checkers`
+  );
   const image = await page.locator('meta[property="og:image"]').getAttribute('content');
   const response = await page.request.get(new URL(image!).pathname);
   expect(response.ok()).toBe(true);
@@ -154,3 +163,43 @@ test('social preview image is served and the contents rail follows its layout br
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(page.locator('.docs-toc')).toBeVisible();
 });
+
+for (const { route, fragment, destination } of [
+  {
+    route: 'docs/ai/ai-features/',
+    fragment: 'providers',
+    destination: 'docs/ai/ai-features/providers/',
+  },
+  {
+    route: 'docs/start/getting-started/',
+    fragment: 'installation',
+    destination: 'docs/start/getting-started/installation/',
+  },
+  {
+    route: 'docs/usage/configuration/',
+    fragment: 'bandit-configuration',
+    destination: 'docs/guides/configuration/tools/bandit/',
+  },
+]) {
+  test(`saved fragments on ${route} ignore prototype keys and preserve valid bookmarks`, async ({
+    page,
+    baseURL,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const site = new SitePage(page);
+    await site.open(`${route}?from=bookmark#constructor`);
+    for (const hash of ['constructor', 'toString', '__proto__', '%E0%A4%A']) {
+      await page.evaluate((value) => {
+        location.hash = value;
+      }, hash);
+      await expect(page).toHaveURL(`${baseURL}${route}?from=bookmark#${hash}`);
+    }
+    await page.evaluate((value) => {
+      location.hash = value;
+    }, fragment);
+    await expect(page).toHaveURL(`${baseURL}${destination}?from=bookmark#${fragment}`);
+    await expect(page.locator(`[id="${fragment}"]`)).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}

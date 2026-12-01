@@ -3,8 +3,9 @@
 This document describes how Lintro is built: its layers, its main components and the
 decisions behind them.
 
-It was checked against Lintro 0.180.34. Sections that describe ideas which are not
-implemented say so in their first line, and are collected under
+Its architectural claims were last checked against Lintro 0.180.34; that is a historical
+verification record, not the current release version. Sections that describe ideas which
+are not implemented say so in their first line, and are collected under
 [Future Architecture Considerations](#future-architecture-considerations).
 
 ## System Overview
@@ -311,7 +312,7 @@ document implied.
 Each run works on its own copy of a tool instance, so option changes in one execution do
 not leak into another. See [ADR-0002](../adr/0002-per-execution-tool-isolation.md).
 
-### Decision 3: Dataclasses for Results, Pydantic for Configuration {#decision-3-dataclass-heavy-design}
+### Decision 3: Dataclasses for Results, Pydantic for Configuration
 
 **Choice:** Tool definitions, results and issues are dataclasses. Configuration models
 (`LintroConfig`, `LintroToolConfig`) are Pydantic models.
@@ -560,7 +561,7 @@ suite.
 See the [performance epic (#597–#601)](https://github.com/lgtm-hq/py-lintro/issues/597)
 for the history of this work.
 
-### Performance Metrics {#performance-metrics-to-establish}
+### Performance Metrics
 
 `lintro check --profile` reports the wall-clock time each tool took in a run. The
 project publishes no benchmark figures, so this document makes no speed claims.

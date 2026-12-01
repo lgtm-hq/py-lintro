@@ -28,7 +28,7 @@ function highlight(source: string, pattern: RegExp, language: 'shell' | 'yaml' |
 export function colorShell(source: string): string {
   return highlight(
     source,
-    /#[^\n]*|"(?:[^"\\]|\\.)*"|'[^']*'|--?[\w-]+|\b(?:uv|pip|bun|brew|docker|lintro|install|run)\b|&&|\b\d+(?:\.\d+)*\b/g,
+    /#[^\n]*|"(?:[^"\\]|\\.)*"|'[^']*'|(?<![\w-])--?[\w-]+|(?<![\w-])(?:uv|pip|bun|brew|docker|lintro|install|run)(?![\w-])|&&|\||\b\d+(?:\.\d+)*\b/g,
     'shell'
   );
 }

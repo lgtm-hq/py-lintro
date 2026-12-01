@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { referenceHeadings } from './reference-headings.mjs';
 const site = fileURLToPath(new URL('../', import.meta.url));
+const product = JSON.parse(readFileSync(`${site}src/generated/product-snapshot.json`, 'utf8'));
 const root = '/docs/start/getting-started/';
 const path = `${site}src/content/docs/start/getting-started.md`;
 const article = readFileSync(path, 'utf8');
@@ -48,7 +49,7 @@ const steps = [
   [
     'Install the CLI',
     'pip install lintro',
-    `Python installs need Python 3.11+. [Choose Homebrew, bundled Python tools or Docker](${root}installation/).`,
+    `Python installs require Python ${product.requiresPython}. [Choose Homebrew, bundled Python tools or Docker](${root}installation/).`,
   ],
   [
     'Initialize your project',
@@ -82,7 +83,7 @@ const tasks = [
 ];
 writeFileSync(
   path,
-  `---\ntitle: "Get your first check running"\ndescription: "Install Lintro, initialize a project, diagnose tools, install a profile and check your code."\ncategory: start\norder: 10\nnavTitle: "Getting started"\n---\n\nStart in your project directory. Lintro is a CLI; wrapped tools are separate dependencies. The default install does not install every linter or enable AI.\n\n## Install, initialize, diagnose, check\n\n${steps.map(([title, command, text], i) => `${i + 1}. **${title}**\n\n   \`\`\`bash\n   ${command}\n   \`\`\`\n\n   ${text}`).join('\n\n')}\n\n## Continue with your task\n\n${tasks.map(([slug, label]) => `- [${label}](${root}${slug}/)`).join('\n')}\n- [All 44 tool integrations](/docs/tools/) · [Full configuration directory](/docs/guides/configuration/)\n\n<details><summary>More recipes and background</summary>\n\n${sections
+  `---\ntitle: "Get your first check running"\ndescription: "Install Lintro, initialize a project, diagnose tools, install a profile and check your code."\ncategory: start\norder: 10\nnavTitle: "Getting started"\n---\n\nStart in your project directory. Lintro is a CLI; wrapped tools are separate dependencies. The default install does not install every linter or enable AI.\n\n## Install, initialize, diagnose, check\n\n${steps.map(([title, command, text], i) => `${i + 1}. **${title}**\n\n   \`\`\`bash\n   ${command}\n   \`\`\`\n\n   ${text}`).join('\n\n')}\n\n## Continue with your task\n\n${tasks.map(([slug, label]) => `- [${label}](${root}${slug}/)`).join('\n')}\n- [All ${product.tools.length} tool integrations](/docs/tools/) · [Full configuration directory](/docs/guides/configuration/)\n\n<details><summary>More recipes and background</summary>\n\n${sections
     .filter(
       (s) =>
         !tasks.some(([slug]) => slug === s.slug) &&

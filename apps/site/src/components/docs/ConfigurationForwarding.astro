@@ -12,18 +12,11 @@ const target = (path: string) => `${base}${path.replace(/^\//, '')}`;
 </details>
 <script>
   import configuration from '../../generated/configuration-pages.json';
-  const destinations: Record<string, string> = configuration.anchors;
-  function forwardConfigurationFragment() {
-    let fragment: string;
-    try { fragment = decodeURIComponent(location.hash.slice(1)); }
-    catch { return; }
-    const destination = destinations[fragment] ?? (!fragment && location.pathname.endsWith('/docs/usage/configuration/') ? '/docs/guides/configuration/' : undefined);
-    if (destination) {
-      const target = new URL(`${import.meta.env.BASE_URL}${destination.replace(/^\//, '')}`, location.origin);
-      target.search = location.search;
-      location.replace(target.href);
-    }
-  }
-  forwardConfigurationFragment();
-  window.addEventListener('hashchange', forwardConfigurationFragment);
+  import { enableSavedFragments } from '../../lib/saved-fragments';
+  enableSavedFragments({
+    destinations: configuration.anchors,
+    fallback: location.pathname.endsWith('/docs/usage/configuration/')
+      ? '/docs/guides/configuration/'
+      : undefined,
+  });
 </script>

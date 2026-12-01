@@ -62,7 +62,7 @@ lintro check src/ --tools bandit
 - ⚠️ `--exit-zero` not exposed (can be useful in CI)
 - ⚠️ Disable recursion (always `-r`) not exposed
 
-### Unimplemented option ideas {#-proposed-runtime-pass-throughs}
+### Unimplemented option ideas
 
 The following spellings are proposals, **not working commands in this release**. Use
 native configuration or the native CLI for the corresponding behavior.

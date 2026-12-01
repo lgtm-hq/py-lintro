@@ -10,7 +10,7 @@ import ast
 import json
 import os
 import shutil
-import subprocess  # nosec B404 - read-only Git subprocesses, fixed argv, no shell
+import subprocess  # nosec B404 - repo generator and inspector; fixed argv, no shell
 import sys
 import tempfile
 import tomllib
@@ -29,10 +29,10 @@ PRODUCT_REF = (
     ]["version"]
 )
 DEST = ROOT / "apps/site/src/generated/product-snapshot.json"
-# Reader wording for definitions whose frozen description makes a claim about the
+# Reader wording for definitions whose source description makes a claim about the
 # wrapped tool that Lintro neither measures nor consumes: a speed adjective or
 # comparison, a rule/linter/credential count, a false-positive rate. Those drift with
-# the installed upstream release. The frozen text stays in ``sourceDescription``.
+# the installed upstream release. The source text stays in ``sourceDescription``.
 READER_DESCRIPTIONS = {
     "dotenv_linter": (
         "Linter for .env files that detects duplicate keys, lowercase keys, "
@@ -66,14 +66,14 @@ UNMEASURED_CLAIM = (
 )
 
 
-def git_read(path: str) -> str:
-    """Read one UTF-8 source file from the extracted frozen source.
+def read_source(path: str) -> str:
+    """Read one UTF-8 file from the selected product source directory.
 
     Args:
         path: Repository-relative source path.
 
     Returns:
-        Frozen source text; the extracted directory has no Git metadata.
+        Product source text without invoking Git.
     """
     return (BASELINE / path).read_text(encoding="utf-8")
 
@@ -98,7 +98,7 @@ def parse_tools(paths: list[str]) -> list[dict[str, object]]:
     """Extract registered tool definitions from source syntax.
 
     Args:
-        paths: Frozen repository paths.
+        paths: Product source paths.
 
     Returns:
         Alphabetically sorted tool metadata with source locations.
@@ -107,7 +107,7 @@ def parse_tools(paths: list[str]) -> list[dict[str, object]]:
     for path in paths:
         if not path.startswith("lintro/tools/") or not path.endswith("/definition.py"):
             continue
-        tree = ast.parse(git_read(path))
+        tree = ast.parse(read_source(path))
         constants = {
             node.targets[0].id: literal(node.value)
             for node in tree.body
@@ -150,10 +150,10 @@ def parse_tools(paths: list[str]) -> list[dict[str, object]]:
 
 
 def parse_reference(paths: list[str]) -> dict[str, Any]:
-    """Inspect public help and AI models in an isolated frozen archive.
+    """Inspect public help and AI models in an isolated source copy.
 
     Args:
-        paths: Frozen source paths (shared generator interface).
+        paths: Product source paths (shared generator interface).
 
     Returns:
         Public commands and model-derived AI schema, defaults and aliases.
@@ -171,7 +171,7 @@ def parse_reference(paths: list[str]) -> dict[str, Any]:
             BASELINE / "scripts/ci/generate-builtin-tool-index.py",
             generator,
         )
-        subprocess.run(  # nosec B603 - frozen build generator, fixed argv
+        subprocess.run(  # nosec B603 - copied repo build generator, fixed argv
             [
                 sys.executable,
                 str(Path(folder) / "scripts/ci/generate-builtin-tool-index.py"),
@@ -194,10 +194,10 @@ def parse_reference(paths: list[str]) -> dict[str, Any]:
 
 
 def parse_commands(paths: list[str]) -> list[dict[str, object]]:
-    """Return public commands from the isolated frozen inspector.
+    """Return public commands from the isolated source inspector.
 
     Args:
-        paths: Frozen source paths (shared generator interface).
+        paths: Product source paths (shared generator interface).
 
     Returns:
         Public command records without invoking command callbacks.
@@ -218,7 +218,7 @@ def parse_mcp_tools(paths: list[str]) -> list[str]:
     for path in paths:
         if not path.startswith("lintro/mcp/"):
             continue
-        for node in ast.walk(ast.parse(git_read(path))):
+        for node in ast.walk(ast.parse(read_source(path))):
             if isinstance(node, ast.Call) and ast.unparse(node.func) == "McpToolSpec":
                 for keyword in node.keywords:
                     name = literal(keyword.value)
@@ -241,8 +241,8 @@ def main() -> None:
     reference.pop("toolDetails")
     data = {
         "ref": PRODUCT_REF,
-        "version": tomllib.loads(git_read("pyproject.toml"))["project"]["version"],
-        "requiresPython": tomllib.loads(git_read("pyproject.toml"))["project"][
+        "version": tomllib.loads(read_source("pyproject.toml"))["project"]["version"],
+        "requiresPython": tomllib.loads(read_source("pyproject.toml"))["project"][
             "requires-python"
         ],
         "tools": tools,

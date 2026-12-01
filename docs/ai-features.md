@@ -2505,9 +2505,9 @@ developer's login.
   `CLAUDE_CODE_OAUTH_TOKEN` secret — no API key involved. Two things make that work:
   keep `ANTHROPIC_API_KEY` **out** of the step env, and set `LINTRO_CLI_BARE: never`,
   because `--bare` disables OAuth session login (see
-  [authentication and `--bare` guidance](/docs/ai/ai-features/transport-authentication/)).
-  Set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` to keep
-  the binary's egress and version predictable under an egress allowlist.
+  [authentication and `--bare` guidance](#transport-authentication)). Set
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` to keep the
+  binary's egress and version predictable under an egress allowlist.
 - **Lanes, selected by one variable (ADR-0011).** Where the review goes is a named row
   in the committed manifest `scripts/ci/ai_review_lanes.json`. The repository variable
   `LINTRO_AI_PROVIDER` picks the row by id and `LINTRO_AI_MODEL` overrides its default

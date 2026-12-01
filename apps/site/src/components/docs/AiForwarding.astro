@@ -32,23 +32,8 @@ const aliases = Object.entries(destinations).filter(
 </details>
 <script>
   import destinations from '../../generated/ai-anchors.json';
-  const targets: Record<string, string> = destinations;
-  function forwardAiFragment(): void {
-    let fragment: string;
-    try {
-      fragment = decodeURIComponent(location.hash.slice(1));
-    } catch {
-      return;
-    }
-    const destination = targets[fragment];
-    if (destination) {
-      const target = new URL(`${import.meta.env.BASE_URL}${destination.replace(/^\//, '')}`, location.origin);
-      target.search = location.search;
-      location.replace(target.href);
-    }
-  }
-  forwardAiFragment();
-  window.addEventListener('hashchange', forwardAiFragment);
+  import { enableSavedFragments } from '../../lib/saved-fragments';
+  enableSavedFragments({ destinations });
 </script>
 <style>
   details {

@@ -7,8 +7,10 @@ import { remarkHeadingIds } from '../src/lib/remark-heading-ids.mjs';
 import { assertCompleteConfiguration, configurationGroups, modelPaths } from './reference-yaml.mjs';
 import { parse } from 'yaml';
 
-const body = readFileSync('../../docs/ai-features.md', 'utf8');
-const { aiConfig } = JSON.parse(readFileSync('src/generated/product-snapshot.json', 'utf8'));
+const body = readFileSync(new URL('../../../docs/ai-features.md', import.meta.url), 'utf8');
+const { aiConfig } = JSON.parse(
+  readFileSync(new URL('../src/generated/product-snapshot.json', import.meta.url), 'utf8')
+);
 const productSource =
   process.env.LINTRO_PRODUCT_SOURCE ?? fileURLToPath(new URL('../../../', import.meta.url));
 const source = readFileSync(`${productSource}/docs/ai-features.md`, 'utf8');

@@ -124,7 +124,7 @@ lintro check --tool-options "ruff:format_check=True"
 - ✅ **Structured output**: Issues formatted as standardized `Issue` objects
 - ✅ **Combined operations**: Runs both linting and formatting in single operation
 
-### Unimplemented option ideas {#-proposed-runtime-pass-throughs}
+### Unimplemented option ideas
 
 The following spellings are proposals, **not working commands in this release**. Use
 native configuration or the native CLI for the corresponding behavior.
@@ -302,13 +302,13 @@ configuration files for complex setups, runtime options for overrides
 **Problem**: Cannot define custom linting rules **Workaround**: Use Ruff's built-in rule
 set
 
-### Native parsing and public output {#limited-output-formats}
+### Native parsing and public output
 
 The Ruff integration reads native JSON into structured findings. This is the internal
 parser contract. Lintro's public output includes grid, JSON, Markdown, CSV and SARIF
 formats; select them with `--output-format`.
 
-## Current orchestration and future work {#future-enhancement-opportunities}
+## Current orchestration and future work
 
 Watch is already available through `lintro watch --tools ruff`. It is Lintro's watch
 command, rather than a missing Ruff integration feature. The remaining items below are

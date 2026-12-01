@@ -107,7 +107,7 @@ result = subprocess.run(cmd, capture_output=True, text=True)
 
 **File Management:**
 
-### Runtime options {#-proposed-runtime-pass-throughs}
+### Runtime options
 
 - `--tool-options yamllint:format=standard` (switch output style)
 - `--tool-options yamllint:config_file=.yamllint` (explicit config path)

@@ -110,7 +110,7 @@ result = subprocess.run(cmd, capture_output=True, text=True)
 
 **Error Parsing:**
 
-### Supported options and unavailable proposals {#-proposed-runtime-pass-throughs}
+### Supported options and unavailable proposals
 
 - An explicit `hadolint:config` override is unavailable; use native config discovery.
 - An `only` rule allowlist is unavailable; configure native rules or the supported

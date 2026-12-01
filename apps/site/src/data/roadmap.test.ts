@@ -16,11 +16,21 @@ describe('roadmap verification record', () => {
     expect(parsed.toISOString().slice(0, 10)).toBe(ROADMAP_VERIFIED.date);
     expect(formatRoadmapDate('2026-11-16')).toBe('16 November 2026');
     expect(formatRoadmapDate('2027-01-05')).toBe('5 January 2027');
+    expect(formatRoadmapDate('2024-02-29')).toBe('29 February 2024');
+    expect(formatRoadmapDate('2000-02-29')).toBe('29 February 2000');
   });
 
-  it('refuses a value that is not an ISO calendar date', () => {
-    expect(() => formatRoadmapDate('16 November 2026')).toThrow('Not an ISO calendar date');
-    expect(() => formatRoadmapDate('2026-13-01')).toThrow('Not an ISO calendar date');
+  it.each([
+    '16 November 2026',
+    '2026-13-01',
+    '2026-00-01',
+    '2026-01-00',
+    '2026-01-32',
+    '2026-02-29',
+    '1900-02-29',
+    '2026-04-31',
+  ])('refuses an invalid calendar date: %s', (iso) => {
+    expect(() => formatRoadmapDate(iso)).toThrow('Not an ISO calendar date');
   });
 });
 

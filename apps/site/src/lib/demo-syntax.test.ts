@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { colorDiff, colorShell, colorYaml } from './demo-syntax';
 
 describe('example syntax', () => {
+  it('highlights flags and pipes while preserving hyphenated package names and paths', () => {
+    const html = colorShell('pip install pip-audit ./my-project --strict -q | cat');
+    expect(html).toContain('pip-audit ./my-project');
+    expect(html).toContain('<span class="syntax-keyword">--strict</span>');
+    expect(html).toContain('<span class="syntax-keyword">-q</span>');
+    expect(html).toContain('<span class="syntax-operator">|</span>');
+  });
   it('escapes executable markup before adding highlighting', () => {
     const html = colorShell('lintro check "<img src=x onerror=alert(1)>" # <script>');
     expect(html).not.toContain('<img');

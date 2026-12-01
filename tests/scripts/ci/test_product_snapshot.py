@@ -50,7 +50,7 @@ def test_frozen_source_follows_the_product_source_variable(
     spec.loader.exec_module(default)
 
     assert_that(selected.BASELINE).is_equal_to(tmp_path)
-    assert_that(selected.git_read("marker.txt")).is_equal_to("frozen")
+    assert_that(selected.read_source("marker.txt")).is_equal_to("frozen")
     assert_that(default.BASELINE).is_equal_to(SCRIPT.parents[3])
 
 
@@ -84,7 +84,7 @@ def definition():
         can_fix=False,
     )
 """
-    monkeypatch.setattr(snapshot, "git_read", lambda path: source)
+    monkeypatch.setattr(snapshot, "read_source", lambda path: source)
     tools = snapshot.parse_tools(["ignored.py", "lintro/tools/example/definition.py"])
     assert_that(tools).is_length(1)
     assert_that(tools[0]).contains_entry(

@@ -52,7 +52,7 @@ lintro check .github/workflows/ --tools actionlint
 - ⚠️ Rule enable/disable flags not exposed
 - ⚠️ Output formatting flags (`-format`, `-oneline`, color) not exposed
 
-### Unimplemented option ideas {#-proposed-runtime-pass-throughs}
+### Unimplemented option ideas
 
 The following spellings are proposals, **not working commands in this release**. Use
 native configuration or the native CLI for the corresponding behavior.

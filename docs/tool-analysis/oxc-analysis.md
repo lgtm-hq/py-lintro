@@ -6,7 +6,7 @@ The Oxc (Oxidation Compiler) project provides JavaScript/TypeScript tooling writ
 Rust. Lintro integrates two Oxc tools:
 
 - **oxlint**: Linter (JavaScript/TypeScript linting)
-- **oxfmt**: Formatter (Assigned by wrapper patterns)
+- **oxfmt**: Formatter for JavaScript, TypeScript, JSX, TSX, and Vue files
 
 This analysis compares Lintro's wrapper implementations with the core tools.
 
@@ -149,7 +149,7 @@ configure them natively:
 ### Oxfmt Core Capabilities
 
 - **Formatting**: JS, TS, JSX, TSX, Vue
-- **Performance**: Approximately Assigned by wrapper patterns
+- **Implementation**: Rust-based formatter; Lintro does not measure comparative speed
 - **Check mode**: Verify formatting via `--check --list-different`
 - **Write mode**: Format in place via `--write`
 - **Prettier compatibility**: Aims for Prettier-compatible output

@@ -1,5 +1,6 @@
 ---
 import { LINTRO_VERSION } from '../data/lintro-version';
+import { TOOL_COUNT } from '../data/tools-catalog';
 
 interface Props {
   title: string;
@@ -11,7 +12,7 @@ interface Props {
 
 const {
   title,
-  description = 'Unified CLI for code quality: orchestrate 44 linters, formatters, type checkers, and security scanners with one command.',
+  description = `Unified CLI for code quality: orchestrate ${TOOL_COUNT} linters, formatters, type checkers, and security scanners with one command.`,
   image,
   canonicalPath,
   noindex = false,
@@ -85,7 +86,7 @@ const structuredData = isHome
 <meta property="og:image" content={ogImage} />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="Lintro — One CLI for 44 linters, formatters, and type checkers" />
+<meta property="og:image:alt" content={`Lintro — One CLI for ${TOOL_COUNT} linters, formatters, and type checkers`} />
 <meta property="og:site_name" content="Lintro" />
 
 <!-- Twitter -->

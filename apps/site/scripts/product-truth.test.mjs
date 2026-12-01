@@ -1,7 +1,6 @@
 /**
- * Generated reader content must match what the frozen product actually does.
- * Each expectation names the frozen source that decides it; the behaviour itself is
- * reproduced by artifacts/website-study/fable-round1-product-proof.py.
+ * Generated reader content must match the current product snapshot.
+ * Expectations name the product source that decides the supported behavior.
  */
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -49,9 +48,18 @@ describe('current product facts drive reader-facing capabilities', () => {
     );
   });
 
-  it('does not reintroduce literal custom-anchor headings in the configuration source', () => {
-    const source = readFileSync(new URL('../../../docs/configuration.md', import.meta.url), 'utf8');
-    expect(source).not.toMatch(/^#+ .*\{#[^}]+\}/m);
+  it('keeps canonical Markdown headings readable on GitHub without literal custom anchors', () => {
+    const sources = walk(new URL('../../../docs/', import.meta.url).pathname);
+    const offenders = sources.filter((path) =>
+      /^#+ .*\{#[^}]+\}/m.test(readFileSync(path, 'utf8'))
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it('derives onboarding counts and Python requirements from the product snapshot', () => {
+    const onboarding = read('start/getting-started.md');
+    expect(onboarding).toContain(`All ${snapshot.tools.length} tool integrations`);
+    expect(onboarding).toContain(`Python ${snapshot.requiresPython}`);
   });
 });
 

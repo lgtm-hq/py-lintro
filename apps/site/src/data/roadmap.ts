@@ -57,11 +57,18 @@ const MONTHS = [
 
 /**
  * Render an ISO date as "16 November 2026" without depending on the build locale.
- * A value that is not `YYYY-MM-DD` fails the build instead of printing "undefined".
+ * A value that is not a real `YYYY-MM-DD` calendar date fails the build.
  */
 export function formatRoadmapDate(iso: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   const month = match ? MONTHS[Number(match[2]) - 1] : undefined;
-  if (!match || !month) throw new Error(`Not an ISO calendar date: ${iso}`);
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (
+    !match ||
+    !month ||
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== iso
+  )
+    throw new Error(`Not an ISO calendar date: ${iso}`);
   return `${Number(match[3])} ${month} ${match[1]}`;
 }
