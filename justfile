@@ -127,7 +127,6 @@ site-dev:
 
 # Build the docs site (+ Pagefind index)
 site-build:
-    uv run python scripts/ci/site/migrate-docs-content.py
     ./scripts/ci/site/build.sh
 
 # Run docs site checks and tests
