@@ -849,7 +849,7 @@ def write_tool_fallbacks() -> None:
             "## Run a focused check\n\n"
             f"```bash\nlintro check . --tools {tool['name']}\n```\n\n"
             "Keep the tool's native configuration in your project. "
-            "Use the [configuration guide](../guides/configuration/) for "
+            "Use the [configuration guide](/docs/guides/configuration/) for "
             "tool selection and orchestration.\n\n"
             f"[Read the integration source]({source}). "
             "A full wrapper analysis has not been authored for this integration.\n"

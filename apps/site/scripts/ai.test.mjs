@@ -22,6 +22,58 @@ const processor = await createMarkdownProcessor({
 const withoutFrontmatter = (markdown) => markdown.replace(/^---\n[\s\S]*?\n---\n/, '');
 
 describe('AI article migration', () => {
+  it('keeps canonical targets when source sections are reordered', async () => {
+    const result = await splitAiArticle(
+      '---\ntitle: AI\n---\n\n## Beta\nBeta content.\n\n## Alpha\nAlpha content.',
+      '# AI\n\n## Alpha\nAlpha content.\n\n## Beta\nBeta content.'
+    );
+    expect(result.targets.alpha).toBe('/docs/ai/ai-features/alpha/#alpha');
+    expect(result.targets.beta).toBe('/docs/ai/ai-features/beta/#beta');
+    expect(result.pages.find((page) => page.slug === 'beta').markdown).toContain(
+      'sourceAnchor: "beta"'
+    );
+  });
+
+  it('maps supported renames once and rejects ambiguous or undocumented changes', async () => {
+    const current = '### AI summary (opt-in with check / chk)';
+    const previous = '### AI summary (default with check / chk)';
+    const article = `---\ntitle: AI\n---\n\n## Features overview\n\n${current}\nSummary content.`;
+    const result = await splitAiArticle(
+      article,
+      `# AI\n\n## Features overview\n\n${previous}\nSummary content.`
+    );
+    const summary = result.pages.find((page) => page.slug === 'summaries-and-fixes');
+    expect(summary.markdown.match(/id="ai-summary-default-with-check--chk"/g)).toHaveLength(1);
+    expect(result.targets['ai-summary-default-with-check--chk']).toBe(
+      '/docs/ai/ai-features/summaries-and-fixes/#ai-summary-default-with-check--chk'
+    );
+    await expect(
+      splitAiArticle(article, '# AI\n\n## Features overview\n\n### Unknown summary\nContent.')
+    ).rejects.toThrow('Unmapped legacy AI heading');
+    await expect(
+      splitAiArticle(
+        `---\ntitle: AI\n---\n\n## Features overview\n\n${current}\nContent.\n\n### Other\nContent.`,
+        `# AI\n\n## Features overview\n\n${previous}\nContent.\n\n${current}\nContent.`
+      )
+    ).rejects.toThrow('Ambiguous legacy AI heading');
+  });
+
+  it('rejects a legacy alias that collides with another current section', async () => {
+    const content =
+      '## AI summary (opt-in with check / chk)\nSummary content.\n\n## AI summary (default with check / chk)\nOther content.';
+    await expect(
+      splitAiArticle(`---\ntitle: AI\n---\n\n${content}`, `# AI\n\n${content}`)
+    ).rejects.toThrow('Ambiguous legacy AI heading');
+  });
+
+  it('refuses repeated heading identities whose numbered slugs depend on order', async () => {
+    const current = '## Beta\n### Setup\nBeta setup.\n## Alpha\n### Setup\nAlpha setup.';
+    const previous = '## Alpha\n### Setup\nAlpha setup.\n## Beta\n### Setup\nBeta setup.';
+    await expect(
+      splitAiArticle(`---\ntitle: AI\n---\n\n${current}`, `# AI\n\n${previous}`)
+    ).rejects.toThrow('Ambiguous legacy AI heading');
+  });
+
   it('preserves every legacy and corrected section in one canonical page', async () => {
     const result = await splitAiArticle(article, source);
     expect(result.pages).toHaveLength(43);

@@ -70,7 +70,11 @@ export function buildConfigurationWithTools(
   if (!Number.isInteger(options.lineLength) || options.lineLength < 1 || options.lineLength > 500) {
     throw new Error('Enter a whole line length from 1 to 500.');
   }
-  if (!Number.isFinite(options.maxCost) || options.maxCost <= 0) {
+  if (
+    options.aiEnabled &&
+    options.transport === 'api' &&
+    (!Number.isFinite(options.maxCost) || options.maxCost <= 0)
+  ) {
     throw new Error('Enter a positive API cost cap.');
   }
   const available = new Set(availableToolNames);

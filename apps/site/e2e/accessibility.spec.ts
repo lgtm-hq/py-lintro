@@ -82,6 +82,16 @@ for (const theme of flavors.filter(({ id }) => samples.includes(id))) {
     await expect(page.getByLabel('Generated YAML')).toContainText('line_length: 100');
     await page.getByRole('checkbox', { name: /Enable AI/ }).check();
     await expect(page.getByRole('combobox', { name: /Provider/ })).toBeEnabled();
+    await page.getByRole('spinbutton', { name: 'API cost cap, USD' }).fill('');
+    const copy = page.getByRole('button', { name: 'Copy YAML', exact: true });
+    await expect(copy).toBeDisabled();
+    await page.getByRole('combobox', { name: 'Transport', exact: true }).selectOption('cli');
+    await expect(copy).toBeEnabled();
+    await expect(page.getByLabel('Generated YAML')).toContainText('transport: cli');
+    await expect(page.getByLabel('Generated YAML')).not.toContainText('max_cost_usd');
+    await page.getByRole('checkbox', { name: /Enable AI/ }).uncheck();
+    await expect(copy).toBeEnabled();
+    await expect(page.getByLabel('Generated YAML')).toContainText('enabled: false');
     await site.assertAccessible();
     await page.getByRole('button', { name: /Reset/ }).click();
     await expect(page.getByRole('combobox', { name: /Provider/ })).toBeDisabled();

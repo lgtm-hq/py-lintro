@@ -258,8 +258,8 @@ effective options are resolved (see `lintro/utils/unified_config.py`):
 5. Tool defaults
 
 **Config-file source precedence (highest to lowest):** which files supply the
-`LintroConfig` model (see `load_config` in `lintro/config/config_loader.py`). Later
-tiers are merged over earlier ones key by key:
+`LintroConfig` model (see `load_config` in `lintro/config/config_loader.py`). Earlier
+tiers override later ones key by key:
 
 1. Project config: `.lintro-config.yaml` / `.lintro-config.yml` searched upward from the
    working directory, or the `[tool.lintro]` section of `pyproject.toml` as a fallback

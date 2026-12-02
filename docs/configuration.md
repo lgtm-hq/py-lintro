@@ -275,7 +275,7 @@ enforce:
 ai:
   enabled: true
   provider: anthropic # or cursor / openai — required, no default
-  transport: api # or cli; omitted: api for Anthropic/OpenAI, cli for Cursor
+  transport: api # or cli; required when ai.lint or ai.review is enabled
 ```
 
 ## Lintro Configuration
@@ -4878,7 +4878,7 @@ ai:
   lint: true # AI summaries / --fix on chk/fmt
   review: false # lintro review (opt-in separately)
   provider: anthropic # or cursor / openai — required, no default
-  transport: api # or cli; omitted: api for Anthropic/OpenAI, cli for Cursor
+  transport: api # or cli; required when ai.lint or ai.review is enabled
 ```
 
 The AI dependency extra does not provide a paid account or provider login. CLI transport
@@ -4988,7 +4988,7 @@ skipped result rather than failing the run. Findings are cached by content hash 
 ai:
   enabled: true
   provider: anthropic # or cursor / openai — required, no default
-  transport: api # or cli; omitted: api for Anthropic/OpenAI, cli for Cursor
+  transport: api # or cli; required when ai.lint or ai.review is enabled
 ```
 
 ```toml

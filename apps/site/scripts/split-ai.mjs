@@ -6,6 +6,36 @@ import { refineConfiguration } from './reference-yaml.mjs';
 
 const site = fileURLToPath(new URL('../', import.meta.url));
 const root = '/docs/ai/ai-features/';
+const RENAMED_HEADINGS = new Map([
+  ['ai-summary-default-with-check--chk', 'ai-summary-opt-in-with-check--chk'],
+]);
+
+/** Pair headings by stable identity, rejecting undocumented or ambiguous changes. */
+function legacyHeadingsFor(headings, legacy) {
+  const renamedText = new Map(
+    [...RENAMED_HEADINGS].map(([previous, current]) => [
+      previous,
+      headings.find((heading) => heading.slug === current)?.text.toLowerCase(),
+    ])
+  );
+  const identity = (heading) =>
+    JSON.stringify([heading.depth, renamedText.get(heading.slug) ?? heading.text.toLowerCase()]);
+  const byIdentity = new Map();
+  for (const old of legacy) {
+    const key = identity(old);
+    if (byIdentity.has(key)) throw new Error(`Ambiguous legacy AI heading: ${old.slug}`);
+    byIdentity.set(key, old);
+  }
+  const matched = headings.map((heading) => {
+    const key = identity(heading);
+    const old = byIdentity.get(key);
+    if (!old) throw new Error(`Unmapped legacy AI heading: ${heading.slug}`);
+    byIdentity.delete(key);
+    return old;
+  });
+  if (byIdentity.size) throw new Error('Legacy AI headings were not preserved');
+  return matched;
+}
 
 /**
  * Pages whose opening source prose only introduces a list, table or example ("... is:").
@@ -77,6 +107,7 @@ export async function splitAiArticle(article, source) {
   const legacy = await referenceHeadings(source.replace(/^# .+\n/, ''));
   if (legacy.length !== headings.length)
     throw new Error('AI heading count changed; review legacy mapping');
+  const matchedLegacy = legacyHeadingsFor(headings, legacy);
   const sections = [];
   const intro = [];
   let headingIndex = 0;
@@ -96,7 +127,7 @@ export async function splitAiArticle(article, source) {
       continue;
     }
     const heading = headings[headingIndex];
-    const old = legacy[headingIndex++];
+    const old = matchedLegacy[headingIndex++];
     if (!heading || heading.depth !== match[1].length)
       throw new Error(`Unresolved AI heading: ${line}`);
     if (heading.depth === 2) top = heading.slug;
@@ -115,15 +146,16 @@ export async function splitAiArticle(article, source) {
     const section = sections.at(-1);
     if (!section) throw new Error('AI section has no owner');
     section.headings.push(heading);
-    // Preserve the public bookmark from before the opt-in wording correction.
-    if (heading.slug === 'ai-summary-opt-in-with-check--chk') {
-      const alias = 'ai-summary-default-with-check--chk';
-      section.aliases.push({ ...heading, slug: alias });
-      section.lines.push(`<span id="${alias}"></span>`);
-    }
-    if (old.slug !== heading.slug) {
-      section.aliases.push(old);
-      section.lines.push(`<span id="${old.slug}"></span>`);
+    const aliases = new Set([
+      old.slug,
+      ...[...RENAMED_HEADINGS]
+        .filter(([, current]) => current === heading.slug)
+        .map(([previous]) => previous),
+    ]);
+    aliases.delete(heading.slug);
+    for (const slug of aliases) {
+      section.aliases.push({ ...heading, slug });
+      section.lines.push(`<span id="${slug}"></span>`);
     }
     section.lines.push(`${line.replace(/\s*\{#[\w-]+\}\s*$/, '')} {#${heading.slug}}`);
   }
@@ -137,13 +169,17 @@ export async function splitAiArticle(article, source) {
     }
     page.sections.push(section);
   }
-  const targets = Object.fromEntries(
-    pages.flatMap((p) =>
-      p.sections.flatMap((s) =>
-        [...s.headings, ...s.aliases].map((h) => [h.slug, `${root}${p.slug}/#${h.slug}`])
-      )
-    )
-  );
+  const targets = Object.create(null);
+  for (const page of pages) {
+    for (const section of page.sections) {
+      for (const heading of [...section.headings, ...section.aliases]) {
+        const destination = `${root}${page.slug}/#${heading.slug}`;
+        if (Object.hasOwn(targets, heading.slug) && targets[heading.slug] !== destination)
+          throw new Error(`Conflicting AI anchor: ${heading.slug}`);
+        targets[heading.slug] = destination;
+      }
+    }
+  }
   const rewrite = (prose) =>
     prose.replace(/\]\(#([^)]*)\)/g, (m, hash) => (targets[hash] ? `](${targets[hash]})` : m));
   for (const page of pages) {

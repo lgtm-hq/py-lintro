@@ -349,6 +349,34 @@ def test_unknown_tool_page_requires_group(
         migrate.main()
 
 
+def test_fallback_tool_uses_a_site_route_without_an_original_source(
+    isolated_docs: tuple[Any, Path],
+) -> None:
+    """Generated pages retain a configuration link without a source-map entry."""
+    migrate, site_content = isolated_docs
+    snapshot = site_content.parents[1] / "generated" / "product-snapshot.json"
+    snapshot.write_text(
+        json.dumps(
+            {
+                "ref": "test-ref",
+                "tools": [
+                    {
+                        "name": "semgrep",
+                        "source": "lintro/tools/semgrep/definition.py",
+                        "line": 1,
+                        "description": "Static analysis",
+                        "fixes": False,
+                    },
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    migrate.main()
+    page = (site_content / "tools" / "semgrep.md").read_text(encoding="utf-8")
+    assert_that(page).contains("[configuration guide](/docs/guides/configuration/)")
+
+
 def test_configuration_split_keeps_sections_and_cross_page_anchors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

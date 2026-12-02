@@ -49,9 +49,27 @@ describe('configuration builder', () => {
     );
   });
 
-  it.each([0, -1, Number.POSITIVE_INFINITY])('rejects invalid cost %s', (maxCost) => {
-    expect(() => buildConfiguration({ ...DEFAULT_BUILDER, maxCost })).toThrow('positive API cost');
-  });
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects invalid API cost %s',
+    (maxCost) => {
+      expect(() => buildConfiguration({ ...DEFAULT_BUILDER, aiEnabled: true, maxCost })).toThrow(
+        'positive API cost'
+      );
+    }
+  );
+
+  it.each([0, Number.NaN])(
+    'ignores an unused cost %s for disabled AI and CLI transport',
+    (maxCost) => {
+      const disabled = parse(buildConfiguration({ ...DEFAULT_BUILDER, maxCost }));
+      expect(disabled.ai).toEqual({ enabled: false });
+      const cli = parse(
+        buildConfiguration({ ...DEFAULT_BUILDER, aiEnabled: true, transport: 'cli', maxCost })
+      );
+      expect(cli.ai.transport).toBe('cli');
+      expect(cli.ai.max_cost_usd).toBeUndefined();
+    }
+  );
 
   it('rejects an empty or unrecognized stack instead of emitting an all-tools allowlist', () => {
     expect(() => buildConfiguration({ ...DEFAULT_BUILDER, groups: [] })).toThrow('at least one');
