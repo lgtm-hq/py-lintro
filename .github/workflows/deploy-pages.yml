@@ -41,7 +41,7 @@ jobs:
     with:
       egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
       site-root: apps/site/dist
-      build-command: bash scripts/ci/site/build.sh
+      build-command: bash scripts/ci/site/build-pages.sh
       package-manager: bun
       node-version: '26'
       working-directory: apps/site
@@ -64,7 +64,10 @@ jobs:
         codeload.github.com:443
         objects.githubusercontent.com:443
         raw.githubusercontent.com:443
+        release-assets.githubusercontent.com:443
         pipelines.actions.githubusercontent.com:443
+        pypi.org:443
+        files.pythonhosted.org:443
         registry.npmjs.org:443
         bun.sh:443
         cdn.playwright.dev:443

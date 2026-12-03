@@ -4,6 +4,7 @@
 | ------------------------------- | -------------------------------------------------------------------------- |
 | `migrate-docs-content.py`       | Copy repo-root `docs/` into `apps/site/src/content/docs/` with frontmatter |
 | `build.sh`                      | Build Astro site (`ASTRO_BASE` defaults from `defaults.env`)               |
+| `build-pages.sh`                | Prepare isolated Python/uv dependencies, then run the production build     |
 | `dev.sh`                        | Astro dev server (`ASTRO_BASE` defaults from `defaults.env`)               |
 | `check.sh`                      | `astro check` and dependency install                                       |
 | `test.sh`                       | Vitest with coverage                                                       |
@@ -38,6 +39,13 @@ via [`.github/workflows/deploy-pages.yml`](../../../.github/workflows/deploy-pag
 3. The reusable workflow builds `apps/site/dist`, merges artifacts per
    [`.github/pages-bundle-manifest.json`](../../../.github/pages-bundle-manifest.json),
    and publishes to GitHub Pages.
+
+The reusable's Node-only runner calls `build-pages.sh`. It bootstraps the canonical `uv`
+pin from `docker/tools.Dockerfile` in a temporary Python environment, installs locked
+runtime dependencies into a separate temporary project environment, and calls the normal
+`build.sh`. Both environments are removed on success or failure; an existing contributor
+`.venv` is not synchronized or removed. The hosted runner must provide Python 3.11+ with
+`venv` support in addition to Node/Bun.
 
 | Published path                                  | Content                            |
 | ----------------------------------------------- | ---------------------------------- |
