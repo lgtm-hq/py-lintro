@@ -26,6 +26,67 @@ afterEach(() => {
 });
 
 describe('built link destinations', () => {
+  it('rejects a missing SVG fragment reached from a stylesheet or use element', () => {
+    const root = fixture({
+      'index.html':
+        '<link rel="stylesheet" href="styles.css"><svg><use href="icons.svg#missing"></use></svg>',
+      'styles.css': '.icon { filter: url("icons.svg#missing") }',
+      'icons.svg': '<svg xmlns="http://www.w3.org/2000/svg"><symbol id="present"/></svg>',
+    });
+    expect(auditBuiltLinks({ root, base: '/py-lintro/' })).toEqual([
+      'index.html: icons.svg#missing: missing fragment: /py-lintro/icons.svg#missing',
+      'styles.css: icons.svg#missing: missing fragment: /py-lintro/icons.svg#missing',
+    ]);
+  });
+
+  it.each(['/', '/py-lintro/'])(
+    'resolves SVG IDs, namespaces and asset references under %s',
+    (base) => {
+      const root = fixture({
+        'index.html': `<svg><use href="${base}icons.svg#check"></use></svg>`,
+        'icons.svg': `
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:link="http://www.w3.org/1999/xlink">
+          <symbol id="check"><use link:href="nested/filters.SVG#f%C3%ADlter"/></symbol>
+          <image href="image.webp"/>
+          <style><![CDATA[.icon { filter: url(nested/filters.SVG#f%C3%ADlter) }]]></style>
+        </svg>
+      `,
+        'nested/filters.SVG':
+          '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f&#237;lter"/></svg>',
+        'image.webp': '',
+      });
+      expect(auditBuiltLinks({ root, base })).toEqual([]);
+    }
+  );
+
+  it('checks nested SVG references and preserves case-sensitive XML attribute names', () => {
+    const root = fixture({
+      'index.html': '<img src="icons.svg#check">',
+      'icons.svg': `
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <symbol ID="check"><use xlink:href="other.svg#Missing"/></symbol>
+          <style><![CDATA[.icon { filter: url(other.svg#missing) }]]></style>
+          <style>.icon { mask: url(other.svg#missing-mask) }</style>
+        </svg>
+      `,
+      'other.svg': '<svg xmlns="http://www.w3.org/2000/svg"><filter id="present"/></svg>',
+    });
+    expect(auditBuiltLinks({ root, base: '/py-lintro/' })).toEqual([
+      'icons.svg: other.svg#Missing: missing fragment: /py-lintro/other.svg#Missing',
+      'icons.svg: other.svg#missing: missing fragment: /py-lintro/other.svg#missing',
+      'icons.svg: other.svg#missing-mask: missing fragment: /py-lintro/other.svg#missing-mask',
+      'index.html: icons.svg#check: missing fragment: /py-lintro/icons.svg#check',
+    ]);
+  });
+
+  it('fails closed when an SVG asset is not well-formed XML', () => {
+    const root = fixture({
+      'index.html': '<img src="icons.svg">',
+      'icons.svg': '<svg xmlns="http://www.w3.org/2000/svg"><symbol></svg>',
+    });
+    expect(() => auditBuiltLinks({ root, base: '/py-lintro/' })).toThrow(/Unexpected close tag/);
+  });
+
   it.each([
     '<img srcset="present.webp 1x, missing.webp 2x">',
     '<picture><source srcset="present.webp 640w, missing.webp 1280w"></picture>',

@@ -4,6 +4,7 @@ import { rehype } from 'rehype';
 import { visit } from 'unist-util-visit';
 import parseSrcset from 'parse-srcset';
 import { transform, transformStyleAttribute } from 'lightningcss';
+import sax from 'sax';
 
 /** Use the CSS parser to handle imports, escaped URLs and data URLs correctly. */
 function cssUrls(source, inline = false) {
@@ -45,6 +46,36 @@ function assetUrls(node) {
       )
     );
   return urls;
+}
+
+/** Preserve XML case, namespaces and CDATA when checking SVG IDs and references. */
+function inspectSvg(source) {
+  const ids = new Set();
+  const urls = [];
+  const parser = sax.createStream(true, { xmlns: true });
+  let style;
+  parser.on('opentag', (node) => {
+    const properties = Object.fromEntries(
+      Object.values(node.attributes).map(({ uri, local, name, value }) => [
+        uri === 'http://www.w3.org/1999/xlink' && local === 'href' ? 'xLinkHref' : name,
+        value,
+      ])
+    );
+    if (typeof properties.id === 'string') ids.add(properties.id);
+    urls.push(...assetUrls({ tagName: node.local, properties, children: [] }));
+    if (node.local === 'style') style = [];
+  });
+  const collectStyle = (text) => style?.push(text);
+  parser.on('text', collectStyle);
+  parser.on('cdata', collectStyle);
+  parser.on('closetag', (name) => {
+    if (name.split(':').at(-1) !== 'style' || !style) return;
+    urls.push(...cssUrls(style.join('')));
+    style = undefined;
+  });
+  parser.write(source);
+  parser.end();
+  return { ids, urls, bookmarks: new Map() };
 }
 
 /** Inspect one document's links, redirects and saved-bookmark destinations. */
@@ -107,8 +138,11 @@ export function auditBuiltLinks({ root, base, origin: site = 'https://site.test'
   const files = new Set(walk(root).map((path) => relative(root, path).split(sep).join('/')));
   const documents = new Map(
     [...files]
-      .filter((path) => path.endsWith('.html'))
-      .map((path) => [path, inspectDocument(readFileSync(join(root, path), 'utf8'))])
+      .filter((path) => path.endsWith('.html') || /\.svg$/i.test(path))
+      .map((path) => {
+        const inspect = /\.svg$/i.test(path) ? inspectSvg : inspectDocument;
+        return [path, inspect(readFileSync(join(root, path), 'utf8'))];
+      })
   );
   const stylesheets = [...files]
     .filter((path) => path.endsWith('.css'))
