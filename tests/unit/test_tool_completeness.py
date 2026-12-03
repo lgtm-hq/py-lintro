@@ -30,6 +30,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess  # nosec B404 - fixed local migration script, no shell
+import sys
 from pathlib import Path
 
 import pytest
@@ -51,7 +54,6 @@ README = REPO_ROOT / "README.md"
 UNIT_TOOLS_DIR = REPO_ROOT / "tests" / "unit" / "tools"
 INTEGRATION_TOOLS_DIR = REPO_ROOT / "tests" / "integration" / "tools"
 SAMPLES_DIR = REPO_ROOT / "test_samples" / "tools"
-SITE_NAV = REPO_ROOT / "apps" / "site" / "src" / "data" / "sidebar-nav.ts"
 
 
 # ── Registry snapshot (single source of truth for parametrization) ─────────
@@ -263,24 +265,6 @@ SAMPLES_EXEMPT: dict[str, str] = {
     "yamllint": "samples live at test_samples/tools/config/yaml/ (#1497)",
     "black": "exercised against shared test_samples/tools/python fixtures (#1490)",
     "idiom-review": "AI plugin reads a git diff, not sample files (#1496)",
-}
-
-# No apps/site mirror entry in sidebar-nav.ts.
-SITE_MIRROR_EXEMPT: dict[str, str] = {
-    "pip_audit": "no apps/site mirror page/data entry — TODO(#1506)",
-    "cargo_audit": "no apps/site mirror entry yet (#1490)",
-    "commitlint": "no apps/site mirror entry yet (#1490)",
-    "dotenv_linter": "no apps/site mirror entry yet (#1490)",
-    "gitleaks": "no apps/site mirror entry yet (#1490)",
-    "idiom-review": "no apps/site mirror entry yet (#1496)",
-    "rustfmt": "no apps/site mirror entry yet (#1490)",
-    "semgrep": "no apps/site mirror entry yet (#1490)",
-    "shellcheck": "no apps/site mirror entry yet (#1490)",
-    "shfmt": "no apps/site mirror entry yet (#1490)",
-    "sqlfluff": "no apps/site mirror entry yet (#1490)",
-    "stylelint": "no apps/site mirror entry yet (#1490)",
-    "taplo": "no apps/site mirror entry yet (#1490)",
-    "vale": "no apps/site mirror entry yet (#1490)",
 }
 
 
@@ -503,15 +487,57 @@ def test_sample_fixtures_exist(tool: str) -> None:
     ).is_not_empty()
 
 
+@pytest.fixture(scope="module")
+def generated_site_docs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Run the real migration against registry metadata in an isolated tree.
+
+    Args:
+        tmp_path_factory: Factory for a shared temporary site source.
+
+    Returns:
+        Generated documentation directory, including dynamic tool fallback pages.
+    """
+    root = tmp_path_factory.mktemp("site-completeness")
+    shutil.copytree(REPO_ROOT / "docs", root / "docs")
+    scripts = root / "scripts/ci/site"
+    shutil.copytree(REPO_ROOT / "scripts/ci/site", scripts)
+    generated = root / "apps/site/src/generated"
+    generated.mkdir(parents=True)
+    tools = [
+        {
+            "name": name,
+            "description": plugin.definition.description,
+            "fixes": plugin.definition.can_fix,
+            "source": "lintro/tools/definition.py",
+            "line": 1,
+        }
+        for name, plugin in ToolManager().get_all_tools().items()
+    ]
+    (generated / "product-snapshot.json").write_text(
+        json.dumps({"ref": "test-ref", "tools": tools}),
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # nosec B603 - fixed repository script copied to a temporary tree
+        [sys.executable, str(scripts / "migrate-docs-content.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_that(result.returncode).described_as(result.stderr).is_zero()
+    return root / "apps/site/src/content/docs"
+
+
 @pytest.mark.parametrize("tool", TOOL_NAMES)
-def test_site_mirror_entry_exists(tool: str) -> None:
-    """An ``apps/site`` mirror entry exists in ``sidebar-nav.ts``.
+def test_site_mirror_entry_exists(tool: str, generated_site_docs: Path) -> None:
+    """Every registry tool has a migrated or generated reference page.
 
     Args:
         tool: Registry tool name (parametrized).
+        generated_site_docs: Actual migration output from the shared fixture.
     """
-    _skip_if_exempt(tool, SITE_MIRROR_EXEMPT)
-    needles = {f"tools/{alias.replace(' ', '-')}" for alias in _aliases(tool)}
-    assert_that(_file_contains_any(SITE_NAV, needles)).described_as(
-        f"{tool}: no apps/site mirror entry (tried {sorted(needles)})",
+    routes = {f"tools/{alias.replace(' ', '-')}.md" for alias in _aliases(tool)}
+    assert_that(
+        any((generated_site_docs / route).is_file() for route in routes),
+    ).described_as(
+        f"{tool}: no generated site reference (tried {sorted(routes)})",
     ).is_true()

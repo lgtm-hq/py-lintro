@@ -81,6 +81,9 @@ jobs:
           working-directory: apps/site
           cache-dependency-path: apps/site/bun.lock
 
+      - name: Generate product snapshot
+        run: uv run python scripts/ci/site/product-snapshot.py
+
       - name: Migrate docs content
         run: uv run python scripts/ci/site/migrate-docs-content.py
 
@@ -175,6 +178,9 @@ jobs:
           working-directory: apps/site
           cache-dependency-path: apps/site/bun.lock
 
+      - name: Generate product snapshot
+        run: uv run python scripts/ci/site/product-snapshot.py
+
       - name: Migrate docs content
         run: uv run python scripts/ci/site/migrate-docs-content.py
 
@@ -183,3 +189,14 @@ jobs:
 
       - name: Run site tests
         run: ./scripts/ci/site/test-all.sh
+
+      - name: Verify rendered accessibility and GitHub Pages paths
+        run: ./scripts/ci/site/test-a11y.sh
+
+      - name: Upload browser test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-accessibility-report
+          path: apps/site/playwright-report
+          retention-days: 7

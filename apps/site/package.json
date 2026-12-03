@@ -8,30 +8,40 @@
     "node": ">=26.0.0"
   },
   "scripts": {
-    "migrate": "python3 ../../scripts/ci/site/migrate-docs-content.py",
-    "dev": "bun run migrate && astro dev",
-    "build": "bun run migrate && node scripts/copy-assets.mjs && astro build && bun x pagefind --site dist --glob '**/*.html' --exclude-selectors '[data-pagefind-ignore]' --exclude-selectors 'nav' --exclude-selectors 'footer'",
+    "migrate": "uv run --project ../.. --no-sync python ../../scripts/ci/site/product-snapshot.py && uv run --no-project python ../../scripts/ci/site/migrate-docs-content.py && node scripts/split-ai.mjs",
+    "dev": "bun run migrate && node scripts/copy-assets.mjs && astro dev",
+    "build": "bun run migrate && node scripts/copy-assets.mjs && astro build --force && bun x pagefind --site dist --glob '**/*.html' --exclude-selectors '[data-pagefind-ignore]' --exclude-selectors 'nav' --exclude-selectors 'footer'",
     "preview": "bash ../../scripts/ci/site/preview-serve.sh",
     "test": "bun run migrate && vitest run --coverage",
     "check": "bun run migrate && astro check",
-    "astro": "astro"
+    "astro": "astro",
+    "test:a11y": "playwright test"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.2",
     "@astrojs/sitemap": "^3.7.3",
-    "@lgtm-hq/turbo-themes": "0.44.81",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/sora": "^5.3.0",
+    "@lgtm-hq/turbo-themes": "0.44.121",
     "astro": "7.4.7",
     "rehype-parse": "^9.0.1",
-    "sanitize-html": "^2.18.1"
+    "sanitize-html": "^2.18.1",
+    "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@axe-core/playwright": "4.14.1",
     "@pagefind/default-ui": "1.6.0",
-    "pagefind": "1.6.0",
+    "@playwright/test": "1.65.2",
     "@types/sanitize-html": "2.16.2",
     "@vitest/coverage-v8": "5.1.0",
+    "lightningcss": "1.33.0",
+    "pagefind": "1.6.0",
+    "parse-srcset": "1.0.2",
+    "prettier-plugin-astro": "1.1.2",
     "rehype": "13.0.2",
     "rehype-stringify": "10.0.1",
+    "sax": "1.6.1",
     "typescript": "6.0.3",
     "vitest": "5.1.0",
     "yaml": "2.9.1"

@@ -1,0 +1,6 @@
+# On GitHub Pages this file lives under /py-lintro/ and is informational only.
+# Crawlers read policy at the domain root; submit the sitemap via webmaster tools.
+User-agent: *
+Allow: /
+
+Sitemap: https://lgtm-hq.github.io/py-lintro/sitemap-index.xml

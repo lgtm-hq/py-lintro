@@ -583,7 +583,7 @@ Create a tool analysis document following the standard format from existing anal
 ### apps/site (docs website)
 
 The docs website at `apps/site` is **auto-mirrored** from `docs/` by
-`apps/site/scripts/migrate-docs-content.py`; do not edit files under
+`scripts/ci/site/migrate-docs-content.py`; do not edit files under
 `apps/site/src/content/docs/` directly. Changes in `docs/` propagate automatically.
 
 ---

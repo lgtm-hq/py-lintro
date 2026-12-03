@@ -3,6 +3,7 @@ dist/
 .astro/
 coverage/
 public/assets/css/
+public/assets/font-licenses.txt
 
 # Docs content and the route map are generated from the repo-root docs/ tree
 # by scripts/ci/site/migrate-docs-content.py (chained into the dev/build/
@@ -10,9 +11,13 @@ public/assets/css/
 # committed .d.ts shim keeps type-checking working before generation.
 src/content/docs/
 src/generated/*
-!src/generated/docs-route-map.d.ts
+!src/generated/*.d.ts
 
 # The repo-root .gitignore ignores 'lib/' (a Python build-artifact pattern),
 # which unintentionally excludes this site's TypeScript/MJS source under
 # src/lib/. Re-include it so the Astro config and components can be built.
 !src/lib/
+
+# Playwright artifacts
+playwright-report/
+test-results/
