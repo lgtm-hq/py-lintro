@@ -59,6 +59,12 @@ fixture for verification; normal development and CI leave it unset.
 Generated docs, product data, theme CSS and Pagefind output remain untracked. The `dev`,
 `build`, `check` and `test` scripts regenerate their prerequisites.
 
+The standalone `uv run python scripts/ci/site/migrate-docs-content.py` command also
+generates the product snapshot when it is missing. It loads the snapshot before
+replacing documentation, so snapshot generation or JSON parsing failures preserve the
+previously generated docs and route map. Run it from the repository root with the Python
+dependencies installed as above.
+
 ## Rendered accessibility
 
 Run `./scripts/ci/site/test-a11y.sh` to build and serve `dist/` under the GitHub Pages

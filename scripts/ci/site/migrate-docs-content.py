@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+import runpy
 import shutil
 import sys
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).parent))
 from configuration_pages import split_configuration
@@ -800,6 +802,7 @@ def main() -> None:
     """Copy ``docs/`` sources into ``apps/site/src/content/docs/``."""
     specs = all_specs(DOCS_SRC)
     assert_all_sources_mapped(DOCS_SRC, specs)
+    snapshot = load_product_snapshot()
 
     if DOCS_DEST.exists():
         for child in DOCS_DEST.iterdir():
@@ -814,19 +817,36 @@ def main() -> None:
         route_map[source] = doc_id
 
     write_generated_landings(specs)
-    write_tool_fallbacks()
+    write_tool_fallbacks(snapshot)
     write_route_map(route_map)
     print(f"Migrated {len(specs)} docs to {DOCS_DEST}")
     print(f"Wrote route map to {ROUTE_MAP_DEST}")
 
 
-def write_tool_fallbacks() -> None:
-    """Give every built-in integration a route, even without a long analysis."""
-    snapshot = json.loads(
-        (ROOT / "apps/site/src/generated/product-snapshot.json").read_text(
-            encoding="utf-8",
-        ),
+def load_product_snapshot() -> dict[str, Any]:
+    """Prepare product metadata before changing generated documentation.
+
+    Returns:
+        Product metadata from the existing snapshot or the checkout's generator.
+    """
+    path = ROOT / "apps/site/src/generated/product-snapshot.json"
+    if not path.is_file():
+        runpy.run_path(
+            str(ROOT / "scripts/ci/site/product-snapshot.py"),
+            run_name="__main__",
+        )
+    return cast(
+        dict[str, Any],
+        json.loads(path.read_text(encoding="utf-8")),
     )
+
+
+def write_tool_fallbacks(snapshot: dict[str, Any]) -> None:
+    """Give every built-in integration a route, even without a long analysis.
+
+    Args:
+        snapshot: Product metadata loaded before the migration changes any files.
+    """
     for tool in snapshot["tools"]:
         name = tool["name"].replace("_", "-")
         if name in {"oxlint", "oxfmt"}:

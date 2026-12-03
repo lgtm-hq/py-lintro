@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,69 @@ def test_main_strips_leading_h1(isolated_docs: tuple[Any, Path]) -> None:
     migrate.main()
     body = (site_content / "start" / "getting-started.md").read_text(encoding="utf-8")
     assert_that(body.split("---")[2]).does_not_contain("# Getting Started")
+
+
+def test_standalone_migration_bootstraps_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real script entry point succeeds without generated product metadata."""
+    for folder in ("docs", "lintro", "lintro_build", "scripts/ci/site"):
+        shutil.copytree(
+            ROOT / folder,
+            tmp_path / folder,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    shutil.copyfile(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    shutil.copyfile(
+        ROOT / "scripts/ci/generate-builtin-tool-index.py",
+        tmp_path / "scripts/ci/generate-builtin-tool-index.py",
+    )
+    script = tmp_path / "scripts/ci/site" / MIGRATE_SCRIPT.name
+    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delenv("LINTRO_PRODUCT_SOURCE", raising=False)
+
+    runpy.run_path(str(script), run_name="__main__")
+
+    generated = tmp_path / "apps/site/src/generated"
+    snapshot = json.loads((generated / "product-snapshot.json").read_text())
+    assert_that(snapshot["tools"]).is_not_empty()
+    assert_that((generated / "docs-route-map.ts").is_file()).is_true()
+    fallback = tmp_path / "apps/site/src/content/docs/tools/semgrep.md"
+    assert_that(fallback.read_text()).contains("lintro check . --tools semgrep")
+
+
+@pytest.mark.parametrize("snapshot_state", ["missing", "invalid-json"])
+def test_snapshot_failure_preserves_existing_documentation(
+    isolated_docs: tuple[Any, Path],
+    snapshot_state: str,
+) -> None:
+    """Snapshot generation and parsing fail before existing output is removed."""
+    migrate, content = isolated_docs
+    content.mkdir(parents=True)
+    prior = content / "prior.md"
+    prior.write_text("Previously generated documentation", encoding="utf-8")
+    generated = content.parents[1] / "generated"
+    route_map = generated / "docs-route-map.ts"
+    route_map.write_text("Previously generated routes", encoding="utf-8")
+    snapshot = generated / "product-snapshot.json"
+    expected: type[Exception]
+    if snapshot_state == "missing":
+        snapshot.unlink()
+        generator = migrate.ROOT / "scripts/ci/site/product-snapshot.py"
+        generator.parent.mkdir(parents=True)
+        generator.write_text('raise RuntimeError("snapshot fixture failure")\n')
+        expected = RuntimeError
+    else:
+        snapshot.write_text("{invalid-json", encoding="utf-8")
+        expected = json.JSONDecodeError
+
+    with pytest.raises(expected):
+        migrate.main()
+
+    assert_that(prior.read_text()).is_equal_to("Previously generated documentation")
+    assert_that(route_map.read_text()).is_equal_to("Previously generated routes")
 
 
 def test_main_writes_route_map(isolated_docs: tuple[Any, Path]) -> None:
