@@ -19,6 +19,7 @@ const SVG_URL_ATTRIBUTES = [
   'cursor',
   'color-profile',
 ];
+const SVG_HTML_INTEGRATION_POINTS = new Set(['foreignObject', 'desc', 'title']);
 
 /** Use the CSS parser to handle imports, escaped URLs and data URLs correctly. */
 function cssUrls(source, inline = false) {
@@ -116,7 +117,10 @@ function inspectDocument(source) {
   visit(tree, 'element', (node, _index, parent) => {
     if (typeof node.properties.id === 'string') ids.add(node.properties.id);
     urls.push(...assetUrls(node));
-    if (node.tagName === 'svg' || (svgNodes.has(parent) && parent.tagName !== 'foreignObject')) {
+    if (
+      node.tagName === 'svg' ||
+      (svgNodes.has(parent) && !SVG_HTML_INTEGRATION_POINTS.has(parent.tagName))
+    ) {
       svgNodes.add(node);
       urls.push(...svgPresentationUrls(node.properties, true));
     }

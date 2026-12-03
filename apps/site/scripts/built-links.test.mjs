@@ -73,6 +73,8 @@ describe('built link destinations', () => {
           <defs><filter id="filter"/><marker id="marker"/></defs>
           <g><path filter="url(#filter)" marker-end="url(#marker)" fill="none"/></g>
           <foreignObject><div filter="url(#not-svg)">HTML content</div></foreignObject>
+          <desc><div filter="url(#not-svg)">Description</div></desc>
+          <title><span fill="url(#not-svg)">Title</span></title>
         </svg>
         <div fill="url(missing.svg)" style="color: red">HTML content</div>
       `,
