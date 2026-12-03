@@ -2,6 +2,50 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { rehype } from 'rehype';
 import { visit } from 'unist-util-visit';
+import parseSrcset from 'parse-srcset';
+import { transform, transformStyleAttribute } from 'lightningcss';
+
+/** Use the CSS parser to handle imports, escaped URLs and data URLs correctly. */
+function cssUrls(source, inline = false) {
+  const parse = inline ? transformStyleAttribute : transform;
+  const { dependencies } = parse({
+    filename: 'asset-audit.css',
+    code: Buffer.from(source),
+    analyzeDependencies: true,
+  });
+  return (dependencies ?? [])
+    .filter(({ type }) => type === 'url' || type === 'import')
+    .map(({ url }) => url);
+}
+
+/** Collect URL-bearing HTML attributes and embedded CSS without splitting data URLs. */
+function assetUrls(node) {
+  const urls = ['href', 'src', 'poster', 'xLinkHref']
+    .map((property) => node.properties[property])
+    .filter((value) => typeof value === 'string');
+  for (const property of ['srcSet', 'imageSrcSet']) {
+    const value = node.properties[property];
+    if (typeof value === 'string') urls.push(...parseSrcset(value).map(({ url }) => url));
+  }
+  const metadata = String(node.properties.property ?? node.properties.name).toLowerCase();
+  if (
+    node.tagName === 'meta' &&
+    /^(?:og:image(?::(?:url|secure_url))?|twitter:image(?::src)?)$/.test(metadata) &&
+    typeof node.properties.content === 'string'
+  )
+    urls.push(node.properties.content);
+  if (typeof node.properties.style === 'string') urls.push(...cssUrls(node.properties.style, true));
+  if (node.tagName === 'style')
+    urls.push(
+      ...cssUrls(
+        node.children
+          .filter(({ type }) => type === 'text')
+          .map(({ value }) => value)
+          .join('')
+      )
+    );
+  return urls;
+}
 
 /** Inspect one document's links, redirects and saved-bookmark destinations. */
 function inspectDocument(source) {
@@ -12,9 +56,7 @@ function inspectDocument(source) {
   let redirect;
   visit(tree, 'element', (node) => {
     if (typeof node.properties.id === 'string') ids.add(node.properties.id);
-    const property = node.tagName === 'a' || node.tagName === 'link' ? 'href' : 'src';
-    const url = node.properties[property];
-    if (typeof url === 'string') urls.push(url);
+    urls.push(...assetUrls(node));
     if (node.tagName === 'meta' && String(node.properties.httpEquiv).toLowerCase() === 'refresh') {
       const target = String(node.properties.content).match(
         /^\s*[\d.]+\s*;\s*url\s*=\s*(.+?)\s*$/i
@@ -52,11 +94,11 @@ function inspectDocument(source) {
 
 /**
  * Check every generated URL through redirects to its final file and fragment.
- * @param {{ root: string, base: string }} options
+ * @param {{ root: string, base: string, origin?: string }} options
  * @returns {string[]}
  */
-export function auditBuiltLinks({ root, base }) {
-  const origin = 'https://site.test';
+export function auditBuiltLinks({ root, base, origin: site = 'https://site.test' }) {
+  const origin = new URL(site).origin;
   const walk = (path) =>
     readdirSync(path).flatMap((name) => {
       const entry = join(path, name);
@@ -68,6 +110,9 @@ export function auditBuiltLinks({ root, base }) {
       .filter((path) => path.endsWith('.html'))
       .map((path) => [path, inspectDocument(readFileSync(join(root, path), 'utf8'))])
   );
+  const stylesheets = [...files]
+    .filter((path) => path.endsWith('.css'))
+    .map((path) => [path, { urls: cssUrls(readFileSync(join(root, path), 'utf8')) }]);
   const resolve = (url, seen = new Set()) => {
     if (url.origin !== origin) return;
     if (!url.pathname.startsWith(base)) return `outside base: ${url.pathname}`;
@@ -95,7 +140,7 @@ export function auditBuiltLinks({ root, base }) {
       return `missing fragment: ${url.pathname}${url.hash}`;
   };
   const errors = [];
-  for (const [path, document] of documents) {
+  for (const [path, document] of [...documents, ...stylesheets]) {
     for (const href of document.urls) {
       try {
         const error = resolve(new URL(href, `${origin}${base}${path}`));
