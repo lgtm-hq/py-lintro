@@ -6,6 +6,20 @@ import parseSrcset from 'parse-srcset';
 import { transform, transformStyleAttribute } from 'lightningcss';
 import sax from 'sax';
 
+const SVG_URL_ATTRIBUTES = [
+  'filter',
+  'fill',
+  'stroke',
+  'mask',
+  'clip-path',
+  'marker',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+  'color-profile',
+];
+
 /** Use the CSS parser to handle imports, escaped URLs and data URLs correctly. */
 function cssUrls(source, inline = false) {
   const parse = inline ? transformStyleAttribute : transform;
@@ -17,6 +31,17 @@ function cssUrls(source, inline = false) {
   return (dependencies ?? [])
     .filter(({ type }) => type === 'url' || type === 'import')
     .map(({ url }) => url);
+}
+
+/** Presentation attributes are CSS values, with camel-cased property names in HAST. */
+function svgPresentationUrls(properties, isHast = false) {
+  return SVG_URL_ATTRIBUTES.flatMap((attribute) => {
+    const property = isHast
+      ? attribute.replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())
+      : attribute;
+    const value = properties[property];
+    return typeof value === 'string' ? cssUrls(`${attribute}: ${value}`, true) : [];
+  });
 }
 
 /** Collect URL-bearing HTML attributes and embedded CSS without splitting data URLs. */
@@ -63,6 +88,8 @@ function inspectSvg(source) {
     );
     if (typeof properties.id === 'string') ids.add(properties.id);
     urls.push(...assetUrls({ tagName: node.local, properties, children: [] }));
+    if (!node.uri || node.uri === 'http://www.w3.org/2000/svg')
+      urls.push(...svgPresentationUrls(properties));
     if (node.local === 'style') style = [];
   });
   const collectStyle = (text) => style?.push(text);
@@ -84,10 +111,15 @@ function inspectDocument(source) {
   const ids = new Set();
   const urls = [];
   const bookmarks = new Map();
+  const svgNodes = new WeakSet();
   let redirect;
-  visit(tree, 'element', (node) => {
+  visit(tree, 'element', (node, _index, parent) => {
     if (typeof node.properties.id === 'string') ids.add(node.properties.id);
     urls.push(...assetUrls(node));
+    if (node.tagName === 'svg' || (svgNodes.has(parent) && parent.tagName !== 'foreignObject')) {
+      svgNodes.add(node);
+      urls.push(...svgPresentationUrls(node.properties, true));
+    }
     if (node.tagName === 'meta' && String(node.properties.httpEquiv).toLowerCase() === 'refresh') {
       const target = String(node.properties.content).match(
         /^\s*[\d.]+\s*;\s*url\s*=\s*(.+?)\s*$/i

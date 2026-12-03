@@ -26,6 +26,70 @@ afterEach(() => {
 });
 
 describe('built link destinations', () => {
+  it.each([
+    ['filter', 'url(#missing) blur(2px)'],
+    ['fill', 'url(#missing) red'],
+    ['stroke', 'url(#missing) blue'],
+    ['mask', 'url(#missing)'],
+    ['clip-path', 'url(#missing)'],
+    ['marker', 'url(#missing)'],
+    ['marker-start', 'url(#missing)'],
+    ['marker-mid', 'url(#missing)'],
+    ['marker-end', 'url(#missing)'],
+    ['cursor', 'url(#missing), auto'],
+    ['color-profile', 'url(#missing)'],
+  ])('checks %s presentation URLs in standalone and inline SVG', (attribute, value) => {
+    const root = fixture({
+      'index.html': `<svg><g><path ${attribute}="${value}"/></g></svg>`,
+      'icons.svg': `<svg xmlns="http://www.w3.org/2000/svg"><path ${attribute}="${value}"/></svg>`,
+    });
+    expect(auditBuiltLinks({ root, base: '/py-lintro/' })).toEqual([
+      'icons.svg: #missing: missing fragment: /py-lintro/icons.svg#missing',
+      'index.html: #missing: missing fragment: /py-lintro/index.html#missing',
+    ]);
+  });
+
+  it('reports missing cross-file SVG presentation targets and fragments', () => {
+    const root = fixture({
+      'icons.svg': `
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <path fill="url(nested/missing.svg#paint) red" mask="url(nested/present.svg#mask)"/>
+        </svg>
+      `,
+      'nested/present.svg': '<svg xmlns="http://www.w3.org/2000/svg"><mask id="other"/></svg>',
+    });
+    expect(auditBuiltLinks({ root, base: '/py-lintro/' })).toEqual([
+      'icons.svg: nested/missing.svg#paint: missing target: /py-lintro/nested/missing.svg',
+      'icons.svg: nested/present.svg#mask: missing fragment: /py-lintro/nested/present.svg#mask',
+    ]);
+  });
+
+  it.each(['/', '/py-lintro/'])(
+    'accepts valid presentation targets without auditing inert attributes under %s',
+    (base) => {
+      const root = fixture({
+        'index.html': `
+        <svg>
+          <defs><filter id="filter"/><marker id="marker"/></defs>
+          <g><path filter="url(#filter)" marker-end="url(#marker)" fill="none"/></g>
+          <foreignObject><div filter="url(#not-svg)">HTML content</div></foreignObject>
+        </svg>
+        <div fill="url(missing.svg)" style="color: red">HTML content</div>
+      `,
+        'icons.svg': `
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <defs><filter id="filter"/><marker id="marker"/></defs>
+          <path filter="url(#filter)" marker-start="url(#marker)" fill="url(paint.svg#paint) red"/>
+          <path data-description="url(inert.svg)"/>
+          <foreignObject><div xmlns="http://www.w3.org/1999/xhtml" filter="url(#not-svg)"/></foreignObject>
+        </svg>
+      `,
+        'paint.svg': '<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="paint"/></svg>',
+      });
+      expect(auditBuiltLinks({ root, base })).toEqual([]);
+    }
+  );
+
   it('rejects a missing SVG fragment reached from a stylesheet or use element', () => {
     const root = fixture({
       'index.html':
