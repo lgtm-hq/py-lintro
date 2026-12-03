@@ -1551,7 +1551,7 @@ wheels = [
 
 [[package]]
 name = "lintro"
-version = "0.183.4"
+version = "0.184.0"
 source = { editable = "." }
 default-groups = ["ai-runtime", "dev"]
 dependencies = [
