@@ -21,6 +21,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.184.0] - 2026-12-03
+
+### Added
+
+- **site**: redesign the site with the Workbench theme and task-based docs (#1914)
+  (a2cae70)
+
+### Changed
+
+- **security**: extend Semgrep-lock exceptions to 2027-01-05 (#3588) (303baf4)
+
+### Fixed
+
+- **ci**: prepare Python for Pages builds (#3594) (7481aef)
+
 ## [0.183.4] - 2026-11-30
 
 ### Fixed
