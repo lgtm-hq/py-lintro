@@ -5,10 +5,10 @@
  * the top 28px of the section tabs under the header at 200% text.
  */
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const sheets = ['highend.css', 'docs.css', 'global.css', 'code-view.css'].map((name) => ({
+const sheets = ['chrome.css', 'base.css', 'pages.css', 'docs.css', 'code-view.css'].map((name) => ({
   name,
   css: read(`../src/styles/${name}`).replace(/\/\*[\s\S]*?\*\//g, ''),
 }));
@@ -26,10 +26,18 @@ const declarations = (property) =>
     )
   );
 
+describe('consolidated stylesheets', () => {
+  it('replaces the four legacy stacked redesign stylesheets with non-overlapping modules', () => {
+    for (const legacy of ['global.css', 'highend.css', 'synthesis.css', 'instrument.css']) {
+      expect(existsSync(new URL(`../src/styles/${legacy}`, import.meta.url)), legacy).toBe(false);
+    }
+  });
+});
+
 describe('in-page anchor offset', () => {
   it('comes from the root alone, so no element stacks a second offset on top', () => {
     expect(declarations('scroll-padding-top')).toEqual([
-      { sheet: 'highend.css', selector: 'html', value: 'var(--anchor-offset)' },
+      { sheet: 'chrome.css', selector: 'html', value: 'var(--anchor-offset)' },
     ]);
     const positive = declarations('scroll-margin-top').filter(
       ({ value }) => !value.startsWith('calc(-1 *')
@@ -100,14 +108,15 @@ describe('pinned chrome', () => {
 
 describe('focus ring reach', () => {
   it('is reserved in every panel that scrolls focusable items, and covers the ring', () => {
-    const highend = sheets[0].css;
-    const reach = Number(highend.match(/--focus-ring-reach:\s*(\d+)px/)[1]);
-    const ring = highend.match(
+    const chrome = sheets[0].css;
+    const base = sheets[1].css;
+    const reach = Number(chrome.match(/--focus-ring-reach:\s*(\d+)px/)[1]);
+    const ring = base.match(
       /html :focus-visible\s*\{[^}]*outline:\s*(\d+)px[^}]*outline-offset:\s*(\d+)px/
     );
     expect(reach).toBeGreaterThanOrEqual(Number(ring[1]) + Number(ring[2]));
 
-    const [rule] = declarations('scroll-padding').filter(({ sheet }) => sheet === 'highend.css');
+    const [rule] = declarations('scroll-padding').filter(({ sheet }) => sheet === 'chrome.css');
     expect(rule.value).toBe('var(--focus-ring-reach)');
     for (const panel of [
       '.mobile-menu nav',
@@ -127,5 +136,14 @@ describe('theme picker script', () => {
     expect(client).not.toMatch(/from '\.\.\/data\/themes'/);
     expect(client).not.toContain('@lgtm-hq/turbo-themes');
     expect(read('../src/data/theme-defaults.ts')).not.toMatch(/^import /m);
+  });
+
+  it('keeps initial SSR ARIA valid with one selected option and lazy-built vendor groups', () => {
+    const picker = read('../src/components/ThemeDropdown.astro');
+    const template = picker.slice(0, picker.indexOf('<script>'));
+    const selectedMatches = template.match(/aria-selected="true"/g) ?? [];
+    expect(selectedMatches).toHaveLength(1);
+    expect(picker).toContain("groupEl.setAttribute('role', 'group')");
+    expect(picker).toContain("groupEl.setAttribute('aria-labelledby', headingId)");
   });
 });

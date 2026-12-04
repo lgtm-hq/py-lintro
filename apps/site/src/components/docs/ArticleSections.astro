@@ -19,15 +19,19 @@ const sections = articleSections(headings);
 <style>
   .article-sections {
     display: none;
-    margin-block: 1.5rem;
-    border-block: 1px solid var(--wb-hair);
+    margin: 0 0 1.25rem;
+    padding-inline: 0.9rem;
+    border: 1px solid var(--wb-hair);
+    border-radius: 12px;
+    background: var(--wb-surface);
   }
   :global(html:not(.js)) .article-sections {
     display: block;
   }
   summary {
-    padding-block: 0.9rem;
+    padding-block: 0.7rem;
     cursor: pointer;
+    font-size: 0.88rem;
     font-weight: 600;
   }
   nav > :global(ul) {

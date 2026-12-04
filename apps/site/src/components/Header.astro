@@ -2,17 +2,33 @@
 import BrandLogo from './BrandLogo.astro';
 import ThemeDropdown from './ThemeDropdown.astro';
 import SearchDropdown from './SearchDropdown.astro';
+
 const base = import.meta.env.BASE_URL;
-const links = [
+const normalizedBase = base.replace(/\/$/, '');
+const currentPath = Astro.url.pathname.replace(/\/$/, '');
+
+const desktopLinks: readonly [string, string][] = [
   ['Docs', 'docs/'],
-  ['Demo', '#demo'],
   ['Tools', '#tools'],
   ['AI', 'ai/'],
   ['Config Builder', 'config-builder/'],
   ['MCP', 'mcp/'],
-  ['Plugins', 'docs/contribute/plugins/'],
   ['Compare', 'compare/'],
 ];
+
+const mobileLinks: readonly [string, string][] = [
+  ...desktopLinks,
+  ['Plugins', 'docs/contribute/plugins/'],
+];
+
+function isCurrentRoute(path: string): boolean {
+  if (path.startsWith('#')) return false;
+  const target = `${normalizedBase}/${path}`.replace(/\/$/, '');
+  if (path === 'docs/') {
+    return currentPath === target || currentPath.startsWith(`${target}/`);
+  }
+  return currentPath === target;
+}
 ---
 
 <header class="site-header" data-pagefind-ignore>
@@ -21,8 +37,12 @@ const links = [
       <BrandLogo />
     </a>
     <nav class="header-nav" aria-label="Main">
-      {links.map(([label, path]) => (
-        <a class="nav-link" href={`${base}${path}`}>
+      {desktopLinks.map(([label, path]) => (
+        <a
+          class="nav-link"
+          href={`${base}${path}`}
+          aria-current={isCurrentRoute(path) ? 'page' : undefined}
+        >
           {label}
         </a>
       ))}
@@ -45,8 +65,10 @@ const links = [
           <span class="sr-only">Menu</span>
         </summary>
         <nav aria-label="Mobile navigation">
-          {links.map(([label, path]) => (
-            <a href={`${base}${path}`}>{label}</a>
+          {mobileLinks.map(([label, path]) => (
+            <a href={`${base}${path}`} aria-current={isCurrentRoute(path) ? 'page' : undefined}>
+              {label}
+            </a>
           ))}
           <a href="https://github.com/lgtm-hq/py-lintro">Source on GitHub ↗</a>
         </nav>
