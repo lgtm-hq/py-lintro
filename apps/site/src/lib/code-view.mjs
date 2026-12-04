@@ -2,7 +2,8 @@ import '../styles/code-view.css';
 
 const preferenceKey = 'lintro-code-view';
 
-function savedView() {
+/** Read saved plain-code preference from localStorage. */
+export function savedCodeView() {
   try {
     return localStorage.getItem(preferenceKey) === 'plain' ? 'plain' : 'syntax';
   } catch {
@@ -10,36 +11,32 @@ function savedView() {
   }
 }
 
-let currentView = savedView();
+let currentView = savedCodeView();
+
+function syncDocumentCodeView() {
+  document.documentElement.dataset.codeView = currentView;
+  document.querySelectorAll('button[data-code-view-toggle]').forEach((control) => {
+    control.setAttribute('aria-pressed', String(currentView === 'plain'));
+  });
+}
 
 /**
- * Add an explicit reading choice while retaining the selected palette's syntax.
- * @param {{ pre: HTMLPreElement, example: number }} options
- * @returns {HTMLButtonElement}
+ * Bind a single quiet global Plain code toggle button (e.g. inside the display menu).
+ * Applies across prose code blocks and interactive showcase panels via html[data-code-view].
+ * @param {HTMLButtonElement} button
  */
-export function createCodeViewControl({ pre, example }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'code-view-toggle';
-  button.dataset.codeViewToggle = '';
-  button.textContent = 'Plain code';
-  button.setAttribute('aria-label', `Plain code for example ${example}`);
-  button.setAttribute('aria-pressed', String(currentView === 'plain'));
-  button.title = 'Show code without syntax colors';
-  pre.dataset.codeView = currentView;
+export function bindGlobalCodeViewToggle(button) {
+  currentView = savedCodeView();
+  syncDocumentCodeView();
+  if (button.dataset.codeViewBound === 'true') return;
+  button.dataset.codeViewBound = 'true';
   button.addEventListener('click', () => {
     currentView = currentView === 'plain' ? 'syntax' : 'plain';
-    document.querySelectorAll('pre[data-code-view]').forEach((block) => {
-      block.setAttribute('data-code-view', currentView);
-    });
-    document.querySelectorAll('button[data-code-view-toggle]').forEach((control) => {
-      control.setAttribute('aria-pressed', String(currentView === 'plain'));
-    });
+    syncDocumentCodeView();
     try {
       localStorage.setItem(preferenceKey, currentView);
     } catch {
       button.title = 'Code view changed for this page; your browser could not save the preference';
     }
   });
-  return button;
 }

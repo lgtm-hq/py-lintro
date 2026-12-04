@@ -1,11 +1,9 @@
 ---
-import { MCP_TOOLS } from '../../data/home-content';
 import { TOOL_COUNT } from '../../data/tools-catalog';
 interface Props {
   showHeader?: boolean;
-  showHealthNote?: boolean;
 }
-const { showHeader = true, showHealthNote = true } = Astro.props;
+const { showHeader = true } = Astro.props;
 const alternatives = [
   { name: 'Trunk', href: 'https://docs.trunk.io/code-quality' },
   { name: 'MegaLinter', href: 'https://megalinter.io/latest/' },
@@ -44,37 +42,37 @@ const rows = [
     ],
   },
   {
-    label: 'AI diff review',
+    label: 'Configuration model',
     values: [
-      'Optional · bring a provider',
-      'Not assessed',
-      'Not assessed',
-      'Not assessed',
-      'Not assessed',
+      'Native tool configs + optional .lintro-config.yaml',
+      '.trunk/trunk.yaml + native configs',
+      '.mega-linter.yml + env vars',
+      '.pre-commit-config.yaml',
+      '.qlty/qlty.toml + native configs',
     ],
   },
   {
-    label: 'MCP interface',
+    label: 'Runtime & distribution',
     values: [
-      `${MCP_TOOLS.length} tools over stdio`,
-      'Not assessed',
-      'Not assessed',
-      'Not assessed',
-      'Not assessed',
+      'Python CLI (uv / pip / Docker)',
+      'Self-contained CLI + managed runtimes',
+      'Docker image / GitHub Action',
+      'Python CLI + isolated hook envs',
+      'Native CLI binary + managed plugins',
     ],
   },
 ];
 ---
 
 {showHeader && (
-<header class="section-header">
-  <span class="eyebrow">Where it sits</span>
-  <h2>Honest comparison.</h2>
-  <p class="lede">
-    Lintro connects your tools behind one local CLI, with optional AI review. Other projects solve
-    different jobs. Choose the workflow that fits your project.
-  </p>
-</header>
+  <header class="section-header">
+    <span class="eyebrow">Where it sits</span>
+    <h2>Honest comparison.</h2>
+    <p class="lede">
+      Lintro connects your tools behind one local CLI, with optional AI review. Other projects solve
+      different jobs. Choose the workflow that fits your project.
+    </p>
+  </header>
 )}
 <div
   class="comparison-table scroll-x"
@@ -103,7 +101,6 @@ const rows = [
               <span
                 class:list={{
                   'comparison-supported': index === 0 && row.label !== 'Main role',
-                  'comparison-unassessed': value === 'Not assessed',
                 }}
               >
                 {value}
@@ -116,14 +113,6 @@ const rows = [
   </table>
 </div>
 <p class="comparison-note">
-  This is a workflow overview, not an exhaustive feature audit. “Not assessed” does not mean
-  unsupported. Check each linked project’s current documentation for capabilities, tool coverage and
-  licensing.
+  This is a high-level architectural overview, not an exhaustive feature audit. Check each linked
+  project’s current documentation for capabilities, tool coverage, and licensing.
 </p>
-{showHealthNote && (
-<p class="comparison-note">
-  Need a defensible health score today? The dial above is a concept; its methodology is still to be
-  defined. Lintro’s supported features and limits are documented in the{' '}
-  <a href={import.meta.env.BASE_URL + 'docs/start/getting-started/'}>getting-started guide</a>.
-</p>
-)}

@@ -10,6 +10,7 @@ if (!base) throw new Error('Missing production site base');
 
 export default defineConfig({
   testDir: './e2e',
+  snapshotPathTemplate: '{testDir}/__screenshots__/{projectName}/{arg}{ext}',
   fullyParallel: true,
   timeout: 60_000,
   forbidOnly: Boolean(process.env.CI),

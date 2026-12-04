@@ -63,9 +63,6 @@ const tabs = [
         <button type="button" class="primary" id="check-run">
           Run check
         </button>
-        <span class="note small">
-          Interactive illustration. No files or providers are contacted.
-        </span>
       </div>
     </div>
     <div class="bench-out" aria-live="polite">
@@ -127,11 +124,6 @@ const tabs = [
       </div>
       <div class="sim-foot">
         <span id="check-summary">6 tools · 3 files · 5 issues · 1.34s wall</span>
-        <span>
-          <span class="hi" id="check-score">
-            Browser demo
-          </span>
-        </span>
       </div>
     </div>
   </div>
@@ -256,7 +248,6 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
         <dt>--max-cost-usd 2</dt>
         <dd>API budget guard; in-flight usage can overshoot</dd>
       </dl>
-      <p class="note small">Example figures. Findings and cost vary with the diff and the model.</p>
     </div>
     <div class="bench-out">
       <pre
@@ -284,8 +275,8 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     <div class="bench-cmd">
       <pre tabindex="0"><span class="prompt">$</span> lintro mcp <span class="flag">--workspace .</span></pre>
       <p class="note">
-        <b>Give your coding agent the same tools.</b> {MCP_TOOLS.length} MCP tools over stdio, returning
-        structured findings from the same serializer that feeds JSON and SARIF.
+        <b>Give your coding agent the same tools.</b> {MCP_TOOLS.length} MCP tools over stdio,
+        returning structured findings from the same serializer that feeds JSON and SARIF.
       </p>
       <dl>
         <dt>lintro_check</dt>
@@ -312,51 +303,70 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
 &#125;</pre>
     </div>
   </div>
+  <p class="bench-caption">
+    Simulated CLI output · runs locally in your browser without reading files or calling external
+    APIs.
+  </p>
 </div>
 
 <style>
   .bench {
-    overflow: hidden;
-    background: var(--wb-chrome);
-    color: var(--wb-chrome-ink);
-    border: 1px solid var(--wb-chrome-hair);
-    border-radius: 14px;
-    box-shadow: var(--wb-shadow);
+    overflow: clip;
+    padding: 0.45rem;
+    background: var(--turbo-panel-block-bg);
+    color: var(--turbo-text-primary);
+    border: 1px solid var(--turbo-panel-border);
+    border-radius: 1.65rem;
+    box-shadow: 0 1rem 3rem color-mix(in srgb, var(--turbo-text-primary) 5%, transparent);
   }
 
   .bench-tabs {
     display: flex;
-    gap: 2px;
-    padding: 8px 12px 0;
+    flex-wrap: nowrap;
+    gap: 0.35rem;
+    padding: 0.35rem;
     overflow-x: auto;
-    border-bottom: 1px solid var(--wb-chrome-hair);
+    scrollbar-width: none;
+    border-radius: 1.15rem;
+    background: var(--turbo-panel-block-bg);
+  }
+
+  .bench-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .bench-tab {
-    margin-bottom: -1px;
-    padding: 10px 16px 12px;
+    flex: 0 0 auto;
+    min-height: 44px;
+    min-width: 5.25rem;
+    padding: 0.5rem 1.1rem;
     border: 0;
-    border-bottom: 2px solid transparent;
-    background: none;
+    border-radius: 0.8rem;
+    background: var(--turbo-tabs-link-bg);
     font-family: var(--wb-font-display);
-    font-size: 0.9rem;
+    font-size: 0.84rem;
     font-weight: 500;
-    color: var(--wb-chrome-muted);
+    color: var(--turbo-text-primary);
     white-space: nowrap;
   }
 
   .bench-tab:hover {
-    color: var(--wb-chrome-ink);
+    background: var(--turbo-tabs-link-hover-bg);
   }
 
   .bench-tab[aria-selected='true'] {
-    color: var(--wb-chrome-ink);
-    border-bottom-color: var(--wb-accent);
+    background: var(--turbo-tabs-link-active-bg);
+    color: var(--turbo-text-primary);
+    font-weight: 600;
+    box-shadow: inset 0 -2.5px var(--turbo-link-default);
   }
 
   .bench-panel {
     display: grid;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 0.45rem;
+    margin-top: 0.35rem;
+    min-height: 21.5rem;
   }
 
   .bench-panel[hidden] {
@@ -366,27 +376,33 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
   .bench-cmd {
     display: grid;
     align-content: start;
-    gap: 18px;
-    padding: 22px 24px;
-    border-right: 1px solid var(--wb-chrome-hair);
+    gap: 0.7rem;
+    padding: 1.15rem 1.25rem;
+    border-radius: 1.2rem;
+    background: var(--turbo-bg-base);
+    min-width: 0;
   }
 
   .bench-cmd pre {
     margin: 0;
+    padding: 0.75rem 0.9rem;
+    border-radius: 0.75rem;
+    background: var(--turbo-syntax-bg);
     overflow-x: auto;
     font-family: var(--wb-font-mono);
-    font-size: 0.9rem;
-    line-height: 1.6;
-    white-space: pre;
-    color: var(--wb-chrome-ink);
+    font-size: 0.84rem;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .bench-cmd :global(.prompt) {
-    color: var(--wb-accent);
+    color: var(--site-syntax-inserted, var(--wb-accent-text));
   }
 
   .bench-cmd :global(.flag) {
-    color: var(--turbo-syntax-function);
+    color: var(--site-syntax-keyword, var(--turbo-syntax-function));
   }
 
   .note {
@@ -425,7 +441,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
 
   .bench-cmd dt {
     font-family: var(--wb-font-mono);
-    color: var(--turbo-syntax-function);
+    color: var(--turbo-link-default);
   }
 
   .bench-cmd dd {
@@ -479,8 +495,12 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
   }
 
   .bench-out {
-    padding: 22px 24px;
-    background: var(--wb-terminal);
+    min-width: 0;
+    padding: 1.25rem;
+    border-radius: 1.2rem;
+    border: 1px solid var(--turbo-panel-border);
+    background: var(--turbo-syntax-bg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .bench-out pre {
@@ -490,52 +510,55 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     font-size: 0.82rem;
     line-height: 1.55;
     white-space: pre;
-    color: var(--turbo-syntax-fg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .bench-out :global(.ok) {
-    color: var(--turbo-syntax-inserted);
+    color: var(--site-syntax-inserted, var(--turbo-syntax-inserted));
   }
   .bench-out :global(.wr) {
-    color: var(--turbo-syntax-number);
+    color: var(--site-syntax-number, var(--turbo-syntax-number));
   }
   .bench-out :global(.er) {
-    color: var(--turbo-syntax-deleted);
+    color: var(--site-syntax-deleted, var(--turbo-syntax-deleted));
   }
   .bench-out :global(.dim) {
-    color: var(--turbo-syntax-comment);
+    color: var(--site-syntax-comment, var(--turbo-syntax-comment));
   }
   .bench-out :global(.hi) {
-    color: var(--turbo-syntax-string);
+    color: var(--site-syntax-string, var(--turbo-syntax-string));
   }
   .bench-out :global(.key) {
-    color: var(--turbo-syntax-function);
+    color: var(--site-syntax-function, var(--turbo-syntax-function));
   }
 
   .filetree {
     display: grid;
-    gap: 4px;
+    gap: 0.22rem;
     font-family: var(--wb-font-mono);
-    font-size: 0.82rem;
+    font-size: 0.8rem;
   }
 
   .filetree label {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 3px 6px;
-    border-radius: 4px;
-    color: var(--wb-chrome-muted);
+    padding: 0.3rem 0.55rem;
+    border: 1px solid var(--turbo-card-border);
+    border-radius: 0.55rem;
+    background: var(--turbo-card-bg);
+    color: var(--turbo-text-primary);
     cursor: pointer;
+    overflow-wrap: anywhere;
   }
 
   .filetree label:hover {
     background: var(--turbo-panel-block-hover-bg);
-    color: var(--wb-chrome-ink);
+    box-shadow: inset 2px 0 var(--turbo-link-default);
   }
 
   .filetree label.on {
-    color: var(--wb-chrome-ink);
+    box-shadow: inset 2px 0 var(--turbo-link-default);
   }
 
   .filetree input {
@@ -572,7 +595,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     min-height: 22px;
     font-family: var(--wb-font-mono);
     font-size: 0.82rem;
-    color: var(--turbo-syntax-fg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .run-lines :global(.bar) {
@@ -609,7 +632,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     font-family: var(--wb-font-mono);
     font-size: 0.8rem;
     line-height: 1.5;
-    color: var(--turbo-syntax-fg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .findings :global(.finding-row) {
@@ -640,7 +663,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     margin-top: 12px;
     font-family: var(--wb-font-mono);
     font-size: 0.82rem;
-    color: var(--turbo-syntax-comment);
+    color: var(--site-syntax-comment, var(--turbo-syntax-comment));
   }
 
   .debounce {
@@ -677,7 +700,7 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     font-size: 0.82rem;
     line-height: 1.55;
     white-space: pre;
-    color: var(--turbo-syntax-fg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .watch-log :global(.entry.is-new) {
@@ -812,9 +835,8 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
     const lines = document.getElementById('check-lines');
     const findings = document.getElementById('check-findings');
     const summary = document.getElementById('check-summary');
-    const score = document.getElementById('check-score');
     const run = document.querySelector<HTMLButtonElement>('#check-run');
-    if (!tree || !cmd || !lines || !findings || !summary || !score || !run) return;
+    if (!tree || !cmd || !lines || !findings || !summary || !run) return;
 
     let runToken = 0;
 
@@ -855,7 +877,6 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
       if (tools.length === 0) {
         findings.innerHTML =
           '<span class="dim">No files selected. Pick something in the tree.</span>';
-        score.textContent = 'Browser demo';
         return;
       }
       const rows = tools.map((t) => {
@@ -899,7 +920,6 @@ taplo      <span class="ok">✓ passed</span>    (0.03s)
           : `<span class="ok">No issues in ${paths.length} file${plural}.</span>`;
 
         summary.textContent = `${tools.length} tools · ${paths.length} file${plural} · ${total} issue${total === 1 ? '' : 's'} · ${maxT.toFixed(2)}s wall`;
-        score.textContent = 'Browser demo';
       };
 
       if (!animate || REDUCE) {

@@ -7,10 +7,9 @@ import CopyControls from '../components/CopyControls.astro';
 import InstrumentMotion from '../components/InstrumentMotion.astro';
 import soraFont from '@fontsource-variable/sora/files/sora-latin-wght-normal.woff2?url';
 import { DEFAULT_DARK_THEME, DEFAULT_THEME, themeAppearances, validThemeIds } from '../data/themes';
-import '../styles/global.css';
-import '../styles/highend.css';
-import '../styles/synthesis.css';
-import '../styles/instrument.css';
+import '../styles/base.css';
+import '../styles/chrome.css';
+import '../styles/pages.css';
 
 interface Props {
   title?: string;
@@ -35,7 +34,6 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 <!doctype html>
 <html
   lang="en"
-  class="synthesis-site"
   data-theme={DEFAULT_THEME}
   data-appearance="light"
   data-baseurl={baseUrl}
@@ -52,15 +50,10 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
       noindex={noindex}
     />
     <link rel="preload" href={soraFont} as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href={`${baseUrl}/assets/css/turbo-core.css`} />
-    <link rel="stylesheet" href={`${baseUrl}/assets/css/turbo-base.css`} />
-    <link rel="stylesheet" href={`${baseUrl}/assets/css/turbo-syntax.css`} />
-    <link rel="stylesheet" href={`${baseUrl}/assets/css/turbo-components.css`} />
-    <link
-      id="turbo-theme-css"
-      rel="stylesheet"
-      href={`${baseUrl}/assets/css/themes/${DEFAULT_THEME}.css`}
-    />
+    <link rel="stylesheet" href={`${baseUrl}/assets/css/turbo-bundle.css`} />
+    <noscript>
+      <link rel="stylesheet" href={`${baseUrl}/assets/css/themes/${DEFAULT_THEME}.css`} />
+    </noscript>
     <script
       is:inline
       define:vars={{
@@ -73,6 +66,14 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
     >
       (function () {
         var STORAGE_KEY = 'turbo-theme';
+        var CODE_VIEW_KEY = 'lintro-code-view';
+        var root = document.documentElement;
+
+        try {
+          if (localStorage.getItem(CODE_VIEW_KEY) === 'plain') {
+            root.dataset.codeView = 'plain';
+          }
+        } catch (_) {}
 
         function systemDefault() {
           try {
@@ -84,23 +85,54 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
           }
         }
 
+        function savedTheme() {
+          try {
+            var id = localStorage.getItem(STORAGE_KEY);
+            if (id && validThemeIds.indexOf(id) !== -1) return id;
+            if (id) localStorage.removeItem(STORAGE_KEY);
+            return null;
+          } catch (_) {
+            return null;
+          }
+        }
+
+        function commitAttributes(themeId, preference) {
+          root.setAttribute('data-theme', themeId);
+          root.setAttribute('data-theme-preference', preference || 'explicit');
+          root.setAttribute('data-appearance', themeAppearances[themeId] || 'light');
+          document.dispatchEvent(
+            new CustomEvent('turbo-theme-applied', { detail: { themeId: themeId } })
+          );
+        }
+
+        // First-paint blocking injection: load the resolved flavor directly so dark or
+        // custom theme users never flash github-light before their stylesheet arrives.
+        function mountInitialTheme() {
+          var saved = savedTheme();
+          var themeId = saved || systemDefault();
+          var preference = saved ? 'explicit' : 'system';
+          var href = baseUrl + '/assets/css/themes/' + themeId + '.css';
+          var existing = document.getElementById('turbo-theme-css');
+          if (!existing) {
+            var link = document.createElement('link');
+            link.id = 'turbo-theme-css';
+            link.rel = 'stylesheet';
+            link.href = href;
+            document.head.appendChild(link);
+          } else if (existing.getAttribute('href') !== href) {
+            existing.setAttribute('href', href);
+          }
+          commitAttributes(themeId, preference);
+        }
+
         var themeRequest = 0;
         function applyTheme(id, preference) {
           var request = ++themeRequest;
           var themeId = validThemeIds.indexOf(id) !== -1 ? id : systemDefault();
-          var root = document.documentElement;
           var href = baseUrl + '/assets/css/themes/' + themeId + '.css';
           var current = document.getElementById('turbo-theme-css');
-          function commit() {
-            root.setAttribute('data-theme', themeId);
-            root.setAttribute('data-theme-preference', preference || 'explicit');
-            root.setAttribute('data-appearance', themeAppearances[themeId] || 'light');
-            document.dispatchEvent(
-              new CustomEvent('turbo-theme-applied', { detail: { themeId: themeId } })
-            );
-          }
           if (current && current.getAttribute('href') === href) {
-            commit();
+            commitAttributes(themeId, preference);
             return;
           }
           var candidate = document.createElement('link');
@@ -115,7 +147,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
             candidate.media = 'all';
             if (current) current.remove();
             candidate.id = 'turbo-theme-css';
-            commit();
+            commitAttributes(themeId, preference);
           };
           candidate.onerror = function () {
             candidate.remove();
@@ -130,17 +162,6 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
           } catch (_) {}
         }
 
-        function savedTheme() {
-          try {
-            var id = localStorage.getItem(STORAGE_KEY);
-            if (id && validThemeIds.indexOf(id) !== -1) return id;
-            if (id) localStorage.removeItem(STORAGE_KEY);
-            return null;
-          } catch (_) {
-            return null;
-          }
-        }
-
         window.__applyTheme = function (id) {
           saveTheme(id);
           applyTheme(id, 'explicit');
@@ -152,8 +173,8 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
           } catch (_) {}
           applyTheme(systemDefault(), 'system');
         };
-        var initialTheme = savedTheme();
-        applyTheme(initialTheme || systemDefault(), initialTheme ? 'explicit' : 'system');
+
+        mountInitialTheme();
 
         document.addEventListener('astro:page-load', function () {
           var saved = savedTheme();
