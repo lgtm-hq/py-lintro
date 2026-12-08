@@ -72,7 +72,7 @@ def test_check_passes_when_contracts_are_kept(
     # Success plus zero issues is also the shape of a skip and of the no-config
     # path, so prove the binary ran and really evaluated the contract.
     assert_that(result.skipped).is_false()
-    assert_that(result.output).contains("1 kept, 0 broken")
+    assert_that(result.output).is_not_none().contains("1 kept, 0 broken")
 
 
 def test_check_without_any_config_is_clean_not_skipped(
@@ -97,19 +97,22 @@ def test_check_without_any_config_is_clean_not_skipped(
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.skipped).is_false()
-    assert_that(result.output).contains("No import-linter configuration found")
+    assert_that(result.output).is_not_none().contains(
+        "No import-linter configuration found",
+    )
 
 
-def test_check_with_an_empty_contract_set_runs_the_tool(
+def test_check_with_an_empty_contract_set_fails_loudly(
     get_plugin: Callable[[str], BaseToolPlugin],
     empty_contract_set_project: str,
 ) -> None:
-    """The dogfood shape really runs the binary and reports zero contracts.
+    """A config with a root package and no contracts is a loud failure.
 
-    This repo enables import-linter with ``root_package`` and no contracts
-    (#2289; contracts land in #2290). That must be a genuine 0-kept/0-broken
-    run, not a skip — otherwise the tool would look green while never
-    executing, and #2290's contracts would land on an inert runner.
+    Before import-linter 2.17 this shape was a genuine 0-kept/0-broken run
+    (#2289, before the contracts of #2290 landed). 2.17 refuses it with
+    ``No contracts found`` and exit 1. The plugin must surface that as a failed
+    run carrying the tool's reason: a contract-free config must never look
+    green while checking nothing.
 
     Args:
         get_plugin: Fixture factory to get plugin instances.
@@ -118,11 +121,9 @@ def test_check_with_an_empty_contract_set_runs_the_tool(
     plugin = get_plugin("import-linter")
     result = plugin.check([empty_contract_set_project], {})
 
-    assert_that(result.success).is_true()
-    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.success).is_false()
     assert_that(result.skipped).is_false()
-    # Proof the binary ran: only lint-imports emits the summary line.
-    assert_that(result.output).contains("0 kept, 0 broken")
+    assert_that(result.output).is_not_none().contains("No contracts found")
 
 
 def test_check_names_an_unmatched_ignore_failure(
@@ -150,9 +151,13 @@ def test_check_names_an_unmatched_ignore_failure(
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.issues).is_empty()
-    assert_that(result.output).starts_with("import-linter failed (exit 1) running:")
-    assert_that(result.output).contains(".importlinter --no-logo --no-cache")
-    assert_that(result.output).ends_with(diagnostic)
+    assert_that(result.output).is_not_none().starts_with(
+        "import-linter failed (exit 1) running:",
+    )
+    assert_that(result.output).is_not_none().contains(
+        ".importlinter",
+    )
+    assert_that(result.output).is_not_none().ends_with(diagnostic)
 
 
 def test_contracts_sharing_a_name_are_both_reported(

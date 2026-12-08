@@ -161,7 +161,9 @@ def test_check_without_configuration_is_clean(
     assert_that(run.called).is_false()
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("No import-linter configuration found")
+    assert_that(result.output).is_not_none().contains(
+        "No import-linter configuration found",
+    )
 
 
 def test_check_no_python_files_skips(

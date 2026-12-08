@@ -231,7 +231,9 @@ class ImportLinterPlugin(BaseToolPlugin):
 
         ``--no-logo`` keeps the ASCII banner out of parsed output and
         ``--no-cache`` stops the tool writing a cache directory into the
-        project being checked.
+        project being checked. The config file is a positional argument:
+        import-linter 2.17 deprecated ``--config`` and prints a
+        ``DeprecationWarning`` for it on every run.
 
         Args:
             config_path: Configuration file to check contracts from.
@@ -241,10 +243,9 @@ class ImportLinterPlugin(BaseToolPlugin):
         """
         return [
             "lint-imports",
-            "--config",
-            str(config_path),
             "--no-logo",
             "--no-cache",
+            str(config_path),
         ]
 
     def doc_url(self, code: str) -> str | None:
