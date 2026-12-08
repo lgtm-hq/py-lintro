@@ -96,6 +96,6 @@ jobs:
       contents: read # repository context for the issue body
       issues: write # open or ping the deduplicated failure issue
     with:
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       workflow-key: release-version-skew
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1

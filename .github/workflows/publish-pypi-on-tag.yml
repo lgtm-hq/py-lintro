@@ -105,7 +105,7 @@ jobs:
       fail-on-severity: high
       create-attestation: true
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: sbom
     permissions:
       # read: SBOM generation, vuln scan and attestation only read the repo.
@@ -143,16 +143,17 @@ jobs:
       # to 90 already; pinned so a default change upstream cannot shorten it.
       artifact-retention-days: 90
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: pypi
-      # Full list (v0.50.0+ replace semantics): the reusable passes
+      egress-policy: block
+      # The reusable accepts only python-dist (lgtm-ci v0.119.1).
+      egress-preset: python-dist
+      # Full list (replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the pypi preset baseline AND the hosts
-      # the reusable's own default list would have carried. Since lgtm-ci
+      # non-empty value must include the python-dist preset baseline AND the
+      # hosts the reusable's own default list would have carried. Since lgtm-ci
       # v0.70.0 the build job attests dist/*: the attest step fetches the
       # OIDC token from token.actions.githubusercontent.com and signs through
       # Sigstore (Fulcio certificate, Rekor entry, TUF root, timestamp). The
-      # pypi preset has none of those, so the replace list blocked them and
+      # old pypi preset had none of those, so the replace list blocked them and
       # the v0.160.3a3 checkpoint died with ECONNREFUSED to fulcio (#2562).
       # Same hosts as build-binaries.yml's attest allowlist; a wiring test
       # keeps every attesting job on them.
@@ -392,7 +393,7 @@ jobs:
       # the same classifier that gates Homebrew, npm, Docker and the mirror.
       prerelease: ${{ needs.classify-tag.outputs.is_prerelease == 'true' }}
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -829,4 +830,4 @@ jobs:
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
       # The reusable hardens its own runner first and resolves the
       # github-minimal allowlist itself; the caller passes no endpoints.
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block

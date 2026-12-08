@@ -116,7 +116,7 @@ jobs:
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
       # pin is what left the nightly four releases behind the manifest it
@@ -162,7 +162,7 @@ jobs:
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
       # pin is what left the nightly four releases behind the manifest it
@@ -585,6 +585,6 @@ jobs:
       contents: read # repository context for the issue body
       issues: write # open or ping the deduplicated failure issue
     with:
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       workflow-key: dogfood-nightly
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1

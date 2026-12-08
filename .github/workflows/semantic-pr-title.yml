@@ -28,8 +28,9 @@ jobs:
       # suffix, so a title that passes here cannot fail post-merge (#2553:
       # 9 of the last 269 main commits did).
       max-length: '90'
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: github-tooling
+      egress-policy: block
+      # The reusable accepts only github-minimal (lgtm-ci v0.119.1).
+      egress-preset: github-minimal
     permissions:
       contents: read
       # post-failure-comment (default: true) upserts failure comments on the PR

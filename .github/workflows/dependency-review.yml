@@ -30,11 +30,14 @@ jobs:
     with:
       fail-on-severity: high
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: scorecard
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the scorecard preset baseline.
+      egress-policy: block
+      # The reusable accepts only github-tooling (lgtm-ci v0.119.1 rejects any
+      # other preset name).
+      egress-preset: github-tooling
+      # Full list (replace semantics): the reusable passes allowed-endpoints
+      # verbatim to step-security/harden-runner, so a non-empty value must
+      # include the github-tooling preset baseline plus the OSV, deps.dev and
+      # scorecard hosts below (carried over from the former scorecard preset).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443

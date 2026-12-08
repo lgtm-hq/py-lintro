@@ -74,7 +74,7 @@ jobs:
       timeout-minutes: 30
       dry-run: ${{ inputs.dry_run == true }}
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -266,7 +266,7 @@ jobs:
       timeout-minutes: 30
       dry-run: ${{ inputs.dry_run == true }}
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -348,7 +348,7 @@ jobs:
       contents: read # repository context for the issue body
       issues: write # open or ping the deduplicated failure issue
     with:
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       workflow-key: ghcr-cleanup
       failure-issue-labels: 'bug,ci,infrastructure,ghcr-cleanup'
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1

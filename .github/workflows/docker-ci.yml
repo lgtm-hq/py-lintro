@@ -588,7 +588,7 @@ jobs:
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       # The reusable's enforcing harden-runner step consumes this input
       # verbatim (the preset+append merge is only exposed as an output), so the
       # caller repeats the `quality` preset baseline here.
@@ -942,7 +942,7 @@ jobs:
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       # The reusable's enforcing harden-runner step consumes this input
       # verbatim (the preset+append merge is only exposed as an output), so the
       # caller repeats the `quality` preset baseline here.
@@ -1163,7 +1163,7 @@ jobs:
         || needs.dogfooding-lint.outputs.exit-code }}
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
       job-name: '🛠️ Dogfooding Lint PR Comment'
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
 
   # Org ruleset (checks-py-lintro): lintro-code-quality / 🛠️ Lintro Code Quality
   # Always-green gate: reports success when the heavy jobs were path-skipped
@@ -1195,7 +1195,7 @@ jobs:
       passed-output: ${{ needs.code-quality-gate.outputs.passed }}
       status-output: ${{ needs.code-quality-gate.outputs.status }}
       status-expected: passed
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
 
   security-audit:

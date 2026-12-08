@@ -25,7 +25,7 @@ jobs:
     uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-validate-action-pinning.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
     with:
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
     permissions:
       contents: read

@@ -181,7 +181,7 @@ jobs:
       scan: true
       scan-exit-code: '0'
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -261,7 +261,7 @@ jobs:
       scan: true
       scan-exit-code: '0'
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -349,7 +349,7 @@ jobs:
       scan: true
       scan-exit-code: '0'
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt (see docker-base).

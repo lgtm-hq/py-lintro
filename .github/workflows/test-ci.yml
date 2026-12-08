@@ -72,7 +72,7 @@ jobs:
       artifact-prefix: python_compat
       runner-image: ubuntu-26.04
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -125,7 +125,7 @@ jobs:
       job-name: Python Coverage
       runner-image: ubuntu-26.04
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -172,10 +172,12 @@ jobs:
       draft-pr-skip: true
       runner-image: ubuntu-26.04
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: github-tooling
-      # Replace semantics (see test-compat): the github-tooling baseline plus
-      # nothing else. bats-core and its helper libraries are cloned from
+      egress-policy: block
+      # The reusable accepts only shell-test (lgtm-ci v0.119.1).
+      egress-preset: shell-test
+      # Replace semantics (see test-compat): the GitHub hosts and nothing else.
+      # The shell-test preset's apt hosts are only for kcov, and coverage is
+      # off here. bats-core and its helper libraries are cloned from
       # github.com by the reusable's install step.
       allowed-endpoints-mode: replace
       allowed-endpoints: >
@@ -243,7 +245,7 @@ jobs:
       runner-image: ubuntu-26.04
       upstream-result: ${{ needs.test-gate.outputs.result }}
       passed-output: ${{ needs.test-gate.outputs.passed }}
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
 
   stage-coverage-html:

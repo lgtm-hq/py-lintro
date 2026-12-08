@@ -291,7 +291,7 @@ jobs:
       smoke-command: ./node_modules/.bin/lintro --version
       node-version: '26'
       tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: npm-publish
       # Full list (replace semantics): the reusable passes allowed-endpoints
       # verbatim to harden-runner, so this must carry everything its own

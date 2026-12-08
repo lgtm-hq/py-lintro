@@ -74,7 +74,7 @@ def test_version_hook_can_reach_artifact_results_service() -> None:
     options = release["jobs"]["version-pr"]["with"]
     allowed = set(str(options["allowed-endpoints"]).split())
 
-    assert_that(options["egress-policy"]).is_equal_to("audit")
+    assert_that(options["egress-policy"]).is_equal_to("block")
     assert_that(allowed).contains(
         "pipelines.actions.githubusercontent.com:443",
         "results-receiver.actions.githubusercontent.com:443",
@@ -208,7 +208,7 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
     with_block = job["with"]
     assert_that(with_block["test-path"]).is_equal_to("tests/bats")
     assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     assert_that(set(str(with_block["allowed-endpoints"]).split())).contains(
         "github.com:443",
@@ -1921,4 +1921,25 @@ def test_number_typed_reusable_inputs_are_never_block_scalars() -> None:
                 )
     assert_that(offenders).described_as(
         "number-typed lgtm-ci inputs passed as block scalars",
+    ).is_empty()
+
+
+def test_no_lgtm_ci_reusable_caller_audits_egress() -> None:
+    """No job calling an lgtm-ci reusable workflow may pass ``egress-policy: audit``.
+
+    lgtm-ci rejects every egress policy but ``block`` at job start (v0.119.1
+    fails with "egress-policy audit is not accepted"), so an audit caller turns
+    its whole job red. Each caller names a ``block`` policy or leaves the
+    reusable's own default, which is ``block``.
+    """
+    audited = sorted(
+        f"{path.name}:{job_id}"
+        for path in _workflow_paths()
+        for job_id, job in (_load_workflow(name=path.name).get("jobs") or {}).items()
+        if str(job.get("uses", "")).startswith("lgtm-hq/lgtm-ci/")
+        and str((job.get("with") or {}).get("egress-policy", "block")) != "block"
+    )
+
+    assert_that(audited).described_as(
+        "lgtm-ci reusable callers with an egress-policy other than block",
     ).is_empty()
