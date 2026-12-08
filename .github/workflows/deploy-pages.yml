@@ -85,5 +85,5 @@ jobs:
         pipelines.actions.githubusercontent.com:443
       build-job-name: Build site and bundle reports
       deploy-job-name: Deploy to GitHub Pages
-      runner-image: ubuntu-24.04
+      runner-image: ubuntu-26.04
       timeout-minutes: 20

@@ -107,7 +107,7 @@ jobs:
         # install, attest-build-provenance (OIDC token + Sigstore) and the
         # artifact upload service.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -150,7 +150,7 @@ jobs:
       - name: Set up Node.js
         # Node 26 ships npm ≥ 11.5.1. Do not run `npm install -g npm` here:
         # in-place self-upgrade corrupts the toolcache tree (#1203).
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           registry-url: 'https://registry.npmjs.org'

@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           # Sparse checkout plus the gh CLI's API endpoint (unreached on the
@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           # pipelines/results-receiver: actions/download-artifact reaches the

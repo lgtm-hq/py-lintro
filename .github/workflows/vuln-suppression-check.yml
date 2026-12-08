@@ -28,7 +28,7 @@ jobs:
       workflow-file: vuln-suppression-check.yml
       install-script: scripts/ci/security/install-osv-scanner.sh
       check-script: scripts/ci/security/check-vuln-suppressions.sh
-      runner-image: ubuntu-24.04
+      runner-image: ubuntu-26.04
       egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
       egress-preset: osv-scanner
     secrets:
