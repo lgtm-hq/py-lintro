@@ -324,7 +324,7 @@ def test_invalid_plugin_result_fails_closed_without_losing_peer_output(
     results = {result.name: result for result in artifact.tool_results}
     normalized = results["bad"]
     assert_that(normalized.outcome.execution).is_equal_to(Checked(False))
-    assert_that(normalized.output).contains("ValueError")
+    assert_that(normalized.output).is_not_none().contains("ValueError")
     assert_that(normalized.duration_seconds).is_greater_than_or_equal_to(0)
     assert_that(artifact.exit_code).is_equal_to(1)
     assert_that(handler.get_exit_code()).is_equal_to(1)
@@ -398,7 +398,7 @@ def test_duck_typed_plugin_validator_cannot_bypass_type_guard(
 
     results = {row.name: row for row in artifact.tool_results}
     assert_that(results["bad"].outcome.execution).is_equal_to(Checked(False))
-    assert_that(results["bad"].output).contains(
+    assert_that(results["bad"].output).is_not_none().contains(
         "ValueError",
         "plugin check()/fix() must return ToolResult",
     )

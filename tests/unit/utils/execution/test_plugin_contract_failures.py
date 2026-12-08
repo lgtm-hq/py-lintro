@@ -168,7 +168,7 @@ def test_plugin_contract_failure_is_isolated(
         if invalid_field == "fixable"
         else f"TypeError: ToolResult.{invalid_field} must not be None"
     )
-    assert_that(failure.output).contains(expected_error)
+    assert_that(failure.output).is_not_none().contains(expected_error)
     assert_that(failure.success).is_false()
     assert_that(failure.skipped).is_false()
     assert_that(failure.no_files).is_false()

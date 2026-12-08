@@ -163,7 +163,7 @@ def test_scan_errors_leave_inspection_unknown(tmp_path: Path) -> None:
     result = _run_bandit(tmp_path, stdout=_scan_error_report("b.py"), returncode=1)
 
     assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
@@ -257,7 +257,7 @@ def test_unusable_report_is_an_execution_failure(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         stderr or stdout.strip() or f"Bandit printed no report (exit {returncode}).",
     )
 
@@ -274,5 +274,5 @@ def test_complete_report_still_claims_inspection(tmp_path: Path) -> None:
 
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues).extracting("test_id").is_equal_to(["B101"])

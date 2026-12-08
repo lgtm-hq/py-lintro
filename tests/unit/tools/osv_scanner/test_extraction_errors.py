@@ -1,6 +1,6 @@
 """How OSV-Scanner's ``Error during extraction`` lines are read (#3352).
 
-Every standard error below is what osv-scanner 2.4.0 or 2.7.1 prints for the
+Every standard error below is what osv-scanner 2.4.0 or 2.7.1 prints for the  # meta-guard: allow
 case at ``--verbosity error``, with the scanned directory written as ``{root}``
 (relative to ``/``, as osv-scanner prints it).
 """
@@ -25,14 +25,14 @@ from tests.unit.tools.osv_scanner.captured_parser_messages import CAPTURED
 _PRIVATE = "zz-private-internal-pkg-xq"
 
 #: A requirements.txt naming a package public PyPI does not have, healthy
-#: network. 2.4.0 and 2.7.1 print the same line.
+#: network. 2.4.0 and 2.7.1 print the same line.  # meta-guard: allow
 _PRIVATE_PACKAGE_STDERR = (
     "Error during extraction: (extracting as transitivedependency/requirements) "
     f"failed resolution for {{root}}/requirements.txt: package System(7):{_PRIVATE}: "
     "not found\n"
 )
 
-#: Two manifests with private packages; 2.7.1 order, joined by a newline.
+#: Two manifests with private packages; 2.7.1 order, joined by a newline.  # meta-guard: allow
 _TWO_PRIVATE_STDERR_2_7 = (
     "Error during extraction: (extracting as transitivedependency/requirements) "
     "failed resolution for {root}/a/requirements.txt: package System(7):zz-a: "
@@ -58,7 +58,7 @@ _MULTILINE_RESOLUTION_STDERR = (
     "\n"
 )
 
-#: A pom.xml depending on an artifact no registry has (2.4.0 and 2.7.1).
+#: A pom.xml depending on an artifact no registry has (2.4.0 and 2.7.1).  # meta-guard: allow
 _MAVEN_STDERR = (
     "Error during extraction: (extracting as transitivedependency/pomxml) "
     "failed resolution for {root}/pom.xml: failed resolving "
@@ -71,7 +71,7 @@ _CONNECTION_REFUSED = (
     '127.0.0.1:9: connect: connection refused"'
 )
 
-#: The private-package manifest with the network down, osv-scanner 2.7.1.
+#: The private-package manifest with the network down, osv-scanner 2.7.1.  # meta-guard: allow
 _DEAD_NETWORK_STDERR_2_7 = (
     "Error during extraction: (extracting as transitivedependency/requirements) "
     "failed resolution for {root}/requirements.txt: max retries exhausted: "
@@ -93,7 +93,7 @@ _DEAD_NETWORK_STDERR_2_4 = (
     "max retries exceeded: attempt 4: request failed\n"
 )
 
-#: Two malformed lockfiles read by one extractor (2.4.0 and 2.7.1).
+#: Two malformed lockfiles read by one extractor (2.4.0 and 2.7.1).  # meta-guard: allow
 _TWO_MALFORMED_STDERR = (
     "Error during extraction: (extracting as javascript/packagelockjson) \n"
     "\t{root}/a/package-lock.json: could not extract: invalid character 'o' "
@@ -363,7 +363,7 @@ def test_failed_resolution_alone_is_a_clean_complete_scan(
             ],
         ),
     ],
-    ids=["2.7.1", "2.4.0"],
+    ids=["2.7.1", "2.4.0"],  # meta-guard: allow
 )
 def test_failed_resolution_with_the_network_down_is_incomplete(
     osv_scanner_plugin: OsvScannerPlugin,
@@ -385,12 +385,14 @@ def test_failed_resolution_with_the_network_down_is_incomplete(
 
     _assert_incomplete(result)
     # Both failures are quoted, verbatim and once each.
-    assert_that(result.output).starts_with("OSV-Scanner").contains("exit code 127")
+    assert_that(result.output).is_not_none().starts_with("OSV-Scanner").contains(
+        "exit code 127",
+    )
     for text in quoted:
-        assert_that(result.output).contains(text)
+        assert_that(result.output).is_not_none().contains(text)
     assert_that((result.output or "").count("rpc error")).is_equal_to(1)
     for line in stderr.format(root=str(tmp_path).lstrip("/")).splitlines():
-        assert_that(result.output).contains(line)
+        assert_that(result.output).is_not_none().contains(line)
 
 
 @pytest.mark.parametrize(
@@ -435,7 +437,7 @@ def test_resolution_error_that_cannot_be_classified_is_incomplete(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         "OSV-Scanner reported an error (exit code 127)",
     )
 
@@ -454,7 +456,9 @@ def test_unexplained_error_beside_a_failed_resolution_is_incomplete(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("Failed to load the local database")
+    assert_that(result.output).is_not_none().contains(
+        "Failed to load the local database",
+    )
 
 
 def test_several_malformed_lockfiles_of_one_extractor_are_not_no_files(
@@ -472,7 +476,7 @@ def test_several_malformed_lockfiles_of_one_extractor_are_not_no_files(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "a/package-lock.json: could not extract: invalid character 'o'",
     ).contains("b/package-lock.json: could not extract: invalid character 'g'")
 
@@ -497,7 +501,7 @@ def test_excluded_directory_does_not_hide_a_sibling_with_a_colon(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("vendor: data/package-lock.json")
+    assert_that(result.output).is_not_none().contains("vendor: data/package-lock.json")
 
 
 def test_failed_resolution_under_an_excluded_path_leaves_no_note(
@@ -573,7 +577,7 @@ def test_path_with_a_colon_and_spaces_is_read_whole(
 
     assert_that(result.execution_failed).is_equal_to(kept)
     if kept:
-        assert_that(result.output).contains(
+        assert_that(result.output).is_not_none().contains(
             "/we ird: dir/package-lock.json: could not extract",
         )
 
@@ -642,7 +646,7 @@ def test_exclusion_matches_either_spelling_of_a_symlinked_root(
     _assert_incomplete(unrelated)
 
 
-#: What osv-scanner 2.7.1 prints after a broken file's path (#3553), with
+#: What osv-scanner 2.7.1 prints after a broken file's path (#3553), with  # meta-guard: allow
 #: ``{file}`` for that path as printed.
 _FIXTURE_ERRORS: dict[str, tuple[str, str]] = {
     "json-comment": (
@@ -751,7 +755,9 @@ def test_excluded_file_error_that_is_not_about_it_alone_is_kept(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains(error.split(" ", 1)[0].split("{", 1)[0])
+    assert_that(result.output).is_not_none().contains(
+        error.split(" ", 1)[0].split("{", 1)[0],
+    )
 
 
 def test_harmless_resolution_for_an_excluded_manifest_leaves_no_note(
@@ -870,7 +876,7 @@ def test_unknown_report_key_is_named_in_the_incomplete_run(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         "OSV-Scanner's report could not be read",
     ).contains(f"key(s) lintro does not know {named}")
 
@@ -881,7 +887,7 @@ def test_captured_error_for_an_excluded_file_is_dropped(
     tmp_path: Path,
     shape: str,
 ) -> None:
-    """Every real 2.7.1 parser message for an excluded file is dropped."""
+    """Every real 2.7.1 parser message for an excluded file is dropped."""  # meta-guard: allow
     captured = CAPTURED[shape]
     name = f"testdata/{captured.file_name}"
     osv_scanner_plugin.set_options(exclude_patterns=["testdata"])

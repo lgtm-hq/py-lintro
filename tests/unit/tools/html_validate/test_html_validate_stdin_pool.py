@@ -560,8 +560,10 @@ def test_npx_warms_up_one_call_at_a_time_when_the_first_file_vanishes(
     assert_that(fake.peak).is_greater_than(1)
     assert_that(result.issues_count).is_equal_to(48)
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(f"{first}: the file could not be opened")
-    assert_that(result.output).does_not_contain("printed no report")
+    assert_that(result.output).is_not_none().contains(
+        f"{first}: the file could not be opened",
+    )
+    assert_that(result.output).is_not_none().does_not_contain("printed no report")
 
 
 def test_results_come_back_in_input_order_and_the_pool_is_bounded() -> None:
@@ -699,7 +701,7 @@ def test_a_timeout_in_the_pool_names_every_file_never_started(tmp_path: Path) ->
     assert_that([str(issue.file) for issue in result.issues]).is_equal_to(
         [str(tmp_path / "[c].html")],
     )
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{tmp_path / '[b].html'}: ",
         "timed out",
         "not run on 2 file(s) because an earlier html-validate call timed out: "

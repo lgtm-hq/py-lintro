@@ -150,7 +150,7 @@ def test_check_step_execution_error_is_reported_as_a_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("no shfmt")
+    assert_that(result.output).is_not_none().contains("no shfmt")
     assert_that(result.inspected_files).is_false()
 
 
@@ -209,7 +209,7 @@ def test_fix_command_execution_error_keeps_issues_with_unknown_counts(
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).is_length(1)
-    assert_that(result.output).contains("write failed")
+    assert_that(result.output).is_not_none().contains("write failed")
     assert_that(result.inspected_files).is_true()
 
 
@@ -240,7 +240,7 @@ def test_undeclared_fix_exit_is_an_execution_error(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).is_length(1)
-    assert_that(result.output).contains("cannot write", "exit code 1")
+    assert_that(result.output).is_not_none().contains("cannot write", "exit code 1")
 
 
 def test_verification_failure_conservatively_keeps_the_initial_issues(

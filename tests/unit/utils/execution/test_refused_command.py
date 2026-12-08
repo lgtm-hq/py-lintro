@@ -213,11 +213,15 @@ def test_refused_batch_argument_is_an_execution_failure(
     assert_that(refused.inspected_files).is_none()
     assert_that(refused.inspected_paths).is_none()
     assert_that(refused.issues).is_empty()
-    assert_that(refused.output).starts_with("lintro refused to run shim-plugin: ")
-    assert_that(refused.output).contains(
+    assert_that(refused.output).is_not_none().starts_with(
+        "lintro refused to run shim-plugin: ",
+    )
+    assert_that(refused.output).is_not_none().contains(
         "argument 1 ('a&whoami&b') to batch file 'prettier.cmd'",
     )
-    assert_that(refused.output).contains("cmd.exe would interpret '&' in it")
+    assert_that(refused.output).is_not_none().contains(
+        "cmd.exe would interpret '&' in it",
+    )
     assert_that(refused.residual_unknown).is_equal_to(action == Action.FIX)
     assert_that(determine_exit_code(action, list(results.values()), 0, 0)).is_equal_to(
         1,
@@ -248,8 +252,10 @@ def test_refusal_keeps_output_that_already_echoes_it() -> None:
 
     marked = mark_refused_command(tool, result, fix=False)
 
-    assert_that(marked.output).starts_with(f"lintro refused to run tsc: {refusal}")
-    assert_that(marked.output).contains(finding)
+    assert_that(marked.output).is_not_none().starts_with(
+        f"lintro refused to run tsc: {refusal}",
+    )
+    assert_that(marked.output).is_not_none().contains(finding)
     assert_that(marked.execution_failed).is_true()
 
 
@@ -500,8 +506,10 @@ def test_npx_integrity_refusal_fails_its_run_and_never_the_next(
 
     assert_that(first.execution_failed).is_true()
     assert_that(first.findings_complete).is_false()
-    assert_that(first.output).starts_with("lintro refused to run npx-plugin: ")
-    assert_that(first.output).contains("bin.js changed", "did not run it")
+    assert_that(first.output).is_not_none().starts_with(
+        "lintro refused to run npx-plugin: ",
+    )
+    assert_that(first.output).is_not_none().contains("bin.js changed", "did not run it")
     # An escaped refusal is reported once; a caught one keeps the plugin's
     # own text beside it, as #3491 does for every refusal.
     assert_that(str(first.output).count("bin.js changed")).is_equal_to(
@@ -625,11 +633,13 @@ def test_refusal_after_the_run_says_the_results_cannot_be_trusted(
     )["npx-plugin"]
 
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         "lintro cannot trust npx-plugin's results: ",
     )
-    assert_that(result.output).contains("changed while the tool was running")
-    assert_that(result.output).does_not_contain("lintro refused to run")
+    assert_that(result.output).is_not_none().contains(
+        "changed while the tool was running",
+    )
+    assert_that(result.output).is_not_none().does_not_contain("lintro refused to run")
 
 
 @npx_posix_only
@@ -678,7 +688,11 @@ def test_failed_npx_install_is_an_incomplete_run_not_a_refusal(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues_count).is_zero()
-    assert_that(result.output).starts_with("npx could not install npx-plugin: ")
-    assert_that(result.output).contains("exited with code 1").contains("ETIMEDOUT")
-    assert_that(result.output).does_not_contain("cannot trust")
+    assert_that(result.output).is_not_none().starts_with(
+        "npx could not install npx-plugin: ",
+    )
+    assert_that(result.output).is_not_none().contains("exited with code 1").contains(
+        "ETIMEDOUT",
+    )
+    assert_that(result.output).is_not_none().does_not_contain("cannot trust")
     assert_that(entry.exists()).is_false()

@@ -170,13 +170,13 @@ def test_missing_binary_yields_unavailable_snapshot() -> None:
         snap = probe_tool("missingtool")
 
     assert_that(snap.available).is_false()
-    assert_that(snap.probe_error).contains("not found in PATH")
-    assert_that(snap.remediation_hint).contains("Install missingtool")
+    assert_that(snap.probe_error).is_not_none().contains("not found in PATH")
+    assert_that(snap.remediation_hint).is_not_none().contains("Install missingtool")
 
     result = snapshot_to_unavailable_result(snap, strict=False)
     assert_that(result.unavailable).is_true()
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("unavailable")
+    assert_that(result.output).is_not_none().contains("unavailable")
 
 
 def test_strict_missing_marks_unavailable_as_failure() -> None:

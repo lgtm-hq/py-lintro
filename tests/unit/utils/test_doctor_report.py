@@ -805,7 +805,7 @@ def test_check_tool_agrees_project_local_npm_binary_is_installed(
 
     assert_that(result.status).is_not_equal_to(ToolStatus.MISSING)
     assert_that(result.path).is_not_none()
-    assert_that(result.path).contains("node_modules/.bin")
+    assert_that(result.path).is_not_none().contains("node_modules/.bin")
     assert_that(result.installed_version).is_equal_to(tool.version)
 
 
@@ -856,7 +856,7 @@ def test_check_tool_snapshot_unavailable_maps_to_missing() -> None:
         snapshot=snap,
     )
     assert_that(result.status).is_equal_to(ToolStatus.MISSING)
-    assert_that(result.details).contains("not found")
+    assert_that(result.details).is_not_none().contains("not found")
     assert_that(result.install_hint).contains("rustup")
 
 
@@ -889,7 +889,7 @@ def test_collect_tool_checks_resolves_hyphenated_snapshot_keys(
         tool_names: list[str] | None = None,
         **_kwargs: object,
     ) -> dict[str, ToolSnapshot]:
-        assert_that(tool_names).contains("astro_check")
+        assert_that(tool_names).is_not_none().contains("astro_check")
         return {"astro-check": snap}
 
     monkeypatch.setattr(

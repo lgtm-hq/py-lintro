@@ -549,7 +549,7 @@ def test_invalid_primary_report_surfaces_parse_failure(
 
     _assert_tool_ran(tool_name, result, commands)
     assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_positive()
+    assert_that(result.parse_failures_count).is_not_none().is_positive()
     assert_that(result.issues_count).is_zero()
 
 
@@ -569,7 +569,9 @@ def test_golangci_concurrency_exit_is_an_execution_failure(
     _assert_tool_ran("golangci_lint", result, commands)
     assert_that(result.success).is_false()
     assert_that(result.parse_failures_count or 0).is_zero()
-    assert_that(result.output).contains("parallel golangci-lint is running")
+    assert_that(result.output).is_not_none().contains(
+        "parallel golangci-lint is running",
+    )
 
 
 def test_checkov_no_work_summary_is_supported(

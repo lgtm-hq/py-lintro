@@ -324,7 +324,7 @@ def test_run_ai_enhancement_json_publishes_fresh_rerun_results(
 
     updated = all_results[0]
     assert_that(updated).is_not_same_as(result)
-    assert_that(updated.remaining_issues_count).is_zero()
+    assert_that(updated.remaining_issues_count).is_not_none().is_zero()
     assert_that(updated.success).is_true()
     assert_that(updated.issues).is_empty()
     assert_that(updated.metadata).contains_entry(

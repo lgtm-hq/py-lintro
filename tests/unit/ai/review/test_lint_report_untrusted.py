@@ -230,7 +230,9 @@ def test_contradictory_status_evidence_is_incomplete(
 
     assert_that(header).is_empty()
     assert_that((counts.ran, counts.incomplete)).is_equal_to((0, 1))
-    assert_that(digest).contains(f"Tool: tsc | did not run / incomplete: {note}")
+    assert_that(digest).is_not_none().contains(
+        f"Tool: tsc | did not run / incomplete: {note}",
+    )
     assert_that(digest is not None and "kept finding" in digest).is_equal_to(
         bool(entry.get("issues")),
     )
@@ -252,10 +254,10 @@ def test_null_residual_reason_is_not_repeated(tmp_path: Path) -> None:
         },
     )
 
-    assert_that(digest).contains(
+    assert_that(digest).is_not_none().contains(
         "Tool: mypy | did not run / incomplete: remaining issues unknown\n",
     )
-    assert_that(digest).does_not_contain("(remaining issues unknown)")
+    assert_that(digest).is_not_none().does_not_contain("(remaining issues unknown)")
 
 
 def _assert_rejected_as_invalid_json(

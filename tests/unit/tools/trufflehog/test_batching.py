@@ -157,7 +157,7 @@ def test_check_batch_timeout_reports_timed_out(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_timeout_and_failure_report_both_reasons(
@@ -203,7 +203,7 @@ def test_check_timeout_and_failure_report_both_reasons(
     assert_that(result.timed_out).is_true()
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "1 batch(es) timed out and 1 batch(es) failed",
         "timed out",
         "fatal: boom",

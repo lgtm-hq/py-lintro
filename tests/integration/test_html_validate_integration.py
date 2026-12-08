@@ -633,7 +633,11 @@ def test_html_validate_holds_back_what_stdin_cannot_validate(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
-    assert_that(result.output).contains(f"{held!r}: ", reason, "not inspected")
+    assert_that(result.output).is_not_none().contains(
+        f"{held!r}: ",
+        reason,
+        "not inspected",
+    )
     assert_that(_reported(result, tmp_path)).is_equal_to({"page.html"})
 
 
@@ -698,7 +702,7 @@ def test_html_validate_holds_back_a_file_under_a_symlinked_directory(
 
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "'linked/[slug].html': symlinked path",
         "not inspected",
     )
@@ -765,7 +769,7 @@ def test_html_validate_holds_back_under_a_nested_bin_with_npx(tmp_path: Path) ->
 
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "'nested[slug]/page.html': pinned html-validate cannot be verified from "
         f"{route}",
         "not inspected",
@@ -853,7 +857,7 @@ def test_html_validate_keeps_findings_when_the_binary_vanishes(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(len(result.issues))
     assert_that(_reported(result, tmp_path)).is_equal_to({"page.html", "[a].html"})
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{tmp_path / '[b].html'}: html-validate could not be started",
     )
 
@@ -884,7 +888,7 @@ def test_html_validate_stops_after_a_stdin_timeout(tmp_path: Path) -> None:
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(len(result.issues))
     assert_that(_reported(result, tmp_path)).is_equal_to({"page.html"})
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{tmp_path / '[0slow]' / 'page.html'}: ",
         "timed out",
         "not run on 2 file(s) because an earlier html-validate call timed out",
@@ -922,7 +926,7 @@ def test_html_validate_holds_back_an_unreadable_glob_named_file(
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
     assert_that(_reported(result, tmp_path)).is_equal_to({"page.html"})
-    assert_that(result.output).contains("[slug].html", "not inspected")
+    assert_that(result.output).is_not_none().contains("[slug].html", "not inspected")
 
 
 @pytest.mark.html_validate

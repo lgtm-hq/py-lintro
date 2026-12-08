@@ -12,7 +12,7 @@ correctly.
   and read every lockfile format tried in review correctly.
 
 A known-bad release above the minimum (2.7.0 skips npm packages with no  # meta-guard: allow
-``resolved`` field, fixed in 2.7.1) is not refused here; a per-tool list of
+``resolved`` field, fixed in the pinned release) is not refused here; a per-tool list of
 such versions is separate work in #3556.
 """
 

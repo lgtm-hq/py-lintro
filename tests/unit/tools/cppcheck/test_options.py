@@ -98,7 +98,7 @@ def test_doc_url_returns_manual(cppcheck_plugin: CppcheckPlugin) -> None:
     Args:
         cppcheck_plugin: The plugin under test.
     """
-    assert_that(cppcheck_plugin.doc_url("uninitvar")).contains("cppcheck")
+    assert_that(cppcheck_plugin.doc_url("uninitvar")).is_not_none().contains("cppcheck")
     assert_that(cppcheck_plugin.doc_url("")).is_none()
 
 

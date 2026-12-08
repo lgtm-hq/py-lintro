@@ -127,4 +127,4 @@ def test_doc_url_lowercases_code(markdownlint_plugin: MarkdownlintPlugin) -> Non
         markdownlint_plugin: The MarkdownlintPlugin instance to test.
     """
     url = markdownlint_plugin.doc_url("MD013")
-    assert_that(url).contains("md013")
+    assert_that(url).is_not_none().contains("md013")

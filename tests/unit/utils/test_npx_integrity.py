@@ -583,7 +583,7 @@ def test_windows_shims_must_be_the_ones_npm_writes(
     if expected is None:
         assert_that(reason).is_none()
     else:
-        assert_that(reason).contains(expected)
+        assert_that(reason).is_not_none().contains(expected)
         assert_that(npx_integrity.is_repairable(reason or "")).is_equal_to(
             _UNRECOGNISED not in expected,
         )

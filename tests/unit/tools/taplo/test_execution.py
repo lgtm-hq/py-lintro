@@ -149,7 +149,7 @@ def test_check_with_no_toml_files(
         result = taplo_plugin.check([str(non_toml_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")
 
 
 # Tests for TaploPlugin.fix method
@@ -327,7 +327,7 @@ def test_fix_with_no_toml_files(
         result = taplo_plugin.fix([str(non_toml_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No .toml files")
+    assert_that(result.output).is_not_none().contains("No .toml files")
 
 
 def test_fix_fails_when_the_format_command_fails(
@@ -370,6 +370,6 @@ def test_fix_fails_when_the_format_command_fails(
             result = taplo_plugin.fix([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("failed to write test.toml")
+    assert_that(result.output).is_not_none().contains("failed to write test.toml")
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()

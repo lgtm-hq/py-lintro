@@ -274,8 +274,10 @@ def test_run_batch_prints_timestamped_header(
 
     header = next((line for line in lines if line.startswith("[")), None)
     assert_that(header).is_not_none()
-    assert_that(header).contains("foo.py")
-    assert_that(header).matches(r"^\[\d{2}:\d{2}:\d{2}\] .*foo\.py modified$")
+    assert_that(header).is_not_none().contains("foo.py")
+    assert_that(header).is_not_none().matches(
+        r"^\[\d{2}:\d{2}:\d{2}\] .*foo\.py modified$",
+    )
 
 
 def test_run_batch_reports_event_kind_relative_to_watch_root(

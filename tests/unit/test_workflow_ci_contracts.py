@@ -1402,7 +1402,7 @@ def test_dependency_vuln_gate_scopes_to_dependency_paths() -> None:
     so all four families must be watched, at any depth.
     """
     detect_step = _vuln_gate_step(uses_prefix=_VULN_DETECT_ACTION)
-    filters = yaml.safe_load(detect_step["with"]["filters"])
+    filters: dict[Any, Any] = yaml.safe_load(detect_step["with"]["filters"])
     deps = filters["deps"]
 
     assert_that(filters).contains_key("deps")
@@ -1597,7 +1597,7 @@ def test_renovate_does_not_track_cppcheck() -> None:
     manifest-vs-image gate requires the installed version to *equal* the
     manifest version, so a Renovate-driven bump to an upstream tag apt cannot
     supply would fail CI permanently rather than merely lag. The pin moves
-    only when the ``python:3.14-slim`` base image changes Debian release.
+    only when the ``python:3.15-slim`` base image changes Debian release.
     """
     config = json.loads(
         (_REPO_ROOT / "renovate.json").read_text(encoding="utf-8"),

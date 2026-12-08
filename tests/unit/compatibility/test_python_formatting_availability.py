@@ -305,7 +305,10 @@ def test_notice_preserves_unexpected_probe_errors_as_failures() -> None:
     if decision is None or decision.black_result is None:
         pytest.fail("The ownership decision must retain its probe failure")
     assert_that(decision.black_result.execution_failed).is_true()
-    assert_that(decision.black_result.output).contains("ValueError", "invalid evidence")
+    assert_that(decision.black_result.output).is_not_none().contains(
+        "ValueError",
+        "invalid evidence",
+    )
     assert_that(decision.ruff_format_check).is_true()
 
 

@@ -39,7 +39,7 @@ def test_execution_config_max_workers_uses_cpu_count() -> None:
 def test_execution_config_set_enabled_tools() -> None:
     """ExecutionConfig accepts enabled_tools list."""
     config = ExecutionConfig(enabled_tools=["ruff", "black"])
-    assert_that(config.enabled_tools).contains("ruff", "black")
+    assert_that(config.enabled_tools).is_not_none().contains("ruff", "black")
 
 
 def test_execution_config_set_fail_fast() -> None:

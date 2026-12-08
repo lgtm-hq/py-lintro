@@ -45,10 +45,12 @@ full check/format pipeline; put it in `tests/unit/` otherwise.
 ## Assertions
 
 Tests assert with [`assertpy`](https://github.com/assertpy/assertpy)
-(`assert_that(...)`), which stays the project standard despite Renovate's abandoned flag
-— [`assertpy2`](https://github.com/Solganis/assertpy2) is the designated drop-in
-fallback if a future interpreter ever breaks it, `tests/unit/test_assertpy_guard.py` is
-the canary that would catch that, and the choice is re-evaluated in March 2027
+(`assert_that(...)`), which stays the project standard. The 2.x line is the
+[`assertpy2`](https://github.com/Solganis/assertpy2) fork merged upstream and ships type
+stubs that pick the assertion class from the value's static type, so narrow an Optional
+value first (`assert_that(result.output).is_not_none().contains("x")`) before using a
+type-specific matcher. `tests/unit/test_assertpy_guard.py` is the canary that catches a
+future interpreter breaking the library
 ([#2437](https://github.com/lgtm-hq/py-lintro/issues/2437)).
 
 ## Test markers

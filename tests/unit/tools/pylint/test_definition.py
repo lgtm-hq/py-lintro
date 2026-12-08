@@ -183,9 +183,12 @@ def test_doc_url_points_at_the_messages_overview(pylint_plugin: PylintPlugin) ->
     assert_that(url).is_equal_to(DocUrlTemplate.PYLINT)
     # Assert the user-facing path too: enum equality alone would not catch a
     # value edited into a URL that 404s.
-    assert_that(url).contains("pylint.readthedocs.io", "messages_overview")
+    assert_that(url).is_not_none().contains(
+        "pylint.readthedocs.io",
+        "messages_overview",
+    )
     # The template takes no code placeholder; a stray one would ship literally.
-    assert_that(url).does_not_contain("{code}")
+    assert_that(url).is_not_none().does_not_contain("{code}")
 
 
 def test_doc_url_empty_code_returns_none(pylint_plugin: PylintPlugin) -> None:

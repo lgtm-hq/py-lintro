@@ -352,7 +352,7 @@ def test_check_timeout_message_uses_the_overridden_timeout(
         result = sample_pytest_plugin.check(["tests"], {"timeout": 600})
 
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("600")
+    assert_that(result.output).is_not_none().contains("600")
 
 
 def _record_subprocess_timeout(
@@ -458,8 +458,8 @@ def test_timeout_configured_through_set_options_names_itself_on_timeout(
         result = sample_pytest_plugin.check(["tests"], {})
 
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("600s")
-    assert_that(result.output).does_not_contain("300s")
+    assert_that(result.output).is_not_none().contains("600s")
+    assert_that(result.output).is_not_none().does_not_contain("300s")
 
 
 def test_pytest_config_int_timeout_is_enforced_without_float_drift(
@@ -623,7 +623,7 @@ def test_fractional_timeout_is_formatted_without_normalisation(
         result = sample_pytest_plugin.check(["tests"], {"timeout": 0.5})
 
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("0.5s")
+    assert_that(result.output).is_not_none().contains("0.5s")
 
 
 def test_invalid_timeout_override_reaches_argv_as_the_default(
@@ -768,7 +768,7 @@ def test_collection_timeout_returns_a_timed_out_result(
 
     assert_that(result.timed_out).is_true()
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("600s")
+    assert_that(result.output).is_not_none().contains("600s")
 
 
 def test_none_override_falls_through_to_the_persisted_timeout(

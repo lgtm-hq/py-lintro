@@ -232,7 +232,7 @@ def test_unicode_in_tool_output(unicode_text: str, category: str) -> None:
         issues=(),
     )
 
-    assert_that(result.output).contains(unicode_text)
+    assert_that(result.output).is_not_none().contains(unicode_text)
     assert_that(str(result.output)).is_not_empty()
 
 

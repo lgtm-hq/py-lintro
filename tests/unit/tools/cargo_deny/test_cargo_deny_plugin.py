@@ -187,7 +187,7 @@ def test_check_exit_status(
     assert_that([issue.message for issue in result.issues or []]).is_equal_to(
         expected_messages,
     )
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.output).is_equal_to(expected_output)
 
 
@@ -270,7 +270,7 @@ def test_check_keeps_plaintext_execution_error_alongside_parsed_finding(
     assert_that(result.issues).extracting("severity", "code", "message").is_equal_to(
         [("error", "L001", "license is not allowed")],
     )
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.output).is_equal_to(output)
 
 

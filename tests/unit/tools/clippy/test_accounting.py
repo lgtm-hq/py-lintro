@@ -101,7 +101,7 @@ def test_check_corruption_fails_closed(
     assert_that(result.success).is_false()
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues_count).is_equal_to(int(with_valid))
-    assert_that(result.output).contains(_BROKEN)
+    assert_that(result.output).is_not_none().contains(_BROKEN)
     assert_that(result.inspected_files).is_none()
     assert_that(result.initial_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
@@ -128,7 +128,7 @@ def test_fix_corruption_never_invents_complete_counts(
     assert_that(result.initial_issues_count).is_equal_to(None if stage == 0 else 1)
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.output).contains(_BROKEN)
+    assert_that(result.output).is_not_none().contains(_BROKEN)
     if with_valid:
         assert_that(result.issues).extracting("message").contains("kept lint")
 
@@ -170,7 +170,7 @@ def test_fix_native_failure_stays_independent_of_lint_counts(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.initial_issues_count).is_equal_to(None if stage == 0 else 1)
-    assert_that(result.output).contains(output)
+    assert_that(result.output).is_not_none().contains(output)
 
 
 @pytest.mark.parametrize("method", ["check", "fix"])
@@ -240,7 +240,10 @@ def test_compiler_error_survives_mixed_corruption(
     assert_that(result.execution_failed).is_true()
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues).extracting("message").is_equal_to(["kept lint"])
-    assert_that(result.output).contains("cannot find value missing", _BROKEN)
+    assert_that(result.output).is_not_none().contains(
+        "cannot find value missing",
+        _BROKEN,
+    )
     assert_that(result.initial_issues_count).is_none()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
@@ -456,9 +459,9 @@ def test_timeout_diagnostics_reach_check_and_fix(
     if _COMPILER_ERROR in output:
         assert_that(result.execution_failed).is_true()
     if output:
-        assert_that(result.output).contains(output)
+        assert_that(result.output).is_not_none().contains(output)
     else:
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
     if output or stage > 0:
         assert_that(result.issues).extracting("message").is_equal_to(["kept lint"])
     assert_that(result.initial_issues_count).is_equal_to(expected_initial)
@@ -537,7 +540,7 @@ def test_complete_fix_preserves_unrepresented_native_failure(
     assert_that(result.inspected_files).is_true()
     assert_that(result.residual_unknown).is_false()
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).contains(denial)
+    assert_that(result.output).is_not_none().contains(denial)
     assert_that(
         (
             result.initial_issues_count,

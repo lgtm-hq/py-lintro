@@ -1,7 +1,7 @@
-"""Parser messages osv-scanner 2.7.1 printed for deliberately broken files.
+"""Parser messages the pinned osv-scanner printed for deliberately broken files.
 
 Each entry was captured by running ``osv-scanner scan source --verbosity
-error -r .`` (osv-scanner 2.7.1, osv-scalibr 0.5.3) on a directory holding one
+error -r .`` (osv-scanner 2.7.1, osv-scalibr 0.5.3) on a directory holding one  # meta-guard: allow
 broken file (#3553). ``<file>`` stands for that file's path as osv-scanner
 printed it; everything else is verbatim. The last field names the template in
 ``lintro.tools.osv_scanner.extraction_log.PARSER_MESSAGE_TEMPLATES`` the

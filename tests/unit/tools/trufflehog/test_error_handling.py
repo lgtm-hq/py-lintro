@@ -30,7 +30,7 @@ def test_check_timeout(trufflehog_plugin: TrufflehogPlugin, tmp_path: Path) -> N
         result = trufflehog_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_execution_failure(
@@ -54,7 +54,7 @@ def test_check_execution_failure(
         result = trufflehog_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("TruffleHog failed")
+    assert_that(result.output).is_not_none().contains("TruffleHog failed")
 
 
 def test_fix_raises_not_implemented(

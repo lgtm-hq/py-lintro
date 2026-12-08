@@ -95,7 +95,7 @@ def test_second_crate_advisory_is_reported_against_its_lockfile(repo: Path) -> N
 
     result = CargoAuditPlugin().check(["."], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that(result.success).is_false()
     assert_that([(i.file, i.get_code()) for i in result.issues or []]).is_equal_to(
         [(str(second), "RUSTSEC-2021-0003")],
@@ -115,10 +115,10 @@ def test_excluded_vendored_lockfile_is_named(repo: Path) -> None:
 
     result = plugin.check(["."], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that(result.success).is_true()
     assert_that(result.issues or []).is_empty()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "excluded by lintro's exclude patterns (1): vendor/dep/Cargo.lock.",
     )
 
@@ -136,7 +136,9 @@ def test_empty_lockfile_is_not_audited(repo: Path) -> None:
 
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains("app/Cargo.lock (lockfile lists no packages)")
+    assert_that(result.output).is_not_none().contains(
+        "app/Cargo.lock (lockfile lists no packages)",
+    )
 
 
 def test_denied_warning_fails_an_audit_that_ran(repo: Path) -> None:
@@ -163,10 +165,10 @@ def test_denied_warning_fails_an_audit_that_ran(repo: Path) -> None:
 
     result = CargoAuditPlugin().check(["."], {})
 
-    assert_that(result.success).described_as(result.output).is_false()
+    assert_that(result.success).described_as(result.output or "").is_false()
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "app/Cargo.lock (unmaintained ansi_term (RUSTSEC-2021-0139))",
     )
 
@@ -186,12 +188,12 @@ def test_vendored_copy_is_skipped_unless_included(repo: Path, include: bool) -> 
 
     result = plugin.check(["."], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that([i.file for i in result.issues or []]).is_equal_to(
         [str(dep)] if include else [],
     )
     assert_that(result.success).is_equal_to(not include)
     if not include:
-        assert_that(result.output).contains(
+        assert_that(result.output).is_not_none().contains(
             "lockfiles under a vendor/ or target/ directory (1): vendor/dep/Cargo.lock;",
         )

@@ -272,7 +272,9 @@ def test_a_cold_install_stopped_after_linking_bins_does_not_block_the_next_run(
     result = _SINGLE_ATTEMPT[executor](_command(npx, cache), 30.0)
 
     assert_that(time.monotonic() - started).is_less_than(10.0)
-    assert_that(getattr(result, "returncode", None)).is_zero()
+    returncode = getattr(result, "returncode", None)
+    assert isinstance(returncode, int)
+    assert_that(returncode).is_zero()
     assert_that([entry.name for entry in cache_entries(cache)]).is_equal_to([_ENTRY])
 
 

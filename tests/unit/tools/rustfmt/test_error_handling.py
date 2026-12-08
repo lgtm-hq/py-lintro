@@ -45,7 +45,7 @@ def test_check_with_timeout(
             result = rustfmt_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
     # A timeout is an execution failure, not a lint finding (#1768).
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(0)
@@ -80,7 +80,7 @@ def test_fix_with_timeout_on_initial_check(
             result = rustfmt_plugin.fix([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
     # A timeout is an execution failure, not a lint finding, so it never
     # inflates the issue counts (consistent with every other tool, #1768).
     assert_that(result.timed_out).is_true()
@@ -140,7 +140,7 @@ def test_fix_with_timeout_on_fix_command(
             result = rustfmt_plugin.fix([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.fixed_issues_count).is_equal_to(0)
 

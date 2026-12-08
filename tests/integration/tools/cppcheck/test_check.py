@@ -109,7 +109,7 @@ def test_check_empty_directory(
     assert_that(result.issues_count).is_equal_to(0)
     # Order-independent: the message lists the tool's extensions, whose order
     # follows file_patterns and is not part of the contract being asserted.
-    assert_that(result.output).starts_with("No ")
-    assert_that(result.output).contains("found to check")
+    assert_that(result.output).is_not_none().starts_with("No ")
+    assert_that(result.output).is_not_none().contains("found to check")
     for suffix in (".c", ".cpp", ".cc", ".cxx", ".c++"):
-        assert_that(result.output).contains(suffix)
+        assert_that(result.output).is_not_none().contains(suffix)

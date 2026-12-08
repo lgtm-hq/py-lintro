@@ -128,8 +128,8 @@ def test_runner_failure_without_a_report_is_an_execution_failure(
     assert_that(result.findings_complete).is_false()
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_zero()
-    assert_that(result.output).starts_with(reason)
-    assert_that(result.output).does_not_contain("\x1b[")
+    assert_that(result.output).is_not_none().starts_with(reason)
+    assert_that(result.output).is_not_none().does_not_contain("\x1b[")
 
 
 @pytest.mark.parametrize(

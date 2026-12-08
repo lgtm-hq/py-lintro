@@ -651,7 +651,7 @@ def test_check_prerequisites_cargo_missing(
     result = inst._check_prerequisites(tool)
 
     assert_that(result).is_not_none()
-    assert_that(result).contains("cargo")
+    assert_that(result).is_not_none().contains("cargo")
 
 
 def test_check_prerequisites_npm_missing(
@@ -688,7 +688,7 @@ def test_check_prerequisites_npm_missing(
     result = inst._check_prerequisites(tool)
 
     assert_that(result).is_not_none()
-    assert_that(result).contains("npm")
+    assert_that(result).is_not_none().contains("npm")
 
 
 def test_check_prerequisites_pip_missing(
@@ -720,7 +720,7 @@ def test_check_prerequisites_pip_missing(
     result = inst._check_prerequisites(tool)
 
     assert_that(result).is_not_none()
-    assert_that(result).contains("uv/pip")
+    assert_that(result).is_not_none().contains("uv/pip")
 
 
 def test_check_prerequisites_all_met(

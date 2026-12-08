@@ -475,7 +475,7 @@ def test_fix_with_a_broken_config_is_an_execution_failure(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.output).contains("Ruff could not run").contains(
+    assert_that(result.output).is_not_none().contains("Ruff could not run").contains(
         "ruff failed",
     ).does_not_contain("No fixes applied")
     assert_that(source.read_text()).is_equal_to("import os\nx=1\n")

@@ -159,7 +159,7 @@ def test_check_config_missing_skips(
     assert_that(result.success).is_true()
     assert_that(result.skipped).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.skip_reason).contains("no commitlint config")
+    assert_that(result.skip_reason).is_not_none().contains("no commitlint config")
 
 
 def test_check_config_missing_via_message_text(

@@ -864,7 +864,7 @@ def test_npx_only_with_reusable_npm_state_is_refused(
     assert_that(launched).contains(npx_ran)
     assert_that(snapshot.available).is_false()
     assert_that(snapshot.version).is_none()
-    assert_that(snapshot.probe_error).contains(_REFUSAL).contains(reason)
+    assert_that(snapshot.probe_error).is_not_none().contains(_REFUSAL).contains(reason)
     _assert_never_a_false_pass(snapshot, launched, code)
 
 
@@ -941,7 +941,7 @@ def test_npx_only_with_a_workspace_selected_in_the_environment_is_refused(
     assert_that(code).is_not_zero()
     assert_that(launched).contains("npm error")
     assert_that(snapshot.available).is_false()
-    assert_that(snapshot.probe_error).contains(
+    assert_that(snapshot.probe_error).is_not_none().contains(
         f"npm workspace selection is configured ({key}=app)",
     )
     _assert_never_a_false_pass(snapshot, launched, code)
@@ -1699,7 +1699,7 @@ def test_symlinked_lintro_cache_is_refused(
 
     assert_that(launched).is_equal_to(f"cache older {_OLDER}")
     assert_that(snapshot.available).is_false()
-    assert_that(snapshot.probe_error).contains("outside")
+    assert_that(snapshot.probe_error).is_not_none().contains("outside")
     _assert_never_a_false_pass(snapshot, launched, code)
 
 

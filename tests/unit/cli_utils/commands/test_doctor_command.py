@@ -222,7 +222,9 @@ def test_check_tool_node_modules_advisory_stays_local(
     assert_that(result.advisory.update_command).is_equal_to(
         "npm install -D prettier@3.9.5",
     )
-    assert_that(result.advisory.update_command).does_not_contain("install -g")
+    assert_that(result.advisory.update_command).is_not_none().does_not_contain(
+        "install -g",
+    )
     assert_that(result.upgrade_hint).is_equal_to("npm install -g prettier@3.9.5")
 
 
@@ -396,7 +398,7 @@ def test_check_tool_venv_pip_only_does_not_emit_uv() -> None:
     assert_that(result.advisory.update_command).is_equal_to(
         "pip install --upgrade 'ruff>=1.0.0'",
     )
-    assert_that(result.advisory.update_command).does_not_contain("uv ")
+    assert_that(result.advisory.update_command).is_not_none().does_not_contain("uv ")
 
 
 def test_doctor_outdated_prints_channel_and_strategy_hint() -> None:

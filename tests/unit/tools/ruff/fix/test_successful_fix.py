@@ -34,7 +34,7 @@ def test_execute_ruff_fix_with_fixable_issues(
     assert_that(result.initial_issues_count).is_equal_to(2)
     assert_that(result.fixed_issues_count).is_equal_to(2)
     assert_that(result.remaining_issues_count).is_equal_to(0)
-    assert_that(result.output).contains("Fixed 2 issue(s)")
+    assert_that(result.output).is_not_none().contains("Fixed 2 issue(s)")
 
 
 def test_execute_ruff_fix_with_no_issues(
@@ -88,4 +88,4 @@ def test_execute_ruff_fix_with_unfixable_issues(
 
     assert_that(result.success).is_false()
     assert_that(result.remaining_issues_count).is_equal_to(1)
-    assert_that(result.output).contains("cannot be auto-fixed")
+    assert_that(result.output).is_not_none().contains("cannot be auto-fixed")

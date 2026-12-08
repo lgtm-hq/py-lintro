@@ -72,7 +72,7 @@ def test_runtime_pack_does_not_enable_later_script_discovery(
     assert_that(selected.inspected_files).is_true()
     assert_that(after.no_files).is_true()
     assert_that(after.inspected_files).is_false()
-    assert_that(semgrep_plugin.options["rule_packs"]).is_empty()
+    assert_that(semgrep_plugin.options["rule_packs"]).is_instance_of(list).is_empty()
     assert_that(scan_invocations[0][0]).contains(str(resolve_rule_pack(SCRIPT_PACK)))
 
 

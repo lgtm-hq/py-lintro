@@ -153,7 +153,7 @@ def test_fix_timeout_during_check(
         result = prettier_plugin.fix(["/tmp/test.js"], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_early_return_when_should_skip(

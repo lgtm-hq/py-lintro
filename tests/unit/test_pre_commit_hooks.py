@@ -95,7 +95,7 @@ def test_hooks_have_required_keys(hooks: list[dict[str, object]]) -> None:
 def test_hook_languages_are_valid(hooks: list[dict[str, object]]) -> None:
     """Each hook must use a language pre-commit understands."""
     for hook in hooks:
-        assert_that(VALID_LANGUAGES).contains(hook["language"])
+        assert_that(VALID_LANGUAGES).contains(str(hook["language"]))
 
 
 def test_hook_languages_match_variant(hooks: list[dict[str, object]]) -> None:

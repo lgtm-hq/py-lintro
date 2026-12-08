@@ -81,7 +81,9 @@ def test_malformed_exit_zero_report_does_not_claim_inspection(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(result.output).contains("could not be fully parsed").does_not_contain(
+    assert_that(result.output).is_not_none().contains(
+        "could not be fully parsed",
+    ).does_not_contain(
         "oops",
     )
 
@@ -149,4 +151,4 @@ def test_clean_empty_array_is_an_inspected_pass(
     assert_that(result.success).is_true()
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()

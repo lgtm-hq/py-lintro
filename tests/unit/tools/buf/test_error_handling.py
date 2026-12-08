@@ -64,7 +64,7 @@ def test_check_timeout_returns_error_result(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_timeout_returns_error_result(
@@ -94,7 +94,7 @@ def test_fix_timeout_returns_error_result(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_doc_url_none_for_timeout(buf_plugin: BufPlugin) -> None:

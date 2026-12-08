@@ -64,7 +64,7 @@ def test_prettier_cannot_run_is_loudly_unavailable_not_a_pass(
     assert_that(result.unavailable).is_true()
     assert_that(result.unavailable_reason).is_not_none()
     assert_that(result.unavailable_reason).is_not_equal_to("")
-    assert_that(result.output).contains("prettier unavailable")
+    assert_that(result.output).is_not_none().contains("prettier unavailable")
 
 
 def test_oxlint_cannot_run_is_loudly_unavailable_not_a_pass(
@@ -105,4 +105,4 @@ def test_prettier_with_no_matching_files_is_a_plain_pass(tmp_path: Path) -> None
     assert_that(result.success).is_true()
     assert_that(result.skipped).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("found to check")
+    assert_that(result.output).is_not_none().contains("found to check")

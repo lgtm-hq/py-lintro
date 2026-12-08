@@ -295,7 +295,7 @@ def test_verify_tool_version_fails_returns_skip_result(
         assert_that(result).is_not_none()
         assert_that(result).is_instance_of(ToolResult)
         # result is verified non-None by assertpy above
-        assert_that(result.output).contains("Skipping")  # type: ignore[union-attr]
+        assert_that(result.output).is_not_none().contains("Skipping")  # type: ignore[union-attr]
 
 
 def test_verify_tool_version_below_min_allowed_via_env(

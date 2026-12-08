@@ -108,7 +108,7 @@ def test_cli_facts_agree_within_one_record(provider: AIProvider) -> None:
     assert_that(metadata.cli_binary).is_not_none()
     assert_that(metadata.cli_contract_id).is_equal_to(provider.value)
     assert_that(cli_contract_for(provider).binary).is_equal_to(metadata.cli_binary)
-    assert_that(metadata.cli_install_hint).is_not_empty()
+    assert_that(metadata.cli_install_hint).is_not_none().is_not_empty()
     assert_that(_auth_probe(provider).unverified_message).is_not_empty()
 
 

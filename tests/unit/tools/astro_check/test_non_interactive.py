@@ -301,4 +301,4 @@ def test_check_timeout_returns_timeout_result(
         result = astro_check_plugin.check([str(astro_project)], {"timeout": 1})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")

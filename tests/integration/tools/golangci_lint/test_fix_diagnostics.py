@@ -78,7 +78,7 @@ def test_fix_that_cannot_write_is_an_incomplete_fix(
     assert_that(result.inspected_files).is_none()
     assert_that(result.residual_unknown).is_true()
     assert_that(result.issues_count).is_greater_than(0)
-    assert_that(result.output).contains("Failed to fix issues").contains(
+    assert_that(result.output).is_not_none().contains("Failed to fix issues").contains(
         "permission denied",
     )
     assert_that((read_only_module / "main.go").read_text()).contains(

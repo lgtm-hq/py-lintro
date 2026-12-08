@@ -107,10 +107,10 @@ def test_list_plugins_with_results(
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("pytest 7.0.0")
-    assert_that(result.output).contains("Installed pytest plugins (2)")
-    assert_that(result.output).contains("pytest-cov (4.0.0)")
-    assert_that(result.output).contains("pytest-mock (3.10.0)")
+    assert_that(result.output).is_not_none().contains("pytest 7.0.0")
+    assert_that(result.output).is_not_none().contains("Installed pytest plugins (2)")
+    assert_that(result.output).is_not_none().contains("pytest-cov (4.0.0)")
+    assert_that(result.output).is_not_none().contains("pytest-mock (3.10.0)")
 
 
 @patch("lintro.tools.pytest.pytest_handlers.list_installed_plugins")
@@ -134,7 +134,7 @@ def test_list_plugins_no_plugins(
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("No pytest plugins found")
+    assert_that(result.output).is_not_none().contains("No pytest plugins found")
 
 
 # Tests for handle_check_plugins
@@ -158,9 +158,9 @@ def test_check_all_plugins_installed(
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Installed plugins (2)")
-    assert_that(result.output).contains("pytest-cov")
-    assert_that(result.output).contains("pytest-mock")
+    assert_that(result.output).is_not_none().contains("Installed plugins (2)")
+    assert_that(result.output).is_not_none().contains("pytest-cov")
+    assert_that(result.output).is_not_none().contains("pytest-mock")
 
 
 @patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
@@ -181,10 +181,10 @@ def test_check_missing_plugins(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Installed plugins (1)")
-    assert_that(result.output).contains("Missing plugins (1)")
-    assert_that(result.output).contains("pytest-xdist")
-    assert_that(result.output).contains("pip install")
+    assert_that(result.output).is_not_none().contains("Installed plugins (1)")
+    assert_that(result.output).is_not_none().contains("Missing plugins (1)")
+    assert_that(result.output).is_not_none().contains("pytest-xdist")
+    assert_that(result.output).is_not_none().contains("pip install")
 
 
 @patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
@@ -205,7 +205,7 @@ def test_check_all_plugins_missing(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Missing plugins (2)")
+    assert_that(result.output).is_not_none().contains("Missing plugins (2)")
 
 
 @pytest.mark.parametrize(
@@ -273,9 +273,9 @@ def test_collect_with_function_style_output(
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Collected 2 test(s)")
-    assert_that(result.output).contains("test_one")
-    assert_that(result.output).contains("test_two")
+    assert_that(result.output).is_not_none().contains("Collected 2 test(s)")
+    assert_that(result.output).is_not_none().contains("test_one")
+    assert_that(result.output).is_not_none().contains("test_two")
 
 
 def test_collect_with_double_colon_style(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -292,9 +292,9 @@ tests/test_example.py::test_two
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Collected 2 test(s)")
-    assert_that(result.output).contains("test_one")
-    assert_that(result.output).contains("test_two")
+    assert_that(result.output).is_not_none().contains("Collected 2 test(s)")
+    assert_that(result.output).is_not_none().contains("test_one")
+    assert_that(result.output).is_not_none().contains("test_two")
 
 
 def test_collect_subprocess_failure(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -310,7 +310,7 @@ def test_collect_subprocess_failure(fake_pytest_plugin: FakePytestPlugin) -> Non
 
     assert_that(result.success).is_false()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("No tests found")
+    assert_that(result.output).is_not_none().contains("No tests found")
 
 
 def test_collect_no_tests(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -325,7 +325,7 @@ def test_collect_no_tests(fake_pytest_plugin: FakePytestPlugin) -> None:
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Collected 0 test(s)")
+    assert_that(result.output).is_not_none().contains("Collected 0 test(s)")
 
 
 # Tests for handle_list_fixtures
@@ -345,8 +345,8 @@ capsys -- Capture stdout/stderr
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("tmp_path")
-    assert_that(result.output).contains("capsys")
+    assert_that(result.output).is_not_none().contains("tmp_path")
+    assert_that(result.output).is_not_none().contains("capsys")
 
 
 def test_list_fixtures_subprocess_failure(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -383,8 +383,8 @@ capsys -- Capture fixture
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("tmp_path")
-    assert_that(result.output).contains("Temp path fixture")
+    assert_that(result.output).is_not_none().contains("tmp_path")
+    assert_that(result.output).is_not_none().contains("Temp path fixture")
 
 
 def test_fixture_info_not_found(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -400,7 +400,7 @@ capsys -- Capture fixture
 
     assert_that(result.success).is_false()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("'nonexistent' not found")
+    assert_that(result.output).is_not_none().contains("'nonexistent' not found")
 
 
 def test_fixture_info_subprocess_failure(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -433,7 +433,7 @@ other_fixture -- Other
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("tmp_path")
+    assert_that(result.output).is_not_none().contains("tmp_path")
 
 
 # Tests for handle_list_markers
@@ -453,8 +453,8 @@ def test_list_markers_success(fake_pytest_plugin: FakePytestPlugin) -> None:
 
     assert_that(result.success).is_true()
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("slow")
-    assert_that(result.output).contains("skip")
+    assert_that(result.output).is_not_none().contains("slow")
+    assert_that(result.output).is_not_none().contains("skip")
 
 
 def test_list_markers_subprocess_failure(fake_pytest_plugin: FakePytestPlugin) -> None:
@@ -485,10 +485,10 @@ def test_parametrize_help_output(fake_pytest_plugin: FakePytestPlugin) -> None:
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("Pytest Parametrization Help")
-    assert_that(result.output).contains("@pytest.mark.parametrize")
-    assert_that(result.output).contains("Basic Usage")
-    assert_that(result.output).contains("Example:")
+    assert_that(result.output).is_not_none().contains("Pytest Parametrization Help")
+    assert_that(result.output).is_not_none().contains("@pytest.mark.parametrize")
+    assert_that(result.output).is_not_none().contains("Basic Usage")
+    assert_that(result.output).is_not_none().contains("Example:")
 
 
 def test_parametrize_help_contains_doc_link(
@@ -502,7 +502,7 @@ def test_parametrize_help_contains_doc_link(
     result = handle_parametrize_help(fake_pytest_plugin)  # type: ignore[arg-type]
 
     assert_that(result.output).is_not_none()
-    assert_that(result.output).contains("docs.pytest.org")
+    assert_that(result.output).is_not_none().contains("docs.pytest.org")
 
 
 # Exception handling tests using parametrize

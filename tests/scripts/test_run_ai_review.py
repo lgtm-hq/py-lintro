@@ -760,7 +760,7 @@ def test_review_cli_accepts_script_flags() -> None:
 
 def test_workflow_yaml_parses() -> None:
     """The ai-review workflow is valid YAML with the expected trigger."""
-    loaded = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    loaded: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
     assert_that(loaded).contains_key("jobs")
     assert_that(loaded["jobs"]).contains_key("ai-review")

@@ -29,6 +29,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Software Development :: Quality Assurance",
   "Topic :: Software Development :: Libraries :: Python Modules",
   "Topic :: Utilities",
@@ -66,7 +67,7 @@ full = [
   "ruff>=0.15.9",
   "black>=26.10.1",
   "bandit>=1.9.4",
-  "import-linter>=2.15",
+  "import-linter>=2.17",
   "mypy>=1.19.1",
   "pydoclint>=0.8.3",
   "pylint>=4.0.8",
@@ -123,9 +124,10 @@ dev = [
   "pytest-xdist>=3.8.0",
   "twine>=6.2.0",
   # assertpy 2.x (Nov 2026) is the assertpy2 fork merged upstream: it ships
-  # type stubs (440 new mypy errors across 149 test files) and raises
-  # AssertionFailure. Held below 2 until that migration lands; see #2437.
-  "assertpy>=1.1,<2",
+  # type stubs that dispatch on the static type of the value, so an Optional
+  # value must be narrowed (``assert_that(x).is_not_none().contains(...)``)
+  # before type-specific matchers; see #2437.
+  "assertpy>=2.36,<3",
   "pytest-mock>=3.15.1",
   "bandit>=1.9.4",
   "black>=26.10.1",
@@ -1101,15 +1103,17 @@ ignore_imports = [
 # pylint (#2292). Only the duplicate-code (R0801) checker is enabled: every
 # other pylint check either duplicates ruff/mypy or contradicts this repo's
 # style, so `disable = ["all"]` keeps the tool to the one job lintro has no
-# other checker for. `jobs = 0` fans the run out across all cores; the
-# similarity checker implements pylint's map/reduce protocol, so R0801 is
-# still detected across workers. pylint is not enabled in
+# other checker for. `jobs = 1` runs serially: pylint's parallel mode pickles
+# its state with dill, and dill 0.4.1 reads `code.co_lnotab`, which Python 3.15
+# removed, so `jobs = 0` crashes the run there. Move back to `jobs = 0` (all
+# cores; the similarity checker implements pylint's map/reduce protocol) once
+# dill supports 3.15. pylint is not enabled in
 # `.lintro-config.yaml` yet — that lands with the baseline in #2293, where
 # the intended paths are `lintro` and `tests`.
 [tool.pylint.main]
 disable = ["all"]
 enable = ["duplicate-code"]
-jobs = 0
+jobs = 1
 
 [tool.pylint.similarities]
 min-similarity-lines = 12
