@@ -2828,7 +2828,8 @@ as `--rcfile`.
 [tool.pylint.main]
 disable = ["all"]
 enable = ["duplicate-code"]
-jobs = 0
+# 1 (serial) on Python 3.15: dill 0.4.1 breaks parallel mode there.
+jobs = 1
 
 [tool.pylint.similarities]
 min-similarity-lines = 12

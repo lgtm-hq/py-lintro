@@ -155,6 +155,7 @@ def test_check_names_an_unmatched_ignore_failure(
         "import-linter failed (exit 1) running:",
     )
     assert_that(result.output).is_not_none().contains(
+        "--no-logo --no-cache",
         ".importlinter",
     )
     assert_that(result.output).is_not_none().ends_with(diagnostic)
