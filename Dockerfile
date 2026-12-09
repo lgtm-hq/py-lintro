@@ -208,7 +208,7 @@ CMD ["--help"]
 # manages the digest bump. Only the `ai` target below depends on this stage, so
 # `--target base` / `--target full` builds never pull it.
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:cc6999c4f5ca689ef14d8d636131b003b2f3f40bec03a91b7cf2a29fce3f43e7 AS aitools
+FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:1a32da6f137e2ab344d3d949a23ca522aa15534ddcf4467d18cd89caccf1f34a AS aitools
 
 # -----------------------------------------------------------------------------
 # Stage: ai — full image plus the agent CLIs `--transport cli` drives
