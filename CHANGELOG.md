@@ -21,6 +21,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.184.1] - 2026-12-09
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3597) (eb6dd1d)
+
+### Fixed
+
+- **ci**: drop the unresolvable actions.githubusercontent.com egress host (#3598)
+  (872d9dd)
+
 ## [0.184.0] - 2026-12-03
 
 ### Added
