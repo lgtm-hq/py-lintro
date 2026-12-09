@@ -4759,6 +4759,10 @@ repository's most recent commit message.
   `npm install -D @commitlint/cli @commitlint/config-conventional`. A project
   devDependency is preferred; a global or Homebrew install is used when there is no
   local one. See [Node.js Tool Resolution](#nodejs-tool-resolution).
+- In the Docker image, `@commitlint/config-conventional` ships pinned beside the CLI, so
+  a repository with no `node_modules` can still `extends` it. The image runs commitlint
+  with Bun's package auto-install off, so nothing is fetched at lint time; a repository
+  that has its own `node_modules` keeps using its own copy.
 - Cannot auto-fix — amend the commit to satisfy the rules.
 
 **File:** `commitlint.config.js` (or `.commitlintrc.{js,cjs,json,yaml,yml}`, or a
