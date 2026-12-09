@@ -108,6 +108,8 @@ jobs:
       egress-policy: block
       egress-preset: sbom
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       # read: SBOM generation, vuln scan and attestation only read the repo.
       # The contents:write release-asset upload moved out to
       # reusable-sbom-release-upload.yml upstream (lgtm-ci#770), so every job
@@ -577,6 +579,8 @@ jobs:
       !startsWith(github.ref_name, 'actions-v')
     uses: ./.github/workflows/docker-build-publish.yml
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       # A called workflow may not request more than its caller's job grants
       # (#2484): this is the superset of docker-build-publish.yml's jobs.
       # read: checkout for Docker build context

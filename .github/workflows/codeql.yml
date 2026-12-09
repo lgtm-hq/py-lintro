@@ -63,5 +63,7 @@ jobs:
         pipelines.actions.githubusercontent.com:443
         release-assets.githubusercontent.com:443
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       security-events: write

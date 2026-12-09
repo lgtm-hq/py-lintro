@@ -45,6 +45,8 @@ jobs:
         ossf.github.io:443
         www.bestpractices.dev:443
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       security-events: write
       id-token: write
