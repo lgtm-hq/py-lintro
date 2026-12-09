@@ -103,12 +103,12 @@ jobs:
     # Same reusable workflow and tool options as the docker-ci.yml full run
     # (dogfooding-lint) so nightly coverage matches the pre-merge gate.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@800c22f2e8d8f992a0084c64db651975242425b9 # v0.119.2
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      tooling-ref: '800c22f2e8d8f992a0084c64db651975242425b9' # v0.119.2
       job-name: '🌙 Nightly Dogfooding Lint'
       # Same startup protection as docker-ci; metrics stay auto (#2521).
       semgrep-enable-version-check: '0'
@@ -150,12 +150,12 @@ jobs:
         )
       )
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@800c22f2e8d8f992a0084c64db651975242425b9 # v0.119.2
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      tooling-ref: '800c22f2e8d8f992a0084c64db651975242425b9' # v0.119.2
       job-name: '🌙 Nightly Dogfooding Lint (retry)'
       semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
@@ -579,7 +579,7 @@ jobs:
     # first failure opens `fix(ci): main workflow failed: dogfood-nightly`,
     # repeat failures comment on the open issue instead of piling up.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-main-failure-notifier.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-main-failure-notifier.yml@800c22f2e8d8f992a0084c64db651975242425b9 # v0.119.2
     permissions:
       actions: read # read workflow/job metadata for the failure context
       contents: read # repository context for the issue body
@@ -587,4 +587,4 @@ jobs:
     with:
       egress-policy: block
       workflow-key: dogfood-nightly
-      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      tooling-ref: '800c22f2e8d8f992a0084c64db651975242425b9' # v0.119.2
