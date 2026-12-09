@@ -72,9 +72,12 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # cppcheck and checkov here so dogfood and the manifest-vs-image gate run
 # them instead of failing with binary_missing. Also refresh markdownlint from
 # this build's version source: uv sync does not replace the older global Bun
-# package inherited from the pinned tools image (#3100).
+# package inherited from the pinned tools image (#3100). commitlint is bridged
+# for the launcher install-tools.sh now puts in front of it, which keeps bun
+# from auto-installing an unpinned preset at lint time; the pinned tools image
+# predates it.
 RUN chmod +x /app/scripts/utils/install-tools.sh && \
-    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint && \
+    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint,commitlint && \
     rm -rf /var/lib/apt/lists/*
 
 # Refresh the decoder even while FROM still pins an older tools image.
@@ -128,6 +131,7 @@ RUN echo "Smoke-testing tools as non-root user..." && \
     gosu lintro cargo clippy --version && \
     gosu lintro semgrep --version && \
     gosu lintro checkov --version && \
+    gosu lintro commitlint --version && \
     echo "Non-root tool smoke check passed."
 
 # No USER directive: the container starts as root so entrypoint.sh can detect
