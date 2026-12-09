@@ -430,6 +430,7 @@ def test_missing_black_retains_the_execution_gates_remediation(
     )
     console = runner.invoke(check_command, args)
     assert_that(console.exit_code).is_equal_to(int(strict))
+    assert expected.output is not None
     assert_that(console.output).contains(expected.output, "uv pip install black")
 
 

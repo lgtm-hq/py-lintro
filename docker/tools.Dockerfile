@@ -20,12 +20,12 @@
 # root Dockerfile until the FROM flip lands (see issue #1360).
 # =============================================================================
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS tools
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS tools
 
 ARG BUN_VERSION=1.4.4
-ARG UV_VERSION=0.13.7
+ARG UV_VERSION=0.13.13
 ARG PIP_VERSION=26.2.2
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.5
 
 LABEL maintainer="lgtm-hq"
 LABEL org.opencontainers.image.source="https://github.com/lgtm-hq/py-lintro"

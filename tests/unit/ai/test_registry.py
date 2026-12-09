@@ -404,7 +404,9 @@ def test_every_retired_model_is_refused_with_a_priced_replacement() -> None:
     for provider, record in all_metadata().items():
         for model, retired in record.retired_models.items():
             assert_that(record.pricing).contains_key(retired.replacement)
-            assert_that(retired_model_error(model, provider=provider)).contains(
+            assert_that(
+                retired_model_error(model, provider=provider),
+            ).is_not_none().contains(
                 f"use {retired.replacement!r} instead",
             )
 

@@ -22,8 +22,8 @@
     "@astrojs/sitemap": "^3.7.3",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/sora": "^5.3.0",
-    "@lgtm-hq/turbo-themes": "0.44.121",
-    "astro": "7.4.7",
+    "@lgtm-hq/turbo-themes": "0.44.122",
+    "astro": "7.4.14",
     "rehype-parse": "^9.0.1",
     "sanitize-html": "^2.18.1",
     "unist-util-visit": "^5.2.0"

@@ -42,4 +42,4 @@ def test_check_with_timeout(
 
     assert_that(result.success).is_false()
     # The timeout should be recorded in the output
-    assert_that(result.output).contains("timeout")
+    assert_that(result.output).is_not_none().contains("timeout")

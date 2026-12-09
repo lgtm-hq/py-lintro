@@ -8,6 +8,7 @@ import subprocess  # nosec B404 - drives install-semgrep.sh with a fixed argv
 import tomllib
 from pathlib import Path
 
+import pytest
 from assertpy import assert_that
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -220,3 +221,103 @@ def test_install_semgrep_script_help_and_dry_run() -> None:
     assert_that(dry_run.returncode).is_equal_to(0)
     assert_that(dry_run.stdout).contains("[DRY-RUN]")
     assert_that(dry_run.stdout).contains("uv pip sync")
+
+
+_STUB_UV = """#!/bin/sh
+# Stand-in for uv: `venv DIR` fabricates a venv whose entry points report the
+# stack hard limit they were started with; `pip sync|check` are no-ops.
+if [ "$1" = venv ]; then
+	mkdir -p "$2/bin"
+	for n in python semgrep pysemgrep semgrep-core; do
+		printf '#!/bin/sh\\necho "$0 hard=$(ulimit -Hs)"\\n' > "$2/bin/$n"
+		chmod 0755 "$2/bin/$n"
+	done
+fi
+"""
+
+
+def _install_with_stub_uv(tmp_path: Path) -> tuple[Path, Path]:
+    """Run the installer against a stub uv and return its venv and bin dirs.
+
+    Args:
+        tmp_path: Scratch directory holding the stub, venv and bin dir.
+
+    Returns:
+        The fabricated venv directory and the directory that received launchers.
+    """
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    stub = stub_dir / "uv"
+    stub.write_text(_STUB_UV, encoding="utf-8")
+    stub.chmod(0o755)
+    venv, bin_dir = tmp_path / "venv", tmp_path / "bin"
+    # Prime bin_dir with the symlinks an older install left behind: the
+    # installer must replace them, not write through them into the venv.
+    (venv / "bin").mkdir(parents=True)
+    bin_dir.mkdir()
+    for name in ("python", "semgrep", "pysemgrep", "semgrep-core"):
+        (venv / "bin" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (venv / "bin" / name).chmod(0o755)
+    (bin_dir / "semgrep").symlink_to(venv / "bin" / "semgrep")
+    result = subprocess.run(  # nosec B603 - fixed argv, shell=False, stub uv
+        [str(_INSTALL_SCRIPT), "--venv", str(venv), "--bin-dir", str(bin_dir)],
+        cwd=_REPO_ROOT,
+        env={"PATH": f"{stub_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    return venv, bin_dir
+
+
+def test_install_semgrep_launchers_do_not_clobber_the_venv(tmp_path: Path) -> None:
+    """semgrep/pysemgrep become launchers; the venv scripts and core stay intact.
+
+    Args:
+        tmp_path: Scratch directory for the stubbed install.
+    """
+    venv, bin_dir = _install_with_stub_uv(tmp_path)
+
+    for name in ("semgrep", "pysemgrep"):
+        launcher = bin_dir / name
+        assert_that(launcher.is_symlink()).is_false()
+        text = launcher.read_text(encoding="utf-8")
+        assert_that(text).contains("semgrep/semgrep#11979")
+        assert_that(text).contains(f'exec "{venv / "bin" / name}"')
+    # Writing through the stale symlink would have replaced the venv script.
+    assert_that((venv / "bin" / "semgrep").read_text(encoding="utf-8")).is_equal_to(
+        "#!/bin/sh\n",
+    )
+    assert_that((bin_dir / "semgrep-core").is_symlink()).is_true()
+
+
+def test_install_semgrep_launcher_caps_an_unlimited_stack_hard_limit(
+    tmp_path: Path,
+) -> None:
+    """The launcher bounds an unlimited hard stack limit (semgrep#11979).
+
+    Args:
+        tmp_path: Scratch directory for the stubbed install.
+    """
+    venv, bin_dir = _install_with_stub_uv(tmp_path)
+    # Entry points that report the hard limit they run under.
+    for name in ("semgrep", "pysemgrep"):
+        script = venv / "bin" / name
+        script.write_text('#!/bin/sh\necho "hard=$(ulimit -Hs)"\n', encoding="utf-8")
+
+    # Run in a child shell so lowering limits cannot leak into the test runner.
+    probe = (
+        "ulimit -Ss 8192 && ulimit -Hs unlimited 2>/dev/null || exit 77; "
+        f'"{bin_dir / "semgrep"}"'
+    )
+    result = subprocess.run(  # nosec B603 B607 - fixed argv, shell=False
+        ["/bin/sh", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 77:
+        pytest.skip("this host cannot start with an unlimited stack hard limit")
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    assert_that(result.stdout.strip()).is_equal_to("hard=8388608")

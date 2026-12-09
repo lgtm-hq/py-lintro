@@ -222,9 +222,9 @@ def test_build_output_with_outputs() -> None:
 
     output = aggregated.build_output()
 
-    assert_that(output).contains("Output 1")
-    assert_that(output).contains("Output 2")
-    assert_that(output).contains("\n")
+    assert_that(output).is_not_none().contains("Output 1")
+    assert_that(output).is_not_none().contains("Output 2")
+    assert_that(output).is_not_none().contains("\n")
 
 
 def test_build_output_with_skipped_files() -> None:
@@ -236,9 +236,9 @@ def test_build_output_with_skipped_files() -> None:
     output = aggregated.build_output()
 
     assert_that(output).is_not_none()
-    assert_that(output).contains("Skipped/failed 2 file(s)")
-    assert_that(output).contains("/path/to/file1.txt")
-    assert_that(output).contains("/path/to/file2.txt")
+    assert_that(output).is_not_none().contains("Skipped/failed 2 file(s)")
+    assert_that(output).is_not_none().contains("/path/to/file1.txt")
+    assert_that(output).is_not_none().contains("/path/to/file2.txt")
 
 
 def test_build_output_with_timeout() -> None:
@@ -250,7 +250,7 @@ def test_build_output_with_timeout() -> None:
     output = aggregated.build_output(timeout=30)
 
     assert_that(output).is_not_none()
-    assert_that(output).contains("timeout: 30s")
+    assert_that(output).is_not_none().contains("timeout: 30s")
 
 
 def test_build_output_with_execution_errors() -> None:
@@ -261,7 +261,7 @@ def test_build_output_with_execution_errors() -> None:
     output = aggregated.build_output()
 
     assert_that(output).is_not_none()
-    assert_that(output).contains("Failed to process 3 file(s)")
+    assert_that(output).is_not_none().contains("Failed to process 3 file(s)")
 
 
 def test_build_output_combines_outputs_and_errors() -> None:
@@ -274,9 +274,9 @@ def test_build_output_combines_outputs_and_errors() -> None:
     output = aggregated.build_output(timeout=60)
 
     assert_that(output).is_not_none()
-    assert_that(output).contains("Regular output")
-    assert_that(output).contains("Skipped/failed 1 file(s)")
-    assert_that(output).contains("timeout: 60s")
+    assert_that(output).is_not_none().contains("Regular output")
+    assert_that(output).is_not_none().contains("Skipped/failed 1 file(s)")
+    assert_that(output).is_not_none().contains("timeout: 60s")
 
 
 # =============================================================================

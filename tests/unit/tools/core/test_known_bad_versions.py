@@ -8,10 +8,10 @@ The rule has three cases for an installed tool version:
    tool per run.
 3. The pin or newer: runs, no message.
 
-The known-bad entries here are test-only: lintro still pins osv-scanner 2.7.0,
-so the real 2.7.0 entry cannot be listed until the pin moves to 2.7.1. One
-test-only bad release sits between the minimum (2.6.0) and the pin, the other
-above the pin.
+The known-bad entries here are test-only: lintro now pins osv-scanner 2.7.1, the
+release that fixed the npm ``resolved`` under-read of 2.7.0, but the real 2.7.0
+entry is separate work (#3556). One test-only bad release sits between the minimum
+(2.6.0) and the pin, the other above the pin.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ from lintro.utils.tool_snapshots import (
 #: A test-only bad release between osv-scanner's minimum (2.6.0) and its pin.
 _BAD = "2.6.5"
 
-#: A test-only bad release above osv-scanner's pin (2.7.0).
+#: A test-only bad release above osv-scanner's pin (2.7.1).
 _BAD_ABOVE_PIN = "2.8.0"
 
 _ENTRY = KnownBadVersion(
@@ -78,7 +78,7 @@ _ENTRY_BELOW_MIN = KnownBadVersion(
 )
 
 #: What every surface says to install instead of a known-bad osv-scanner.
-_INSTALL_PIN = "Install 2.7.0, the version lintro tests."
+_INSTALL_PIN = "Install 2.7.1, the version lintro tests."
 
 
 def _fake_osv_scanner(directory: Path, version: str) -> Path:
@@ -429,16 +429,19 @@ def test_refused_security_scanner_fails_the_run(
     assert_that(execution.strict).is_true()
     assert_that(result.success).is_false()
     assert_that(execution.reason).starts_with("security scanner did not run: ")
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "security scanner did not run, so nothing was scanned",
         f"Version {version} is refused",
         _ENTRY.reason,
         _ENTRY.reference,
     )
-    assert_that(result.output).ends_with(
-        f"(see {_ENTRY.reference}). Install 2.7.0, the version lintro tests.",
+    assert_that(result.output).is_not_none().ends_with(
+        f"(see {_ENTRY.reference}). {_INSTALL_PIN}",
     )
-    assert_that(result.output).does_not_contain("v2.6.0+", "lintro install")
+    assert_that(result.output).is_not_none().does_not_contain(
+        "v2.6.0+",
+        "lintro install",
+    )
 
 
 @pytest.mark.parametrize(
@@ -484,7 +487,7 @@ def test_below_minimum_outcome_depends_on_security(
     assert result is not None  # narrow: a refused version returns a result
     assert_that(result.outcome.execution).is_instance_of(expected)
     assert_that(result.success).is_equal_to(not tool_type_security)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "Version 1.0.0 is below minimum requirement 2.0.0",
         "To upgrade, run: lintro install --upgrade demo",
     )
@@ -546,7 +549,7 @@ def test_version_lag_override_does_not_run_a_known_bad_scanner(
 
     assert result is not None  # narrow: a refused version returns a result
     assert_that(result.success).is_false()
-    assert_that(result.unavailable_reason).contains(
+    assert_that(result.unavailable_reason).is_not_none().contains(
         f"Version {_BAD_ABOVE_PIN} is refused",
     )
 

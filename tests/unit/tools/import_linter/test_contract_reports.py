@@ -302,7 +302,7 @@ def test_traceback_on_stderr_fails_a_complete_looking_report(
 
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).ends_with(WARNING_TRACEBACK)
+    assert_that(result.output).is_not_none().ends_with(WARNING_TRACEBACK)
 
 
 def test_traceback_after_the_summary_is_a_crash(
@@ -327,4 +327,4 @@ def test_traceback_after_the_summary_is_a_crash(
 
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains(WARNING_TRACEBACK)
+    assert_that(result.output).is_not_none().contains(WARNING_TRACEBACK)

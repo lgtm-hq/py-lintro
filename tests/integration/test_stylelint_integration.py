@@ -124,7 +124,7 @@ def test_skips_without_config(tmp_path: Path) -> None:
     result = plugin.check([str(target)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("no stylelint configuration")
+    assert_that(result.output).is_not_none().contains("no stylelint configuration")
 
 
 @pytest.mark.parametrize("mechanism", ["stylelintignore", "ignoreFiles"])
@@ -262,7 +262,7 @@ def test_mixed_run_withholds_backslash_file_and_fails(styled_project: Path) -> N
         assert_that(result.execution_failed).is_true()
         assert_that(result.findings_complete).is_false()
         assert_that(result.inspected_files).is_none()
-        assert_that(result.output).contains("not inspected")
+        assert_that(result.output).is_not_none().contains("not inspected")
     assert_that(fixed.fixed_issues_count).is_greater_than(0)
     assert_that(normal.read_text()).does_not_contain("#FFFFFF")
     assert_that(unread.read_bytes()).is_equal_to(original)

@@ -245,7 +245,7 @@ def test_publish_npm_reusable_allowlist_carries_the_publish_hosts() -> None:
     attestation verify) and the artifact download service.
     """
     with_block = _publish_npm_jobs()["publish"]["with"]
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     endpoints = _endpoint_set(with_block["allowed-endpoints"])
     assert endpoints is not None  # literal list, narrow for mypy

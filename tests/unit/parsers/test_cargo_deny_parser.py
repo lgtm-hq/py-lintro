@@ -117,7 +117,7 @@ def test_parse_cargo_deny_output_advisory() -> None:
     assert_that(issues[0].advisory_severity).is_equal_to("HIGH")
     assert_that(issues[0].crate_name).is_equal_to("vulnerable-crate")
     assert_that(issues[0].crate_version).is_equal_to("0.9.0")
-    assert_that(issues[0].patched_versions).contains(">=1.0.1")
+    assert_that(issues[0].patched_versions).is_not_none().contains(">=1.0.1")
 
 
 def test_parse_cargo_deny_output_multiple_issues() -> None:

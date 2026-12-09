@@ -439,7 +439,7 @@ def test_measured_zero_residual_does_not_erase_execution_failure(
     )
 
     assert_that(result.success).is_false()
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(result.outcome.execution).is_equal_to(execution)
     assert_that(aggregate_tool_results([result], Action.FIX)).is_equal_to((0, 2, 0))
     assert_that(determine_exit_code(Action.FIX, [result], 0, 0)).is_equal_to(1)

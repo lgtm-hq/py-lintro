@@ -89,7 +89,7 @@ def test_module_only_bandit_is_launched_without_an_executable_path(
     assert_that(list(snap.command)).is_equal_to([sys.executable, "-m", "bandit"])
     assert_that(snap.binary_path).is_empty()
     assert_that(snap.version_unreadable).is_true()
-    assert_that(snap.probe_error).does_not_contain("not found in PATH")
+    assert_that(snap.probe_error).is_not_none().does_not_contain("not found in PATH")
 
 
 def test_module_only_bandit_with_unreadable_version_fails_the_run(
@@ -172,7 +172,7 @@ def test_cargo_subcommand_scanner_with_unreadable_version_fails_the_run(
 
     assert result is not None  # narrow: a refused version returns a result
     assert_that(result.success).is_false()
-    assert_that(result.unavailable_reason).contains(
+    assert_that(result.unavailable_reason).is_not_none().contains(
         "security scanner did not run",
         f'"{printed}"',
     )

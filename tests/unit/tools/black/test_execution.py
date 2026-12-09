@@ -113,11 +113,13 @@ def test_fix_retains_findings_surfaced_by_formatting(
     assert_that(result.success).is_false()
     assert_that(result.initial_issues).is_length(1)
     assert_that(result.initial_issues_count).is_equal_to(2)
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(2)
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.issues).extracting("file").is_equal_to([str(p) for p in files])
-    assert_that(result.output).contains("Found 2 issue(s)").does_not_contain("Fixed")
+    assert_that(result.output).is_not_none().contains(
+        "Found 2 issue(s)",
+    ).does_not_contain("Fixed")
 
 
 def test_fix_reformats_and_rechecks(
@@ -240,8 +242,8 @@ def test_fix_formats_files_despite_ruff_invalid_syntax(
     assert_that(result.fixed_issues_count).is_equal_to(1)
     assert_that(result.remaining_issues_count).is_equal_to(int(include_e501))
     assert_that(result.issues_count).is_equal_to(int(include_e501))
-    assert_that(result.output).contains("Fixed 1 issue(s)")
-    assert_that(result.output).does_not_contain("E501 supplement failed")
+    assert_that(result.output).is_not_none().contains("Fixed 1 issue(s)")
+    assert_that(result.output).is_not_none().does_not_contain("E501 supplement failed")
     assert_that(result.timed_out).is_false()
     if include_e501:
         assert_that(result.issues[-1]).has_file(str(long_file)).has_code("E501")
@@ -301,12 +303,12 @@ def test_check_surfaces_unmeasured_supplement(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_equal_to(timed_out)
     assert_that(result.inspected_files).is_equal_to(False if timed_out else None)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "E501 supplement failed",
         reason,
         black_output.rstrip(),
     )
-    assert_that(result.output).does_not_contain("\n\nE501")
+    assert_that(result.output).is_not_none().does_not_contain("\n\nE501")
     assert_that(result.issues_count).is_equal_to(0 if black_clean else 1)
     assert_that(result.skipped).is_false()
 
@@ -351,7 +353,7 @@ def test_check_missing_ruff_preserves_black_verdict(
 
     assert_that(result.success).is_equal_to(black_success)
     assert_that(result.issues_count).is_equal_to(expected_count)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "E501 supplement skipped",
         "Ruff not found",
         output.rstrip(),
@@ -431,7 +433,10 @@ def test_fix_retains_supplement_timeout(
 
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("E501 supplement failed", "timed out after 30s")
+    assert_that(result.output).is_not_none().contains(
+        "E501 supplement failed",
+        "timed out after 30s",
+    )
     assert_that(result.issues_count).is_zero()
     assert_that(result.fixed_issues_count).is_equal_to(
         None if stage == "initial" else 0,
@@ -545,14 +550,14 @@ def test_fix_retains_e501_when_final_supplement_fails(
     assert_that(result.fixed_issues_count).is_equal_to(int(black_fixed))
     assert_that(result.remaining_issues_count).is_equal_to(1)
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "E501 supplement failed",
         reason,
         "E501 findings retained from the initial check",
         "line and column positions may be stale after formatting",
     )
     if not black_fixed:
-        assert_that(result.output).does_not_contain("Fixed")
+        assert_that(result.output).is_not_none().does_not_contain("Fixed")
     retained = result.issues[-1]
     assert_that(retained).has_file(str(py_file)).has_line(1).has_column(89)
     assert_that(retained).has_code("E501").has_fixable(False)
@@ -598,10 +603,10 @@ def test_fix_initial_supplement_failure_reports_unapplied_changes(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"would reformat {py_file}\nE501 supplement failed",
     )
-    assert_that(result.output).does_not_contain("Reformatted", "\n\nE501")
+    assert_that(result.output).is_not_none().does_not_contain("Reformatted", "\n\nE501")
     assert_that(result.issues).is_length(1)
     assert_that(result.issues[0].message).is_equal_to("Would reformat file")
     assert_that(py_file.read_text()).is_equal_to("x=1\n")
@@ -641,7 +646,10 @@ def test_fix_missing_ruff_keeps_formatting_result(
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.fixed_issues_count).is_equal_to(0 if remaining else 1)
     assert_that(result.remaining_issues_count).is_equal_to(1 if remaining else 0)
-    assert_that(result.output).contains("E501 supplement skipped", "Ruff not found")
+    assert_that(result.output).is_not_none().contains(
+        "E501 supplement skipped",
+        "Ruff not found",
+    )
     assert_that(str(result.output).count("E501 supplement skipped")).is_equal_to(1)
     assert_that(result.timed_out).is_false()
 
@@ -734,7 +742,7 @@ def _assert_failed_fix_baseline_preserved(
     apply_baseline(artifact, baseline)
     assert_that(artifact.exit_code).is_equal_to(1)
     assert_that(artifact.total_issues).is_equal_to(result.issues_count)
-    assert_that(artifact.tool_results[0].baselined_count).is_zero()
+    assert_that(artifact.tool_results[0].baselined_count).is_not_none().is_zero()
 
 
 @pytest.mark.parametrize(
@@ -796,7 +804,7 @@ def test_check_inspection_requires_complete_native_verdict(
     assert_that(result.issues_count).is_equal_to(count)
     if inspected is None:
         assert_that(result.inspected_paths).is_none()
-        assert_that(result.output).contains(report.rstrip())
+        assert_that(result.output).is_not_none().contains(report.rstrip())
         assert_that(snapshot([result], root=tmp_path).entries).is_empty()
         maintained = maintain_baseline(
             baseline,
@@ -902,7 +910,10 @@ def test_fix_incomplete_pass_cannot_claim_inspection_or_measured_fixes(
     if report:
         assert_that(result.output).is_equal_to(report)
     else:
-        assert_that(result.output).contains("exit code 1", "No stdout/stderr")
+        assert_that(result.output).is_not_none().contains(
+            "exit code 1",
+            "No stdout/stderr",
+        )
     totals = aggregate_tool_results([result], Action.FIX)
     assert_that(totals).is_equal_to((len(expected_files), 0, 0))
     assert_that(result.issues).extracting("file").is_equal_to(expected_files)
@@ -1134,7 +1145,10 @@ def test_silent_black_exit_names_quiet_setting(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains("No stdout/stderr", "`quiet = true`")
+    assert_that(result.output).is_not_none().contains(
+        "No stdout/stderr",
+        "`quiet = true`",
+    )
     assert_that(file.read_text()).is_equal_to("x=1\n")
 
 

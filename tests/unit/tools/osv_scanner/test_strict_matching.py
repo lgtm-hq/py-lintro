@@ -1,7 +1,7 @@
 """Each osv-scanner rule matches exactly and completely (#3352).
 
 Reproductions of runs that used to read as complete, and standard error
-captured from osv-scanner 2.4.0 and 2.7.1 for several unsatisfiable or
+captured from osv-scanner 2.4.0 and 2.7.1 for several unsatisfiable or  # meta-guard: allow
 private manifests, written with ``{root}`` for the scanned directory
 (relative to ``/``, as osv-scanner prints it).
 """
@@ -56,15 +56,17 @@ _PRIVATE = (
 #: package public PyPI does not have.
 _CAPTURES: dict[str, str] = {
     "two-2.4.0": _HEADER + _impossible("a") + _impossible("b"),
-    "two-2.7.1": _HEADER + _impossible("a") + _impossible("b"),
+    "two-2.7.1": _HEADER + _impossible("a") + _impossible("b"),  # meta-guard: allow
     "three-2.4.0": (
         _HEADER + _impossible("a") + _impossible("c") + _impossible("b", "requests")
     ),
-    "three-2.7.1": (
+    "three-2.7.1": (  # meta-guard: allow
         _HEADER + _impossible("a") + _impossible("b", "requests") + _impossible("c")
     ),
     "mix-2.4.0": _HEADER + _impossible("a") + _impossible("c", "django") + _PRIVATE,
-    "mix-2.7.1": _HEADER + _impossible("a") + _impossible("c", "django") + _PRIVATE,
+    "mix-2.7.1": (  # meta-guard: allow
+        _HEADER + _impossible("a") + _impossible("c", "django") + _PRIVATE
+    ),
 }
 
 #: The manifests each case names.
@@ -75,14 +77,14 @@ _CAPTURE_FILES: dict[str, tuple[str, ...]] = {
 }
 
 #: Two pins no version satisfies together (``flask==2.0.0`` and
-#: ``werkzeug==1.0.0``), 2.4.0 and 2.7.1 alike, at exit 1 with findings.
+#: ``werkzeug==1.0.0``), 2.4.0 and 2.7.1 alike, at exit 1 with findings.  # meta-guard: allow
 _CONFLICT_STDERR = (
     f"{_HEADER}failed resolution for {{root}}/requirements.txt: resolution "
     'impossible:\nrequirements conflict: werkzeug: "==1.0.0,>=2.0"\n\n'
 )
 
 
-#: What osv-scanner 2.7.1 printed for square/okhttp's ``maven-tests/pom.xml``,
+#: What osv-scanner 2.7.1 printed for square/okhttp's ``maven-tests/pom.xml``,  # meta-guard: allow
 #: which imports ``okhttp-bom`` by a SNAPSHOT range, at ``--verbosity error``
 #: (exit 127). deps.dev drops a failed BOM import, so the same line follows
 #: an unreachable Maven Central (#3559).
@@ -171,7 +173,7 @@ def test_excluded_file_error_naming_an_included_file_is_kept(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{str(tmp_path).lstrip('/')}/app/package-lock.json: rpc error: unavailable",
     )
 
@@ -193,7 +195,9 @@ def test_stdout_that_is_more_than_one_report_at_exit_0_is_incomplete(
     result = _check(osv_scanner_plugin, tmp_path, returncode=0, stdout=stdout)
 
     _assert_incomplete(result)
-    assert_that(result.output).starts_with("OSV-Scanner's report could not be read")
+    assert_that(result.output).is_not_none().starts_with(
+        "OSV-Scanner's report could not be read",
+    )
 
 
 def test_no_sources_line_with_more_text_is_not_no_files(
@@ -215,7 +219,7 @@ def test_no_sources_line_with_more_text_is_not_no_files(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains(line)
+    assert_that(result.output).is_not_none().contains(line)
 
 
 @pytest.mark.parametrize("case", sorted(_CAPTURES))
@@ -302,7 +306,9 @@ def test_undecodable_stderr_is_quoted_with_replacement(
         )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("failed reading calf�.lock: rpc error")
+    assert_that(result.output).is_not_none().contains(
+        "failed reading calf�.lock: rpc error",
+    )
 
 
 def test_other_tools_keep_strict_decoding(tmp_path: Path) -> None:
@@ -350,6 +356,6 @@ def test_maven_empty_constraint_is_incomplete_and_quoted(
 
     _assert_incomplete(result)
     assert_that(tool_notes(result.metadata)).is_empty()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         _EMPTY_CONSTRAINT_LINE.replace("{root}", str(tmp_path).lstrip("/")),
     )

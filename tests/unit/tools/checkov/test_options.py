@@ -253,7 +253,9 @@ def test_doc_url_returns_policy_index(checkov_plugin: CheckovPlugin) -> None:
     Args:
         checkov_plugin: The plugin under test.
     """
-    assert_that(checkov_plugin.doc_url("CKV_AWS_23")).contains("checkov.io")
+    assert_that(checkov_plugin.doc_url("CKV_AWS_23")).is_not_none().contains(
+        "checkov.io",
+    )
     assert_that(checkov_plugin.doc_url("")).is_none()
 
 

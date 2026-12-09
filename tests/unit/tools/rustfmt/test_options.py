@@ -82,8 +82,12 @@ def test_definition_version_command(rustfmt_plugin: RustfmtPlugin) -> None:
         rustfmt_plugin: The RustfmtPlugin instance to test.
     """
     assert_that(rustfmt_plugin.definition.version_command).is_not_none()
-    assert_that(rustfmt_plugin.definition.version_command).contains("rustfmt")
-    assert_that(rustfmt_plugin.definition.version_command).contains("--version")
+    assert_that(rustfmt_plugin.definition.version_command).is_not_none().contains(
+        "rustfmt",
+    )
+    assert_that(rustfmt_plugin.definition.version_command).is_not_none().contains(
+        "--version",
+    )
 
 
 # =============================================================================

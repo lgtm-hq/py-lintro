@@ -45,9 +45,11 @@ def test_check_names_the_configuration_error_without_a_parse_failure(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues_count).is_zero()
-    assert_that(result.output).contains(REASON).does_not_contain("Malformed")
+    assert_that(result.output).is_not_none().contains(REASON).does_not_contain(
+        "Malformed",
+    )
     assert_that(str(result.output).count("Unknown dialect")).is_equal_to(1)
 
 
@@ -71,8 +73,8 @@ def test_fix_leaves_accounting_unknown_after_a_configuration_error(
     assert_that(result.residual_unknown_reason).is_equal_to("SQLFluff could not run.")
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.parse_failures_count).is_zero()
-    assert_that(result.output).contains(REASON)
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
+    assert_that(result.output).is_not_none().contains(REASON)
 
 
 TRACEBACK = (
@@ -155,7 +157,9 @@ def test_fix_without_a_lint_verdict_is_unmeasured(
     assert_that(result.residual_unknown_reason).is_equal_to(reason)
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.output).contains(message).does_not_contain("Traceback")
+    assert_that(result.output).is_not_none().contains(message).does_not_contain(
+        "Traceback",
+    )
 
 
 def test_empty_report_is_tracked_even_past_the_subprocess_override(
@@ -175,7 +179,7 @@ def test_empty_report_is_tracked_even_past_the_subprocess_override(
     assert_that(result.execution_failed).is_true()
     assert_that(result.residual_unknown).is_true()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("SQLFluff printed no report.")
+    assert_that(result.output).is_not_none().contains("SQLFluff printed no report.")
 
 
 def test_malformed_findings_report_is_a_parse_failure_not_a_run_error(
@@ -202,6 +206,6 @@ def test_malformed_findings_report_is_a_parse_failure_not_a_run_error(
     )
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "SQLFluff printed a report that could not be fully parsed",
     ).does_not_contain("could not run")

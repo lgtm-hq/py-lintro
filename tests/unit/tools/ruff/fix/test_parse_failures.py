@@ -62,7 +62,7 @@ def test_fix_retains_larger_lint_report_through_formatting(
         3 if format_stage == "timeout" else 2,
     )
     assert_that(result.issues_count).is_equal_to(result.remaining_issues_count)
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
 
 
 @pytest.mark.parametrize("stage", ["initial", "final", "both", "lint-disabled"])
@@ -220,7 +220,7 @@ def test_fix_accepts_null_code_diagnostics(
             {"format": False, "unsafe_fixes": True},
         )
 
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.success).is_equal_to(fixed)
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.initial_issues[0].get_code()).is_empty()
@@ -245,7 +245,7 @@ def test_fix_empty_reports_stay_clean(
         result = ruff_plugin.fix([temp_python_file], {"format": False})
 
     assert_that(result.success).is_true()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues_count).is_zero()
 
 

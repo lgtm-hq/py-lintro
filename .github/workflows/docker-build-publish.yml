@@ -70,7 +70,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -121,8 +121,10 @@ jobs:
     # Base image (tools layer) publishes before full; a full-image failure must
     # not block repairing py-lintro-base tags during backfill dispatch.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -180,8 +182,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -201,8 +203,10 @@ jobs:
       needs.resolve-endpoints.result == 'success' &&
       needs.docker-base.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -260,8 +264,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -289,8 +293,10 @@ jobs:
       needs.resolve-endpoints.result == 'success' &&
       needs.docker-full.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@f036fe81da14f3171288374521514051fe78ea67 # v0.119.1
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -348,8 +354,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: 'f036fe81da14f3171288374521514051fe78ea67' # v0.119.1
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt (see docker-base).

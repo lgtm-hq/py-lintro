@@ -211,7 +211,7 @@ def test_candidate_workflow_preserves_digest_push_security_contract() -> None:
     assert_that(mint_index).is_equal_to(commit_index - 1)
     assert_that(mint["if"]).is_equal_to("steps.update.outputs.changed == 'true'")
     assert_that(mint["uses"]).is_equal_to(
-        "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510",
+        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
     )
     assert_that(mint["with"]).is_equal_to(
         {
@@ -321,7 +321,8 @@ def test_candidate_cleanup_age_floor_is_dispatchable() -> None:
     trigger = _trigger(workflow)
     dispatch = trigger["workflow_dispatch"]
     assert isinstance(dispatch, dict)
-    assert_that(dispatch["inputs"]).contains_key("candidate_min_age_days")
+    inputs: dict[str, Any] = dispatch["inputs"]
+    assert_that(inputs).contains_key("candidate_min_age_days")
     assert_that(dispatch["inputs"]["candidate_min_age_days"]["default"]).is_equal_to(14)
 
     jobs = workflow["jobs"]

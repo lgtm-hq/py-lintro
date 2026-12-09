@@ -346,7 +346,10 @@ def test_fix_mixed_findings_counts_verified_partial_fixes(tmp_path: Path) -> Non
     assert_that(result.issues).extracting("code").is_equal_to(
         ["eslint(no-empty)"],
     )
-    assert_that(result.output).contains("Fixed 2 issue(s)", "cannot be auto-fixed")
+    assert_that(result.output).is_not_none().contains(
+        "Fixed 2 issue(s)",
+        "cannot be auto-fixed",
+    )
 
 
 def test_fix_clean_file_unchanged(

@@ -1,6 +1,6 @@
 """The fixed list of parser messages that drops an excluded file's error (#3553).
 
-The corpus in ``captured_parser_messages`` holds what osv-scanner 2.7.1
+The corpus in ``captured_parser_messages`` holds what osv-scanner 2.7.1  # meta-guard: allow
 printed for deliberately broken files. Every captured message must match its
 template, and every template must be matched by a captured message, so the
 list carries nothing that was not seen. Text a template does not describe is

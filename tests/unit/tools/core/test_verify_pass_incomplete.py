@@ -171,7 +171,9 @@ def test_failed_verify_check_keeps_its_findings_and_leaves_residual_unknown() ->
     folded = _fold(VerifyOutcome(tool=_TOOL, result=verify))
 
     assert_that(folded.residual_unknown).is_true()
-    assert_that(folded.residual_unknown_reason).contains("ruff crashed on b.py")
+    assert_that(folded.residual_unknown_reason).is_not_none().contains(
+        "ruff crashed on b.py",
+    )
     assert_that(folded.remaining_issues_count).is_none()
     assert_that(folded.fixed_issues_count).is_none()
     assert_that([issue.message for issue in folded.issues]).contains("new")

@@ -78,8 +78,8 @@ required):
   reruns it up to three times. Do not "fix" that red by re-greening the gate: wait for
   the rerun, or find out why the runner keeps dying.
 - The interpreter is the system Python (3.12); `requires-python` is `>=3.11`. CI's
-  compatibility matrix runs the suite on 3.11, 3.12, 3.13 and 3.14; the coverage job
-  runs on 3.14 alone (`.github/workflows/test-ci.yml`).
+  compatibility matrix runs the suite on 3.11, 3.12, 3.13, 3.14 and 3.15; the coverage
+  job runs on 3.15 alone (`.github/workflows/test-ci.yml`).
 - **`[dependency-groups] dev` in `pyproject.toml` is the only dev dependency list**
   (#2314; the sibling `ai-runtime` group is a dependency fix-up, not a dev list, and a
   default group so it needs no flag — see below). There is no `dev` or `test` extra:

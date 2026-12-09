@@ -55,7 +55,7 @@ def test_check_with_timeout(
             result = semgrep_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_with_json_parse_error(
@@ -248,7 +248,7 @@ def test_parse_semgrep_output_with_cwe() -> None:
     issues = parse_semgrep_output(output)
 
     assert_that(issues).is_length(1)
-    assert_that(issues[0].cwe).contains("CWE-89")
+    assert_that(issues[0].cwe).is_not_none().contains("CWE-89")
 
 
 def test_parse_semgrep_output_none_input() -> None:

@@ -221,7 +221,7 @@ def test_hidden_targets_need_a_pack_directory_in_scope_above_cwd(
         scopes=[scope],
     )
     if hidden:
-        assert_that(reason).contains(
+        assert_that(reason).is_not_none().contains(
             PACK,
             f"{hidden} file(s) under scripts/ were not checked",
             f"(first: {files[0]})",
@@ -274,7 +274,9 @@ def test_absolute_scopes_count_directories_from_their_start(
         scopes=[str(tmp_path / scope) for scope in scopes],
     )
     if hidden:
-        assert_that(reason).contains("1 file(s) under scripts/ were not checked")
+        assert_that(reason).is_not_none().contains(
+            "1 file(s) under scripts/ were not checked",
+        )
     else:
         assert_that(reason).is_none()
 
@@ -293,7 +295,9 @@ def test_target_outside_every_scope_falls_back_to_cwd(tmp_path: Path) -> None:
         files=["fmt.sh"],
         scopes=[],
     )
-    assert_that(reason).contains("1 file(s) under scripts/ were not checked")
+    assert_that(reason).is_not_none().contains(
+        "1 file(s) under scripts/ were not checked",
+    )
 
 
 def test_pack_tracks_builtin_format_claimants() -> None:

@@ -47,11 +47,15 @@ def test_concurrent_executions_keep_their_own_diagnostics(
     with patch.object(BaseToolPlugin, "_run_subprocess_result", side_effect=fake_run):
         results["first"] = first.check([str(first_sql)], {})
 
-    assert_that(results["first"].output).contains("boom-first").does_not_contain(
+    assert_that(results["first"].output).is_not_none().contains(
+        "boom-first",
+    ).does_not_contain(
         "boom-second",
     )
-    assert_that(results["second"].output).contains("boom-second").does_not_contain(
+    assert_that(results["second"].output).is_not_none().contains(
+        "boom-second",
+    ).does_not_contain(
         "boom-first",
     )
     assert_that(results["first"].execution_failed).is_true()
-    assert_that(results["first"].parse_failures_count).is_zero()
+    assert_that(results["first"].parse_failures_count).is_not_none().is_zero()

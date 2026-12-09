@@ -263,7 +263,9 @@ def test_rerun_leaves_the_registry_singleton_refusal_state_untouched(
     rerun = (results or [])[0]
     assert_that(rerun.execution_failed).is_true()
     assert_that(rerun.findings_complete).is_false()
-    assert_that(rerun.output).starts_with(f"lintro refused to run {_TOOL}:")
+    assert_that(rerun.output).is_not_none().starts_with(
+        f"lintro refused to run {_TOOL}:",
+    )
 
 
 def test_validation_leaves_the_registry_singleton_refusal_state_untouched(

@@ -136,7 +136,7 @@ def test_pack_can_run_alone_or_with_explicit_config(tmp_path: Path) -> None:
         tmp_path: Empty project root.
     """
     plugin = SemgrepPlugin()
-    assert_that(plugin.options["rule_packs"]).is_empty()
+    assert_that(plugin.options["rule_packs"]).is_instance_of(list).is_empty()
     plugin.set_options(rule_packs=[PACK])
     cmd = plugin._build_check_command(["sample.py"], cwd=str(tmp_path))
     assert_that(cmd.count("--config")).is_equal_to(1)
@@ -292,7 +292,7 @@ def test_bad_pack_options_raise_configuration_error(packs: object) -> None:
     plugin = SemgrepPlugin()
     with pytest.raises(ConfigurationError, match="rule pack|rule_packs"):
         plugin.set_options(rule_packs=packs)
-    assert_that(plugin.options["rule_packs"]).is_empty()
+    assert_that(plugin.options["rule_packs"]).is_instance_of(list).is_empty()
 
 
 @pytest.mark.parametrize("toml", [False, True], ids=["yaml", "pyproject"])
@@ -343,7 +343,7 @@ def test_pack_config_round_trip_and_execution(
         lintro_config=config,
     )
     assert_that(configured.options["rule_packs"]).is_equal_to([PACK])
-    assert_that(template.options["rule_packs"]).is_empty()
+    assert_that(template.options["rule_packs"]).is_instance_of(list).is_empty()
 
 
 @pytest.mark.parametrize("packs", [["python/typo"], None, "python/none-coercion"])

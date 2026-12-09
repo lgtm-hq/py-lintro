@@ -52,7 +52,7 @@ def test_release_workflows_use_paired_egress_presets() -> None:
         },
     )
     assert_that(version_pr["jobs"]["version-pr"]["with"]["egress-preset"]).is_equal_to(
-        "pypi",
+        "release-version-pr",
     )
     assert_that(version_pr["jobs"]["version-pr"]["permissions"]).is_equal_to(
         {
@@ -689,7 +689,7 @@ def test_release_recovery_entry_calls_the_reusable_with_the_tag_path_values() ->
         ".github/workflows/publish-pypi-on-tag.yml",
     )
     assert_that(with_block["dry-run"]).is_equal_to("${{ inputs.dry-run }}")
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     # The npm resume must see exactly the package set the tag path staged.
     assert_that(with_block["npm-artifact-name"]).is_equal_to(
         publish_npm["artifact-name"],
@@ -758,7 +758,7 @@ def test_release_failure_notifier_runs_after_every_publish_job() -> None:
     assert_that(with_block["workflow-key"]).is_equal_to("publish-pypi-on-tag")
     assert_that(with_block["tag"]).is_equal_to("${{ github.ref_name }}")
     assert_that(with_block["channels"]).is_equal_to("${{ toJson(needs) }}")
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
     assert_that(job).does_not_contain_key("secrets")
     assert_that(list(publish["jobs"])[-1]).is_equal_to("notify-failure")

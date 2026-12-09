@@ -274,7 +274,7 @@ def test_check_preserves_output_on_failure(
     # so users can see what went wrong
     if not result.success:
         assert_that(result.output).is_not_none()
-        assert_that(result.output).is_not_empty()
+        assert_that(result.output).is_not_none().is_not_empty()
 
 
 # --- Tests for YamllintPlugin.set_options method ---

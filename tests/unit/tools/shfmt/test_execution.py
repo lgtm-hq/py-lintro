@@ -116,7 +116,7 @@ def test_check_with_no_shell_files(
         result = shfmt_plugin.check([str(non_sh_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")
 
 
 # =============================================================================
@@ -227,4 +227,4 @@ def test_fix_with_nothing_to_fix(
             result = shfmt_plugin.fix([str(test_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No fixes needed")
+    assert_that(result.output).is_not_none().contains("No fixes needed")

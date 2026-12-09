@@ -204,4 +204,6 @@ def test_check_with_dropped_records_is_an_incomplete_run(
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues_count).is_equal_to(1 if keep_valid else 0)
-    assert_that(result.output).contains("1 finding record(s) lintro could not parse")
+    assert_that(result.output).is_not_none().contains(
+        "1 finding record(s) lintro could not parse",
+    )

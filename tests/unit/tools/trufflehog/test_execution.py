@@ -130,8 +130,8 @@ def test_check_fails_when_resolved_scan_target_disappears(
         result = trufflehog_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("disappeared before execution")
-    assert_that(result.output).contains(str(test_file.resolve()))
+    assert_that(result.output).is_not_none().contains("disappeared before execution")
+    assert_that(result.output).is_not_none().contains(str(test_file.resolve()))
     assert_that(result.parse_failures_count).is_equal_to(1)
     run_mock.assert_not_called()
 
@@ -155,8 +155,8 @@ def test_check_fails_when_config_is_absent(
         result = trufflehog_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("config file does not exist")
-    assert_that(result.output).contains(str(missing_config))
+    assert_that(result.output).is_not_none().contains("config file does not exist")
+    assert_that(result.output).is_not_none().contains(str(missing_config))
     run_mock.assert_not_called()
 
 

@@ -55,7 +55,7 @@ def test_check_without_cargo_toml_skips(
     result = clippy_plugin.check([str(rs_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("No Cargo.toml found")
 
 
 def test_check_names_the_actual_rejection_reason(
@@ -78,9 +78,9 @@ def test_check_names_the_actual_rejection_reason(
     result = clippy_plugin.check([str(tmp_path)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).does_not_contain("No Cargo.toml found")
-    assert_that(result.output).contains("only a package")
-    assert_that(result.output).ends_with("skipping clippy.")
+    assert_that(result.output).is_not_none().does_not_contain("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("only a package")
+    assert_that(result.output).is_not_none().ends_with("skipping clippy.")
 
 
 def test_check_with_clean_run(clippy_plugin: ClippyPlugin, tmp_path: Path) -> None:
@@ -235,7 +235,7 @@ def test_fix_keeps_additional_compiler_findings(
     assert_that(result.success).is_false()
     assert_that(result.initial_issues).is_length(1)
     assert_that(result.initial_issues_count).is_equal_to(2)
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(2)
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.issues).extracting("line").is_equal_to([42, 43])

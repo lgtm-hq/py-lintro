@@ -155,7 +155,7 @@ def test_fix_with_native_multiline_warning(
     source_path.write_text(source)
     tool = RuffPlugin()
     checked = tool.check([str(source_path)], {"format_check": False})
-    assert_that(checked.parse_failures_count).is_zero()
+    assert_that(checked.parse_failures_count).is_not_none().is_zero()
     assert_that(checked.findings_complete).is_true()
     assert_that(checked.issues).extracting("code").is_equal_to(initial_codes)
 
@@ -167,7 +167,7 @@ def test_fix_with_native_multiline_warning(
     assert_that(source_path.read_text()).is_equal_to(expected_source)
     assert_that(result.initial_issues).extracting("code").is_equal_to(initial_codes)
     assert_that(result.issues).extracting("code").is_equal_to(remaining_codes)
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.initial_issues_count).is_equal_to(len(initial_codes))
     assert_that(result.fixed_issues_count).is_equal_to(
         len(initial_codes) - len(remaining_codes),

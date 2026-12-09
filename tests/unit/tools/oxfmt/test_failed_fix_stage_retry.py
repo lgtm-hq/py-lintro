@@ -55,4 +55,4 @@ def test_failed_write_then_clean_retry_stays_unmeasured(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).extracting("file").is_equal_to(["test.js"])
-    assert_that(result.output).contains("EACCES")
+    assert_that(result.output).is_not_none().contains("EACCES")

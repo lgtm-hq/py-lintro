@@ -40,7 +40,7 @@ def test_check_with_timeout(
         result = gitleaks_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_with_execution_failure(
@@ -70,7 +70,7 @@ def test_check_with_execution_failure(
         result = gitleaks_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Gitleaks failed")
+    assert_that(result.output).is_not_none().contains("Gitleaks failed")
 
 
 def test_fix_raises_not_implemented_error(

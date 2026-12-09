@@ -61,7 +61,7 @@ def test_check_no_astro_files(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("No Astro files to check.")
+    assert_that(result.output).is_not_none().contains("No Astro files to check.")
 
 
 def test_check_no_astro_config_proceeds_with_defaults(
@@ -116,7 +116,7 @@ def test_check_skips_when_node_modules_is_missing(
     assert_that(result.success).is_true()
     assert_that(result.skipped).is_true()
     assert_that(result.skip_reason).is_equal_to("node_modules not found")
-    assert_that(result.output).contains("--auto-install")
+    assert_that(result.output).is_not_none().contains("--auto-install")
     mock_run.assert_not_called()
 
 
