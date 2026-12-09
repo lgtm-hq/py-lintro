@@ -205,14 +205,20 @@ def test_markdownlint_dependency_lockfiles_remain_patched(
 _SEMGREP_LOCK = Path("requirements-semgrep.txt")
 _MCP_V2_AFFECTED = ">=2.0.0,<2.2.0"
 _SEMGREP_ONLY_ADVISORIES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "GHSA-xcq7-p3pf-p88h": ("opentelemetry-api", ("<1.45.1",)),
-    "GHSA-mf5v-w3w3-f6cg": ("opentelemetry-api", ("<1.45.2",)),
     "GHSA-84m7-p3x7-pcfv": ("mcp", (">=1.8.0,<1.30.0", _MCP_V2_AFFECTED)),
     "GHSA-5h93-6whr-6q8j": ("mcp", (">=1.8.0,<1.30.0", _MCP_V2_AFFECTED)),
     "GHSA-rwrf-2pqf-9j8j": ("mcp", (">=1.10.0,<1.30.0", _MCP_V2_AFFECTED)),
     "GHSA-w4fh-qvv9-3v23": ("mcp", ("<1.30.0", _MCP_V2_AFFECTED)),
     "GHSA-qx49-fqc8-xw99": ("mcp", (">=1.9.1,<1.30.0", ">=2.0.0a1,<2.2.0")),
     "GHSA-53pm-wgxf-c6qf": ("wcmatch", ("<11.2",)),
+}
+# Retired Semgrep-only advisories: Semgrep 1.188.0 admits the fixed
+# opentelemetry-api, so their OSV ignores were removed. They are kept only as
+# range data so the lockfile-parser tests below keep exercising real
+# advisory ranges; no OSV ignore exists for them.
+_RETIRED_ADVISORY_RANGES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "GHSA-xcq7-p3pf-p88h": ("opentelemetry-api", ("<1.45.1",)),
+    "GHSA-mf5v-w3w3-f6cg": ("opentelemetry-api", ("<1.45.2",)),
 }
 # Filenames the Python extractors of osv-scanner 2.7.1 (osv-scalibr 0.5.3)
 # accept. Its requirements extractor takes any ``.txt`` whose basename
@@ -379,12 +385,13 @@ def _affected_pins(root: Path, advisory: str) -> list[str]:
 
     Args:
         root: Repository root to scan.
-        advisory: Key of ``_SEMGREP_ONLY_ADVISORIES``.
+        advisory: Key of ``_SEMGREP_ONLY_ADVISORIES`` or
+            ``_RETIRED_ADVISORY_RANGES``.
 
     Returns:
         Sorted, de-duplicated affected pins outside the Semgrep lock.
     """
-    package, ranges = _SEMGREP_ONLY_ADVISORIES[advisory]
+    package, ranges = {**_RETIRED_ADVISORY_RANGES, **_SEMGREP_ONLY_ADVISORIES}[advisory]
     wanted = canonicalize_name(package)
     specifiers = [SpecifierSet(spec, prereleases=True) for spec in ranges]
     affected: set[str] = set()

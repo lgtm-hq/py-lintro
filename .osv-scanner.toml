@@ -5,32 +5,12 @@
 # necessary. Each entry is time-boxed via ignoreUntil so it cannot silently
 # outlive its rationale.
 #
-# Reverified 2026-11-30: Semgrep 1.187.0, the latest published release, still
-# requires mcp==1.29.0, opentelemetry-api~=1.37.0 and wcmatch~=8.3, so none of
-# the Semgrep-lock advisories below has a usable fix. Owner decision: every
-# such ignore is extended to 2027-01-05 and reassessed together then.
-
-# --- opentelemetry-api (PyPI, isolated Semgrep tool environment) ---
-# Reverified 2026-11-06: pinned Semgrep 1.184.0, the latest published release
-# (2026-11-05), still requires opentelemetry-api~=1.37.0, excluding the fixed
-# release 1.45.1.
-# Remove this temporary ignore when Semgrep permits the fixed telemetry stack.
-# Track: https://github.com/lgtm-hq/py-lintro/issues/2972
-
-[[IgnoredVulns]]
-id = "GHSA-xcq7-p3pf-p88h"
-ignoreUntil = 2027-01-05
-reason = "Reverified 2026-11-06: opentelemetry-api@1.37.0 in requirements-semgrep.txt (CVE-2026-114603) remains constrained by pinned Semgrep 1.184.0, the latest published release (2026-11-05), which requires opentelemetry-api~=1.37.0 and excludes fixed 1.45.1. No compatible release fixes the isolated Semgrep lock; the separate application uv.lock is patched to opentelemetry-api@1.45.2 and guarded by test_semgrep_telemetry_ignore_cannot_hide_vulnerable_application_lock, because this OSV ignore is advisory-global (also paired with pip-audit's advisory ignore list). Time-boxed temporary ignore under the unpatched-upstream policy, extended to 2027-01-05 by owner decision on 2026-11-30; not a claim of non-reachability. The flaw is quadratic CPU denial of service in TraceState.from_header on untrusted tracestate input; this dependency is in the isolated one-shot Semgrep CLI environment, not Lintro's application server. Recheck upstream constraints before expiry and remove once a compatible Semgrep release admits the fixed telemetry stack. Track: https://github.com/lgtm-hq/py-lintro/issues/2972"
-
-# GHSA-mf5v-w3w3-f6cg (CVE-2026-126360, published 2026-11-13) is the same
-# blocker: fixed in opentelemetry-api 1.45.2, but pinned Semgrep 1.184.0 and
-# Semgrep 1.185.0, the latest published release (2026-11-10), both still
-# require opentelemetry-api~=1.37.0 (reverified 2026-11-13).
-
-[[IgnoredVulns]]
-id = "GHSA-mf5v-w3w3-f6cg"
-ignoreUntil = 2027-01-05
-reason = "Reverified 2026-11-13: opentelemetry-api@1.37.0 in requirements-semgrep.txt (CVE-2026-126360) remains constrained by pinned Semgrep 1.184.0 and by Semgrep 1.185.0, the latest published release (2026-11-10), which both require opentelemetry-api~=1.37.0 and exclude fixed 1.45.2. No compatible release fixes the isolated Semgrep lock; the separate application uv.lock is patched to opentelemetry-api@1.45.2 and guarded by test_semgrep_telemetry_ignore_cannot_hide_vulnerable_application_lock, because this OSV ignore is advisory-global (also paired with pip-audit's advisory ignore list). Time-boxed temporary ignore under the unpatched-upstream policy, extended to 2027-01-05 by owner decision on 2026-11-30; not a claim of non-reachability. The flaw is quadratic-time regex backtracking (ReDoS, CPU denial of service) in TraceContextTextMapPropagator.extract() on an untrusted traceparent value carrying long whitespace and an embedded newline; this dependency is in the isolated one-shot Semgrep CLI environment, not Lintro's application server. Recheck upstream constraints before expiry and remove once a compatible Semgrep release admits the fixed telemetry stack. Track: https://github.com/lgtm-hq/py-lintro/issues/2972"
+# Reverified 2026-12-09: Semgrep 1.188.0, the latest published release, now
+# requires opentelemetry-api~=1.45.2 (locked at 1.45.3), so the two
+# opentelemetry-api ignores (GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg) were
+# removed. It still requires mcp==1.29.0 and wcmatch~=8.3, so none of the
+# remaining Semgrep-lock advisories below has a usable fix. Owner decision:
+# every such ignore stays extended to 2027-01-05 and is reassessed together then.
 
 # --- mcp (PyPI, transitive via semgrep) ---
 # GHSA-84m7-p3x7-pcfv (published 2026-10-15) is fixed in mcp 1.30.0, but the
