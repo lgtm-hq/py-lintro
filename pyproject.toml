@@ -538,8 +538,15 @@ exclude = [
   "^\\.lintro/",
 ]
 
+# assertpy >= 2 ships inline types: ``assert_that`` is ~20 overloads bounded by
+# large structural protocols. mypy re-walks that whole type graph for every
+# module that calls it (``patch_indirect_dependencies``), costing ~0.3s per test
+# module and taking a cold full-repo run from ~40s to ~370s (CI limit: 120s).
+# Treat assertpy as untyped (``Any``), as it was before 2.x, until mypy stops
+# re-walking it per module.
 [[tool.mypy.overrides]]
 module = ["assertpy"]
+follow_imports = "skip"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
