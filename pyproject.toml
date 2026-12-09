@@ -123,10 +123,11 @@ dev = [
   "pytest-cov>=7.0.0",
   "pytest-xdist>=3.8.0",
   "twine>=6.2.0",
-  # assertpy 2.x (Nov 2026) is the assertpy2 fork merged upstream: it ships
-  # type stubs that dispatch on the static type of the value, so an Optional
-  # value must be narrowed (``assert_that(x).is_not_none().contains(...)``)
-  # before type-specific matchers; see #2437.
+  # assertpy 2.x (Nov 2026) is the assertpy2 fork merged upstream and ships
+  # inline type stubs. mypy treats it as untyped (``Any``) via the
+  # follow_imports=skip override below (the stubs made cold mypy ~10x
+  # slower), so the ``.is_not_none()`` narrowing calls are runtime checks
+  # only; see #2437.
   "assertpy>=2.36,<3",
   "pytest-mock>=3.15.1",
   "bandit>=1.9.4",
