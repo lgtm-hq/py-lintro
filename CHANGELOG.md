@@ -21,6 +21,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.184.2] - 2026-12-09
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3600) (39404aa)
+
+### Fixed
+
+- **docker**: run bundled commitlint with bun auto-install off (#3602) (adccc72)
+
 ## [0.184.1] - 2026-12-09
 
 ### Changed
