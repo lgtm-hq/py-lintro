@@ -301,7 +301,6 @@ jobs:
       allowed-endpoints: >
         github.com:443
         api.github.com:443
-        actions.githubusercontent.com:443
         token.actions.githubusercontent.com:443
         codeload.github.com:443
         objects.githubusercontent.com:443
