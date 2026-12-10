@@ -75,7 +75,7 @@ is_signed() {
 		return 1
 	fi
 	# Inspect tag payload for signature blocks (PGP or SSH)
-	if git cat-file -p "$tag" | grep -qE -- '-----BEGIN (PGP|SSH) SIGNATURE-----'; then
+	if git cat-file -p "$tag" | grep -E -- '-----BEGIN (PGP|SSH) SIGNATURE-----' >/dev/null; then
 		return 0
 	fi
 	return 1

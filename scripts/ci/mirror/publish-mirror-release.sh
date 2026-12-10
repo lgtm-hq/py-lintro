@@ -73,7 +73,7 @@ BRANCH="mirror/bump-lintro-${VERSION}"
 cd "$MIRROR_DIR"
 
 tag_exists_remote() {
-	git ls-remote --tags origin "refs/tags/$1" | grep -q .
+	git ls-remote --tags origin "refs/tags/$1" | grep . >/dev/null
 }
 
 push_tag() {
@@ -243,7 +243,7 @@ base_oid="$(git rev-parse origin/main)"
 # rewrite the branch under the very PR that needs reusing or healing. If the
 # signed commit then fails after a heal, the old PR stays closed with no
 # replacement until the next run, which takes the fresh-branch path.
-if git ls-remote --heads origin "$BRANCH" | grep -q .; then
+if git ls-remote --heads origin "$BRANCH" | grep . >/dev/null; then
 	# One "number base mergeState" line per open PR for the head; an empty
 	# mergeStateStatus reads as UNKNOWN (not yet computed, not DIRTY).
 	open_prs="$(gh pr list --repo "$MIRROR_REPO" --head "$BRANCH" --state open \
