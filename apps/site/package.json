@@ -34,7 +34,7 @@
     "@pagefind/default-ui": "1.6.0",
     "@playwright/test": "1.65.2",
     "@types/sanitize-html": "2.16.2",
-    "@vitest/coverage-v8": "5.1.0",
+    "@vitest/coverage-v8": "5.1.2",
     "lightningcss": "1.33.0",
     "pagefind": "1.6.0",
     "parse-srcset": "1.0.2",
@@ -43,7 +43,7 @@
     "rehype-stringify": "10.0.1",
     "sax": "1.6.1",
     "typescript": "6.0.3",
-    "vitest": "5.1.0",
+    "vitest": "5.1.2",
     "yaml": "2.9.1"
   },
   "overrides": {
