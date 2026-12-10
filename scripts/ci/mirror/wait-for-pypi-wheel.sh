@@ -35,7 +35,7 @@ has_wheel() {
 	if command -v jq &>/dev/null; then
 		echo "$response" | jq -e '.urls[] | select(.packagetype == "bdist_wheel")' &>/dev/null
 	else
-		echo "$response" | grep -E -q '"packagetype"[[:space:]]*:[[:space:]]*"bdist_wheel"'
+		echo "$response" | grep -E '"packagetype"[[:space:]]*:[[:space:]]*"bdist_wheel"' >/dev/null
 	fi
 }
 

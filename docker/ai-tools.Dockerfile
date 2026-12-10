@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # =============================================================================
 # Lintro AI Tools Base Image
 # =============================================================================
@@ -26,7 +26,7 @@
 # =============================================================================
 
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:a7c263b4e1edfe2d4b8a085db86e32f5bb6465b98a8fabccf28c9dda2ba3da1f AS ai-tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:a51795ed21a4dfc4d0698445b9b6e565fb1fbc913cbf30e77bf835a9c27b346e AS ai-tools
 
 # Renovate: npm datasource for the two published CLIs, node-version for the
 # runtime. CURSOR_AGENT_VERSION has no Renovate datasource -- Cursor ships the

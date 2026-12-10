@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # =============================================================================
 # Lintro Tools Base Image
 # =============================================================================
@@ -22,7 +22,7 @@
 
 FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS tools
 
-ARG BUN_VERSION=1.4.4
+ARG BUN_VERSION=1.4.5
 ARG UV_VERSION=0.13.13
 ARG PIP_VERSION=26.2.2
 ARG GO_VERSION=1.27.5

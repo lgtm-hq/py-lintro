@@ -652,10 +652,10 @@ ensure_cargo_audit_deps() {
 
 	# Check which packages are missing
 	local missing_pkgs=()
-	if ! dpkg-query -W -f='${Status}' libssl-dev 2>/dev/null | grep -q "install ok installed"; then
+	if ! dpkg-query -W -f='${Status}' libssl-dev 2>/dev/null | grep "install ok installed" >/dev/null; then
 		missing_pkgs+=("libssl-dev")
 	fi
-	if ! command -v pkg-config &>/dev/null && ! dpkg-query -W -f='${Status}' pkg-config 2>/dev/null | grep -q "install ok installed"; then
+	if ! command -v pkg-config &>/dev/null && ! dpkg-query -W -f='${Status}' pkg-config 2>/dev/null | grep "install ok installed" >/dev/null; then
 		missing_pkgs+=("pkg-config")
 	fi
 

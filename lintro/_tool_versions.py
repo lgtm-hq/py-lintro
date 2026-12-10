@@ -81,9 +81,9 @@ _MANIFEST_PATH = Path(__file__).parent / "tools" / "manifest.json"
 # ``_generated_versions.py`` (versions).
 TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.ACTIONLINT: "1.7.12",
-    ToolName.BUF: "1.75.0",
+    ToolName.BUF: "1.76.0",
     ToolName.CARGO_AUDIT: "0.23.0",
-    ToolName.CARGO_DENY: "0.20.0",
+    ToolName.CARGO_DENY: "0.22.3",
     # checkov is a pypi distribution but deliberately not a pypi *seed*: it
     # requires ``packaging>=23,<24`` while lintro requires ``packaging>=25``,
     # so a pyproject pin makes ``uv lock`` unsatisfiable, and a
@@ -111,17 +111,17 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.CPPCHECK: "2.17.1",
     ToolName.DOTENV_LINTER: "4.0.0",
     ToolName.GITLEAKS: "8.30.1",
-    ToolName.GOLANGCI_LINT: "2.15.0",
-    ToolName.HADOLINT: "2.15.1",
+    ToolName.GOLANGCI_LINT: "2.16.0",
+    ToolName.HADOLINT: "2.16.1",
     ToolName.OSV_SCANNER: "2.7.1",
     ToolName.RUSTC: "1.100.1",
     # Bundled with the rustc toolchain — bump only alongside rustc (#2205).
     ToolName.RUSTFMT: "1.11.0",
-    ToolName.SHELLCHECK: "0.11.0",
-    ToolName.SHFMT: "3.14.1",
+    ToolName.SHELLCHECK: "0.12.0",
+    ToolName.SHFMT: "3.15.0",
     ToolName.TAPLO: "0.10.0",
     ToolName.TRUFFLEHOG: "3.100.1",
-    ToolName.TYPOS: "1.49.0",
+    ToolName.TYPOS: "1.53.0",
     ToolName.VALE: "3.30.0",
 }
 

@@ -91,11 +91,11 @@ trap cleanup EXIT
 log_info "Starting memory trace (interval ${TRACE_INTERVAL}s) -> ${TRACE_LOG}"
 "${SCRIPT_DIR}/memory-sampler.sh" start \
 	"${TRACE_LOG}" "${TRACE_PID_FILE}" "${TRACE_INTERVAL}" || {
-	# Instrumentation must never block the thing it is measuring.
-	log_warning "Memory sampler failed to start; running without a trace"
-	trap - EXIT
-	exec "$@"
-}
+		# Instrumentation must never block the thing it is measuring.
+		log_warning "Memory sampler failed to start; running without a trace"
+		trap - EXIT
+		exec "$@"
+	}
 
 # Stream new sampler output into this step's stdout.
 #
