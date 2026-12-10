@@ -518,13 +518,6 @@ Installs the lockfile-pinned semgrep into an isolated venv and puts `semgrep`,
 (#2104); this script is the supported install path for the committed
 `requirements-semgrep.txt` pin. Also called by `install-tools.sh`.
 
-`semgrep` and `pysemgrep` are small launchers rather than symlinks: on CPython 3.15
-semgrep derives `semgrep-core`'s stack limit from the hard stack limit, which is
-unlimited in Docker and on GitHub runners, and the engine then segfaults
-(`semgrep-core exited with -11!`, semgrep/semgrep#11979). The launcher caps an unlimited
-hard limit first. Remove it once a semgrep release carries the upstream fix
-(semgrep/semgrep#11987).
-
 **Usage:**
 
 ```bash
