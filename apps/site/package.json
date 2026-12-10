@@ -47,6 +47,7 @@
     "yaml": "2.9.1"
   },
   "overrides": {
+    "css-what": "^8.1.0",
     "yaml": "^2.9.0",
     "vite": "^8.3.5",
     "fast-uri": "4.2.3",
