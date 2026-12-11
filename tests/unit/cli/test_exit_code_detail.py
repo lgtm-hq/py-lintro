@@ -12,6 +12,7 @@ import pytest
 from assertpy import assert_that
 from click.testing import CliRunner, Result
 
+from lintro.ai.hook import AIPostExecutionHook
 from lintro.cli import cli
 from lintro.config.config_loader import get_config
 from lintro.enums.probe_failure import ProbeFailure
@@ -130,7 +131,7 @@ def test_usage_error_keeps_exit_two(project: Path) -> None:
 
 @pytest.mark.parametrize(
     ("args", "expected"),
-    [(("--exit-code-detail",), 3), ((), 1)],
+    [(("--exit-code-detail",), 2), ((), 1)],
     ids=["detailed", "default"],
 )
 def test_lintro_config_error_exit_code(
@@ -138,7 +139,7 @@ def test_lintro_config_error_exit_code(
     args: tuple[str, ...],
     expected: int,
 ) -> None:
-    """An unparsable lintro config is no verdict only when the flag asks.
+    """An unparsable lintro config is a bad invocation (2) under the flag.
 
     Args:
         project: Project with a Dockerfile.
@@ -153,3 +154,113 @@ def test_lintro_config_error_exit_code(
 
     assert_that(result.exit_code).is_equal_to(expected)
     assert_that(result.output).contains("max_fix_retries")
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+@pytest.mark.parametrize("tool", ["no-such-tool", "pytest"])
+def test_invalid_tools_selection_is_a_usage_error(
+    project: Path,
+    tool: str,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """A ``--tools`` value lintro rejects is the user's argument, not no verdict.
+
+    Args:
+        project: Project with a Dockerfile.
+        tool: A tool name ``chk`` refuses.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--tools", tool, "--no-art", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains("Error:")
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("execution:\n  exit_code_detail: true\n", 2),
+        ("execution:\n  exit_code_detail: false\n", 1),
+    ],
+    ids=["config-detailed", "default"],
+)
+def test_unloadable_baseline_follows_configured_contract(
+    project: Path,
+    config: str,
+    expected: int,
+) -> None:
+    """A named baseline that cannot load is a usage error under the config key.
+
+    The config loaded before the baseline failed, so the configured contract
+    applies without the flag.
+
+    Args:
+        project: Project with a Dockerfile.
+        config: The ``.lintro-config.yaml`` body.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(config)
+    (project / "baseline.json").write_text("{not json")
+
+    result = _chk(project, "--baseline", str(project / "baseline.json"))
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains("Cannot load fingerprint baseline")
+
+
+def _raise_provider_error(*_args: object, **_kwargs: object) -> None:
+    """Stand in for an AI provider call that fails.
+
+    Args:
+        *_args: Ignored.
+        **_kwargs: Ignored.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("provider exploded")
+
+
+@pytest.mark.parametrize("chained", [False, True], ids=["standalone", "chained"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 3), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_ai_error_does_not_lower_no_verdict(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chained: bool,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``ai.fail_on_ai_error`` aborting a no-verdict run keeps 3 when detailed.
+
+    Args:
+        project: Project with a Dockerfile.
+        monkeypatch: Replaces the AI hook's provider call.
+        chained: Whether ``chk`` runs inside a command chain.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  strict_missing_tools: true\n"
+        "ai:\n  enabled: true\n  fail_on_ai_error: true\n",
+    )
+    monkeypatch.setattr(AIPostExecutionHook, "execute", _raise_provider_error)
+    chk = ["chk", *args, "--tools", "hadolint", "--no-art", str(project)]
+
+    result = CliRunner().invoke(cli, [*chk, ",", *chk] if chained else chk)
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(str(result.exception) + result.output).contains("provider exploded")

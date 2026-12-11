@@ -16,12 +16,13 @@ from lintro.api.pipeline import run_lint_with_ai
 from lintro.cli_utils.diff_option import validate_diff_base_ref
 from lintro.cli_utils.order_explain import emit_order_explanation
 from lintro.cli_utils.strict_option import strict_missing_tools_option
+from lintro.config.config_loader import get_config
 from lintro.config.run_overrides import (
     exit_code_detail_override,
     strict_missing_tools_override,
 )
-from lintro.exceptions.errors import ConfigurationError
-from lintro.utils.execution.exit_codes import failure_exit_code
+from lintro.exceptions.errors import ConfigurationError, RunAbortedError
+from lintro.utils.execution.exit_codes import usage_error_exit_code
 from lintro.utils.git_diff import DIFF_DEFAULT_SENTINEL
 from lintro.utils.tool_options import parse_tool_options
 
@@ -29,6 +30,25 @@ from lintro.utils.tool_options import parse_tool_options
 DEFAULT_PATHS: list[str] = ["."]
 DEFAULT_EXIT_CODE: int = 0
 DEFAULT_ACTION: str = "check"
+
+
+def _resolve_exit_code_detail(flag: bool | None) -> bool:
+    """Resolve the exit-code contract for a run that stopped on an error.
+
+    Args:
+        flag: The ``--exit-code-detail`` / ``--no-exit-code-detail`` value, or
+            None when neither was given.
+
+    Returns:
+        The flag when given, otherwise ``execution.exit_code_detail`` when the
+        config loads, otherwise False.
+    """
+    if flag is not None:
+        return flag
+    try:
+        return get_config().execution.exit_code_detail is True
+    except ConfigurationError:
+        return False
 
 
 @click.command("check")
@@ -156,7 +176,8 @@ DEFAULT_ACTION: str = "check"
         "Exit 3 when at least one tool produced no usable verdict (execution "
         "failure, timeout, blocking incomplete findings, or an unavailable "
         "tool under --strict-missing-tools), 1 for findings only and 0 for a "
-        "pass. 3 wins over 1; 2 stays the usage-error code. Overrides "
+        "pass. 3 wins over 1. 2 is a usage error, including an invalid "
+        "--tools value, lintro config or baseline file. Overrides "
         "execution.exit_code_detail for this run."
     ),
 )
@@ -266,8 +287,8 @@ def check_command(
 
     Raises:
         SystemExit: Process exit with the aggregated exit code from tools,
-            or, when the config cannot be parsed, 1 (3 with
-            ``--exit-code-detail``).
+            or, when the lintro config or a named baseline cannot be loaded,
+            1 (2 under the detailed contract).
     """
     validate_diff_base_ref(diff_base=diff_base)
 
@@ -335,10 +356,15 @@ def check_command(
                 baseline=baseline,
             )
     except ConfigurationError as exc:
+        # The lintro config, or a baseline file the user named, could not be
+        # loaded: a bad invocation, so 2 under the detailed contract.
         click.echo(str(exc), err=True)
-        # The config never loaded, so only the flag can ask for the detailed
-        # contract here.
-        raise SystemExit(failure_exit_code(detail=bool(exit_code_detail))) from exc
+        raise SystemExit(
+            usage_error_exit_code(detail=_resolve_exit_code_detail(exit_code_detail)),
+        ) from exc
+    except RunAbortedError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise SystemExit(exc.exit_code) from exc
 
     # Exit with code only; CLI uses this as process exit code and avoids any
     # additional trailing output after the logger's ASCII art.

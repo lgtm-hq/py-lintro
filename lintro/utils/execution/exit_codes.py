@@ -26,6 +26,10 @@ DEFAULT_EXIT_CODE_FAILURE: int = 1
 #: when ``execution.exit_code_detail`` / ``--exit-code-detail`` is on (#3611).
 #: 2 stays Click's usage-error code, so the detailed contract skips it.
 EXIT_CODE_NO_VERDICT: int = 3
+#: Exit code for a bad invocation, matching Click's usage-error code. Under the
+#: detailed contract lintro returns it itself for invalid input Click cannot
+#: see: a ``--tools`` selection, the lintro config or a named baseline file.
+EXIT_CODE_USAGE_ERROR: int = 2
 DEFAULT_REMAINING_COUNT: str = "?"
 
 
@@ -61,6 +65,18 @@ def failure_exit_code(*, detail: bool) -> int:
         3 under the detailed contract, otherwise 1.
     """
     return EXIT_CODE_NO_VERDICT if detail else DEFAULT_EXIT_CODE_FAILURE
+
+
+def usage_error_exit_code(*, detail: bool) -> int:
+    """Return the exit code for a run stopped by invalid user input.
+
+    Args:
+        detail: Whether the detailed exit-code contract is on.
+
+    Returns:
+        2 under the detailed contract, otherwise 1.
+    """
+    return EXIT_CODE_USAGE_ERROR if detail else DEFAULT_EXIT_CODE_FAILURE
 
 
 def determine_exit_code(
