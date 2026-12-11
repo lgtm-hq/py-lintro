@@ -127,6 +127,12 @@ The configuration system works in a specific order:
      `skipped: false` and `success: true`; use `status` or `unavailable` to detect that
      it did not run. Runtime capabilities include `supports_stdin`: `true`/`false` when
      declared by the tool definition, or `null` when unspecified.
+   - `exit_code_detail`: When `true`, `lintro check` exits `3` when at least one tool
+     produced no usable verdict (execution failure, timeout, blocking incomplete
+     findings, or an unavailable tool under strict mode), `1` for findings only and `0`
+     for a pass; `3` wins over `1`. The `--exit-code-detail` flag on `chk` sets it for
+     one run. Default `false` keeps the 0/1 contract. See
+     [Exit codes](guides/exit-codes.md).
    - `version_check_timeout`: Seconds one tool version probe (`<tool> --version`) may
      run (default: `30`, minimum `1`). A probe that times out is retried once with
      double the budget, capped at `120` seconds; a budget already at or above `120` is

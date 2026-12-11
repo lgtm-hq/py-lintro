@@ -95,6 +95,7 @@ DOC_SPECS: tuple[DocSpec, ...] = (
         "setup",
     ),
     DocSpec("docker.md", "guides", "docker", 30, "Docker", "setup"),
+    DocSpec("guides/exit-codes.md", "guides", "exit-codes", 55, "Exit codes", "ci"),
     DocSpec("pre-commit.md", "guides", "pre-commit", 40, "Pre-commit", "ci"),
     DocSpec(
         "github-integration.md",
