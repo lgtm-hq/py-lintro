@@ -144,8 +144,8 @@ def test_the_fix_table_notes_a_partly_parsed_report() -> None:
     )
 
 
-def test_the_fix_table_does_not_repeat_an_unknown_residual() -> None:
-    """An unmeasured residual is already noted; no second note is added."""
+def test_the_fix_table_gives_the_reason_for_an_unknown_residual_once() -> None:
+    """An unmeasured residual says why, without a second incomplete note."""
     result = ToolResult(
         name="prettier",
         success=False,
@@ -154,4 +154,42 @@ def test_the_fix_table_does_not_repeat_an_unknown_residual() -> None:
         residual_unknown_reason="verify check timed out",
     )
 
-    assert_that(_row(Action.FIX, result)[-1]).is_equal_to("residual unknown")
+    assert_that(_row(Action.FIX, result)[-1]).is_equal_to(
+        "residual unknown (verify check timed out)",
+    )
+
+
+def test_the_fix_table_keeps_the_residual_note_beside_unresolved_fixes() -> None:
+    """Unresolved AI fixes do not hide that the residual is unknown."""
+    result = ToolResult(
+        name="prettier",
+        success=False,
+        issues_count=0,
+        residual_unknown=True,
+        residual_unknown_reason="verify failed",
+        metadata={"unverified_count": 2},
+    )
+
+    assert_that(_row(Action.FIX, result)[-1]).is_equal_to(
+        "2 unresolved; residual unknown (verify failed)",
+    )
+
+
+def test_the_fix_table_shows_suppression_and_tool_notes_with_the_reason() -> None:
+    """The FIX table joins every note, as the CHECK table does."""
+    result = ToolResult(
+        name="osv_scanner",
+        success=False,
+        issues_count=0,
+        parse_failures_count=1,
+        metadata=with_tool_notes(
+            _SUPPRESSIONS,
+            [ToolNote(summary="tool note", message="a longer message")],
+        ),
+    )
+
+    assert_that(_row(Action.FIX, result)[-1]).is_equal_to(
+        "1 expired, 1 stale suppression(s); tool note; "
+        "incomplete: 1 part(s) of osv_scanner's output could not be parsed; "
+        "its findings are partial",
+    )

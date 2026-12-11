@@ -5111,7 +5111,7 @@ is no top-level `issues` array or `summary.files_checked` field. The timestamp v
 run. `total_fixed` is a deprecated alias of `total_net_resolved`. Optional profiling,
 severity and baseline data add fields when enabled.
 
-A tool entry whose result is no complete verdict (it failed to run, timed out, could not
+A tool entry whose result is not a complete verdict (it failed to run, timed out, could not
 parse part of its report, or left its residual unmeasured) keeps `"status": "failed"`
 and adds `"incomplete": true`, `incomplete_reason` (the same one-line reason the summary
 table's Notes column shows after `incomplete:`) and `diagnostics`. `diagnostics` lists

@@ -152,6 +152,23 @@ def _notes_cell(parts: Sequence[str]) -> str:
     return "; ".join(f"{_YELLOW}{part}{_RESET}" for part in parts if part)
 
 
+def _annotation_notes(result: ToolResult) -> list[str]:
+    """List the notes a result carries beside its verdict.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        The suppression count note followed by the tool's own notes, without
+        repeats; empty entries are left for :func:`_notes_cell` to drop.
+    """
+    metadata = result.metadata
+    return [
+        _suppression_note(metadata),
+        *dict.fromkeys(note["summary"] for note in tool_notes(metadata)),
+    ]
+
+
 def _suppression_note(metadata: dict[str, Any]) -> str:
     """Count a security tool's expired and stale suppressions.
 
@@ -421,20 +438,35 @@ def print_summary_table(
                 ai_verified_value = _get_ai_verified_count(result)
                 ai_verified_display: str = f"{_GREEN}{ai_verified_value}{_RESET}"
                 ai_unverified_value = _get_ai_unverified_count(result)
-                if ai_unverified_value > 0:
-                    fix_note = f"{ai_unverified_value} unresolved"
-                elif residual_unknown:
-                    fix_note = UNKNOWN_RESIDUAL_NOTE
-                elif _is_no_files_result(result):
-                    fix_note = NO_FILES_NOTE
+                # Every note shows together (#3612): unresolved AI fixes, why
+                # the result is incomplete, suppression counts and the tool's
+                # own notes. An unmeasured residual keeps its own note and
+                # carries the reason, so the reason is not stated twice.
+                if residual_unknown:
+                    residual_detail = " ".join(
+                        (result.residual_unknown_reason or "").split(),
+                    )
+                    residual_note = (
+                        f"{UNKNOWN_RESIDUAL_NOTE} ({residual_detail})"
+                        if residual_detail
+                        else UNKNOWN_RESIDUAL_NOTE
+                    )
                 else:
-                    fix_note = ""
-                # An unmeasured residual already notes that the result is
-                # incomplete; any other incomplete result says why (#3612).
+                    residual_note = incomplete_note(result) or ""
                 notes_display = _notes_cell(
                     [
-                        fix_note,
-                        "" if residual_unknown else incomplete_note(result) or "",
+                        (
+                            f"{ai_unverified_value} unresolved"
+                            if ai_unverified_value > 0
+                            else ""
+                        ),
+                        (
+                            NO_FILES_NOTE
+                            if not residual_note and _is_no_files_result(result)
+                            else ""
+                        ),
+                        *_annotation_notes(result),
+                        residual_note,
                     ],
                 )
 
@@ -490,14 +522,10 @@ def print_summary_table(
 
                 # Suppression counts, the tool's own notes (#3352) and the
                 # reason an incomplete result is incomplete all show together.
-                tool_meta = result.metadata
                 notes_display = _notes_cell(
                     [
                         base_note,
-                        _suppression_note(tool_meta),
-                        *dict.fromkeys(
-                            note["summary"] for note in tool_notes(tool_meta)
-                        ),
+                        *_annotation_notes(result),
                         incomplete_note(result) or "",
                     ],
                 )
