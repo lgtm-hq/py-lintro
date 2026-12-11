@@ -50,8 +50,8 @@ verdict (`3`).
 - `2`: an unknown option or option value (Click reports these); a `--tools` value lintro
   rejects (an unknown tool, an advisory tool such as an AI finder, or `pytest`, which
   belongs to `lintro test`); a `.lintro-config.yaml` or `ai:` section that fails
-  validation; a file the user named that cannot be loaded, such as a `--baseline` or
-  `baseline.path` file.
+  validation; a file the user named that cannot be loaded, such as the `--baseline` file
+  or the one the `baseline:` config key names.
 - `3`: a tool that crashed, timed out or could not load its own configuration file; an
   unavailable tool under strict mode; a `--diff` base that cannot be resolved, including
   a mistyped ref, because without a base no file set and so no verdict is possible.

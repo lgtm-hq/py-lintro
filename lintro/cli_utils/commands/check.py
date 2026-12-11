@@ -10,6 +10,7 @@ Functions:
 import sys
 
 import click
+import yaml
 
 from lintro.api import core as api
 from lintro.api.pipeline import run_lint_with_ai
@@ -47,7 +48,7 @@ def _resolve_exit_code_detail(flag: bool | None) -> bool:
         return flag
     try:
         return get_config().execution.exit_code_detail is True
-    except ConfigurationError:
+    except (ConfigurationError, yaml.YAMLError):
         return False
 
 
@@ -289,6 +290,8 @@ def check_command(
         SystemExit: Process exit with the aggregated exit code from tools,
             or, when the lintro config or a named baseline cannot be loaded,
             1 (2 under the detailed contract).
+        yaml.YAMLError: A lintro config that is not valid YAML, when the
+            detailed contract is off.
     """
     validate_diff_base_ref(diff_base=diff_base)
 
@@ -301,18 +304,6 @@ def check_command(
         from lintro.utils.file_cache import clear_all_caches
 
         clear_all_caches()
-
-    if explain_order:
-        emit_order_explanation(
-            tools=tools,
-            ignore_conflicts=ignore_conflicts,
-            action=DEFAULT_ACTION,
-            paths=path_list,
-            exclude=exclude,
-            include_venv=include_venv,
-            diff_base=diff_base,
-            tool_option_dict=parse_tool_options(tool_options),
-        )
 
     # Build tool-specific options string
     tool_option_parts: list[str] = []
@@ -329,6 +320,20 @@ def check_command(
             strict_missing_tools_override(strict_missing_tools),
             exit_code_detail_override(exit_code_detail),
         ):
+            if explain_order:
+                emit_order_explanation(
+                    tools=tools,
+                    ignore_conflicts=ignore_conflicts,
+                    action=DEFAULT_ACTION,
+                    paths=path_list,
+                    exclude=exclude,
+                    include_venv=include_venv,
+                    diff_base=diff_base,
+                    tool_option_dict=parse_tool_options(tool_options),
+                    error_exit_code=usage_error_exit_code(
+                        detail=_resolve_exit_code_detail(exit_code_detail),
+                    ),
+                )
             exit_code: int = run_lint_with_ai(
                 action=DEFAULT_ACTION,
                 paths=path_list,
@@ -362,6 +367,16 @@ def check_command(
         raise SystemExit(
             usage_error_exit_code(detail=_resolve_exit_code_detail(exit_code_detail)),
         ) from exc
+    except yaml.YAMLError as exc:
+        # A lintro config that is not valid YAML is the same bad invocation.
+        # Without the detailed contract the error escapes as it always has.
+        if not _resolve_exit_code_detail(exit_code_detail):
+            raise
+        click.echo(
+            f"Error: the lintro configuration is not valid YAML: {exc}",
+            err=True,
+        )
+        raise SystemExit(usage_error_exit_code(detail=True)) from exc
     except RunAbortedError as exc:
         click.echo(f"Error: {exc}", err=True)
         raise SystemExit(exc.exit_code) from exc

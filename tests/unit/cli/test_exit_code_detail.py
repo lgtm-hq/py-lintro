@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from assertpy import assert_that
 from click.testing import CliRunner, Result
 
@@ -264,3 +265,85 @@ def test_ai_error_does_not_lower_no_verdict(
 
     assert_that(result.exit_code).is_equal_to(expected)
     assert_that(str(result.exception) + result.output).contains("provider exploded")
+
+
+def test_malformed_yaml_config_is_a_usage_error_under_the_flag(project: Path) -> None:
+    """A lintro config that is not YAML exits 2 with a message, not a traceback.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    (project / ".lintro-config.yaml").write_text("execution: [\n")
+
+    result = _chk(project, "--exit-code-detail")
+
+    assert_that(result.exit_code).is_equal_to(2)
+    assert_that(result.output).contains("not valid YAML")
+
+
+def test_malformed_yaml_config_still_escapes_without_the_flag(project: Path) -> None:
+    """Without the flag the YAML error escapes as it did before.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    (project / ".lintro-config.yaml").write_text("execution: [\n")
+
+    with pytest.raises(yaml.YAMLError):
+        _chk(project)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_explain_order_reports_a_bad_tools_value_as_a_usage_error(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``--explain-order`` follows the same contract for a rejected tool name.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--explain-order", "--tools", "pytest", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_explain_order_reports_an_invalid_config_as_a_usage_error(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``--explain-order`` follows the same contract for an invalid config.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  max_fix_retries: 99\n",
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--explain-order", "--tools", "hadolint", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
