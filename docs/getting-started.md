@@ -108,6 +108,10 @@ own runtime: macOS arm64, Linux arm64 and Linux x64. There is no current Intel m
 Windows npm binary; use a supported Python installation where applicable. External
 wrapped tools are separate dependencies.
 
+The Linux binaries need **glibc 2.28** or newer: RHEL, AlmaLinux and Rocky Linux 8,
+Ubuntu 20.04, Debian 12, or anything newer. Each release is built against that floor and
+smoke-tested on AlmaLinux 8 before it ships.
+
 ### Tool Dependencies
 
 Bundled Python tools are available via the `lintro[full]` extra (or Homebrew
