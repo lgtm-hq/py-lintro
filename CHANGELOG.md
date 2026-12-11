@@ -21,6 +21,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.186.0] - 2026-12-11
+
+### Added
+
+- **cli**: add opt-in detailed exit codes that separate no verdict from findings (#3632)
+  (f0e5382)
+
 ## [0.185.0] - 2026-12-11
 
 ### Added
