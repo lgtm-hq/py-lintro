@@ -41,6 +41,20 @@ packages do not declare — and `execFileSync`s the binary, forwarding argv and 
 propagating its exit code. Resolution and the mode repair are pure and unit-tested
 (`npm/lintro/test/resolve.test.js`, run with `bun test`).
 
+### Linux C library (glibc only)
+
+The Linux binaries link against glibc, so both Linux packages declare
+`"libc": ["glibc"]`. npm then refuses to install them on musl systems such as Alpine.
+The field cannot state a minimum version, and older npm clients and bun may ignore it,
+so `resolveBinary()` also checks the C library before it looks for the package. It reads
+`process.report.getReport().header.glibcVersionRuntime` (no process is spawned and no
+tool is assumed), falls back to looking for `ld-musl-*` loader files when the runtime
+gives no report (bun on Alpine), and lets the binary run when it cannot tell. On musl,
+or on a glibc older than `MIN_GLIBC_VERSION` in `npm/lintro/lib/resolve.js`, the
+launcher exits 1 and points at `uv tool install lintro` / `pip install lintro` or the
+Docker image. The floor is 2.38 today, and `MIN_GLIBC_VERSION` is the only place to
+change it when the binaries are rebuilt for an older glibc (#3622).
+
 ## Build
 
 `scripts/build/build_linux.py` compiles the Linux binary with Nuitka, mirroring the
