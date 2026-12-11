@@ -1247,6 +1247,26 @@ only when there is no `packageManager` field or the field starts with `yarn@1.` 
 installation and suggests no yarn command: set the field to an exact version such as
 `yarn@1.22.22`, or install the tool through your own setup.
 
+#### Companion packages
+
+Some npm tools need a second package to do anything useful. commitlint needs a shared
+config such as `@commitlint/config-conventional` to `extends`. The tool's manifest entry
+lists these companions, and `lintro install` adds each one in the same command as the
+tool, at the version this lintro release pins, to the same target:
+
+```console
+$ lintro install commitlint --global
+  …
+  To install (1):
+    commitlint           npm install -g @commitlint/cli@<pin> @commitlint/config-conventional@<pin>
+```
+
+A project's own declaration wins. Inside a Node project, a companion that `package.json`
+already declares is left out of the command, so its pin is never rewritten. When the
+project declares the tool itself, lintro restores the project's dependencies (as above)
+and adds no companions. `--global` installs every companion at its pin, because the
+project does not own the global prefix.
+
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary
 `lintro check` will actually run rather than on whatever a bare name finds on `PATH`.
@@ -4773,7 +4793,25 @@ repository's most recent commit message.
   a repository with no `node_modules` can still `extends` it. The image runs commitlint
   with Bun's package auto-install off, so nothing is fetched at lint time; a repository
   that has its own `node_modules` keeps using its own copy.
+- `lintro install commitlint` installs `@commitlint/config-conventional` with the CLI,
+  both at the versions this lintro release pins. See
+  [Companion packages](#companion-packages).
 - Cannot auto-fix — amend the commit to satisfy the rules.
+
+**Bare CI runner.** A runner with no Node project and no image can pin commitlint
+through lintro alone:
+
+```bash
+uv tool install lintro==X.Y.Z   # or download the standalone binary for that release
+lintro install commitlint --global
+lintro check --tools commitlint
+```
+
+`--global` installs `@commitlint/cli` and `@commitlint/config-conventional` into the
+package manager's global prefix at the versions that lintro release pins, so pinning
+lintro pins both. It leaves the repository's `package.json` and lockfiles untouched.
+Without `--global`, a checkout that has a `package.json` gets both packages as dev
+dependencies instead.
 
 **File:** `commitlint.config.js` (or `.commitlintrc.{js,cjs,json,yaml,yml}`, or a
 `commitlint` key in `package.json`)
