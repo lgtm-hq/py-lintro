@@ -24,6 +24,7 @@ from lintro.utils.execution.exit_codes import (
     DEFAULT_EXIT_CODE_SUCCESS,
     DEFAULT_REMAINING_COUNT,
     aggregate_tool_results,
+    failure_exit_code,
 )
 
 # Aliased to its historical private name: external callers and tests have
@@ -174,6 +175,12 @@ def build_run_context(
         clean_stdout_output=clean_stdout_output,
         group_by=group_by,
         profile=profile,
+        # Only ``lintro check`` honours the detailed contract; a dry-run
+        # preview selects with FIX, so it keeps fmt's 0/1 contract.
+        exit_code_detail=(
+            selection_action == Action.CHECK
+            and lintro_config.execution.exit_code_detail is True
+        ),
     )
 
 
@@ -624,8 +631,9 @@ def execute_run(
         logger.console_output(f"Error: {e}")
         return RunArtifact(
             action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
+            exit_code=failure_exit_code(detail=ctx.exit_code_detail),
             early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
         )
 
     tools_to_run = tools_result.to_run
@@ -698,8 +706,9 @@ def execute_run(
     if diff_scope.failed:
         return RunArtifact(
             action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
+            exit_code=failure_exit_code(detail=ctx.exit_code_detail),
             early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
         )
     resolved_diff_base = diff_scope.base
 

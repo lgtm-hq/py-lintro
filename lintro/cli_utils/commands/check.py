@@ -16,8 +16,12 @@ from lintro.api.pipeline import run_lint_with_ai
 from lintro.cli_utils.diff_option import validate_diff_base_ref
 from lintro.cli_utils.order_explain import emit_order_explanation
 from lintro.cli_utils.strict_option import strict_missing_tools_option
-from lintro.config.run_overrides import strict_missing_tools_override
+from lintro.config.run_overrides import (
+    exit_code_detail_override,
+    strict_missing_tools_override,
+)
 from lintro.exceptions.errors import ConfigurationError
+from lintro.utils.execution.exit_codes import failure_exit_code
 from lintro.utils.git_diff import DIFF_DEFAULT_SENTINEL
 from lintro.utils.tool_options import parse_tool_options
 
@@ -145,6 +149,18 @@ DEFAULT_ACTION: str = "check"
 )
 @strict_missing_tools_option
 @click.option(
+    "--exit-code-detail/--no-exit-code-detail",
+    "exit_code_detail",
+    default=None,
+    help=(
+        "Exit 3 when at least one tool produced no usable verdict (execution "
+        "failure, timeout, blocking incomplete findings, or an unavailable "
+        "tool under --strict-missing-tools), 1 for findings only and 0 for a "
+        "pass. 3 wins over 1; 2 stays the usage-error code. Overrides "
+        "execution.exit_code_detail for this run."
+    ),
+)
+@click.option(
     "--yes",
     "-y",
     is_flag=True,
@@ -201,6 +217,7 @@ def check_command(
     debug: bool,
     auto_install: bool,
     strict_missing_tools: bool | None,
+    exit_code_detail: bool | None,
     yes: bool,
     ai_fix: bool,
     transport: str | None,
@@ -236,6 +253,8 @@ def check_command(
         auto_install: bool: Whether to auto-install Node.js deps if missing.
         strict_missing_tools: bool | None: Override
             ``execution.strict_missing_tools`` for this run; None keeps config.
+        exit_code_detail: bool | None: Override ``execution.exit_code_detail``
+            for this run; None keeps config.
         yes: bool: Skip confirmation prompt and proceed immediately.
         ai_fix: bool: Generate AI fix suggestions with interactive review.
         transport: str | None: Override AI transport (``api`` or ``cli``).
@@ -247,7 +266,8 @@ def check_command(
 
     Raises:
         SystemExit: Process exit with the aggregated exit code from tools,
-            or 1 when the config cannot be parsed.
+            or, when the config cannot be parsed, 1 (3 with
+            ``--exit-code-detail``).
     """
     validate_diff_base_ref(diff_base=diff_base)
 
@@ -284,7 +304,10 @@ def check_command(
 
     # Run the AI-aware pipeline: execute, AI-enhance, render.
     try:
-        with strict_missing_tools_override(strict_missing_tools):
+        with (
+            strict_missing_tools_override(strict_missing_tools),
+            exit_code_detail_override(exit_code_detail),
+        ):
             exit_code: int = run_lint_with_ai(
                 action=DEFAULT_ACTION,
                 paths=path_list,
@@ -313,7 +336,9 @@ def check_command(
             )
     except ConfigurationError as exc:
         click.echo(str(exc), err=True)
-        raise SystemExit(1) from exc
+        # The config never loaded, so only the flag can ask for the detailed
+        # contract here.
+        raise SystemExit(failure_exit_code(detail=bool(exit_code_detail))) from exc
 
     # Exit with code only; CLI uses this as process exit code and avoids any
     # additional trailing output after the logger's ASCII art.

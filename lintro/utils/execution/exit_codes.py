@@ -17,11 +17,50 @@ from lintro.models.core.tool_outcome import (
     Unavailable,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.utils.result_reason import incomplete_reason
 
 # Constants
 DEFAULT_EXIT_CODE_SUCCESS: int = 0
 DEFAULT_EXIT_CODE_FAILURE: int = 1
+#: Exit code for "at least one tool produced no usable verdict", returned only
+#: when ``execution.exit_code_detail`` / ``--exit-code-detail`` is on (#3611).
+#: 2 stays Click's usage-error code, so the detailed contract skips it.
+EXIT_CODE_NO_VERDICT: int = 3
 DEFAULT_REMAINING_COUNT: str = "?"
+
+
+def has_no_verdict(result: ToolResult) -> bool:
+    """Whether *result* fails the run without a usable verdict.
+
+    A result has no usable verdict when it blocks the run (its outcome is not
+    a success) and either the tool was unavailable under the strict
+    missing-tool policy or :func:`~lintro.utils.result_reason.incomplete_reason`
+    names a gap: a timeout, an execution failure, an unparsed report, an
+    unknown residual, or a failure with no findings to explain it. A gap the
+    user downgraded to a warning leaves the result successful, so it never
+    counts. ``findings_complete`` is not consulted; it is a legacy default.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        True when the result is a failure that carries no usable verdict.
+    """
+    if result.outcome.success:
+        return False
+    return bool(result.unavailable) or incomplete_reason(result) is not None
+
+
+def failure_exit_code(*, detail: bool) -> int:
+    """Return the exit code for a run that stopped before any verdict.
+
+    Args:
+        detail: Whether the detailed exit-code contract is on.
+
+    Returns:
+        3 under the detailed contract, otherwise 1.
+    """
+    return EXIT_CODE_NO_VERDICT if detail else DEFAULT_EXIT_CODE_FAILURE
 
 
 def determine_exit_code(
@@ -29,6 +68,8 @@ def determine_exit_code(
     all_results: list[ToolResult],
     total_issues: int,
     total_remaining: int,
+    *,
+    detail: bool = False,
 ) -> int:
     """Determine final exit code based on results.
 
@@ -37,10 +78,16 @@ def determine_exit_code(
         all_results: List of all tool results.
         total_issues: Total issues found.
         total_remaining: Remaining issues after fix.
+        detail: Whether the detailed contract is on. When it is, a run in
+            which any tool has no usable verdict (see :func:`has_no_verdict`)
+            exits 3, which wins over the findings code 1.
 
     Returns:
-        Exit code (0=success, 1=failure).
+        Exit code: 0 success, 1 failure, and 3 for no usable verdict when
+        ``detail`` is set.
     """
+    if detail and any(has_no_verdict(result) for result in all_results):
+        return EXIT_CODE_NO_VERDICT
     exit_code = DEFAULT_EXIT_CODE_SUCCESS
 
     # Check for tool failures first (applies to all actions)
