@@ -21,6 +21,19 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.184.3] - 2026-12-11
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3608) (ae16100)
+- allow Docker Hub's S3 blob host in Docker allowlists (#3605) (ae8ee4d)
+- **deps**: catch up on all Renovate updates (#3606) (1d6ab8f)
+
+### Fixed
+
+- **svelte-check**: stop printing the registry-fallback notice on every run (#3631)
+  (bb26059)
+
 ## [0.184.2] - 2026-12-09
 
 ### Changed
