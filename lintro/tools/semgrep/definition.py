@@ -8,7 +8,9 @@ and is commonly used for security scanning and code quality enforcement.
 from __future__ import annotations
 
 import json
+import re
 import subprocess  # nosec B404 - used safely with shell disabled
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,11 @@ from loguru import logger
 from lintro._tool_versions import get_min_version
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
-from lintro.enums.semgrep_enums import SemgrepSeverity, normalize_semgrep_severity
+from lintro.enums.semgrep_enums import (
+    SemgrepMetrics,
+    SemgrepSeverity,
+    normalize_semgrep_severity,
+)
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
@@ -32,6 +38,7 @@ from lintro.plugins.registry import register_tool
 from lintro.rules import resolve_rule_pack, rule_pack_info, validate_rule_packs
 from lintro.tools.core.option_validators import (
     filter_none_options,
+    normalize_str_or_list,
     validate_list,
     validate_str,
 )
@@ -56,6 +63,124 @@ SEMGREP_FILE_PATTERNS: list[str] = [
 ]
 SEMGREP_OUTPUT_FORMAT: str = "json"
 SEMGREP_DEFAULT_CONFIG: str = "auto"
+# Semgrep's own ``--max-target-bytes`` grammar: a whole number of bytes, or a
+# number (decimals allowed) followed by B, KB, MB, GB, TB, KiB, MiB, GiB or TiB.
+_SEMGREP_BYTE_SIZE = re.compile(
+    r"\d+|(?:\d+(?:\.\d*)?|\.\d+)\s*(?:[kmgt]i?)?b",
+    flags=re.IGNORECASE,
+)
+_TIMEOUT_THRESHOLD_DEPRECATION = (
+    "semgrep option timeout_threshold is deprecated and will be removed in a "
+    "future major release; it sets Semgrep's per-rule --timeout, so use "
+    "rule_timeout instead (rule_timeout_threshold sets --timeout-threshold)."
+)
+
+
+def _validate_non_negative_int(value: object, name: str) -> None:
+    """Reject a set value that is not a non-negative integer.
+
+    Args:
+        value: Option value, or None when unset.
+        name: Option name for the error message.
+
+    Raises:
+        ValueError: If the value is set and not a non-negative integer.
+    """
+    if value is not None and (
+        not isinstance(value, int) or isinstance(value, bool) or value < 0
+    ):
+        raise ValueError(f"{name} must be a non-negative integer")
+
+
+def _validate_native_options(
+    current: dict[str, object],
+    updates: dict[str, Any],
+) -> None:
+    """Validate and normalize Semgrep passthrough options in place.
+
+    Args:
+        current: Options already set on the plugin.
+        updates: Options being set now; normalized values replace raw ones.
+
+    Raises:
+        ValueError: If a value is invalid, or the deprecated
+            ``timeout_threshold`` conflicts with ``rule_timeout``.
+    """
+    for name in ("rule_timeout", "rule_timeout_threshold", "timeout_threshold"):
+        _validate_non_negative_int(updates.get(name), name)
+    if updates.get("timeout_threshold") is not None:
+        warnings.warn(_TIMEOUT_THRESHOLD_DEPRECATION, DeprecationWarning, stacklevel=3)
+        logger.warning(_TIMEOUT_THRESHOLD_DEPRECATION)
+    alias = updates.get("timeout_threshold", current.get("timeout_threshold"))
+    rule_timeout = updates.get("rule_timeout", current.get("rule_timeout"))
+    if alias is not None and rule_timeout is not None and alias != rule_timeout:
+        raise ValueError(
+            f"semgrep options timeout_threshold ({alias}) and rule_timeout "
+            f"({rule_timeout}) disagree; timeout_threshold is a deprecated "
+            "alias for rule_timeout, so set only rule_timeout",
+        )
+    if "exclude_rule" in updates:
+        rules = normalize_str_or_list(updates["exclude_rule"], "exclude_rule")
+        if rules is not None and not all(rule.strip() for rule in rules):
+            raise ValueError("exclude_rule entries must be non-empty rule ids")
+        updates["exclude_rule"] = rules
+    size = updates.get("max_target_bytes")
+    if size is not None and not (
+        (isinstance(size, int) and not isinstance(size, bool) and size >= 0)
+        or (isinstance(size, str) and _SEMGREP_BYTE_SIZE.fullmatch(size.strip()))
+    ):
+        raise ValueError(
+            "max_target_bytes must be a non-negative integer or a size such as "
+            "'1.5MB' or '512KiB'",
+        )
+    metrics = updates.get("metrics")
+    if metrics is not None:
+        if not isinstance(metrics, str) or metrics.lower() not in set(SemgrepMetrics):
+            raise ValueError("metrics must be one of: auto, on, off")
+        updates["metrics"] = SemgrepMetrics(metrics.lower()).value
+
+
+def _native_flag_args(options: dict[str, object], configs: list[str]) -> list[str]:
+    """Build the Semgrep passthrough flags lintro does not interpret itself.
+
+    Args:
+        options: Validated plugin options.
+        configs: The ``--config`` values this run passes to Semgrep.
+
+    Returns:
+        Flag arguments; Semgrep's own defaults (and ``SEMGREP_TIMEOUT``)
+        apply to every option left unset.
+
+    Raises:
+        ValueError: If metrics are off while ``auto`` config is selected.
+    """
+    args: list[str] = []
+    rule_timeout = options.get("rule_timeout")
+    if rule_timeout is None:
+        rule_timeout = options.get("timeout_threshold")
+    if rule_timeout is not None:
+        args.extend(["--timeout", str(rule_timeout)])
+    threshold = options.get("rule_timeout_threshold")
+    if threshold is not None:
+        args.extend(["--timeout-threshold", str(threshold)])
+    exclude_rules = options.get("exclude_rule")
+    if isinstance(exclude_rules, list):
+        for rule in exclude_rules:
+            args.extend(["--exclude-rule", str(rule)])
+    max_target_bytes = options.get("max_target_bytes")
+    if max_target_bytes is not None:
+        args.extend(["--max-target-bytes", str(max_target_bytes).strip()])
+    metrics = options.get("metrics")
+    if metrics is not None:
+        if metrics == SemgrepMetrics.OFF and SEMGREP_DEFAULT_CONFIG in configs:
+            raise ValueError(
+                "semgrep options conflict: metrics=off cannot be combined with "
+                "config=auto, because Semgrep fetches auto rules from its "
+                "registry only with metrics enabled; set config to a ruleset "
+                "or rule file, or set metrics to auto or on",
+            )
+        args.extend(["--metrics", str(metrics)])
+    return args
 
 
 def _rule_configs(
@@ -339,7 +464,12 @@ class SemgrepPlugin(BaseToolPlugin):
                 "exclude": None,
                 "include": None,
                 "severity": None,
+                "rule_timeout": None,
+                "rule_timeout_threshold": None,
                 "timeout_threshold": None,
+                "exclude_rule": None,
+                "max_target_bytes": None,
+                "metrics": None,
                 "jobs": None,
                 "verbose": False,
                 "quiet": False,
@@ -366,12 +496,18 @@ class SemgrepPlugin(BaseToolPlugin):
             exclude: Patterns to exclude from scanning.
             include: Patterns to include in scanning.
             severity: Minimum severity level (INFO, WARNING, ERROR).
-            timeout_threshold: Per-file timeout in seconds.
+            timeout_threshold: Deprecated alias for ``rule_timeout``; it has
+                always set Semgrep's per-rule ``--timeout``.
             jobs: Number of parallel jobs.
             verbose: Verbose output.
             quiet: Quiet mode.
-            **kwargs: Other tool options, including ``rule_packs`` (a list of
-                packaged language/pack names, listed by ``list-tools --rules``).
+            **kwargs: Other tool options: ``rule_packs`` (a list of packaged
+                language/pack names, listed by ``list-tools --rules``),
+                ``rule_timeout`` (``--timeout``, seconds per rule per file),
+                ``rule_timeout_threshold`` (``--timeout-threshold``, rule
+                timeouts before a file is skipped), ``exclude_rule`` (rule ids
+                for ``--exclude-rule``), ``max_target_bytes``
+                (``--max-target-bytes``) and ``metrics`` (``--metrics``).
 
         Raises:
             ValueError: If an option value is invalid.
@@ -386,10 +522,9 @@ class SemgrepPlugin(BaseToolPlugin):
         if severity is not None:
             severity_str = normalize_semgrep_severity(severity).name
 
-        if timeout_threshold is not None and (
-            not isinstance(timeout_threshold, int) or timeout_threshold < 0
-        ):
-            raise ValueError("timeout_threshold must be a non-negative integer")
+        if timeout_threshold is not None:
+            kwargs["timeout_threshold"] = timeout_threshold
+        _validate_native_options(self.options, kwargs)
 
         if jobs is not None and (not isinstance(jobs, int) or jobs < 1):
             raise ValueError("jobs must be a positive integer")
@@ -399,7 +534,6 @@ class SemgrepPlugin(BaseToolPlugin):
             exclude=exclude,
             include=include,
             severity=severity_str,
-            timeout_threshold=timeout_threshold,
             jobs=jobs,
             verbose=verbose,
             quiet=quiet,
@@ -420,7 +554,8 @@ class SemgrepPlugin(BaseToolPlugin):
             cwd: Scan project root for native configuration discovery.
 
         Returns:
-            List of command arguments.
+            List of command arguments. A ``ValueError`` from the native flag
+            builder propagates when metrics are off with ``auto`` config.
         """
         cmd: list[str] = self._get_executable_command("semgrep") + ["scan"]
 
@@ -428,7 +563,8 @@ class SemgrepPlugin(BaseToolPlugin):
         cmd.extend([f"--{SEMGREP_OUTPUT_FORMAT}"])
 
         # Config option (required for semgrep to know what rules to use)
-        for config in _rule_configs(self.options, cwd, self._config_explicit):
+        configs = _rule_configs(self.options, cwd, self._config_explicit)
+        for config in configs:
             cmd.extend(["--config", config])
 
         # Exclude patterns
@@ -448,10 +584,8 @@ class SemgrepPlugin(BaseToolPlugin):
         if severity_opt is not None:
             cmd.extend(["--severity", str(severity_opt)])
 
-        # Per-file timeout
-        timeout_threshold_opt = self.options.get("timeout_threshold")
-        if timeout_threshold_opt is not None:
-            cmd.extend(["--timeout", str(timeout_threshold_opt)])
+        # Rule timeouts, rule exclusions, target size and metrics
+        cmd.extend(_native_flag_args(self.options, configs))
 
         # Parallel jobs
         jobs_opt = self.options.get("jobs")

@@ -1,4 +1,4 @@
-"""Semgrep enums for severity levels."""
+"""Semgrep enums for severity levels and metrics settings."""
 
 from __future__ import annotations
 
@@ -34,3 +34,11 @@ def normalize_semgrep_severity(value: str | SemgrepSeverity) -> SemgrepSeverity:
         raise ValueError(
             f"Invalid Semgrep severity '{value}'. Valid values: {valid}",
         ) from e
+
+
+class SemgrepMetrics(StrEnum):
+    """Values Semgrep's ``--metrics`` flag accepts (lowercase only)."""
+
+    AUTO = auto()
+    ON = auto()
+    OFF = auto()
