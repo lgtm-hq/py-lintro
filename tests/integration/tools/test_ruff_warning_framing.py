@@ -72,19 +72,23 @@ def native_warning_project(
             'select = ["F401", "F821", "D203", "D211", "D212", "D213"]\n'
         )
         warning_fragments = [
-            "warning: `incorrect-blank-line-before-class` (D203) and "
-            "`blank-line-before-class` (D211) are incompatible.",
-            "warning: `multi-line-summary-first-line` (D212) and "
-            "`multi-line-summary-second-line` (D213) are incompatible.",
+            "warning: `incorrect-blank-line-before-class-docstring` (D203) and "
+            "`blank-line-before-class-docstring` (D211) are incompatible.",
+            "warning: `multiline-docstring-summary-on-separate-line` (D212) and "
+            "`multiline-docstring-summary-on-first-line` (D213) are incompatible.",
         ]
     else:
         config = (
             '[tool.ruff.lint]\nselect = ["F401", "F821"]\n'
             f'ignore = ["{request.param}"]\n'
         )
+        removed_rule = {
+            "ANN101": "`missing-type-self` (`ANN101`)",
+            "UP027": "`unpacked-list-comprehension` (`UP027`)",
+        }[request.param]
         warning_fragments = [
             "warning: The following rules have been removed and ignoring them has no effect:",
-            f"    - {request.param}",
+            f"    - {removed_rule}",
         ]
     (project / "pyproject.toml").write_text(config)
     monkeypatch.chdir(tmp_path)

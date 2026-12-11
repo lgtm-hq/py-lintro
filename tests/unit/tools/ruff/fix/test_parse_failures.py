@@ -267,6 +267,12 @@ def test_fix_empty_reports_stay_clean(
             "    - UP027\n\n",
             0,
         ),
+        (
+            "warning: The following rules have been removed and ignoring them has no effect:\n"
+            "    - `missing-type-self` (`ANN101`)\n"
+            "    - `unpacked-list-comprehension` (`UP027`)\n\n",
+            0,
+        ),
         ("error: Failed to read [cache]/other.py (os error 2)\n", 1),
         ("Ruff failed\n  Cause: configuration error\n", 1),
         ("[]", 1),
