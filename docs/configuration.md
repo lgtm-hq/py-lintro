@@ -5111,15 +5111,15 @@ is no top-level `issues` array or `summary.files_checked` field. The timestamp v
 run. `total_fixed` is a deprecated alias of `total_net_resolved`. Optional profiling,
 severity and baseline data add fields when enabled.
 
-A tool entry whose result is not a complete verdict (it failed to run, timed out, could not
-parse part of its report, or left its residual unmeasured) keeps `"status": "failed"`
-and adds `"incomplete": true`, `incomplete_reason` (the same one-line reason the summary
-table's Notes column shows after `incomplete:`) and `diagnostics`. `diagnostics` lists
-what the tool reported about the parts it could not fully analyse, each as
-`{"path", "rule_id", "type", "message"}`; `path` and `rule_id` are left out when the
-tool does not name them, as for a rule or config error. Like other empty collections,
-`diagnostics` is left out when the tool reported none, and it also appears on a complete
-result whose tool reported any. See the
+A tool entry whose result is not a complete verdict (it failed to run, timed out, could
+not parse part of its report, or left its residual unmeasured) keeps
+`"status": "failed"` and adds `"incomplete": true`, `incomplete_reason` (the same
+one-line reason the summary table's Notes column shows after `incomplete:`) and
+`diagnostics`. `diagnostics` lists what the tool reported about the parts it could not
+fully analyse, each as `{"path", "rule_id", "type", "message"}`; `path` and `rule_id`
+are left out when the tool does not name them, as for a rule or config error. Like other
+empty collections, `diagnostics` is left out when the tool reported none, and it also
+appears on a complete result whose tool reported any. See the
 [JSON file writer](https://github.com/lgtm-hq/py-lintro/blob/b9fd8c1740c1cfc209224d8257b51bcfed6ee778/lintro/utils/output/file_writer.py)
 for this release's complete file contract.
 
