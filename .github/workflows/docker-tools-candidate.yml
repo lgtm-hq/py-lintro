@@ -21,6 +21,7 @@ name: Build - Lintro Tools Candidate
       - 'package.json'
       - 'pyproject.toml'
       - 'requirements-semgrep.txt'
+      - 'scripts/ci/smoke-test-semgrep-scan.sh'
       - 'scripts/utils/gitleaks/go.mod'
       - 'scripts/utils/gitleaks/go.sum'
       - 'scripts/utils/gitleaks/verify_imports.py'
@@ -100,7 +101,7 @@ jobs:
       push: true
       platforms: linux/amd64,linux/arm64
       runner-map: '{"linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: bun --version
+      smoke-test-script: scripts/ci/smoke-test-semgrep-scan.sh
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/lintro-tools:cache
       provenance: true

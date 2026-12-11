@@ -1418,6 +1418,16 @@ jobs:
       - name: Smoke Test Base Image
         if: needs.changes.outputs.pipeline != 'false'
         run: scripts/docker/smoke-test-base-image.sh
+      - name: Smoke Test Semgrep Scan
+        # `semgrep --version` never reaches the scan path that crashed under
+        # CPython 3.15 with an unlimited hard stack limit (#3618), so run a
+        # real scan of a known violation, as the non-root user, with the
+        # limit set at container launch. The multi-arch publish workflows run
+        # the same script per platform; this is the amd64 PR-time gate.
+        if: needs.changes.outputs.pipeline != 'false'
+        env:
+          IMAGE: py-lintro:latest
+        run: scripts/ci/smoke-test-semgrep-scan.sh
       - name: Regenerate version artifacts for manifest verification
         # No-op while the artifacts are committed (#2179); load-bearing once
         # the flip (epic #2176 phase 4) stops committing them, so the verify
