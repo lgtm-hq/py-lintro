@@ -244,7 +244,14 @@ The binaries ship in two `workflow_call` stages, both called from
   the same way. Every job here is `contents: read`; the build jobs add `actions: read`
   (the reuse check below), `id-token: write` and `attestations: write`. Nothing in this
   workflow touches the release. It runs for prerelease tags too, so a prerelease can
-  prove the build stage, but publishes nothing for them.
+  prove the build stage, but publishes nothing for them. `Build Linux Binary` runs on
+  `ubuntu-26.04` / `ubuntu-26.04-arm` but compiles inside the digest-pinned
+  manylinux_2_28 builder image with `docker run`
+  (`scripts/build/build_linux_in_manylinux.sh`); every other step stays on the host. It
+  then gates the glibc floor with `scripts/build/glibc_floor.py check` and runs
+  `smoke_floor_distro.sh` on AlmaLinux 8, on a reused release asset too (#3622).
+  `glibc_floor.py` is the one place the floor (glibc 2.28), its ceilings and the images
+  are stated.
 - **publish-binaries.yml** (`homebrew-tap` job in the caller, stable tags only, after
   `github-release`) — `Notify Homebrew Tap` reads the arm64 sha256 from the
   `release-manifest` artifact the gate wrote, waits for PyPI and dispatches the formula
