@@ -32,6 +32,9 @@ def test_default_collections_preserve_empty_result_json(action: Action) -> None:
     )
     if action == Action.FIX:
         expected += ', "net_resolved": 0, "fixed": 0, "remaining": 0'
+    # A failure with no findings is incomplete (#3612); with no diagnostics
+    # reported, the empty list is left out like the other collections.
+    expected += ', "incomplete": true, "incomplete_reason": "failed with no findings"'
 
     serialized = json.dumps(serialize_tool_result(ToolResult(), action=action))
     assert_that(serialized).is_equal_to(expected + "}")
