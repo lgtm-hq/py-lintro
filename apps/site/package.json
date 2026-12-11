@@ -18,7 +18,7 @@
     "test:a11y": "playwright test"
   },
   "dependencies": {
-    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/markdown-remark": "^7.3.10",
     "@astrojs/sitemap": "^3.7.7",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/sora": "^5.3.1",
