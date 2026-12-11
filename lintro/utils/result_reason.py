@@ -105,6 +105,19 @@ def incomplete_note(result: ToolResult) -> str | None:
     return None if reason is None else f"{INCOMPLETE_NOTE_PREFIX}: {reason}"
 
 
+def residual_unknown_detail(result: ToolResult) -> str:
+    """Quote why a fix run's residual is unknown, safe for one table cell.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        The reason's first line with terminal controls removed and its length
+        capped, or an empty string when the producer gave none.
+    """
+    return quote_first_line(result.residual_unknown_reason, limit=_QUOTE_LIMIT)
+
+
 def _with_detail(reason: str, detail: str) -> str:
     """Append a quoted detail to a reason in parentheses, when there is one.
 

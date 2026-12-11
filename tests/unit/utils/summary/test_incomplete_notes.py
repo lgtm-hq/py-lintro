@@ -193,3 +193,20 @@ def test_the_fix_table_shows_suppression_and_tool_notes_with_the_reason() -> Non
         "incomplete: 1 part(s) of osv_scanner's output could not be parsed; "
         "its findings are partial",
     )
+
+
+def test_the_fix_table_cleans_and_caps_the_residual_reason() -> None:
+    """A long reason carrying terminal escapes is quoted like other reasons."""
+    result = ToolResult(
+        name="prettier",
+        success=False,
+        issues_count=0,
+        residual_unknown=True,
+        residual_unknown_reason="\x1b[31mverify failed\x1b[0m " + "x" * 400,
+    )
+
+    note = _row(Action.FIX, result)[-1]
+
+    assert_that(note).starts_with("residual unknown (verify failed ")
+    assert_that(note).does_not_contain("\x1b[31m")
+    assert_that(len(note)).is_less_than(200)

@@ -16,7 +16,7 @@ from lintro.utils.console import (
     get_summary_value,
     get_tool_emoji,
 )
-from lintro.utils.result_reason import incomplete_note
+from lintro.utils.result_reason import incomplete_note, residual_unknown_detail
 from lintro.utils.tool_metadata import get_ai_count, tool_notes
 
 # Constants
@@ -443,9 +443,7 @@ def print_summary_table(
                 # own notes. An unmeasured residual keeps its own note and
                 # carries the reason, so the reason is not stated twice.
                 if residual_unknown:
-                    residual_detail = " ".join(
-                        (result.residual_unknown_reason or "").split(),
-                    )
+                    residual_detail = residual_unknown_detail(result)
                     residual_note = (
                         f"{UNKNOWN_RESIDUAL_NOTE} ({residual_detail})"
                         if residual_detail
