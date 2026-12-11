@@ -2180,14 +2180,20 @@ rules:
 
 **Available Options via `--tool-options`:**
 
-| Option              | Type   | Description                                              |
-| ------------------- | ------ | -------------------------------------------------------- |
-| `config`            | string | Rule config: `auto`, `p/python`, `p/javascript`, or path |
-| `exclude`           | list   | Patterns to exclude from scanning                        |
-| `include`           | list   | Patterns to include in scanning                          |
-| `severity`          | string | Minimum severity: `INFO`, `WARNING`, `ERROR`             |
-| `timeout_threshold` | int    | Per-file timeout in seconds                              |
-| `jobs`              | int    | Number of parallel jobs                                  |
+| Option                   | Type          | Description                                                                                                                                                                                               |
+| ------------------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config`                 | string        | Rule config: `auto`, `p/python`, `p/javascript`, or path                                                                                                                                                  |
+| `exclude`                | list          | Patterns to exclude from scanning                                                                                                                                                                         |
+| `include`                | list          | Patterns to include in scanning                                                                                                                                                                           |
+| `severity`               | string        | Minimum severity: `INFO`, `WARNING`, `ERROR`                                                                                                                                                              |
+| `timeout`                | int           | Seconds lintro lets the whole Semgrep process run before stopping it (default 300)                                                                                                                        |
+| `rule_timeout`           | int           | Semgrep `--timeout`: seconds one rule may run on one file; `0` means no limit. Unset keeps Semgrep's default (5 seconds) or `SEMGREP_TIMEOUT`                                                             |
+| `rule_timeout_threshold` | int           | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                            |
+| `timeout_threshold`      | int           | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                               |
+| `exclude_rule`           | list          | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                               |
+| `max_target_bytes`       | int or string | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                                    |
+| `metrics`                | string        | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` cannot be combined with `config=auto`, which is also the default; lintro fails the run and names the conflict |
+| `jobs`                   | int           | Number of parallel jobs                                                                                                                                                                                   |
 
 **Example Usage:**
 
@@ -2200,6 +2206,10 @@ lintro check --tools semgrep --tool-options "semgrep:severity=ERROR"
 
 # Exclude test files
 lintro check --tools semgrep --tool-options "semgrep:exclude=tests/*|vendor/*"
+
+# Give each rule 10 seconds per file and skip two rules
+lintro check --tools semgrep \
+  --tool-options "semgrep:rule_timeout=10,semgrep:exclude_rule=rule.one|rule.two"
 ```
 
 #### Cppcheck Configuration
