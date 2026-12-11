@@ -29,6 +29,7 @@ registry-1.docker.io:443
 auth.docker.io:443
 production.cloudflare.docker.com:443
 production.cloudfront.docker.com:443
+docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
 
 # Image build: OS, Python, Rust, JS toolchains
 deb.debian.org:80
