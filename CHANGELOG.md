@@ -21,6 +21,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.185.0] - 2026-12-11
+
+### Added
+
+- **semgrep**: name the timeout options correctly and expose missing native flags
+  (#3634) (94ef914)
+
 ## [0.184.3] - 2026-12-11
 
 ### Changed
