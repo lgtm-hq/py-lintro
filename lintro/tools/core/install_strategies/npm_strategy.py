@@ -40,7 +40,7 @@ from lintro.tools.core.install_strategies.package_names import (
 from lintro.tools.core.install_strategies.registry import register_strategy
 
 if TYPE_CHECKING:
-    from lintro.tools.core.manifest_models import ManifestTool
+    from lintro.tools.core.manifest_models import CompanionPackage, ManifestTool
 
 
 class NpmStrategy(InstallStrategy):
@@ -103,6 +103,7 @@ class NpmStrategy(InstallStrategy):
             tool.install_package,
             tool.install_component,
             min_version=tool.min_version,
+            companions=tool.companions,
         )
 
     def install_hint(
@@ -114,6 +115,7 @@ class NpmStrategy(InstallStrategy):
         _install_component: str | None,
         *,
         min_version: str | None = None,
+        companions: tuple[CompanionPackage, ...] = (),
     ) -> str:
         """Generate npm install hint.
 
@@ -132,6 +134,7 @@ class NpmStrategy(InstallStrategy):
             _install_component: Unused for npm.
             min_version: Lowest version lintro accepts; a declared range
                 must be able to reach it. Defaults to *tool_version*.
+            companions: Packages added in the same command, at their pins.
 
         Returns:
             Shell command string, the manager's install-all command when a
@@ -152,7 +155,13 @@ class NpmStrategy(InstallStrategy):
         )
         if conflict is not None:
             return conflict
-        return _node_add_command(env, pkg, tool_version, upgrading=False)
+        return _node_add_command(
+            env,
+            pkg,
+            tool_version,
+            upgrading=False,
+            companions=companions,
+        )
 
     def upgrade_hint(
         self,
@@ -163,6 +172,7 @@ class NpmStrategy(InstallStrategy):
         _install_component: str | None,
         *,
         min_version: str | None = None,
+        companions: tuple[CompanionPackage, ...] = (),
     ) -> str:
         """Generate npm upgrade hint (npm replaces on install).
 
@@ -181,6 +191,7 @@ class NpmStrategy(InstallStrategy):
             _install_component: Unused for npm.
             min_version: Lowest version lintro accepts; a declared range
                 must be able to reach it. Defaults to *tool_version*.
+            companions: Packages added in the same command, at their pins.
 
         Returns:
             Shell command string, or a manual-action message when the project
@@ -199,7 +210,41 @@ class NpmStrategy(InstallStrategy):
         )
         if conflict is not None:
             return conflict
-        return _node_add_command(env, pkg, tool_version, upgrading=True)
+        return _node_add_command(
+            env,
+            pkg,
+            tool_version,
+            upgrading=True,
+            companions=companions,
+        )
+
+
+def _companion_specs(
+    env: InstallEnvironment,
+    companions: tuple[CompanionPackage, ...],
+) -> list[str]:
+    """Return ``package@version`` specs for the companions lintro should add.
+
+    A global install adds every companion at its pin: nothing else owns the
+    global prefix. A project install leaves out each companion the project
+    already declares, so the project's own pin wins and its ``package.json``
+    entry is never rewritten (#3621).
+
+    Args:
+        env: The current install environment.
+        companions: The tool's companion packages.
+
+    Returns:
+        Specs to append to the add command, in manifest order.
+    """
+    project = env.node_project
+    if env.installs_globally() or project is None:
+        return [f"{c.package}@{c.version}" for c in companions]
+    return [
+        f"{c.package}@{c.version}"
+        for c in companions
+        if project.declared_spec(c.package) is None
+    ]
 
 
 def _node_add_command(
@@ -208,6 +253,7 @@ def _node_add_command(
     version: str,
     *,
     upgrading: bool,
+    companions: tuple[CompanionPackage, ...] = (),
 ) -> str:
     """Build the manager-appropriate add command for a package.
 
@@ -227,12 +273,14 @@ def _node_add_command(
         version: Version lintro recommends.
         upgrading: Whether the caller is planning an upgrade rather than a
             first install. Only changes the wording of a manual hint.
+        companions: Packages to add in the same command, at their pins
+            (see :func:`_companion_specs`).
 
     Returns:
         Shell command string, or a manual-action message.
     """
     manager, _source = env.node_manager()
-    spec = f"{package}@{version}"
+    spec = " ".join([f"{package}@{version}", *_companion_specs(env, companions)])
     global_install = env.installs_globally()
     project = env.node_project
     if global_install and manager is PackageManager.YARN and project is not None:

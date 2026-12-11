@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from lintro.tools.core.manifest_models import (
+    CompanionPackage,
     KnownBadVersion,
     ManifestError,
     ManifestTool,
@@ -60,6 +61,8 @@ CATEGORY_LABELS: dict[str, str] = {
 }
 
 _KNOWN_BAD_FIELDS: tuple[str, ...] = ("versions", "reason", "reference")
+
+_COMPANION_FIELDS: tuple[str, ...] = ("package", "version")
 
 
 def _parse_known_bad_versions(
@@ -100,6 +103,59 @@ def _parse_known_bad_versions(
                 f"Tool {name!r}: known_bad_versions entry {item!r}: {exc}",
             ) from exc
     return tuple(entries)
+
+
+def _parse_companions(
+    name: str,
+    install_type: str,
+    raw: object,
+) -> tuple[CompanionPackage, ...]:
+    """Read a tool's ``install.companions`` list from the manifest.
+
+    Each entry must have exactly a ``package`` and a ``version``, both
+    non-empty strings, and only npm tools may declare companions. A malformed
+    entry fails the load: dropped silently, it would install the tool without
+    the package it needs.
+
+    Args:
+        name: Tool name, for the error.
+        install_type: The tool's install type.
+        raw: The manifest value, expected to be a list of objects.
+
+    Returns:
+        The companions, in manifest order.
+
+    Raises:
+        ManifestError: If the value or any entry is malformed, or the tool is
+            not installed from npm.
+    """
+    if raw is None:
+        return ()
+    if install_type != "npm":
+        raise ManifestError(
+            f"Tool {name!r}: install.companions is only supported for npm "
+            f"tools, not {install_type!r}",
+        )
+    if not isinstance(raw, list):
+        raise ManifestError(f"Tool {name!r}: install.companions must be a list")
+    companions: list[CompanionPackage] = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or set(item) != set(_COMPANION_FIELDS)
+            or not all(
+                isinstance(item[key], str) and item[key].strip()
+                for key in _COMPANION_FIELDS
+            )
+        ):
+            raise ManifestError(
+                f"Tool {name!r}: install.companions entry {item!r} must have "
+                f"exactly the non-empty string keys {list(_COMPANION_FIELDS)}",
+            )
+        companions.append(
+            CompanionPackage(package=item["package"], version=item["version"]),
+        )
+    return tuple(companions)
 
 
 class ManifestRegistry:
@@ -303,6 +359,11 @@ class ManifestRegistry:
             known_bad_versions=_parse_known_bad_versions(
                 str(name),
                 entry.get("known_bad_versions"),
+            ),
+            companions=_parse_companions(
+                str(name),
+                str(install_type),
+                install.get("companions"),
             ),
         )
 

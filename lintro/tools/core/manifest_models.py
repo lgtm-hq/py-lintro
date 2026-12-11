@@ -90,6 +90,24 @@ class KnownBadVersion:
 
 
 @dataclass(frozen=True)
+class CompanionPackage:
+    """An npm package installed together with a tool, at a pinned version.
+
+    Some npm tools are of little use without a second package: commitlint
+    needs a shared config such as ``@commitlint/config-conventional`` to
+    ``extends``. The generator renders the pin from the repository's
+    ``package.json``, so it moves with the tool's own pin (#3621).
+
+    Attributes:
+        package: npm package name.
+        version: Exact version to install.
+    """
+
+    package: str
+    version: str
+
+
+@dataclass(frozen=True)
 class ManifestTool:
     """Single tool entry from manifest.json v2.
 
@@ -111,6 +129,8 @@ class ManifestTool:
         tags: Semantic tags (e.g., "formatter", "linter", "security").
         known_bad_versions: Releases refused even when they meet
             ``min_version``.
+        companions: npm packages installed with the tool, each at a pinned
+            version (npm tools only).
     """
 
     name: str
@@ -127,6 +147,7 @@ class ManifestTool:
     languages: tuple[str, ...] = field(default_factory=tuple)
     tags: tuple[str, ...] = field(default_factory=tuple)
     known_bad_versions: tuple[KnownBadVersion, ...] = field(default_factory=tuple)
+    companions: tuple[CompanionPackage, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)

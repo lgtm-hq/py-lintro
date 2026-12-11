@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 from ..exit_codes import EXIT_DRIFT, EXIT_INPUT_ERROR, EXIT_OK
+from .companions import build_companion_versions, render_companions
 from .errors import GenerationError
 from .inputs import (
     read_binary_tool_versions,
@@ -123,9 +124,13 @@ def collect_outputs(seed: Seed, paths: GeneratorPaths) -> tuple[str, str]:
         binary_versions=binary_versions,
     )
     validate_seed_coverage(seed, target_versions)
+    companion_versions = build_companion_versions(manifest_src_data, npm_versions)
 
     generated_text = render_generated_module(npm_versions, pypi_versions)
-    manifest_text = render_manifest(manifest_src, target_versions)
+    manifest_text = render_companions(
+        render_manifest(manifest_src, target_versions),
+        companion_versions,
+    )
     return generated_text, manifest_text
 
 

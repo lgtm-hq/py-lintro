@@ -11,6 +11,7 @@ pip-installed dependencies.
 from __future__ import annotations
 
 from ..exit_codes import EXIT_DRIFT, EXIT_INPUT_ERROR, EXIT_OK
+from .companions import build_companion_versions, render_companions
 from .errors import GenerationError
 from .generate import collect_outputs, diff_text, main
 from .inputs import (
@@ -35,6 +36,7 @@ __all__ = [
     "GenerationError",
     "GeneratorPaths",
     "Seed",
+    "build_companion_versions",
     "build_target_versions",
     "collect_outputs",
     "diff_text",
@@ -44,6 +46,7 @@ __all__ = [
     "read_package_json",
     "read_pyproject_versions",
     "read_requirements_pin",
+    "render_companions",
     "render_generated_module",
     "render_manifest",
     "validate_seed_coverage",
