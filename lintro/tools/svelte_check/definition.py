@@ -82,7 +82,11 @@ class SvelteCheckPlugin(BaseToolPlugin):
                 "svelte.config.ts",
                 "svelte.config.mjs",
             ],
-            version_command=self._get_svelte_check_command() + ["--version"],
+            # Static on purpose: resolving the command here would run the
+            # Node chain (and print the registry-fallback notice) whenever the
+            # registry is built. Version probing resolves the project-local
+            # binary itself via ``resolve_version_command``.
+            version_command=["svelte-check", "--version"],
             min_version=get_min_version(ToolName.SVELTE_CHECK),
             default_options={
                 "timeout": SVELTE_CHECK_DEFAULT_TIMEOUT,
