@@ -8,7 +8,6 @@ and is commonly used for security scanning and code quality enforcement.
 from __future__ import annotations
 
 import json
-import re
 import subprocess  # nosec B404 - used safely with shell disabled
 import warnings
 from dataclasses import dataclass, field
@@ -63,12 +62,6 @@ SEMGREP_FILE_PATTERNS: list[str] = [
 ]
 SEMGREP_OUTPUT_FORMAT: str = "json"
 SEMGREP_DEFAULT_CONFIG: str = "auto"
-# Semgrep's own ``--max-target-bytes`` grammar: a whole number of bytes, or a
-# number (decimals allowed) followed by B, KB, MB, GB, TB, KiB, MiB, GiB or TiB.
-_SEMGREP_BYTE_SIZE = re.compile(
-    r"\d+|(?:\d+(?:\.\d*)?|\.\d+)\s*(?:[kmgt]i?)?b",
-    flags=re.IGNORECASE,
-)
 _TIMEOUT_THRESHOLD_DEPRECATION = (
     "semgrep option timeout_threshold is deprecated and will be removed in a "
     "future major release; it sets Semgrep's per-rule --timeout, so use "
@@ -124,17 +117,22 @@ def _validate_native_options(
         if rules is not None and not all(rule.strip() for rule in rules):
             raise ValueError("exclude_rule entries must be non-empty rule ids")
         updates["exclude_rule"] = rules
+    # Semgrep owns the size grammar: lintro checks only the type and passes the
+    # value through, so every form Semgrep accepts stays usable.
     size = updates.get("max_target_bytes")
-    if size is not None and not (
-        (isinstance(size, int) and not isinstance(size, bool) and size >= 0)
-        or (isinstance(size, str) and _SEMGREP_BYTE_SIZE.fullmatch(size.strip()))
-    ):
-        raise ValueError(
-            "max_target_bytes must be a non-negative integer or a size such as "
-            "'1.5MB' or '512KiB'",
-        )
+    if size is not None:
+        if isinstance(size, bool) or not isinstance(size, int | str):
+            raise ValueError(
+                "max_target_bytes must be an integer or a size string such as "
+                "'1.5MB' or '512KiB'",
+            )
+        if isinstance(size, str) and not size.strip():
+            raise ValueError("max_target_bytes must not be empty")
     metrics = updates.get("metrics")
     if metrics is not None:
+        # YAML reads an unquoted on/off as a boolean.
+        if isinstance(metrics, bool):
+            metrics = SemgrepMetrics.ON.value if metrics else SemgrepMetrics.OFF.value
         if not isinstance(metrics, str) or metrics.lower() not in set(SemgrepMetrics):
             raise ValueError("metrics must be one of: auto, on, off")
         updates["metrics"] = SemgrepMetrics(metrics.lower()).value
@@ -169,7 +167,8 @@ def _native_flag_args(options: dict[str, object], configs: list[str]) -> list[st
             args.extend(["--exclude-rule", str(rule)])
     max_target_bytes = options.get("max_target_bytes")
     if max_target_bytes is not None:
-        args.extend(["--max-target-bytes", str(max_target_bytes).strip()])
+        # One argument, so a leading sign is not read as an option.
+        args.append(f"--max-target-bytes={str(max_target_bytes).strip()}")
     metrics = options.get("metrics")
     if metrics is not None:
         if metrics == SemgrepMetrics.OFF and SEMGREP_DEFAULT_CONFIG in configs:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from assertpy import assert_that
@@ -193,12 +194,12 @@ def test_set_options_severity_lowercase(semgrep_plugin: SemgrepPlugin) -> None:
         ),
         ("exclude_rule", 5, "exclude_rule must be a string or list"),
         ("exclude_rule", ["ok", " "], "exclude_rule entries must be non-empty"),
-        ("max_target_bytes", -1, "max_target_bytes must be a non-negative"),
-        ("max_target_bytes", "1e6", "max_target_bytes must be a non-negative"),
-        ("max_target_bytes", "5k", "max_target_bytes must be a non-negative"),
-        ("max_target_bytes", "1.5", "max_target_bytes must be a non-negative"),
+        ("max_target_bytes", 1.5, "max_target_bytes must be an integer or a size"),
+        ("max_target_bytes", True, "max_target_bytes must be an integer or a size"),
+        ("max_target_bytes", ["1MB"], "max_target_bytes must be an integer or a"),
+        ("max_target_bytes", "  ", "max_target_bytes must not be empty"),
         ("metrics", "maybe", "metrics must be one of: auto, on, off"),
-        ("metrics", False, "metrics must be one of: auto, on, off"),
+        ("metrics", 1, "metrics must be one of: auto, on, off"),
         ("exclude", "*.py", "exclude must be a list"),
         ("include", "*.py", "include must be a list"),
         ("config", 123, "config must be a string"),
@@ -217,10 +218,10 @@ def test_set_options_severity_lowercase(semgrep_plugin: SemgrepPlugin) -> None:
         "invalid_rule_timeout_threshold_negative",
         "invalid_exclude_rule_type",
         "invalid_exclude_rule_blank",
-        "invalid_max_target_bytes_negative",
-        "invalid_max_target_bytes_exponent",
-        "invalid_max_target_bytes_bare_k",
-        "invalid_max_target_bytes_decimal_without_unit",
+        "invalid_max_target_bytes_float",
+        "invalid_max_target_bytes_bool",
+        "invalid_max_target_bytes_list",
+        "invalid_max_target_bytes_blank",
         "invalid_metrics_value",
         "invalid_metrics_type",
         "invalid_exclude_type",
@@ -355,9 +356,14 @@ def test_build_check_command_with_jobs(semgrep_plugin: SemgrepPlugin) -> None:
             ["--exclude-rule", "rule.one", "--exclude-rule", "rule.two"],
         ),
         ({"exclude_rule": "rule.only"}, ["--exclude-rule", "rule.only"]),
-        ({"max_target_bytes": " 1.5MB "}, ["--max-target-bytes", "1.5MB"]),
-        ({"max_target_bytes": 0}, ["--max-target-bytes", "0"]),
+        ({"max_target_bytes": " 1.5MB "}, ["--max-target-bytes=1.5MB"]),
+        ({"max_target_bytes": 0}, ["--max-target-bytes=0"]),
+        ({"max_target_bytes": "1_000"}, ["--max-target-bytes=1_000"]),
+        ({"max_target_bytes": "+100"}, ["--max-target-bytes=+100"]),
+        ({"max_target_bytes": -1}, ["--max-target-bytes=-1"]),
         ({"metrics": "ON"}, ["--metrics", "on"]),
+        ({"metrics": True}, ["--metrics", "on"]),
+        ({"config": "p/python", "metrics": False}, ["--metrics", "off"]),
         (
             {"config": "p/python", "metrics": "off"},
             ["--metrics", "off"],
@@ -372,13 +378,18 @@ def test_build_check_command_with_jobs(semgrep_plugin: SemgrepPlugin) -> None:
         "exclude_rule_single_string",
         "max_target_bytes_suffix",
         "max_target_bytes_zero",
+        "max_target_bytes_underscore_passes_through",
+        "max_target_bytes_plus_sign_passes_through",
+        "max_target_bytes_negative_passes_through",
         "metrics_lowercased",
+        "metrics_yaml_true_is_on",
+        "metrics_yaml_false_is_off",
         "metrics_off_with_named_ruleset",
     ],
 )
 def test_build_check_command_native_flags(
     semgrep_plugin: SemgrepPlugin,
-    options: dict[str, object],
+    options: dict[str, Any],
     expected_flags: list[str],
 ) -> None:
     """Pass each native Semgrep option through as its own flag.
@@ -388,7 +399,7 @@ def test_build_check_command_native_flags(
         options: Options to set.
         expected_flags: Flag arguments expected, in order, in the command.
     """
-    semgrep_plugin.set_options(**options)  # type: ignore[arg-type]
+    semgrep_plugin.set_options(**options)
     cmd = semgrep_plugin._build_check_command(files=["src/"])
 
     start = cmd.index(expected_flags[0])
@@ -414,7 +425,7 @@ def test_build_check_command_leaves_semgrep_defaults_unset(
         "--max-target-bytes",
         "--metrics",
     ):
-        assert_that(cmd).does_not_contain(flag)
+        assert_that([arg for arg in cmd if arg.split("=")[0] == flag]).is_empty()
 
 
 def test_timeout_threshold_alias_warns_and_sets_rule_timeout(
@@ -460,7 +471,7 @@ def test_timeout_threshold_alias_agreeing_with_rule_timeout_is_accepted(
 )
 def test_timeout_threshold_alias_conflict_is_rejected(
     semgrep_plugin: SemgrepPlugin,
-    calls: list[dict[str, object]],
+    calls: list[dict[str, Any]],
 ) -> None:
     """Reject a run whose alias and rule_timeout disagree, in any order.
 
@@ -470,9 +481,9 @@ def test_timeout_threshold_alias_conflict_is_rejected(
     """
     with pytest.warns(DeprecationWarning):
         for kwargs in calls[:-1]:
-            semgrep_plugin.set_options(**kwargs)  # type: ignore[arg-type]
+            semgrep_plugin.set_options(**kwargs)
         with pytest.raises(ValueError, match="timeout_threshold .* disagree"):
-            semgrep_plugin.set_options(**calls[-1])  # type: ignore[arg-type]
+            semgrep_plugin.set_options(**calls[-1])
 
 
 @pytest.mark.parametrize(
@@ -486,7 +497,7 @@ def test_timeout_threshold_alias_conflict_is_rejected(
 )
 def test_metrics_off_with_auto_config_is_rejected(
     semgrep_plugin: SemgrepPlugin,
-    options: dict[str, object],
+    options: dict[str, Any],
 ) -> None:
     """Name the conflict before Semgrep aborts on metrics off with auto.
 
@@ -494,7 +505,7 @@ def test_metrics_off_with_auto_config_is_rejected(
         semgrep_plugin: The SemgrepPlugin instance to test.
         options: Options selecting ``auto`` rules with metrics off.
     """
-    semgrep_plugin.set_options(**options)  # type: ignore[arg-type]
+    semgrep_plugin.set_options(**options)
 
     with pytest.raises(ValueError, match="metrics=off cannot be combined"):
         semgrep_plugin._build_check_command(files=["src/"])
@@ -569,7 +580,7 @@ def test_build_check_command_with_all_options(semgrep_plugin: SemgrepPlugin) -> 
     assert_that(cmd).contains("--timeout")
     assert_that(cmd).contains("--timeout-threshold")
     assert_that(cmd).contains("--exclude-rule")
-    assert_that(cmd).contains("--max-target-bytes")
+    assert_that(cmd).contains("--max-target-bytes=2MB")
     assert_that(cmd).contains("--metrics")
     assert_that(cmd).contains("--jobs")
     assert_that(cmd).contains("--verbose")
