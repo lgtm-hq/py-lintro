@@ -25,8 +25,11 @@ from lintro.parsers.base_parser import (
 from lintro.parsers.ruff.ruff_issue import RuffIssue
 from lintro.parsers.streaming import stream_json_array_fallback
 
+# Removed-rule bullets are a bare code up to ruff 0.17.6 and a rule name plus
+# code (``- `missing-type-self` (`ANN101`)``) from ruff 0.17.7.
 _WARNING_CONTINUATION = re.compile(
-    r"  - '([\w-]+)' -> 'lint\.\1'|    - [A-Z]+[0-9]+",
+    r"  - '([\w-]+)' -> 'lint\.\1'"
+    r"|    - (?:[A-Z]+[0-9]+|`[a-z][a-z0-9-]*` \(`[A-Z]+[0-9]+`\))",
 )
 
 

@@ -25,6 +25,11 @@ _REMOVED_RULE_WARNING = (
     "    - ANN101\n"
     "    - UP027\n\n"
 )
+_REMOVED_RULE_NAMED_WARNING = (
+    "warning: The following rules have been removed and ignoring them has no effect:\n"
+    "    - `missing-type-self` (`ANN101`)\n"
+    "    - `unpacked-list-comprehension` (`UP027`)\n\n"
+)
 _INCOMPATIBLE_WARNING = (
     "warning: `incorrect-blank-line-before-class` (D203) and "
     "`blank-line-before-class` (D211) are incompatible. "
@@ -39,6 +44,7 @@ _INCOMPATIBLE_WARNING = (
         "\nwarning: cache [cache]/ruff is unavailable",
         _DEPRECATION_WARNING,
         _REMOVED_RULE_WARNING,
+        _REMOVED_RULE_NAMED_WARNING,
     ],
 )
 @pytest.mark.parametrize(
@@ -156,6 +162,7 @@ def test_ruff_rejected_only_and_empty_reports(
         "warning: cache path cache] is unavailable\n",
         _DEPRECATION_WARNING,
         _REMOVED_RULE_WARNING,
+        _REMOVED_RULE_NAMED_WARNING,
         _INCOMPATIBLE_WARNING,
         _DEPRECATION_WARNING + _REMOVED_RULE_WARNING,
     ],
@@ -240,6 +247,8 @@ def test_ruff_warning_framing_preserves_parser_statistics(
         _REMOVED_RULE_WARNING + "    - []",
         _REMOVED_RULE_WARNING + "    - null",
         _REMOVED_RULE_WARNING + "    - ANN101 trailing garbage",
+        _REMOVED_RULE_NAMED_WARNING + "    - `missing-type-self` (`ANN101`) tail",
+        _REMOVED_RULE_NAMED_WARNING + "    - `x` []",
         _REMOVED_RULE_WARNING + '{"filename": "extra.py", "message": "extra"}',
     ],
 )
@@ -288,6 +297,7 @@ def test_ruff_valid_json_lines_do_not_count_array_decode_failure(prefix: str) ->
         "\nwarning: cache [cache]/ruff is unavailable",
         _DEPRECATION_WARNING,
         _REMOVED_RULE_WARNING,
+        _REMOVED_RULE_NAMED_WARNING,
     ],
 )
 def test_ruff_truncated_array_keeps_diagnostics_and_counts_failure(
