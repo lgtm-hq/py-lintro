@@ -11,7 +11,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from lintro.enums.action import Action, normalize_action
-from lintro.exceptions.errors import UnsafeCommandError
+from lintro.exceptions.errors import ToolSelectionError, UnsafeCommandError
 from lintro.models.core.run_artifact import RunArtifact
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager, verify_pass
@@ -24,6 +24,8 @@ from lintro.utils.execution.exit_codes import (
     DEFAULT_EXIT_CODE_SUCCESS,
     DEFAULT_REMAINING_COUNT,
     aggregate_tool_results,
+    failure_exit_code,
+    usage_error_exit_code,
 )
 
 # Aliased to its historical private name: external callers and tests have
@@ -174,6 +176,12 @@ def build_run_context(
         clean_stdout_output=clean_stdout_output,
         group_by=group_by,
         profile=profile,
+        # Only ``lintro check`` honours the detailed contract; a dry-run
+        # preview selects with FIX, so it keeps fmt's 0/1 contract.
+        exit_code_detail=(
+            selection_action == Action.CHECK
+            and lintro_config.execution.exit_code_detail is True
+        ),
     )
 
 
@@ -622,10 +630,18 @@ def execute_run(
         )
     except ValueError as e:
         logger.console_output(f"Error: {e}")
+        # A bad ``--tools`` value is the user's argument (2 when detailed); any
+        # other ValueError is an operational failure with no verdict (3).
+        exit_code = (
+            usage_error_exit_code(detail=ctx.exit_code_detail)
+            if isinstance(e, ToolSelectionError)
+            else failure_exit_code(detail=ctx.exit_code_detail)
+        )
         return RunArtifact(
             action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
+            exit_code=exit_code,
             early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
         )
 
     tools_to_run = tools_result.to_run
@@ -698,8 +714,9 @@ def execute_run(
     if diff_scope.failed:
         return RunArtifact(
             action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
+            exit_code=failure_exit_code(detail=ctx.exit_code_detail),
             early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
         )
     resolved_diff_base = diff_scope.base
 

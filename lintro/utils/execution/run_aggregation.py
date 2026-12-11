@@ -73,6 +73,7 @@ def finalize_artifact(
             all_results=all_results,
             total_issues=total_issues,
             total_remaining=total_remaining,
+            detail=ctx.exit_code_detail,
         ),
     )
 
@@ -112,6 +113,7 @@ def finalize_artifact(
         dry_run_preview=ctx.dry_run_preview,
         paths=tuple(paths),
         partial_scan=partial_scan,
+        exit_code_detail=ctx.exit_code_detail,
     )
 
 
@@ -126,7 +128,8 @@ def refresh_artifact(
 
     Used after a post-execution consumer (today: the AI layer) has changed the
     tool results in place. The exit code is recomputed from the fresh totals,
-    then raised to 1 when the consumer demands failure.
+    then raised to at least 1 when the consumer demands failure. A detailed
+    no-verdict code (3) is kept: a forced failure never lowers it.
 
     Args:
         artifact: The artifact whose results were mutated.
@@ -157,7 +160,7 @@ def refresh_artifact(
     refreshed.python_formatting = artifact.python_formatting
     refreshed.force_failure = artifact.force_failure or force_failure
     if refreshed.force_failure:
-        refreshed.exit_code = DEFAULT_EXIT_CODE_FAILURE
+        refreshed.exit_code = max(refreshed.exit_code, DEFAULT_EXIT_CODE_FAILURE)
     return refreshed
 
 

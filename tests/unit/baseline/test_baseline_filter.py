@@ -673,3 +673,100 @@ def test_verify_fold_preserves_final_findings_and_inspection_for_baselining(
     assert_that(artifact.total_remaining).is_equal_to(1 if inspected else 2)
     assert_that(results[0].baselined_count).is_equal_to(1 if inspected else 0)
     assert_that(results[0].outcome.execution).is_equal_to(Checked(False, inspected))
+
+
+def _timed_out_peer() -> ToolResult:
+    """Return a peer tool that produced no usable verdict.
+
+    Returns:
+        A timed-out mypy result.
+    """
+    return ToolResult(name="mypy", success=False, timed_out=True, inspected_files=False)
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [(True, 3), (False, 1)],
+    ids=["detailed", "default"],
+)
+def test_baseline_keeps_no_verdict_beside_acknowledged_findings(
+    tmp_path: Path,
+    dirty_result: ToolResult,
+    detail: bool,
+    expected: int,
+) -> None:
+    """Filtering acknowledged findings leaves an incomplete peer's code intact.
+
+    Args:
+        tmp_path: Workspace root for fingerprints.
+        dirty_result: Acknowledged lint verdict.
+        detail: Whether the detailed exit-code contract is on.
+        expected: Exit code after filtering.
+    """
+    baseline = snapshot([dirty_result], root=tmp_path)
+    artifact = RunArtifact(
+        tool_results=[dirty_result, _timed_out_peer()],
+        workspace_root=tmp_path,
+        total_issues=1,
+        total_remaining=1,
+        exit_code=expected,
+        exit_code_detail=detail,
+    )
+
+    apply_baseline(artifact, baseline)
+
+    assert_that(artifact.exit_code).is_equal_to(expected)
+    assert_that(artifact.total_issues).is_zero()
+    assert_that(artifact.tool_results[0].baselined_count).is_equal_to(1)
+
+
+def test_baseline_with_detail_lets_acknowledged_findings_pass(
+    tmp_path: Path,
+    dirty_result: ToolResult,
+) -> None:
+    """With the detailed contract a findings-only run still goes green.
+
+    Args:
+        tmp_path: Workspace root for fingerprints.
+        dirty_result: Acknowledged lint verdict.
+    """
+    baseline = snapshot([dirty_result], root=tmp_path)
+    artifact = RunArtifact(
+        tool_results=[dirty_result],
+        workspace_root=tmp_path,
+        total_issues=1,
+        total_remaining=1,
+        exit_code=1,
+        exit_code_detail=True,
+    )
+
+    apply_baseline(artifact, baseline)
+
+    assert_that(artifact.exit_code).is_zero()
+    assert_that(artifact.success).is_true()
+
+
+def test_forced_failure_does_not_downgrade_no_verdict_to_one(
+    tmp_path: Path,
+    dirty_result: ToolResult,
+) -> None:
+    """A policy failure recorded as 1 cannot hide a recomputed 3.
+
+    Args:
+        tmp_path: Workspace root for fingerprints.
+        dirty_result: Acknowledged lint verdict.
+    """
+    baseline = snapshot([dirty_result], root=tmp_path)
+    artifact = RunArtifact(
+        tool_results=[dirty_result, _timed_out_peer()],
+        workspace_root=tmp_path,
+        total_issues=1,
+        total_remaining=1,
+        exit_code=1,
+        force_failure=True,
+        exit_code_detail=True,
+    )
+
+    apply_baseline(artifact, baseline)
+
+    assert_that(artifact.exit_code).is_equal_to(3)
