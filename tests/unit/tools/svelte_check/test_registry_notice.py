@@ -27,7 +27,7 @@ from lintro.tools.svelte_check.definition import SvelteCheckPlugin
 
 
 @pytest.fixture
-def warnings() -> Generator[list[str], None, None]:
+def logged_warnings() -> Generator[list[str], None, None]:
     """Collect WARNING-level log messages and reset the one-time notice cache.
 
     Yields:
@@ -35,16 +35,12 @@ def warnings() -> Generator[list[str], None, None]:
     """
     messages: list[str] = []
 
-    def sink(message: object) -> None:
-        """Collect a WARNING-level loguru message.
-
-        Args:
-            message: Loguru message object carrying the record.
-        """
-        messages.append(message.record["message"])  # type: ignore[attr-defined]
-
     reset_registry_fallback_notices()
-    sink_id = logger.add(sink, level="WARNING", format="{message}")
+    sink_id = logger.add(
+        lambda message: messages.append(str(message).strip()),
+        level="WARNING",
+        format="{message}",
+    )
     try:
         yield messages
     finally:
@@ -86,13 +82,13 @@ def _fallback_notices(messages: list[str]) -> list[str]:
 
 
 def test_building_the_registry_prints_no_svelte_check_notice(
-    warnings: list[str],
+    logged_warnings: list[str],
     bunx_only: None,
 ) -> None:
     """Building every definition does not announce a svelte-check fallback.
 
     Args:
-        warnings: Captured warning messages.
+        logged_warnings: Captured warning messages.
         bunx_only: Fixture leaving only the registry runner available.
     """
     discover_all_tools()
@@ -100,7 +96,7 @@ def test_building_the_registry_prints_no_svelte_check_notice(
     definitions = ToolRegistry.get_definitions()
 
     assert_that(definitions).contains_key("svelte-check")
-    assert_that(_fallback_notices(warnings)).is_empty()
+    assert_that(_fallback_notices(logged_warnings)).is_empty()
 
 
 def test_svelte_check_version_command_is_static() -> None:
@@ -116,13 +112,13 @@ def test_svelte_check_version_command_is_static() -> None:
 
 
 def test_selecting_svelte_check_prints_the_notice_once(
-    warnings: list[str],
+    logged_warnings: list[str],
     bunx_only: None,
 ) -> None:
     """Resolving svelte-check for a run still warns, once per process.
 
     Args:
-        warnings: Captured warning messages.
+        logged_warnings: Captured warning messages.
         bunx_only: Fixture leaving only the registry runner available.
     """
     plugin = SvelteCheckPlugin()
@@ -132,13 +128,13 @@ def test_selecting_svelte_check_prints_the_notice_once(
 
     assert_that(first).is_equal_to(second)
     assert_that(first[0]).is_equal_to("bunx")
-    assert_that(_fallback_notices(warnings)).is_length(1)
+    assert_that(_fallback_notices(logged_warnings)).is_length(1)
 
 
 def test_version_probe_runs_the_project_local_svelte_check(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    warnings: list[str],
+    logged_warnings: list[str],
 ) -> None:
     """The version gate still probes ``node_modules/.bin/svelte-check``.
 
@@ -149,7 +145,7 @@ def test_version_probe_runs_the_project_local_svelte_check(
     Args:
         tmp_path: Temporary directory provided by pytest.
         monkeypatch: Scoped PATH override hiding any global install.
-        warnings: Captured warning messages.
+        logged_warnings: Captured warning messages.
     """
     project = tmp_path / "project"
     (project / ".git").mkdir(parents=True)
@@ -181,4 +177,4 @@ def test_version_probe_runs_the_project_local_svelte_check(
     assert_that(invocations).is_not_empty()
     assert_that(invocations[0]).starts_with(str(binary.resolve()))
     assert_that(invocations[0]).ends_with("--version")
-    assert_that(_fallback_notices(warnings)).is_empty()
+    assert_that(_fallback_notices(logged_warnings)).is_empty()
