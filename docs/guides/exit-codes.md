@@ -34,12 +34,27 @@ execution:
 The flag wins over the config key; `--no-exit-code-detail` turns a configured `true` off
 for one run.
 
-| Code | Meaning                                                     |
-| ---- | ----------------------------------------------------------- |
-| `0`  | Pass.                                                       |
-| `1`  | Findings only: every tool that ran gave a complete verdict. |
-| `2`  | Usage error (unchanged; Click owns this code).              |
-| `3`  | At least one tool has no usable verdict. `3` wins over `1`. |
+| Code | Meaning                                                                  |
+| ---- | ------------------------------------------------------------------------ |
+| `0`  | Pass.                                                                    |
+| `1`  | Findings only: every tool that ran gave a complete verdict.              |
+| `2`  | Usage error: a bad option, `--tools` value, lintro config or named file. |
+| `3`  | At least one tool has no usable verdict. `3` wins over `1`.              |
+
+### Usage error or no verdict
+
+The rule: if the input the user gave lintro is wrong, the run is a usage error (`2`); if
+the input was fine but something the run needs was missing or failed, there is no
+verdict (`3`).
+
+- `2`: an unknown option or option value (Click reports these); a `--tools` value lintro
+  rejects (an unknown tool, an advisory tool such as an AI finder, or `pytest`, which
+  belongs to `lintro test`); a `.lintro-config.yaml` or `ai:` section that fails
+  validation; a file the user named that cannot be loaded, such as a `--baseline` or
+  `baseline.path` file.
+- `3`: a tool that crashed, timed out or could not load its own configuration file; an
+  unavailable tool under strict mode; a `--diff` base that cannot be resolved, including
+  a mistyped ref, because without a base no file set and so no verdict is possible.
 
 A tool has **no usable verdict** when its result fails the run and one of these holds:
 
@@ -68,15 +83,22 @@ plugins leave at its default.
   baseline only removes acknowledged findings, so a run whose only failures were those
   findings can still go from `1` to `0`.
 - **AI policy gates.** `ai.fail_on_unfixed` and `ai.fail_on_ai_error` force at least
-  `1`. They never lower a `3`.
-- **Runs that stop before any tool runs.** An invalid `--tools` selection or a `--diff`
-  base that cannot be resolved exits `1` by default and `3` under the detailed contract.
-  Declining the confirmation prompt still exits `0`.
-- **Lintro configuration errors.** A `.lintro-config.yaml` that cannot be parsed exits
-  `1`, or `3` when `--exit-code-detail` is on the command line. The config key cannot
-  apply here, because the config never loaded.
+  `1`. They never lower a `3`: when `ai.fail_on_ai_error` aborts a run whose result is
+  already `3`, the AI error is printed and the run still exits `3`. Under the default
+  contract the AI error propagates as before.
+- **Runs that stop before any tool runs.** An invalid `--tools` selection exits `1` by
+  default and `2` under the detailed contract. A `--diff` base that cannot be resolved
+  exits `1` by default and `3` under the detailed contract. Declining the confirmation
+  prompt still exits `0`.
+- **Lintro configuration errors.** A `.lintro-config.yaml` that cannot be parsed, or a
+  baseline file that cannot be loaded, exits `1` by default and `2` under the detailed
+  contract. Which contract applies: the `--exit-code-detail` / `--no-exit-code-detail`
+  flag when given; otherwise `execution.exit_code_detail` when the config loaded (so a
+  configured `true` covers an unloadable baseline); otherwise the default, because a
+  config that failed to load cannot turn the detailed contract on.
 - **Chained commands.** `lintro fmt , chk --exit-code-detail` exits with the highest
-  code of its commands, so a `3` from any of them wins over `1` and over `2`.
+  code of its commands, so a `3` from any of them wins over `1` and also over a `2` from
+  another command in the chain.
 - **`execution.fail_fast`.** It does not stop the run today, so it has no effect on the
   exit code.
 - **`lintro fmt`, `lintro fmt --dry-run` and `lintro test`.** They keep the default 0/1

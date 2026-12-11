@@ -130,9 +130,11 @@ The configuration system works in a specific order:
    - `exit_code_detail`: When `true`, `lintro check` exits `3` when at least one tool
      produced no usable verdict (execution failure, timeout, blocking incomplete
      findings, or an unavailable tool under strict mode), `1` for findings only and `0`
-     for a pass; `3` wins over `1`. The `--exit-code-detail` flag on `chk` sets it for
-     one run. Default `false` keeps the 0/1 contract. See
-     [Exit codes](guides/exit-codes.md).
+     for a pass; `3` wins over `1`. A bad invocation (an invalid `--tools` value, a
+     config that fails validation or a named baseline file that cannot be loaded) exits
+     `2`. The `--exit-code-detail` flag on `chk` sets it for one run and wins over this
+     key; a config that fails to load cannot turn it on. Default `false` keeps the 0/1
+     contract. See [Exit codes](guides/exit-codes.md).
    - `version_check_timeout`: Seconds one tool version probe (`<tool> --version`) may
      run (default: `30`, minimum `1`). A probe that times out is retried once with
      double the budget, capped at `120` seconds; a budget already at or above `120` is
