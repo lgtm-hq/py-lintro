@@ -1426,7 +1426,7 @@ def test_explicit_global_is_loaded_once(
     home = project.parent / "home"
     home.mkdir()
     global_file = home / "global.yaml"
-    global_file.write_text("tools: {ruf: {}, ruff: {timeot: 20, timeout: 30}}")
+    global_file.write_text("tools: {ruf: {}, ruff: {unknown_option: 20, timeout: 30}}")
     (home / "pyproject.toml").write_text("tool=false")
     project.write_text("tools: {ruff: {timeout: 99}}")
     monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
