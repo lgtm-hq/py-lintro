@@ -46,6 +46,8 @@ assurance tools under a single command-line interface.
 uv pip install lintro              # Python / PyPI (or: pip install lintro)
 bun add -g @lgtm-hq/lintro         # Node / npm — self-contained, no Python
 # npm ships no Intel Mac binary; Intel Macs install via Homebrew or PyPI
+# Linux binaries: glibc 2.28+ from the first manylinux-built release
+# (v0.185.0 and older need a newer glibc; see docs/getting-started.md)
 
 lintro check .                     # Find issues (alias: chk)
 lintro format .                    # Fix issues (alias: fmt)

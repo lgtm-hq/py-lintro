@@ -244,8 +244,24 @@ The binaries ship in two `workflow_call` stages, both called from
   and its `sha256-*` checksum as run artifacts. `Generate Man Page` uploads `lintro.1`
   the same way. Every job here is `contents: read`; the build jobs add `actions: read`
   (the reuse check below), `id-token: write` and `attestations: write`. Nothing in this
-  workflow touches the release. It runs for prerelease tags too, so a prerelease can
-  prove the build stage, but publishes nothing for them.
+  workflow touches the release. It runs for prerelease tags too, but a prerelease tag is
+  not a dry run: once `release-gate` passes it still uploads to PyPI (after the `pypi`
+  environment approval), creates a GitHub prerelease, and `docker-build` has already
+  pushed staging images; only Homebrew, npm, the mirror and the Docker promote are
+  stable-only (npm and the promote also open for an `rcN` tag under
+  `RELEASE_VALIDATION_CHANNELS`). To exercise this stage without publishing, dispatch
+  `publish-pypi-on-tag.yml` on a branch: `classify-tag`, `sbom` and `build-binaries`
+  run, while `pypi-build`, `docker-build`, `release-gate` (all tag-only) and every
+  publisher behind the gate are skipped. That run still creates the SBOM and binary
+  build-provenance attestations and uploads run artifacts. `Build Linux Binary` runs on
+  `ubuntu-26.04` / `ubuntu-26.04-arm` but compiles inside the digest-pinned
+  manylinux_2_28 builder image with `docker run`
+  (`scripts/build/build_linux_in_manylinux.sh`); every other step stays on the host. It
+  then gates the glibc floor with `scripts/build/glibc_floor.py check` and runs
+  `smoke_floor_distro.sh` on AlmaLinux 8, on a reused release asset too (#3622), after a
+  host step regenerates the gitignored builtin tool index the smoke reads. Both images
+  come from quay.io. `glibc_floor.py` is the one place the floor (glibc 2.28), its
+  ceilings and the images are stated.
 - **publish-binaries.yml** (`homebrew-tap` job in the caller, stable tags only, after
   `github-release`) — `Notify Homebrew Tap` reads the arm64 sha256 from the
   `release-manifest` artifact the gate wrote, waits for PyPI and dispatches the formula
