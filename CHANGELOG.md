@@ -21,6 +21,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.187.0] - 2026-12-12
+
+### Added
+
+- **install**: install pinned companion npm packages with commitlint (#3640) (1b1810a)
+
 ## [0.186.2] - 2026-12-12
 
 ### Fixed
