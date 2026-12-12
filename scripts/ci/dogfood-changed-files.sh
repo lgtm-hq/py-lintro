@@ -193,7 +193,7 @@ declare -a lintro_args=(chk)
 if [[ -n "$TOOL_OPTIONS" ]]; then
 	lintro_args+=(--tool-options "$TOOL_OPTIONS")
 fi
-lintro_args+=("${lint_paths[@]}" --output-format grid)
+lintro_args+=(--output-format grid -- "${lint_paths[@]}")
 
 log_info "Running lintro check in container (${lint_mode})..."
 set +e

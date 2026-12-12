@@ -42,6 +42,7 @@ from lintro.tools.core.option_validators import (
     validate_str,
 )
 from lintro.tools.oxlint.parsing import OxlintOutputParser
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Oxlint configuration
 OXLINT_DEFAULT_TIMEOUT: int = 30
@@ -260,12 +261,12 @@ class OxlintPlugin(BaseToolPlugin):
         # Config file override
         config = options.get("config")
         if config:
-            args.extend(["--config", str(config)])
+            args.extend(["--config", option_path_value(str(config))])
 
         # TypeScript config
         tsconfig = options.get("tsconfig")
         if tsconfig:
-            args.extend(["--tsconfig", str(tsconfig)])
+            args.extend(["--tsconfig", option_path_value(str(tsconfig))])
 
         # Type-aware linting (requires oxlint-tsgolint + TypeScript >= 7.0)
         if options.get("type_aware"):

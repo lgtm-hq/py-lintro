@@ -690,7 +690,7 @@ Reference installation docs:
 
 # Infrastructure quality check
 - name: Infrastructure Quality
-  run: uv run lintro check Dockerfile* --tools hadolint --output-format grid
+  run: uv run lintro check --tools hadolint --output-format grid -- Dockerfile*
 ```
 
 ### Matrix Builds
@@ -708,11 +708,11 @@ strategy:
 - name: Run Lintro on changed files
   run: |
     # Get changed files
-    git diff --name-only HEAD^ HEAD > changed-files.txt
+    git diff --name-only --diff-filter=ACMR -z HEAD^ HEAD > "$RUNNER_TEMP/changed-files"
 
     # Run Lintro only on changed files
-    if [ -s changed-files.txt ]; then
-      uv run lintro check $(cat changed-files.txt) --output-format grid
+    if [ -s "$RUNNER_TEMP/changed-files" ]; then
+      xargs -0 uv run lintro check --output-format grid -- < "$RUNNER_TEMP/changed-files"
     else
       echo "No files changed"
     fi

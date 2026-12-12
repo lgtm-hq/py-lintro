@@ -69,6 +69,8 @@ class CommandChainer:
             True if the arguments contain comma separators indicating chaining.
         """
         for arg_index, arg in enumerate(args):
+            if arg == "--":
+                return False
             if arg == self.separator:
                 return True
             if arg_index == 0 and self.separator in arg:
@@ -94,7 +96,10 @@ class CommandChainer:
         """
         normalized: list[str] = []
 
-        for arg in args:
+        for index, arg in enumerate(args):
+            if arg == "--":
+                normalized.extend(args[index:])
+                break
             if arg == self.separator:
                 normalized.append(arg)
                 continue
@@ -131,7 +136,10 @@ class CommandChainer:
         command_groups: list[list[str]] = []
         current_group: list[str] = []
 
-        for arg in args:
+        for index, arg in enumerate(args):
+            if arg == "--":
+                current_group.extend(args[index:])
+                break
             if arg == self.separator:
                 if current_group:
                     command_groups.append(current_group)

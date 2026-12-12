@@ -27,7 +27,7 @@ def _make_issue(*, code: str = "", doc_url: str = "") -> BaseIssue:
         A BaseIssue instance.
     """
     issue = BaseIssue(file="test.py", line=1, message="test")
-    issue.code = code  # type: ignore[attr-defined]
+    issue.code = code
     issue.doc_url = doc_url
     return issue
 

@@ -62,6 +62,20 @@ All hooks pass the staged filenames to lintro, so only the files you are committ
 inspected. lintro applies each underlying tool only to the file types it supports, so a
 mixed set of staged files is fine.
 
+### Keep filenames separate from options
+
+The hooks in this repository pass `--` by default. If you set your own `args`, you
+replace that default. End them with `"--"`, for example
+`args: ["--tools", "ruff", "--"]`. Use the same separator before filenames in
+lint-staged, lefthook, xargs or any other wrapper. For older pins or mirror hooks
+without the default, set `args: ["--"]` explicitly.
+
+Lintro exits with code 2 if a dash-prefixed argument before the separator also names a
+file, directory or broken symlink. It cannot tell whether you meant an option or a path.
+Put `--` before filenames or write the path as `./-name`. This includes option values.
+If `-out.json` exists, use `--output ./-out.json` instead of `--output -out.json`. If a
+file named `--` exists, pass it after the separator as `-- --`.
+
 ### Check only (recommended default)
 
 ```yaml

@@ -24,6 +24,7 @@ from lintro.plugins.file_discovery import (
 from lintro.plugins.protocol import ToolDefinition
 from lintro.utils.file_cache import snapshot_fingerprints
 from lintro.utils.incremental_record import PendingCheck
+from lintro.utils.option_paths import option_safe_paths
 from lintro.utils.tool_snapshots import (
     ALLOW_VERSION_LAG_ENV,
     snapshot_is_runnable,
@@ -47,7 +48,9 @@ class PreparedExecution:
 
     Attributes:
         files: Absolute paths to the discovered files.
-        rel_files: File paths relative to the execution directory.
+        rel_files: File paths relative to the execution directory. Names with
+            potentially special prefixes get ``./`` to prevent option and
+            argument-file parsing (#3584).
         cwd: Working directory for command execution.
         timeout: Resolved subprocess timeout in seconds.
         resolved_commands: Command prefixes the version gate resolved for
@@ -70,6 +73,10 @@ class PreparedExecution:
         compare=False,
         hash=False,
     )
+
+    def __post_init__(self) -> None:
+        """Guard every relative path, however the execution was built."""
+        object.__setattr__(self, "rel_files", option_safe_paths(self.rel_files))
 
 
 def get_effective_timeout(

@@ -177,7 +177,7 @@ def test_lints_only_changed_files(
     run_lines = [line for line in docker_lines if line.startswith("run ")]
     assert_that(run_lines).is_length(1)
     assert_that(run_lines[0]).contains("chk")
-    assert_that(run_lines[0]).contains("changed.py")
+    assert_that(run_lines[0]).contains("--output-format grid -- changed.py")
     assert_that(run_lines[0]).contains("--tool-options pydoclint:timeout=120")
     assert_that(run_lines[0]).does_not_contain("unchanged.py")
     outputs = output_file.read_text()
@@ -228,7 +228,7 @@ def test_unresolvable_base_falls_back_to_full_repo(
         line for line in args_log.read_text().splitlines() if line.startswith("run ")
     ]
     assert_that(run_lines).is_length(1)
-    assert_that(run_lines[0]).contains(" . ")
+    assert_that(run_lines[0]).ends_with("-- .")
     outputs = output_file.read_text()
     assert_that(outputs).contains("lint-mode=full-fallback")
 
@@ -257,7 +257,7 @@ def test_oversized_change_set_falls_back_to_full_repo(
         line for line in args_log.read_text().splitlines() if line.startswith("run ")
     ]
     assert_that(run_lines).is_length(1)
-    assert_that(run_lines[0]).contains(" . ")
+    assert_that(run_lines[0]).ends_with("-- .")
     assert_that(run_lines[0]).does_not_contain("changed.py")
     outputs = output_file.read_text()
     assert_that(outputs).contains("lint-mode=full-fallback")

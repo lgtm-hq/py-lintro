@@ -208,3 +208,16 @@ def test_fix_is_not_supported(pylint_plugin: PylintPlugin) -> None:
     """
     with pytest.raises(NotImplementedError):
         pylint_plugin.fix(["."], {})
+
+
+def test_relative_rcfile_is_protected(pylint_plugin: PylintPlugin) -> None:
+    """A discovered config path cannot be read as a second option.
+
+    Args:
+        pylint_plugin: Plugin under test.
+    """
+    cmd = pylint_plugin._build_check_command(
+        files=["a.py"],
+        config_path=Path("-d/pyproject.toml"),
+    )
+    assert_that(cmd[cmd.index("--rcfile") + 1]).is_equal_to("./-d/pyproject.toml")

@@ -96,16 +96,27 @@ def test_build_common_args_includes_paths(buf_plugin: BufPlugin) -> None:
     assert_that(args).contains("--path", "a.proto", "sub/b.proto")
 
 
-def test_build_common_args_honors_config_and_symlinks(buf_plugin: BufPlugin) -> None:
+@pytest.mark.parametrize(
+    "config",
+    ["custom.yaml", "--debug.yaml", "@rules.yaml", "---\nversion: v2"],
+)
+def test_build_common_args_honors_config_and_symlinks(
+    buf_plugin: BufPlugin,
+    config: str,
+) -> None:
     """Config and disable-symlinks options flow into the args.
 
     Args:
         buf_plugin: The plugin under test.
+        config: Path or inline data passed as a single option value.
     """
-    buf_plugin.set_options(config="custom.yaml", disable_symlinks=True)
+    buf_plugin.set_options(config=config, disable_symlinks=True)
     args = buf_plugin._build_common_args(["a.proto"])
 
-    assert_that(args).contains("--config", "custom.yaml", "--disable-symlinks")
+    assert_that(args).contains(
+        f"--config={config}",
+        "--disable-symlinks",
+    ).does_not_contain(config)
 
 
 def test_proto_files_select_buf_in_a_no_config_run(tmp_path: Path) -> None:
