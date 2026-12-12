@@ -5,10 +5,10 @@ import click
 from lintro.api import core as api
 from lintro.api.pipeline import run_lint_with_ai
 from lintro.cli_utils.diff_option import validate_diff_base_ref
+from lintro.cli_utils.exit_detail import handle_run_errors, usage_code
 from lintro.cli_utils.order_explain import emit_order_explanation
 from lintro.cli_utils.strict_option import strict_missing_tools_option
 from lintro.config.run_overrides import strict_missing_tools_override
-from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.git_diff import DIFF_DEFAULT_SENTINEL
 from lintro.utils.tool_options import parse_tool_options
 
@@ -129,6 +129,15 @@ DEFAULT_ACTION: str = "fmt"
 )
 @strict_missing_tools_option
 @click.option(
+    "--exit-code-detail",
+    is_flag=True,
+    help=(
+        "Exit 0 when clean or fully fixed, 1 for pending changes in --dry-run "
+        "or issues remaining after formatting, 2 for usage or configuration "
+        "errors, and 3 when a tool produced no usable verdict."
+    ),
+)
+@click.option(
     "--yes",
     "-y",
     is_flag=True,
@@ -181,6 +190,7 @@ def format_command(
     debug: bool,
     auto_install: bool,
     strict_missing_tools: bool | None,
+    exit_code_detail: bool,
     yes: bool,
     dry_run: bool,
     no_art: bool,
@@ -218,6 +228,7 @@ def format_command(
         auto_install: bool: Whether to auto-install Node.js deps if missing.
         strict_missing_tools: bool | None: Override
             ``execution.strict_missing_tools`` for this run; None keeps config.
+        exit_code_detail: Distinguish invalid input and missing verdicts.
         yes: bool: Skip confirmation prompt and proceed immediately.
         dry_run: bool: Preview would-be fixes without modifying any files.
         no_art: bool: Suppress the decorative ASCII art printed after the run.
@@ -226,31 +237,27 @@ def format_command(
             and exit without running tools.
         baseline: str | None: Override the configured fingerprint baseline.
         ignore_conflicts: bool: Bypass tool conflict filtering.
-
-    Raises:
-        SystemExit: Process exit with the aggregated exit code from tools,
-            or 1 when the config cannot be parsed.
     """
     validate_diff_base_ref(diff_base=diff_base)
 
     # Default to current directory if no paths provided
     normalized_paths: list[str] = list(paths) if paths else list(DEFAULT_PATHS)
 
-    if explain_order:
-        emit_order_explanation(
-            tools=tools,
-            ignore_conflicts=ignore_conflicts,
-            action=DEFAULT_ACTION,
-            paths=normalized_paths,
-            dry_run=dry_run,
-            exclude=exclude,
-            include_venv=include_venv,
-            diff_base=diff_base,
-            tool_option_dict=parse_tool_options(tool_options),
-        )
+    with handle_run_errors(exit_code_detail):
+        if explain_order:
+            emit_order_explanation(
+                tools=tools,
+                ignore_conflicts=ignore_conflicts,
+                action=DEFAULT_ACTION,
+                paths=normalized_paths,
+                dry_run=dry_run,
+                exclude=exclude,
+                include_venv=include_venv,
+                diff_base=diff_base,
+                error_exit_code=usage_code(exit_code_detail),
+                tool_option_dict=parse_tool_options(tool_options),
+            )
 
-    # Run the AI-aware pipeline: execute, AI-enhance, render.
-    try:
         with strict_missing_tools_override(strict_missing_tools):
             exit_code: int = run_lint_with_ai(
                 action=DEFAULT_ACTION,
@@ -272,19 +279,12 @@ def format_command(
                 auto_install=auto_install,
                 yes=yes,
                 dry_run=dry_run,
+                format_exit_code_detail=exit_code_detail,
                 no_art=no_art,
                 profile=profile,
                 baseline=baseline,
             )
-    except ConfigurationError as exc:
-        click.echo(str(exc), err=True)
-        raise SystemExit(1) from exc
 
-    # Exit with code from tool execution.
-    # For a normal fmt action, exit_code is 1 only if there were execution
-    # errors (not if issues were found and fixed - that's success). In
-    # --dry-run mode nothing is written and exit_code follows check semantics:
-    # 0 when nothing would be fixed, 1 when fixes are available.
     ctx.exit(exit_code)
 
 

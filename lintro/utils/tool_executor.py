@@ -108,6 +108,7 @@ def build_run_context(
     debug: bool = False,
     no_art: bool = False,
     dry_run: bool = False,
+    format_exit_code_detail: bool = False,
     group_by: str = "auto",
     profile: bool = False,
 ) -> RunContext:
@@ -123,6 +124,7 @@ def build_run_context(
         debug: Whether to show DEBUG messages on the console.
         no_art: Whether to suppress the decorative ASCII art.
         dry_run: Whether this is a ``fmt --dry-run`` preview.
+        format_exit_code_detail: Opt in to detailed exits for format runs.
         group_by: How to group issues in formatted and JSON output.
         profile: Whether to emit the human/JSON performance profile. Main-tool
             timings are recorded regardless; this flag only gates rendering.
@@ -181,11 +183,12 @@ def build_run_context(
         clean_stdout_output=clean_stdout_output,
         group_by=group_by,
         profile=profile,
-        # Only ``lintro check`` honours the detailed contract; a dry-run
-        # preview selects with FIX, so it keeps fmt's 0/1 contract.
+        # A preview selects FIX but executes CHECK. Only actual check
+        # invocations inherit the config key, preserving existing fmt exits.
         exit_code_detail=(
-            selection_action == Action.CHECK
-            and lintro_config.execution.exit_code_detail is True
+            lintro_config.execution.exit_code_detail is True
+            if selection_action == Action.CHECK
+            else selection_action == Action.FIX and format_exit_code_detail
         ),
     )
 
