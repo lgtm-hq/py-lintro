@@ -531,9 +531,17 @@ def find_running_payload(temp_root: Path, *, proc_root: Path = Path("/proc")) ->
         executable lives in, or None while no such process exists.
     """
     root = temp_root.resolve()
-    for exe_link in proc_root.glob("[0-9]*/exe"):
+    try:
+        entries = sorted(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        # Read the link itself. Globbing for it would follow it on some
+        # Python versions and skip a link whose target is gone.
         try:
-            target = Path(os.readlink(exe_link))
+            target = Path(os.readlink(entry / "exe"))
         except OSError:
             continue
         if target.is_relative_to(root) and target != root:
