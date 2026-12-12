@@ -1261,11 +1261,27 @@ $ lintro install commitlint --global
     commitlint           npm install -g @commitlint/cli@<pin> @commitlint/config-conventional@<pin>
 ```
 
-A project's own declaration wins. Inside a Node project, a companion that `package.json`
-already declares is left out of the command, so its pin is never rewritten. When the
-project declares the tool itself, lintro restores the project's dependencies (as above)
-and adds no companions. `--global` installs every companion at its pin, because the
-project does not own the global prefix.
+After `lintro install` or `lintro install --upgrade`, the tool and every companion are
+present at this release's pins. The one exception is a package the project's
+`package.json` declares: the project's pin wins, and lintro never rewrites it.
+
+- **`--global`** (or no Node project) installs every companion at its pin, because the
+  project does not own the global prefix.
+- **Inside a Node project**, each companion the project does not declare is added as a
+  dev dependency at lintro's pin, and the plan says so
+  (`adds @commitlint/config-conventional@<pin> to devDependencies in …/package.json`). A
+  declared companion is left out of the command. This holds when the project declares
+  the tool itself: instead of the plain restore (`npm install`), lintro runs
+  `npm install -D @commitlint/config-conventional@<pin>`, which restores the declared
+  dependencies and adds the companion in one run. When the project declares both, the
+  plain restore runs and nothing is added.
+- **An installed tool does not hide its companions.** When the tool is already at its
+  pin, lintro still checks each companion and plans an install for one that is missing
+  or at another version, so a lintro upgrade that moves only a companion's pin reaches
+  existing installs. A companion counts as installed when its `package.json` is in the
+  project's `node_modules` (project installs) or in a `node_modules` directory above the
+  installed tool's real path, which is where npm, bun and pnpm put global siblings.
+  Reading these files runs no package-manager command.
 
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary
@@ -4810,8 +4826,9 @@ lintro check --tools commitlint
 `--global` installs `@commitlint/cli` and `@commitlint/config-conventional` into the
 package manager's global prefix at the versions that lintro release pins, so pinning
 lintro pins both. It leaves the repository's `package.json` and lockfiles untouched.
-Without `--global`, a checkout that has a `package.json` gets both packages as dev
-dependencies instead.
+Without `--global`, a checkout that has a `package.json` gets each package it does not
+already declare as a dev dependency instead; a package it declares keeps the project's
+pin.
 
 **File:** `commitlint.config.js` (or `.commitlintrc.{js,cjs,json,yaml,yml}`, or a
 `commitlint` key in `package.json`)

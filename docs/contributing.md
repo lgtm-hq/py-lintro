@@ -235,8 +235,10 @@ version source locally, run `just generate` to refresh them.
 - If a tool requires companion npm packages (for example, a shared config or checker
   plugin that ships alongside the main tool), pin each one in `package.json` and seed it
   as `None` in `lintro/_tool_packages.py`.
-- Use `get_tool_version("<npm-package-name>")` in `scripts/utils/install-tools.sh` to
-  resolve companion package versions.
+- In `scripts/utils/install-tools.sh`, take a tool's companions from
+  `get_companion_specs "<tool>"`, which reads `install.companions` from
+  `manifest.src.json` with versions from `_tool_versions.py`. Do not name a companion in
+  the script; a test fails if a command there does.
 - For `lintro install` to add a companion with its tool, list the package name under
   `install.companions` in the tool's `manifest.src.json` entry
   (`"companions": ["@commitlint/config-conventional"]`). Write names only: the generator
