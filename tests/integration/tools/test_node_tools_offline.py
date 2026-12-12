@@ -50,7 +50,7 @@ from tests.integration._tools import (
     require_tool,
 )
 
-#: Where docker/tools.Dockerfile installs Node.js (scripts/utils/install-node.sh).
+#: Where docker/tools.Dockerfile installs Node.js.
 _IMAGE_NODE = Path("/opt/node/bin/node")
 _RUN_TIMEOUT_SECONDS = 180
 

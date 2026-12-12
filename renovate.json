@@ -122,7 +122,9 @@
       "automerge": false
     },
     {
-      "description": "The lintro-tools Node.js bump needs both per-architecture sha256 pins updated by hand (#3619), so it is never automerged",
+      "description": "Keep the tools runtime on Node 26 LTS and the trixie-slim variant (#3619)",
+      "matchDatasources": ["docker"],
+      "allowedVersions": "/^26\\.\\d+\\.\\d+-trixie-slim$/",
       "matchFileNames": [
         "docker/tools.Dockerfile"
       ],
@@ -225,18 +227,6 @@
       ],
       "datasourceTemplate": "github-releases",
       "packageNameTemplate": "astral-sh/uv"
-    },
-    {
-      "description": "Node.js runtime of the lintro-tools image, which runs the Node-based linters (#3619). Renovate bumps the version only: NODE_SHA256_X64 / NODE_SHA256_ARM64 beside it are pinned by hand from the signature-verified SHASUMS256.txt, and the build fails closed until they match",
-      "customType": "regex",
-      "managerFilePatterns": [
-        "docker/tools.Dockerfile"
-      ],
-      "matchStrings": [
-        "ARG NODE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
-      ],
-      "datasourceTemplate": "node-version",
-      "depNameTemplate": "node"
     },
     {
       "description": "Bundled Node.js runtime in the lintro-ai-tools image; the agent CLIs are Node apps and the lint image aliases node to bun (checksum fetched at build time, so only the version pins here)",

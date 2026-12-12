@@ -21,20 +21,14 @@
 # root Dockerfile until the FROM flip lands (see issue #1360).
 # =============================================================================
 
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS node-runtime
+
 FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS tools
 
 ARG BUN_VERSION=1.4.5
 ARG UV_VERSION=0.13.14
 ARG PIP_VERSION=26.2.2
 ARG GO_VERSION=1.27.5
-# Node.js runs the Node-based linters; bun only installs them (#3619). The
-# hashes are the linux .tar.gz entries of the release's SHASUMS256.txt, taken
-# after verifying its signature with the Node.js release keys. Renovate bumps
-# NODE_VERSION alone (it cannot compute hashes), so a bump fails the build in
-# scripts/utils/install-node.sh until both hashes are updated by hand.
-ARG NODE_VERSION=26.15.0
-ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
-ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
 
 LABEL maintainer="lgtm-hq"
 LABEL org.opencontainers.image.source="https://github.com/lgtm-hq/py-lintro"
@@ -68,6 +62,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
+    libatomic1 \
+    libstdc++6 \
     libbrotli1 \
     build-essential \
     cppcheck \
@@ -80,17 +76,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Real Node.js is `node` on PATH. Bun used to be linked as `node`, and Bun
-# auto-installs a module it cannot resolve from the registry at run time, so
-# tools resolving a preset or plugin from the linted repository downloaded
-# packages while linting (#3619). Only `node` is linked: npm and npx stay
-# inside /opt/node.
-COPY scripts/utils/install-node.sh /tmp/install-node.sh
-RUN NODE_VERSION="${NODE_VERSION}" \
-    NODE_SHA256_X64="${NODE_SHA256_X64}" \
-    NODE_SHA256_ARM64="${NODE_SHA256_ARM64}" \
-    bash /tmp/install-node.sh && \
-    rm -f /tmp/install-node.sh
+# Bun installs the linters, but real Node runs them without fetching missing
+# modules (#3619). Read the expected version from Renovate's single FROM pin.
+COPY --from=node-runtime /usr/local/bin/node /opt/node/bin/node
+RUN --mount=type=bind,source=docker/tools.Dockerfile,target=/tmp/tools.Dockerfile \
+    ln -s /opt/node/bin/node /usr/local/bin/node && \
+    expected=$(awk -F '[:-]' '/^FROM node:/ {print $2}' /tmp/tools.Dockerfile) && \
+    test "$(node --version)" = "v${expected}" && \
+    node -e 'if (process.versions.bun) process.exit(1)' && \
+    ldd /opt/node/bin/node | awk '/not found/ {print; missing=1} END {exit missing}'
 
 # Release downloads retry transient transport errors (e.g. curl 92, an HTTP/2
 # stream reset): one dropped connection on a single platform otherwise fails the
@@ -224,8 +218,7 @@ RUN chgrp -R tools /opt/cargo /opt/rustup /opt/bun /opt/semgrep-venv /opt/uv-too
 
 RUN echo "=== Verifying all tools ===" && \
     bun --version && uv --version && go version && \
-    test "$(node --version)" = "v${NODE_VERSION}" && \
-    test -z "$(node -p 'process.versions.bun || ""')" && \
+    test "$(command -v node)" -ef /opt/node/bin/node && \
     cargo --version && rustc --version && \
     rustfmt --version && cargo clippy --version && cargo audit --version && \
     cargo deny --version && actionlint --version && bandit --version && \
