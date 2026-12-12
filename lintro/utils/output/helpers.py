@@ -10,7 +10,7 @@ import html
 from typing import TYPE_CHECKING
 
 from lintro.utils.result_reason import verdict_gap
-from lintro.utils.tool_metadata import tool_notes
+from lintro.utils.tool_metadata import diagnostic_text, tool_diagnostics, tool_notes
 
 if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
@@ -111,13 +111,19 @@ def render_markdown_notes(result: ToolResult) -> list[str]:
         result: The tool result.
 
     Returns:
-        The verdict gap in bold, then a quoted line per note, each followed
-        by a blank line; none for a complete result without notes.
+        The verdict gap in bold with a bullet per diagnostic the tool
+        reported (#3613), then a quoted line per note, each block followed by
+        a blank line; none for a complete result without notes.
     """
     lines: list[str] = []
     gap = verdict_gap(result)
     if gap is not None:
         lines.extend((f"**{gap[0]}** {markdown_escape(gap[1])}", ""))
+        diagnostics = [
+            f"- {markdown_escape(diagnostic_text(entry))}"
+            for entry in tool_diagnostics(result.metadata)
+        ]
+        lines.extend([*diagnostics, ""] if diagnostics else [])
     for message in note_messages(result):
         lines.extend((f"> **Note:** {markdown_escape(message)}", ""))
     return lines

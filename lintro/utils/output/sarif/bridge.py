@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from lintro.utils.findings import Finding, finding_from_issue
 from lintro.utils.output.sarif.document import StandardIssue
 from lintro.utils.result_reason import verdict_gap
+from lintro.utils.tool_metadata import tool_diagnostics
 
 if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
@@ -63,22 +64,61 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
 
     Returns:
         One notification per tool without a complete verdict: ``error`` when
-        it fails the run, ``warning`` when it does not. Empty when every
-        tool completed.
+        it fails the run, ``warning`` when it does not. Then one per
+        diagnostic a tool reported about a part it could not fully analyse
+        (#3613), located at its file when it names one: ``error`` beside a
+        failing gap, otherwise ``warning``. Empty when every tool completed
+        and none reported a diagnostic.
     """
     notifications: list[dict[str, Any]] = []
     for result in all_results:
         gap = verdict_gap(result)
-        if gap is None:
-            continue
-        notifications.append(
-            {
-                "level": "warning" if result.success else "error",
-                "message": {"text": " ".join(gap)},
-                "properties": {"tool": result.name},
-            },
+        level = "error" if gap is not None and not result.success else "warning"
+        if gap is not None:
+            notifications.append(
+                {
+                    "level": level,
+                    "message": {"text": " ".join(gap)},
+                    "properties": {"tool": result.name},
+                },
+            )
+        notifications.extend(
+            _diagnostic_notification(entry, tool=result.name, level=level)
+            for entry in tool_diagnostics(result.metadata)
         )
     return notifications
+
+
+def _diagnostic_notification(
+    diagnostic: dict[str, str],
+    *,
+    tool: str,
+    level: str,
+) -> dict[str, Any]:
+    """Build the SARIF notification for one tool diagnostic.
+
+    Args:
+        diagnostic: A diagnostic as :func:`tool_diagnostics` returns it.
+        tool: The tool that reported it.
+        level: SARIF notification level.
+
+    Returns:
+        The notification, with a location when the diagnostic names a file
+        and the rule id among its properties when it names a rule.
+    """
+    notification: dict[str, Any] = {
+        "level": level,
+        "message": {"text": f"{diagnostic['type']}: {diagnostic['message']}"},
+        "properties": {
+            "tool": tool,
+            **({"rule_id": diagnostic["rule_id"]} if "rule_id" in diagnostic else {}),
+        },
+    }
+    if "path" in diagnostic:
+        notification["locations"] = [
+            {"physicalLocation": {"artifactLocation": {"uri": diagnostic["path"]}}},
+        ]
+    return notification
 
 
 def _to_standard_issue(

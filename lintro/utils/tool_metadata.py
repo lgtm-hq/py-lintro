@@ -181,6 +181,20 @@ def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]
     ]
 
 
+def diagnostic_text(diagnostic: Mapping[str, str]) -> str:
+    """Word one tool diagnostic as a line of a report.
+
+    Args:
+        diagnostic: A diagnostic as :func:`tool_diagnostics` returns it.
+
+    Returns:
+        ``<path>: <type> [rule <id>]: <message>``, leaving out what it lacks.
+    """
+    rule = f" [rule {diagnostic['rule_id']}]" if "rule_id" in diagnostic else ""
+    where = f"{diagnostic['path']}: " if "path" in diagnostic else ""
+    return f"{where}{diagnostic['type']}{rule}: {diagnostic['message']}"
+
+
 def _optional_text(entry: Mapping[str, Any], key: str) -> str | None:
     """Read an optional string field of a metadata entry.
 
