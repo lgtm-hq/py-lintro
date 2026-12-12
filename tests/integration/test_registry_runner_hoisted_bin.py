@@ -60,7 +60,7 @@ from lintro.utils import file_cache
 from lintro.utils.execution.result_shaping import classify_runner_failure
 from lintro.utils.npx_install_lock import install_lock, install_lock_path
 from lintro.utils.npx_integrity import NpxIntegrityError, verify_entry
-from tests.integration._tools import NO_MIN_VERSION, require_command
+from tests.integration._tools import NO_MIN_VERSION, TOOLS_IMAGE_ENV, require_command
 
 _PIN = get_tool_version("prettier") or ""
 _OLDER = "1.0.0"
@@ -431,6 +431,9 @@ def _isolate(
     monkeypatch.setenv("npm_config_fund", "false")
     monkeypatch.setenv("BUN_CONFIG_REGISTRY", registry_url)
     monkeypatch.setenv("BUN_INSTALL_CACHE_DIR", str(tmp_path / "bun-cache"))
+    # These tests exercise the registry fallback as it runs outside the lintro
+    # image; inside it lintro refuses that fallback (#3619).
+    monkeypatch.delenv(TOOLS_IMAGE_ENV, raising=False)
     for key, value in extra_env.items():
         monkeypatch.setenv(key, value)
     return dict(os.environ)

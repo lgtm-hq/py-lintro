@@ -40,6 +40,7 @@ marked optional; unknown keys are rejected so a typo cannot pass as a missing ch
     "homebrew-tap": "skipped",
     "npm-publish": "success",
     "docker-promote": "success",
+    "action-runtime": "skipped",
     "notify-failure": "success"
   },
   "published": {

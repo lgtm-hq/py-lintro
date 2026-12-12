@@ -12,11 +12,33 @@ from tests.unit.workflow_wiring_helpers import (
     _BUILD_BINARY_WORKFLOW,
     _REPO_ROOT,
     _REUSE_GUARD,
+    _expand_step,
+    _expand_steps,
     _load_workflow,
     _normalize_github_expr,
 )
 
 _FLOOR_STEPS = ("Check glibc floor", "Smoke-test on glibc floor distro")
+
+# The finalized binary both floor steps check, as the caller passes it.
+_FINALIZED_BINARY = "dist/nuitka/lintro-linux-${{ matrix.arch }}"
+
+
+def _effective(step: dict[str, Any]) -> dict[str, Any]:
+    """Return the single step a workflow step runs, inlining a local action.
+
+    #3071 moved the Linux build phases into shared composite actions, each of
+    which runs one script, so the script and its env now live there.
+
+    Args:
+        step: One step of the Linux binary job.
+
+    Returns:
+        The one effective step, with the caller's inputs substituted.
+    """
+    expanded = _expand_step(step)
+    assert_that(expanded).described_as(str(step.get("name"))).is_length(1)
+    return expanded[0]
 
 
 def _linux_steps() -> list[dict[str, Any]]:
@@ -52,8 +74,10 @@ def test_linux_compile_runs_in_the_builder_container() -> None:
     builder mounts, and the container must never use a host-built environment.
     """
     steps = _linux_steps()
-    build = next(step for step in steps if step.get("name") == "Build binary")
-    host_runs = " ".join(str(step.get("run") or "") for step in steps)
+    build = _effective(
+        next(step for step in steps if step.get("name") == "Build binary"),
+    )
+    host_runs = " ".join(str(step.get("run") or "") for step in _expand_steps(steps))
 
     assert_that(build["run"]).contains("scripts/build/build_linux_in_manylinux.sh")
     assert_that(build["env"]["BUILD_ARCH"]).is_equal_to("${{ matrix.arch }}")
@@ -79,21 +103,23 @@ def test_glibc_floor_steps_run_on_every_attempt_before_attestation() -> None:
     for step_name in _FLOOR_STEPS:
         step = by_name[step_name]
         assert_that(step.get("if")).described_as(step_name).is_none()
-        assert_that(step["run"]).described_as(step_name).contains(
-            '"dist/nuitka/lintro-linux-$BUILD_ARCH"',
+        effective = _effective(step)
+        assert_that(effective["env"]["BINARY"]).described_as(step_name).is_equal_to(
+            _FINALIZED_BINARY,
         )
+        assert_that(effective["run"]).described_as(step_name).contains('"$BINARY"')
         assert_that(names.index(step_name)).described_as(step_name).is_greater_than(
             names.index("Finalize binary"),
         )
         assert_that(names.index(step_name)).described_as(step_name).is_less_than(
             names.index("Attest build provenance"),
         )
-    assert_that(by_name["Check glibc floor"]["run"]).contains(
+    assert_that(_effective(by_name["Check glibc floor"])["run"]).contains(
         "scripts/build/glibc_floor.py check",
     )
-    assert_that(by_name["Smoke-test on glibc floor distro"]["run"]).contains(
-        "scripts/build/smoke_floor_distro.sh",
-    )
+    assert_that(
+        _effective(by_name["Smoke-test on glibc floor distro"])["run"],
+    ).contains("scripts/build/smoke_floor_distro.sh")
     assert_that(_normalize_github_expr(by_name["Finalize binary"]["if"])).is_equal_to(
         _REUSE_GUARD,
     )
@@ -151,7 +177,7 @@ def test_floor_steps_do_not_depend_on_the_build_step() -> None:
     generate = by_name["Generate builtin tool index"]
 
     assert_that(generate.get("if")).is_none()
-    assert_that(generate["run"]).is_equal_to(
+    assert_that(_effective(generate)["run"]).is_equal_to(
         "python3 scripts/ci/generate-builtin-tool-index.py",
     )
     for step_name in _FLOOR_STEPS:

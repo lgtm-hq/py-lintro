@@ -615,13 +615,28 @@ def workflow_checkout(
         first on ``PATH`` where the test writes its ``mcp`` script.
     """
     workflow = yaml.safe_load(_BUILD_BINARIES.read_text(encoding="utf-8"))
-    step = next(
+    caller = next(
         step
         for step in workflow["jobs"]["build-linux"]["steps"]
         if step.get("name") == "Check glibc floor"
     )
-    assert_that(step["env"]["BUILD_ARCH"]).is_equal_to("${{ matrix.arch }}")
-    argv = shlex.split(step["run"].replace("$BUILD_ARCH", "x64"))
+    # #3071: the step runs the shared glibc-floor action, which hands the
+    # caller's binary to the script through env.
+    action = yaml.safe_load(
+        (_REPO_ROOT / caller["uses"] / "action.yml").read_text(encoding="utf-8"),
+    )
+    (step,) = action["runs"]["steps"]
+    caller_binary = caller["with"]["binary"]
+    assert_that(caller_binary).is_equal_to(
+        "dist/nuitka/lintro-linux-${{ matrix.arch }}",
+    )
+    assert_that(step["env"]["BINARY"]).is_equal_to("${{ inputs.binary }}")
+    argv = shlex.split(
+        step["run"].replace(
+            "$BINARY",
+            caller_binary.replace("${{ matrix.arch }}", "x64"),
+        ),
+    )
     assert_that(argv[:3]).is_equal_to(
         ["python3", "scripts/build/glibc_floor.py", "check"],
     )

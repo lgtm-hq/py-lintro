@@ -35,6 +35,18 @@ configure specific commands rather than tool resolution.
 3. **`defaults` provide fallbacks** - Only used when a tool has no native config file
 4. **Simple and transparent** - Users know exactly which config is used
 
+### YAML merge precedence
+
+With `<<: [*first, *second]`, keys in `first` take precedence over keys in `second`.
+Local keys override both. Lintro applies this on every PyYAML version. yamllint reads
+its own config with the installed PyYAML, so on PyYAML 6.0.4 it resolves a merge
+sequence whose mappings share a key of two or more characters the other way round, until
+PyYAML releases its fix.
+
+For duplicate local keys, the last value wins. YAML 1.1 rules still apply. For example,
+`yes` and `off` are booleans, `012` is octal, and `null` and `~` both mean null. Quote
+these values to keep them as strings.
+
 ### Section Types and Null Values
 
 Omitting a section uses its defaults. When present, each of `enforce`, `execution`,
@@ -1347,6 +1359,35 @@ Prettier is not in this table: `enforce.line_length` is not injected as `--print
 Use `printWidth` in Prettier's native configuration, or under `defaults.prettier` when
 the project has no native Prettier config.
 
+**Line length precedence for Ruff and Black:**
+
+`enforce` wins over native configuration. Each setting is resolved on its own, so
+enforcing only `target_python` keeps the line length from the next source, and the
+reverse:
+
+1. `enforce.line_length`
+2. the tool's `line_length` option (`[tool.lintro.<tool>]`, `--tool-options`). For
+   Black, lintro also fills this option from `[tool.ruff] line-length` when that is set,
+   so without `enforce` Black follows Ruff's value
+3. the tool's own `line-length` (`[tool.black]` for Black, Ruff's own config for Ruff)
+4. the tool's default (88)
+
+When `enforce.line_length` or the `line_length` option sets a value, Black resolves it
+once per run and uses it for formatting and for its E501 line-length check, which runs
+`ruff check --select E501` with that explicit `--line-length`. When neither sets one,
+lintro passes no `--line-length`: Black reads its own configuration and the E501 check
+lets Ruff read its own (`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested
+ones). `ruff format` and `ruff check` receive the same `--line-length`.
+
+When `enforce.line_length` differs from a tool's own `line-length`, the tool's result
+carries one note naming both values and where each came from. It shows in the summary
+table's Notes column and under `metadata.notes` in JSON output. The native value is read
+next to the `pyproject.toml` lintro loads from the working directory: `[tool.black]` for
+Black, and for Ruff `.ruff.toml`, then `ruff.toml`, then `[tool.ruff]`, in Ruff's own
+precedence. Configs in subdirectories, which Black or Ruff discover from the target
+files (for example a package's own `pyproject.toml` in a monorepo), are not read, so an
+override of a nested value produces no note.
+
 **Tools without CLI support:**
 
 Some tools (Yamllint, Markdownlint, Prettier) receive no enforce flag for line length.
@@ -1739,6 +1780,14 @@ Rationale:
    name (`bunx prettier@<pinned>`); it uses `--package` when they differ
    (`bunx --package typescript@<pinned> tsc`). `npx` always uses `--yes --package` so it
    cannot hang waiting for a TTY prompt.
+
+   **Not inside the lintro Docker image.** The image sets `LINTRO_TOOLS_IMAGE=1` and
+   ships every Node tool, so this step is refused there: a Node tool that is neither
+   project-local nor on `PATH` is an image regression, not something to download while
+   linting. Lintro logs an error naming the package it did not fetch and reports the
+   tool unavailable, and that result fails the run even without
+   `--strict-missing-tools`. Adding the tool to the project's devDependencies makes step
+   1 answer instead.
 
    `npx` does not always run its pin. It reuses whatever npm finds installed or cached
    and then runs `<binary>` by name from any `node_modules/.bin` above the checked

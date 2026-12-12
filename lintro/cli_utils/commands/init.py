@@ -202,6 +202,8 @@ def _merge_config(
     """
     try:
         import yaml
+
+        from lintro.utils.yaml_loader import safe_load
     except ImportError:
         console.print(
             f"  [yellow]{path} exists; install PyYAML to merge, "
@@ -211,7 +213,7 @@ def _merge_config(
 
     try:
         existing_raw = path.read_text(encoding="utf-8")
-        existing = yaml.safe_load(existing_raw)
+        existing = safe_load(existing_raw)
     except (OSError, yaml.YAMLError) as exc:
         console.print(
             f"  [yellow]Could not parse {path}: {exc}; "
@@ -226,7 +228,7 @@ def _merge_config(
         )
         raise SystemExit(1)
 
-    new = yaml.safe_load(new_content)
+    new = safe_load(new_content)
     if not isinstance(new, dict):
         return new_content
 

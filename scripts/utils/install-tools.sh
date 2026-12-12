@@ -299,8 +299,24 @@ ensure_bun_installed() {
 	return 1
 }
 
+# Report whether `node` on PATH is Bun.
+#
+# The lintro tools image linked `node` to bun until #3619 and now ships real
+# Node.js. The app image's bridge still runs this installer on top of the older,
+# digest-pinned tools image, where `node` is bun, so the commitlint launcher
+# below is installed only where bun is `node`.
+node_is_bun() {
+	local bun_version
+	bun_version="$(node -p 'process.versions.bun || ""' 2>/dev/null)" || return 1
+	[ -n "$bun_version" ]
+}
+
 # Put a launcher for the bun-installed commitlint on PATH that keeps bun from
 # fetching packages at lint time.
+#
+# Only needed while `node` is bun (see node_is_bun). Remove this function, its
+# call and the commitlint entry of the Dockerfile bridge once the app image
+# FROMs a tools image built with real Node.js (#3619).
 #
 # In the Docker image bun doubles as `node`, and bun resolves a bare specifier
 # that finds no node_modules by auto-installing the latest release from the
@@ -1626,9 +1642,9 @@ main() {
 		# Install commitlint via bun (Conventional Commits message linting).
 		# Its companions (the manifest's install.companions, the shared config
 		# @commitlint/config-conventional) are installed alongside so user
-		# configs that extend it resolve. In Docker that only holds if bun
-		# cannot auto-install a different copy first, so the launcher below
-		# switches auto-install off.
+		# configs that extend it resolve. In a Docker image where bun is
+		# `node` that only holds if bun cannot auto-install a different copy
+		# first, so the launcher below switches auto-install off there.
 		echo -e "${BLUE}Installing commitlint...${NC}"
 
 		# Ensure bun is available
@@ -1645,7 +1661,7 @@ main() {
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install @commitlint/cli@${COMMITLINT_VERSION} ${COMMITLINT_COMPANIONS} globally via bun"
 		elif bun add -g "@commitlint/cli@${COMMITLINT_VERSION}" ${COMMITLINT_COMPANION_SPECS[@]+"${COMMITLINT_COMPANION_SPECS[@]}"}; then
-			if [ "$INSTALL_MODE" = "--docker" ] || [ "$INSTALL_MODE" = "docker" ]; then
+			if { [ "$INSTALL_MODE" = "--docker" ] || [ "$INSTALL_MODE" = "docker" ]; } && node_is_bun; then
 				if ! install_commitlint_offline_launcher; then
 					echo -e "${RED}✗ Failed to install the commitlint offline launcher${NC}"
 					exit 1

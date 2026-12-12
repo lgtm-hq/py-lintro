@@ -21,6 +21,37 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.189.0] - 2026-12-12
+
+### Added
+
+- **docker**: run Node tools on real Node in the tools image (#3657) (7d9a899)
+
+### Changed
+
+- Black: with `enforce.line_length` set, Black's check and format now use that one value
+  for formatting and for Black's E501 line-length check. Previously the E501 check used
+  the native `line-length`, so lines between the native and enforced limits now stop
+  failing Black's check when the enforced limit is higher, and start failing when it is
+  lower. Black and Ruff each add one note naming both values when `enforce.line_length`
+  overrides their own `line-length`. Without `enforce.line_length`, nothing changes
+  (#3068).
+
+### Fixed
+
+- **black**: format and check at one resolved line length (#3659) (e4592a6)
+
+## [0.188.2] - 2026-12-12
+
+### Changed
+
+- **binary**: build Linux binaries in a `manylinux_2_28` container on ubuntu-26.04
+  runners (#3643) (9669db9)
+
+### Fixed
+
+- **astro-check**: never report a pass for a check that did not run (#3656) (66355d4)
+
 ## [0.188.1] - 2026-12-12
 
 ### Fixed

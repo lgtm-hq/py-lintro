@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+# Shared by build-binaries.yml (release) and binary-build-pr.yml (#3071).
+# Composite steps cannot carry timeout-minutes, so each caller bounds this
+# step itself.
+name: Compile the Linux binary
+description: >-
+  Pull the digest-pinned manylinux_2_28 builder and compile inside it with
+  docker run (#3622). The binary lands at dist/nuitka/lintro.
+inputs:
+  arch:
+    description: Target architecture (x64 or arm64).
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Compile in the manylinux builder
+      shell: bash
+      env:
+        BUILD_ARCH: ${{ inputs.arch }}
+        PYTHONUNBUFFERED: '1'
+      run: scripts/build/build_linux_in_manylinux.sh "$BUILD_ARCH"

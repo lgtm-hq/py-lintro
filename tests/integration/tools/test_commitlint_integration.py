@@ -8,9 +8,6 @@ from __future__ import annotations
 
 import json
 import subprocess  # nosec B404 - test helper, fixed args, no shell
-import threading
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -145,57 +142,6 @@ def test_commitlint_skips_without_config(tmp_path: Path) -> None:
     assert_that(result.skipped).is_true()
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-
-
-@pytest.fixture
-def registry_requests(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[list[str]]:
-    """Point every package-registry setting at a local server that records hits.
-
-    Package resolution at lint time must never reach a registry. Asserting an
-    empty request list proves that whether or not the runner has network, which
-    an offline-only check cannot: with egress blocked a failed auto-install
-    quietly falls back to the bundled copy, hiding the very fetch under test.
-    The package cache is emptied so no earlier download can answer instead.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-        tmp_path_factory: Pytest temp-path factory for the empty cache.
-
-    Yields:
-        list[str]: The request paths the server has received, appended to as
-            they arrive.
-    """
-    requests: list[str] = []
-
-    class _Recorder(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            requests.append(self.path)
-            self.send_error(404)
-
-        do_HEAD = do_GET  # noqa: N815 - stdlib handler hook name
-
-        def log_message(self, format: str, *args: object) -> None:
-            """Silence the per-request stderr line."""
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    registry = f"http://127.0.0.1:{server.server_port}/"
-    for name in ("BUN_CONFIG_REGISTRY", "npm_config_registry", "NPM_CONFIG_REGISTRY"):
-        monkeypatch.setenv(name, registry)
-    monkeypatch.setenv(
-        "BUN_INSTALL_CACHE_DIR",
-        str(tmp_path_factory.mktemp("empty-bun-cache")),
-    )
-    try:
-        yield requests
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _commit_and_check(repo: Path, message: str) -> ToolResult:

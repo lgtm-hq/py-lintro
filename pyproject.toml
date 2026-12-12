@@ -8,7 +8,7 @@ backend-path = ["."]
 
 [project]
 name = "lintro"
-version = "0.188.1"
+version = "0.189.0"
 description = "A unified CLI tool for code formatting, linting, and quality assurance"
 keywords = [
   "linting",
@@ -1137,6 +1137,7 @@ timeout_method = "thread"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
+  "network: exercises a published service with explicit opt-in",
   "docker_only: mark test as requiring Docker or Docker-specific dependencies",
   "slow: mark test as slow running (use @pytest.mark.timeout(300) if needed)",
   "timeout: override default timeout for slow tests",

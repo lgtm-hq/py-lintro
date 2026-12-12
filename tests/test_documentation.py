@@ -13,6 +13,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.ai.config_overrides import ENV_PROVIDER_BLOCK_PREFIX
+from lintro.tools.core.node_fallback import TOOLS_IMAGE_ENV
 from lintro.utils.tool_snapshots import ALLOW_VERSION_LAG_ENV
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -364,6 +365,8 @@ _DOCUMENTED_LINTRO_ENV_VARS = {
     "LINTRO_LOG_DIR",
     "LINTRO_VERSION_TIMEOUT",
     "LINTRO_DOCKER",
+    # Set by the tools image; refuses the Node registry fallback (#3619).
+    TOOLS_IMAGE_ENV,
     "LINTRO_CONFIG",
     "LINTRO_ENABLE_EXTERNAL_PLUGINS",
     "LINTRO_NO_CACHE",
