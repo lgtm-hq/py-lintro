@@ -24,7 +24,11 @@ from lintro.enums.action import Action
 from lintro.enums.semgrep_enums import SemgrepIncompleteMode
 from lintro.models.core.tool_outcome import ToolOutcome, Unavailable
 from lintro.models.core.tool_result import ToolResult
-from lintro.tools.semgrep.coverage import apply_coverage, parse_semgrep_error
+from lintro.tools.semgrep.coverage import (
+    FixpointTimeouts,
+    apply_coverage,
+    parse_semgrep_error,
+)
 from lintro.utils.json_output import serialize_tool_result
 
 _CHANGED = "src/app.py"
@@ -103,6 +107,7 @@ def _live_results() -> list[ToolResult]:
                     },
                 ),
             ],
+            fixpoints=FixpointTimeouts(),
             mode=SemgrepIncompleteMode.FAIL,
         ),
         ToolResult(

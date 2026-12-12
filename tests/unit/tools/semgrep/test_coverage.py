@@ -50,6 +50,7 @@ from lintro.plugins.subprocess_executor import SubprocessResult
 from lintro.tools.semgrep.coverage import (
     coverage_lines,
     coverage_reason,
+    fixpoint_text,
     parse_semgrep_error,
 )
 from lintro.tools.semgrep.definition import SemgrepPlugin
@@ -111,17 +112,22 @@ _COVERAGE = {
             " 1 rules res\u2026",
         },
     ),
-    "fixpoint_timeout": (
-        1,
-        "1 fixpoint timeout",
-        {
-            "path": "big.py",
-            "type": "Fixpoint timeout",
-            "message": "Fixpoint timeout while performing taint analysis at "
-            "big.py:1:4 [rules: 1, first: taint-demo]",
-        },
-    ),
 }
+
+#: The one fixpoint timeout in ``fixpoint_timeout.json``, as a diagnostic.
+_FIXPOINT = {
+    "path": "big.py",
+    "line": 1,
+    "type": "Fixpoint timeout",
+    "message": "Fixpoint timeout while performing taint analysis at "
+    "big.py:1:4 [rules: 1, first: taint-demo]",
+}
+
+#: The Notes column text for that one timeout.
+_FIXPOINT_SUMMARY = (
+    "1 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there "
+    "(try semgrep:jobs=1)"
+)
 
 
 def _report(name: str) -> dict[str, Any]:
@@ -449,30 +455,246 @@ def test_info_entries_are_neither_loss_nor_diagnostics(
     assert_that(exit_codes).is_equal_to([1, 1] if findings else [0, 0])
 
 
+def _without_findings(report: dict[str, Any]) -> dict[str, Any]:
+    """Drop a report's findings.
+
+    Args:
+        report: The report.
+
+    Returns:
+        A copy with no ``results``.
+    """
+    return {**report, "results": []}
+
+
+@pytest.mark.parametrize("mode", ["fail", "warn"])
+@pytest.mark.parametrize("findings", [1, 0])
+def test_fixpoint_timeouts_never_fail_the_run(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    mode: str,
+    findings: int,
+) -> None:
+    """A fixpoint timeout is shown and kept out of the baseline, never failed.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        mode: The ``incomplete`` option.
+        findings: Findings the report keeps.
+    """
+    report = _report("fixpoint_timeout")
+    if not findings:
+        report = _without_findings(report)
+
+    result = _scan(semgrep_plugin, tmp_path, report, options={"incomplete": mode})
+
+    assert_that(result.success).is_equal_to(findings == 0)
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.issues_count).is_equal_to(findings)
+    assert_that(incomplete_reason(result)).is_none()
+    assert_that(tool_diagnostics(result.metadata)).is_equal_to([_FIXPOINT])
+    [note] = tool_notes(result.metadata)
+    assert_that(note["summary"]).is_equal_to(_FIXPOINT_SUMMARY)
+    assert_that(note["message"].splitlines()).is_equal_to(
+        [
+            "Semgrep cut short the taint analysis of 1 function(s) in 1 file(s); "
+            "other rules and functions still ran:",
+            "  big.py:1: taint analysis of the function here was cut short "
+            "(1 rule, first: taint-demo)",
+            "These timeouts depend on machine load. Running Semgrep with fewer "
+            "parallel jobs (semgrep:jobs 1 or 2) makes them rare. They do not "
+            "fail the run, but the scan is kept out of the baseline.",
+        ],
+    )
+    assert_that(baseline_incomplete_reason(result)).is_not_none()
+    assert_that(has_no_verdict(result)).is_false()
+    exit_codes = [
+        determine_exit_code(Action.CHECK, [result], findings, findings, detail=d)
+        for d in (False, True)
+    ]
+    assert_that(exit_codes).is_equal_to([1, 1] if findings else [0, 0])
+
+
+def test_fixpoint_timeouts_are_listed_beside_a_failing_loss(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """Another coverage loss still fails; the fixpoint timeout is noted beside it.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _report("fixpoint_timeout")
+    report["errors"] = _report("rule_timeout")["errors"]
+
+    result = _scan(semgrep_plugin, tmp_path, report)
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues).is_length(1)
+    assert_that(incomplete_reason(result)).is_equal_to(
+        "Semgrep could not fully analyse 1 file(s): 1 timeout",
+    )
+    assert_that(tool_diagnostics(result.metadata)).is_equal_to(
+        [_COVERAGE["rule_timeout"][2], _FIXPOINT],
+    )
+    assert_that([note["summary"] for note in tool_notes(result.metadata)]).is_equal_to(
+        [_FIXPOINT_SUMMARY],
+    )
+    assert_that(snapshot([result], root=tmp_path).entries).is_empty()
+    assert_that(
+        determine_exit_code(Action.CHECK, [result], 1, 1, detail=True),
+    ).is_equal_to(3)
+    assert_that(execution_notifications([result])[-1]["locations"]).is_equal_to(
+        [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": "big.py"},
+                    "region": {"startLine": 1},
+                },
+            },
+        ],
+    )
+
+
+@pytest.mark.parametrize("mode", ["fail", "warn"])
+def test_fixpoint_timeouts_keep_findings_out_of_the_baseline(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    """A baseline snapshot acknowledges no finding of a scan with a timeout.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        mode: The ``incomplete`` option.
+    """
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _report("fixpoint_timeout"),
+        options={"incomplete": mode},
+    )
+
+    assert_that(result.issues).is_length(1)
+    assert_that(result.findings_complete).is_false()
+    assert_that(snapshot([result], root=tmp_path).entries).is_empty()
+
+
 @pytest.mark.parametrize(
     "time",
     [[], {"fixpoint_timeouts": {}}, {"fixpoint_timeouts": ["not an entry"]}],
     ids=["time-not-object", "timeouts-not-list", "entry-not-object"],
 )
-def test_malformed_fixpoint_timeouts_are_parse_failures(
+def test_unreadable_fixpoint_timeouts_are_a_note_not_a_failure(
     semgrep_plugin: SemgrepPlugin,
     tmp_path: Path,
     time: object,
 ) -> None:
-    """An unreadable ``time.fixpoint_timeouts`` is never read as complete.
+    """Profiling data lintro cannot read is noted and never fails the run.
 
     Args:
         semgrep_plugin: Plugin under test.
         tmp_path: Scan root.
         time: The ``time`` section, malformed.
     """
-    report = {**_report("fixpoint_timeout"), "time": time}
+    report = _without_findings({**_report("fixpoint_timeout"), "time": time})
 
-    result = _scan(semgrep_plugin, tmp_path, report, options={"incomplete": "warn"})
+    result = _scan(semgrep_plugin, tmp_path, report)
 
-    assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(has_no_verdict(result)).is_true()
+    assert_that(result.success).is_true()
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.parse_failures_count).is_none()
+    assert_that(tool_diagnostics(result.metadata)).is_empty()
+    assert_that(tool_notes(result.metadata)).is_equal_to(
+        [
+            {
+                "summary": "fixpoint timeouts unreadable",
+                "message": "Fixpoint timeouts could not be read from Semgrep's "
+                "report (time.fixpoint_timeouts has an unexpected shape); the "
+                "scan is kept out of the baseline.",
+            },
+        ],
+    )
+    assert_that(baseline_incomplete_reason(result)).is_not_none()
+    assert_that(
+        determine_exit_code(Action.CHECK, [result], 0, 0, detail=True),
+    ).is_equal_to(0)
+
+
+def test_two_timeouts_in_one_file_read_apart(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """Each timeout's line names the function's line and Semgrep's rule count.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _report("fixpoint_timeout")
+    [entry] = report["time"]["fixpoint_timeouts"]
+    second = copy.deepcopy(entry)
+    second["location"]["start"]["line"] = 40
+    second["message"] = (
+        "Fixpoint timeout while performing taint analysis at big.py:40:4 "
+        "[rules: 3, first: taint-demo]"
+    )
+    report["time"]["fixpoint_timeouts"] = [entry, second]
+
+    result = _scan(semgrep_plugin, tmp_path, report)
+
+    [note] = tool_notes(result.metadata)
+    assert_that(note["summary"]).is_equal_to(
+        "2 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there "
+        "(try semgrep:jobs=1)",
+    )
+    assert_that(note["message"].splitlines()[1:3]).is_equal_to(
+        [
+            "  big.py:1: taint analysis of the function here was cut short "
+            "(1 rule, first: taint-demo)",
+            "  big.py:40: taint analysis of the function here was cut short "
+            "(3 rules, first: taint-demo)",
+        ],
+    )
+    assert_that(
+        [diagnostic["line"] for diagnostic in tool_diagnostics(result.metadata)],
+    ).is_equal_to([1, 40])
+
+
+def test_fixpoint_line_without_rule_information_repeats_the_message() -> None:
+    """A message without ``[rules: …]`` is shown as Semgrep wrote it."""
+    text = fixpoint_text({"path": "a.py", "type": "Fixpoint timeout", "message": "x"})
+
+    assert_that(text).is_equal_to("a.py: x")
+
+
+def test_summary_table_shows_fixpoint_timeouts(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """The Notes column counts the timeouts and says what to try.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _without_findings(_report("fixpoint_timeout")),
+    )
+    rows: list[str] = []
+
+    print_summary_table(lambda text: rows.append(text), Action.CHECK, [result])
+
+    table = " ".join(" ".join(rows).replace("|", " ").split())
+    assert_that(table).contains("PASS")
+    assert_that(table).contains("1 fixpoint timeout(s) in 1 file(s)")
+    assert_that(table).contains("(try semgrep:jobs=1)")
 
 
 def test_reason_counts_files_and_unplaced_parts_apart() -> None:

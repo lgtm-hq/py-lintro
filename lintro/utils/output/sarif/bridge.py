@@ -66,9 +66,9 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
         One notification per tool without a complete verdict: ``error`` when
         it fails the run, ``warning`` when it does not. Then one per
         diagnostic a tool reported about a part it could not fully analyse
-        (#3613), located at its file when it names one: ``error`` beside a
-        failing gap, otherwise ``warning``. Empty when every tool completed
-        and none reported a diagnostic.
+        (#3613), located at its file and line when it names them: ``error``
+        beside a failing gap, otherwise ``warning``. Empty when every tool
+        completed and none reported a diagnostic.
     """
     notifications: list[dict[str, Any]] = []
     for result in all_results:
@@ -90,7 +90,7 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
 
 
 def _diagnostic_notification(
-    diagnostic: dict[str, str],
+    diagnostic: dict[str, str | int],
     *,
     tool: str,
     level: str,
@@ -104,7 +104,8 @@ def _diagnostic_notification(
 
     Returns:
         The notification, with a location when the diagnostic names a file
-        and the rule id among its properties when it names a rule.
+        (and its line, when it names one) and the rule id among its
+        properties when it names a rule.
     """
     notification: dict[str, Any] = {
         "level": level,
@@ -115,9 +116,10 @@ def _diagnostic_notification(
         },
     }
     if "path" in diagnostic:
-        notification["locations"] = [
-            {"physicalLocation": {"artifactLocation": {"uri": diagnostic["path"]}}},
-        ]
+        physical: dict[str, Any] = {"artifactLocation": {"uri": diagnostic["path"]}}
+        if "line" in diagnostic:
+            physical["region"] = {"startLine": diagnostic["line"]}
+        notification["locations"] = [{"physicalLocation": physical}]
     return notification
 
 

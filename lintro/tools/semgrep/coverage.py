@@ -1,10 +1,6 @@
 """Read what Semgrep could not analyse, and say so on the result (#3613).
 
-Semgrep reports most problems it met in the report's ``errors`` list. A
-dataflow (taint) fixpoint timeout is the exception: Semgrep reports it only in
-the profiling data, ``time.fixpoint_timeouts``, with ``errors`` empty, and the
-``time`` section is present without ``--time``. Those entries are read here
-too, so a taint analysis Semgrep cut short is not read as complete. An
+Semgrep reports most problems it met in the report's ``errors`` list. An
 ``error``-level entry (or one without a level) already fails the run. A
 ``warn``-level entry means Semgrep ran but did not fully analyse a file or a
 rule: the file only partially parsed, did not parse at all, or a rule timed
@@ -14,6 +10,16 @@ result incomplete. Every ``warn``-level type counts, including types this
 module does not know, so a new kind of coverage loss is never read as clean.
 ``info``-level entries say nothing may be wrong and are ignored.
 
+A dataflow (taint) fixpoint timeout is the exception. Semgrep reports it only
+in its profiling data, ``time.fixpoint_timeouts``, with ``errors`` empty; the
+``time`` section is present without ``--time``. It comes from a fixed CPU
+budget per function that no flag controls, so whether it happens depends on
+machine load. The policy: lintro fails when the user can configure their way
+out of a loss; when the loss depends on timing nobody controls, lintro shows
+it and keeps the scan out of the baseline, but does not fail. Fixpoint
+timeouts therefore fail the run in neither mode. The profiling data is not a
+stable contract, so a block lintro cannot read is a note, not a failure.
+
 The wire names follow ``error_type`` in Semgrep's ``semgrep_output_v1.atd``:
 most types are a string (``"Syntax error"``, ``"Timeout"``), and the types
 with arguments are a list whose first element names them
@@ -22,8 +28,9 @@ with arguments are a list whose first element names them
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -36,6 +43,9 @@ from lintro.utils.tool_metadata import (
     ToolDiagnostic,
     ToolNote,
     diagnostic_lines,
+    diagnostic_location,
+    diagnostic_text,
+    positive_line,
     tool_diagnostics,
     with_tool_diagnostics,
     with_tool_notes,
@@ -55,6 +65,13 @@ _TYPE_LABELS: Mapping[str, str] = {"PartialParsing": "partial parse"}
 #: Longest message quoted on one per-file line.
 _MESSAGE_LIMIT: int = 200
 
+#: The rule information a fixpoint timeout carries, only in its message: a
+#: ``core_error`` from ``time.fixpoint_timeouts`` has no ``rule_id``.
+_FIXPOINT_RULES = re.compile(r"\[rules: (?P<count>\d+), first: (?P<first>[^\]]+)\]")
+
+#: What to try when fixpoint timeouts show up.
+_FIXPOINT_ADVICE: str = "try semgrep:jobs=1"
+
 
 @dataclass(frozen=True)
 class SemgrepError:
@@ -67,6 +84,7 @@ class SemgrepError:
         message: The message on one line, cleaned of control characters.
         path: The file it concerns, when Semgrep names one.
         rule_id: The rule it concerns, when Semgrep names one.
+        line: The line it concerns, when Semgrep names one.
     """
 
     type: str
@@ -74,6 +92,7 @@ class SemgrepError:
     message: str
     path: str | None = None
     rule_id: str | None = None
+    line: int | None = None
 
     @property
     def fatal(self) -> bool:
@@ -104,6 +123,7 @@ class SemgrepError:
             message=self.message or self.type,
             path=self.path,
             rule_id=self.rule_id,
+            line=self.line,
         )
 
 
@@ -159,7 +179,7 @@ def parse_core_error(entry: Mapping[str, Any]) -> SemgrepError:
 
     A ``core_error`` names its fields differently from an ``errors`` entry:
     ``error_type`` for ``type``, ``severity`` for ``level``, and the file
-    under ``location.path``.
+    under ``location.path`` with its line under ``location.start.line``.
 
     Args:
         entry: The entry as decoded from the report.
@@ -167,42 +187,61 @@ def parse_core_error(entry: Mapping[str, Any]) -> SemgrepError:
     Returns:
         The entry, read with the same defaults as :func:`parse_semgrep_error`.
     """
-    location = entry.get("location")
-    return parse_semgrep_error(
+    raw_location = entry.get("location")
+    location = raw_location if isinstance(raw_location, Mapping) else {}
+    start = location.get("start")
+    parsed = parse_semgrep_error(
         {
             "type": entry.get("error_type"),
             "level": entry.get("severity"),
             "message": entry.get("message"),
-            "path": (
-                _text(location, "path") if isinstance(location, Mapping) else None
-            ),
+            "path": _text(location, "path"),
             "rule_id": entry.get("rule_id"),
         },
     )
+    line = positive_line(start.get("line")) if isinstance(start, Mapping) else None
+    return replace(parsed, line=line)
 
 
-def profiling_errors(data: Mapping[str, Any]) -> tuple[list[SemgrepError], int]:
+@dataclass(frozen=True)
+class FixpointTimeouts:
+    """The taint fixpoint timeouts in a report's profiling data.
+
+    Attributes:
+        entries: Each timeout lintro could read, in report order.
+        unreadable: Whether ``time.fixpoint_timeouts`` had a shape lintro
+            cannot read, in whole or in part.
+    """
+
+    entries: tuple[SemgrepError, ...] = ()
+    unreadable: bool = False
+
+
+def read_fixpoint_timeouts(data: Mapping[str, Any]) -> FixpointTimeouts:
     """Read the fixpoint timeouts Semgrep reports only in its profiling data.
 
     Args:
         data: The decoded report.
 
     Returns:
-        The parsed entries and how many parts of ``time.fixpoint_timeouts``
-        were malformed; a report without either field has none of both.
+        The entries lintro could read, and whether any part of
+        ``time.fixpoint_timeouts`` was unreadable; a report without either
+        field has neither.
     """
     profile = data.get("time")
     if profile is None:
-        return [], 0
+        return FixpointTimeouts()
     if not isinstance(profile, Mapping):
-        return [], 1
+        return FixpointTimeouts(unreadable=True)
     raw = profile.get("fixpoint_timeouts")
     if raw is None:
-        return [], 0
+        return FixpointTimeouts()
     if not isinstance(raw, list):
-        return [], 1
-    entries = [parse_core_error(entry) for entry in raw if isinstance(entry, Mapping)]
-    return entries, len(raw) - len(entries)
+        return FixpointTimeouts(unreadable=True)
+    entries = tuple(
+        parse_core_error(entry) for entry in raw if isinstance(entry, Mapping)
+    )
+    return FixpointTimeouts(entries=entries, unreadable=len(entries) < len(raw))
 
 
 def coverage_reason(losses: Sequence[SemgrepError]) -> str:
@@ -225,6 +264,26 @@ def coverage_reason(losses: Sequence[SemgrepError]) -> str:
     return f"Semgrep could not fully analyse {' and '.join(scope)}: {kinds}"
 
 
+def _entry_lines(
+    entries: Sequence[SemgrepError],
+    *,
+    text: Callable[[Mapping[str, str | int]], str] = diagnostic_text,
+) -> list[str]:
+    """Word entries one per indented line, capped as diagnostics are.
+
+    Args:
+        entries: The entries.
+        text: How to word one entry's diagnostic.
+
+    Returns:
+        One indented line per entry, then how many were left out, if any.
+    """
+    diagnostics = tool_diagnostics(
+        with_tool_diagnostics({}, [entry.diagnostic() for entry in entries]),
+    )
+    return [f"  {line}" for line in diagnostic_lines(diagnostics, text=text)]
+
+
 def coverage_lines(losses: Sequence[SemgrepError]) -> list[str]:
     """Name each part Semgrep did not analyse, one line each.
 
@@ -235,52 +294,92 @@ def coverage_lines(losses: Sequence[SemgrepError]) -> list[str]:
         ``<path>: <type> [rule <id>]: <message>`` per entry, indented and
         capped as :func:`diagnostic_lines` caps them.
     """
-    entries = [loss.diagnostic() for loss in losses]
-    return [
-        f"  {line}"
-        for line in diagnostic_lines(
-            tool_diagnostics(with_tool_diagnostics({}, entries)),
-        )
-    ]
+    return _entry_lines(losses)
 
 
-def apply_coverage(
-    result: ToolResult,
-    *,
-    errors: Sequence[SemgrepError],
-    mode: SemgrepIncompleteMode,
-) -> ToolResult:
-    """Attach Semgrep's errors to a result and act on lost coverage.
+def fixpoint_text(diagnostic: Mapping[str, str | int]) -> str:
+    """Word one fixpoint timeout as a per-file line.
 
-    Every ``error`` and ``warn`` entry becomes a diagnostic. When any entry is
-    a coverage loss the result is never baselined: ``fail`` makes it an
-    incomplete execution failure that keeps its findings and leads its output
-    with the reason and the per-file lines; ``warn`` leaves pass or fail to the
-    result as it was and adds a note carrying the same text.
+    A fixpoint timeout names no ``rule_id``; Semgrep gives the rules only in
+    its message, as ``[rules: N, first: X]``, so that is what this repeats.
 
     Args:
-        result: The result built from the report.
-        errors: The report's parsed error entries.
-        mode: The ``incomplete`` option.
+        diagnostic: A fixpoint timeout as :func:`tool_diagnostics` returns it.
 
     Returns:
-        The result with diagnostics, and failed or noted as ``mode`` says.
+        ``<path>:<line>: taint analysis of the function here was cut short
+        (N rule(s), first: X)``, or Semgrep's message when it carries no rule
+        information.
     """
-    diagnostics = [error.diagnostic() for error in errors if error.level != _LEVEL_INFO]
-    result = replace(
-        result,
-        metadata=with_tool_diagnostics(result.metadata, diagnostics),
-    )
-    losses = [error for error in errors if error.coverage_loss]
-    if not losses:
-        return result
-    reason = "\n".join([coverage_reason(losses), *coverage_lines(losses)])
-    if mode is SemgrepIncompleteMode.FAIL:
-        return with_unread_paths(result=result, reason=reason)
+    where = diagnostic_location(diagnostic)
+    found = _FIXPOINT_RULES.search(str(diagnostic["message"]))
+    if found is None:
+        return f"{where}{diagnostic['message']}"
+    count = int(found["count"])
+    rules = f"{count} rule{'' if count == 1 else 's'}, first: {found['first']}"
+    return f"{where}taint analysis of the function here was cut short ({rules})"
+
+
+def _fixpoint_notes(fixpoints: FixpointTimeouts) -> list[ToolNote]:
+    """Say which functions' taint analysis Semgrep cut short, and what helps.
+
+    Args:
+        fixpoints: The report's fixpoint timeouts.
+
+    Returns:
+        A note for the timeouts and one for an unreadable profiling block;
+        none when there is neither.
+    """
+    notes: list[ToolNote] = []
+    entries = fixpoints.entries
+    if entries:
+        files = len({entry.path for entry in entries if entry.path})
+        notes.append(
+            ToolNote(
+                summary=(
+                    f"{len(entries)} fixpoint timeout(s) in {files} file(s); "
+                    f"taint analysis was cut short there ({_FIXPOINT_ADVICE})"
+                ),
+                message="\n".join(
+                    [
+                        f"Semgrep cut short the taint analysis of {len(entries)} "
+                        f"function(s) in {files} file(s); other rules and "
+                        "functions still ran:",
+                        *_entry_lines(entries, text=fixpoint_text),
+                        "These timeouts depend on machine load. Running Semgrep "
+                        "with fewer parallel jobs (semgrep:jobs 1 or 2) makes "
+                        "them rare. They do not fail the run, but the scan is "
+                        "kept out of the baseline.",
+                    ],
+                ),
+            ),
+        )
+    if fixpoints.unreadable:
+        notes.append(
+            ToolNote(
+                summary="fixpoint timeouts unreadable",
+                message=(
+                    "Fixpoint timeouts could not be read from Semgrep's report "
+                    "(time.fixpoint_timeouts has an unexpected shape); the scan "
+                    "is kept out of the baseline."
+                ),
+            ),
+        )
+    return notes
+
+
+def _withhold_from_baseline(result: ToolResult) -> ToolResult:
+    """Keep a result's pass or fail but mark its verdict as not complete.
+
+    Args:
+        result: The result.
+
+    Returns:
+        The result without an inspected-file count and with incomplete
+        findings, so the fingerprint baseline refuses it.
+    """
     outcome = result.outcome
     if isinstance(outcome.execution, Checked):
-        # Pass or fail stays with the findings, but the scan is not a
-        # complete verdict, so the baseline must refuse it.
         result = result.with_outcome(
             ToolOutcome(
                 execution=Checked(
@@ -291,6 +390,56 @@ def apply_coverage(
                 issues_count=outcome.issues_count,
             ),
         )
+    return replace(result, findings_complete=False)
+
+
+def apply_coverage(
+    result: ToolResult,
+    *,
+    errors: Sequence[SemgrepError],
+    fixpoints: FixpointTimeouts,
+    mode: SemgrepIncompleteMode,
+) -> ToolResult:
+    """Attach Semgrep's errors to a result and act on lost coverage.
+
+    Every ``error`` and ``warn`` entry, and every fixpoint timeout, becomes a
+    diagnostic. When any ``errors`` entry is a coverage loss the result is
+    never baselined: ``fail`` makes it an incomplete execution failure that
+    keeps its findings and leads its output with the reason and the per-file
+    lines; ``warn`` leaves pass or fail to the result as it was and adds a
+    note carrying the same text. Fixpoint timeouts, and a profiling block
+    lintro cannot read, fail in neither mode: they add a note and keep the
+    result out of the baseline.
+
+    Args:
+        result: The result built from the report.
+        errors: The report's parsed ``errors`` entries.
+        fixpoints: The report's fixpoint timeouts.
+        mode: The ``incomplete`` option.
+
+    Returns:
+        The result with diagnostics and notes, and failed as ``mode`` says.
+    """
+    diagnostics = [
+        *(error.diagnostic() for error in errors if error.level != _LEVEL_INFO),
+        *(entry.diagnostic() for entry in fixpoints.entries),
+    ]
+    notes = _fixpoint_notes(fixpoints)
+    result = replace(
+        result,
+        metadata=with_tool_notes(
+            with_tool_diagnostics(result.metadata, diagnostics),
+            notes,
+        ),
+    )
+    if notes:
+        result = _withhold_from_baseline(result)
+    losses = [error for error in errors if error.coverage_loss]
+    if not losses:
+        return result
+    reason = "\n".join([coverage_reason(losses), *coverage_lines(losses)])
+    if mode is SemgrepIncompleteMode.FAIL:
+        return with_unread_paths(result=result, reason=reason)
     note = ToolNote(
         summary=(
             f"coverage warning: {len(losses)} part(s) not fully analysed "
@@ -299,7 +448,6 @@ def apply_coverage(
         message=reason,
     )
     return replace(
-        result,
-        findings_complete=False,
+        _withhold_from_baseline(result),
         metadata=with_tool_notes(result.metadata, [note]),
     )

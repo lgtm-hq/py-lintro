@@ -11,7 +11,7 @@ whitelist normalizer live in core and never import :mod:`lintro.ai`
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -31,8 +31,8 @@ VERSION_LAG_KEY: str = "version_lag"
 
 #: ``ToolResult.metadata`` key for what a tool reported about the parts it
 #: could not fully analyse (#3612): each entry has ``type`` and ``message``,
-#: plus ``path`` and ``rule_id`` when the tool names them. A rule or config
-#: error has no path. The JSON output lifts them to a per-tool
+#: plus ``path``, ``line`` and ``rule_id`` when the tool names them. A rule or
+#: config error has no path. The JSON output lifts them to a per-tool
 #: ``diagnostics`` list.
 DIAGNOSTICS_KEY: str = "diagnostics"
 
@@ -63,12 +63,15 @@ class ToolDiagnostic:
         message: The tool's message.
         path: The file it concerns, when it concerns one.
         rule_id: The rule it concerns, when it concerns one.
+        line: The 1-based line in ``path`` it concerns, when the tool names
+            one.
     """
 
     type: str
     message: str
     path: str | None = None
     rule_id: str | None = None
+    line: int | None = None
 
 
 def with_tool_notes(
@@ -137,18 +140,21 @@ def with_tool_diagnostics(
     return merged
 
 
-def _diagnostic_dict(diagnostic: ToolDiagnostic) -> dict[str, str]:
+def _diagnostic_dict(diagnostic: ToolDiagnostic) -> dict[str, str | int]:
     """Serialize a diagnostic, leaving out the fields it does not have.
 
     Args:
         diagnostic: The diagnostic.
 
     Returns:
-        ``type`` and ``message``, plus ``path`` and ``rule_id`` when set.
+        ``type`` and ``message``, plus ``path``, ``line`` and ``rule_id``
+        when set.
     """
-    data: dict[str, str] = {}
+    data: dict[str, str | int] = {}
     if diagnostic.path:
         data["path"] = diagnostic.path
+    if diagnostic.line is not None:
+        data["line"] = diagnostic.line
     if diagnostic.rule_id:
         data["rule_id"] = diagnostic.rule_id
     data["type"] = diagnostic.type
@@ -156,7 +162,9 @@ def _diagnostic_dict(diagnostic: ToolDiagnostic) -> dict[str, str]:
     return data
 
 
-def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]:
+def tool_diagnostics(
+    metadata: Mapping[str, Any] | None,
+) -> list[dict[str, str | int]]:
     """Return the well-formed diagnostics in a result's metadata.
 
     Args:
@@ -164,7 +172,8 @@ def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]
 
     Returns:
         Each diagnostic with string ``type`` and ``message``, plus ``path``
-        and ``rule_id`` when they are non-empty strings, in order.
+        and ``rule_id`` when they are non-empty strings and ``line`` when it
+        is a positive integer, in order.
     """
     raw = metadata.get(DIAGNOSTICS_KEY) if isinstance(metadata, Mapping) else None
     if not isinstance(raw, list):
@@ -176,6 +185,7 @@ def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]
                 message=entry["message"],
                 path=_optional_text(entry, "path"),
                 rule_id=_optional_text(entry, "rule_id"),
+                line=positive_line(entry.get("line")),
             ),
         )
         for entry in raw
@@ -185,31 +195,68 @@ def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]
     ]
 
 
-def diagnostic_text(diagnostic: Mapping[str, str]) -> str:
+def positive_line(value: object) -> int | None:
+    """Read a 1-based line number.
+
+    Args:
+        value: The candidate value.
+
+    Returns:
+        The value when it is a positive integer (not a bool), else None.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def diagnostic_location(diagnostic: Mapping[str, str | int]) -> str:
+    """Word where a diagnostic points, as a prefix of a report line.
+
+    Args:
+        diagnostic: A diagnostic as :func:`tool_diagnostics` returns it.
+
+    Returns:
+        ``<path>:<line>: ``, ``<path>: `` or ``line <line>: ``, or an empty
+        string when the diagnostic names neither.
+    """
+    path = diagnostic.get("path")
+    line = diagnostic.get("line")
+    if path is not None:
+        return f"{path}:{line}: " if line is not None else f"{path}: "
+    return f"line {line}: " if line is not None else ""
+
+
+def diagnostic_text(diagnostic: Mapping[str, str | int]) -> str:
     """Word one tool diagnostic as a line of a report.
 
     Args:
         diagnostic: A diagnostic as :func:`tool_diagnostics` returns it.
 
     Returns:
-        ``<path>: <type> [rule <id>]: <message>``, leaving out what it lacks.
+        ``<path>:<line>: <type> [rule <id>]: <message>``, leaving out what it
+        lacks.
     """
     rule = f" [rule {diagnostic['rule_id']}]" if "rule_id" in diagnostic else ""
-    where = f"{diagnostic['path']}: " if "path" in diagnostic else ""
+    where = diagnostic_location(diagnostic)
     return f"{where}{diagnostic['type']}{rule}: {diagnostic['message']}"
 
 
-def diagnostic_lines(diagnostics: Sequence[Mapping[str, str]]) -> list[str]:
+def diagnostic_lines(
+    diagnostics: Sequence[Mapping[str, str | int]],
+    *,
+    text: Callable[[Mapping[str, str | int]], str] = diagnostic_text,
+) -> list[str]:
     """Word diagnostics one per line, capped for a text report.
 
     Args:
         diagnostics: Diagnostics as :func:`tool_diagnostics` returns them.
+        text: How to word one diagnostic; :func:`diagnostic_text` by default.
 
     Returns:
-        :func:`diagnostic_text` for the first :data:`DIAGNOSTIC_LINE_LIMIT`
-        entries, then one line saying how many were left out, if any.
+        ``text`` for the first :data:`DIAGNOSTIC_LINE_LIMIT` entries, then
+        one line saying how many were left out, if any.
     """
-    lines = [diagnostic_text(entry) for entry in diagnostics[:DIAGNOSTIC_LINE_LIMIT]]
+    lines = [text(entry) for entry in diagnostics[:DIAGNOSTIC_LINE_LIMIT]]
     omitted = len(diagnostics) - DIAGNOSTIC_LINE_LIMIT
     if omitted > 0:
         lines.append(f"... and {omitted} more; the JSON output lists every one")
