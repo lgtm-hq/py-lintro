@@ -25,6 +25,16 @@ comments so Renovate can track digest updates. Policy is enforced by
   GHCR sweep. PRs without global-lint-impact changes lint only their changed files
   (`dogfooding-lint-changed`, same image/tool set); merge queue, pushes, and
   global-impact PRs keep the full-repo run (#1361)
+- **binary-build-pr.yml** — Builds and verifies both Linux standalone binaries on pull
+  requests (#3071) through the shared actions in `.github/actions/binary/` that
+  `build-binaries.yml` also runs: compile in the manylinux builder, CLI and MCP
+  verification, registry smoke, glibc floor check and the AlmaLinux 8 floor smoke.
+  `🔎 Detect Binary Build Inputs` decides relevance from the path list in
+  `scripts/ci/binary-build-pr.py` (general `lintro/**` is left out) and builds whenever
+  the diff cannot be read; `🧱 Binary Build Result` passes on an explicit out-of-scope
+  decision or a green matrix and fails on a failed, cancelled or wrongly skipped build.
+  `pull_request` only, `contents: read`, no secrets, no OIDC, no attestation and no
+  uploads, so fork pull requests are safe. Not a ruleset-required check yet
 - **dogfood-nightly.yml** — Nightly full-repo dogfooding lint on `main`
   (`reusable-quality-lint.yml`, pinned release image) backstopping changed-files PR
   linting; failures open/ping a deduplicated issue via
@@ -261,7 +271,11 @@ The binaries ship in two `workflow_call` stages, both called from
   `smoke_floor_distro.sh` on AlmaLinux 8, on a reused release asset too (#3622), after a
   host step regenerates the gitignored builtin tool index the smoke reads. Both images
   come from quay.io. `glibc_floor.py` is the one place the floor (glibc 2.28), its
-  ceilings and the images are stated.
+  ceilings and the images are stated. Every Linux build phase (host setup, compile,
+  verify, registry smoke, finalize, builtin index, floor check, floor smoke) runs
+  through a shared composite action under `.github/actions/binary/`, the same steps
+  `binary-build-pr.yml` runs on pull requests (#3071); release-asset reuse, attestation
+  and the uploads stay in this job.
 - **publish-binaries.yml** (`homebrew-tap` job in the caller, stable tags only, after
   `github-release`) — `Notify Homebrew Tap` reads the arm64 sha256 from the
   `release-manifest` artifact the gate wrote, waits for PyPI and dispatches the formula
