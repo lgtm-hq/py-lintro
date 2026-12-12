@@ -18,7 +18,8 @@ from lintro.enums.commitlint_message_source import STDIN_MESSAGE_OPTION
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.commitlint.commitlint_issue import CommitlintIssue
 from lintro.plugins.subprocess_executor import SubprocessResult
-from lintro.tools.commitlint.definition import CommitlintPlugin
+from lintro.tools.commitlint.definition import CommitlintPlugin, _offline_bun_env
+from lintro.tools.commitlint.stdin_report import StdinReport
 from lintro.utils.execution.exit_codes import has_no_verdict
 from lintro.utils.result_reason import incomplete_reason
 from tests.unit.tools.commitlint.stub_commitlint import (
@@ -369,3 +370,64 @@ def test_exit_status_that_disagrees_with_the_report_is_no_verdict(
         "commitlint exited 1, which does not match its report "
         "(0 error(s), 0 warning(s))",
     )
+
+
+def test_plugin_rule_named_empty_rules_is_an_ordinary_violation() -> None:
+    """Only commitlint's no-rules exit status makes ``empty-rules`` a config gap.
+
+    A local plugin may name its own rule ``empty-rules``. commitlint then
+    exits 1 as for any violation, which is a verdict, not a missing config.
+    """
+    report = StdinReport(
+        errors=[
+            CommitlintIssue(
+                file="feat: x",
+                line=0,
+                column=0,
+                message="our plugin rule failed",
+                rule="empty-rules",
+                level="error",
+            ),
+        ],
+        rules_missing=True,
+    )
+
+    result = CommitlintPlugin()._stdin_verdict(
+        result=SubprocessResult(returncode=1, stdout="", stderr="", output=""),
+        report=report,
+        cwd="/project",
+    )
+
+    assert_that(has_no_verdict(result)).is_false()
+    assert_that(result.success).is_false()
+    assert_that(result.issues_count).is_equal_to(1)
+
+
+@pytest.mark.parametrize(
+    ("existing", "expected"),
+    [
+        (None, "--no-install"),
+        ("", "--no-install"),
+        ("--smol", "--smol --no-install"),
+        ("--no-install --smol", "--no-install --smol"),
+    ],
+    ids=["unset", "empty", "appended", "already-set"],
+)
+def test_stdin_child_never_lets_bun_fetch_packages(
+    monkeypatch: pytest.MonkeyPatch,
+    existing: str | None,
+    expected: str,
+) -> None:
+    """The commitlint child gets ``--no-install`` beside existing Bun options.
+
+    Args:
+        monkeypatch: Environment control.
+        existing: ``BUN_OPTIONS`` already set by the caller, if any.
+        expected: The value the child must receive.
+    """
+    if existing is None:
+        monkeypatch.delenv("BUN_OPTIONS", raising=False)
+    else:
+        monkeypatch.setenv("BUN_OPTIONS", existing)
+
+    assert_that(_offline_bun_env()).is_equal_to({"BUN_OPTIONS": expected})

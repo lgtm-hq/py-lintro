@@ -127,3 +127,28 @@ def test_channel_writes_a_private_formatter_and_removes_it() -> None:
 
     assert_that(formatter.exists()).is_false()
     assert_that(channel.token).matches(r"^[0-9a-f]{32}$")
+
+
+def test_unicode_line_separators_inside_the_report_do_not_split_it() -> None:
+    """A message holding U+2028, U+2029 or U+0085 still yields its report.
+
+    ``JSON.stringify`` leaves those characters unescaped, so the report line
+    must be cut at line feeds only.
+    """
+    report = {
+        "results": [
+            {
+                "input": "feat: x\n\nbody\u2028more\u2029and\u0085end",
+                "errors": [],
+                "warnings": [],
+            },
+        ],
+    }
+    line = f"{REPORT_MARKER}{_RUN_KEY} {json.dumps(report, ensure_ascii=False)}"
+
+    parsed = read_stdin_report(f"{line}\r\n", _RUN_KEY)
+
+    assert_that(parsed).is_not_none()
+    assert parsed is not None
+    assert_that(parsed.errors).is_empty()
+    assert_that(parsed.warnings).is_empty()

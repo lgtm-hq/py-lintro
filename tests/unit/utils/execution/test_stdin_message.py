@@ -162,7 +162,11 @@ def test_terminal_stdin_fails_without_reading() -> None:
     assert_that(stream.reads).is_zero()
 
 
-@pytest.mark.parametrize("payload", [b"", b"\n", b" \r\n\t"])
+@pytest.mark.parametrize(
+    "payload",
+    [b"", b"\n", b" \r\n\t", "\u2003\u2003".encode(), "\u00a0\n\u2028".encode()],
+    ids=["empty", "newline", "ascii-blank", "em-spaces", "nbsp-and-separator"],
+)
 def test_empty_message_is_a_usage_error(payload: bytes) -> None:
     """An empty or blank message is no commit message to lint.
 

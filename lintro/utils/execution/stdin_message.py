@@ -136,7 +136,9 @@ def _read_message(
             f"Run: {STDIN_USAGE}",
             None,
         )
-    if not message.strip():
+    # Decode only to judge emptiness, so Unicode-only whitespace counts as
+    # empty; the bytes go to commitlint unchanged.
+    if not message.decode("utf-8", errors="replace").strip():
         return (
             f"commitlint:{MESSAGE_FROM_OPTION}=stdin received an empty commit "
             f"message on stdin. Run: {STDIN_USAGE}",

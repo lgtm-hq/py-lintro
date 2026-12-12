@@ -117,9 +117,11 @@ def read_stdin_report(stdout: str, token: str) -> StdinReport | None:
         which means commitlint did not finish linting the message.
     """
     prefix = f"{REPORT_MARKER}{token} "
-    for line in stdout.splitlines():
+    # Split on the line feed only. ``str.splitlines`` also breaks on U+0085,
+    # U+2028 and U+2029, which JSON leaves unescaped inside the report.
+    for line in stdout.split("\n"):
         if line.startswith(prefix):
-            return _parse_report(line[len(prefix) :])
+            return _parse_report(line[len(prefix) :].removesuffix("\r"))
     return None
 
 

@@ -32,6 +32,7 @@ _PREFIX = (
     [
         ("node-broken", "SyntaxError: Unexpected token '{'"),
         ("bun-broken", "AggregateError: 3 errors building"),
+        ("bun-unparsable", 'BuildMessage: Expected "}" but found "{"'),
         (
             "node-preset",
             'Error: Cannot find module "@commitlint/config-nope" from',

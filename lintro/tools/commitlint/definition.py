@@ -27,6 +27,7 @@ that lints nothing must not read as a pass.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
@@ -80,9 +81,29 @@ _NO_RULES_MESSAGE: str = "Please add rules"
 # The line a crash names its error on. Node.js prints ``Error: Cannot find
 # module ...`` or ``SyntaxError: Unexpected token`` after the source location;
 # Bun, the runtime in lintro's image, prints a numbered source excerpt and
-# then ``error: Cannot find module ...`` or ``AggregateError: ...``. Only the
+# then ``error: Cannot find module ...``, ``AggregateError: ...`` or, for a
+# config it cannot parse, ``BuildMessage: Expected ...``. Only the
 # reason quoted to the user depends on this; the verdict never does.
-_NODE_ERROR_LINE: re.Pattern[str] = re.compile(r"^(?:[A-Za-z]*Error|error): \S")
+_NODE_ERROR_LINE: re.Pattern[str] = re.compile(
+    r"^(?:[A-Za-z]*Error|error|BuildMessage): \S",
+)
+
+
+def _offline_bun_env() -> dict[str, str]:
+    """Return the environment entry that keeps Bun from fetching packages.
+
+    When ``node`` is Bun, a preset the config names but nothing installs is
+    fetched from the registry at run time. Stdin mode promises no registry
+    access, so the child gets ``--no-install`` beside any Bun options already
+    set. Node.js ignores the variable.
+
+    Returns:
+        The ``BUN_OPTIONS`` entry for the commitlint child process.
+    """
+    existing = os.environ.get("BUN_OPTIONS", "").strip()
+    if "--no-install" in existing.split():
+        return {"BUN_OPTIONS": existing}
+    return {"BUN_OPTIONS": f"{existing} --no-install".strip()}
 
 
 @register_tool
@@ -324,7 +345,7 @@ class CommitlintPlugin(BaseToolPlugin):
                     cmd=cmd,
                     timeout=timeout,
                     cwd=cwd,
-                    env=channel.env,
+                    env={**channel.env, **_offline_bun_env()},
                     input_bytes=message,
                 )
             except subprocess.TimeoutExpired:
@@ -372,8 +393,10 @@ class CommitlintPlugin(BaseToolPlugin):
                 "extending @commitlint/config-conventional (none found for "
                 f"{cwd})",
             )
+        # A plugin may name its own rule ``empty-rules``; without commitlint's
+        # no-rules exit status that is an ordinary finding.
         expected_exit = 1 if report.errors else 0
-        if report.rules_missing or result.returncode != expected_exit:
+        if result.returncode != expected_exit:
             return self._stdin_failure(
                 cwd,
                 f"commitlint exited {result.returncode}, which does not match "
