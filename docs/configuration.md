@@ -2275,13 +2275,36 @@ counts, including ones lintro does not know yet. An `error`-level entry, or one 
 a level, fails the run as before. `info`-level entries, such as a rule that needs a
 newer Semgrep or a Pro extension, are ignored.
 
-One kind of loss is not in `errors`: when a taint (dataflow) analysis runs out of time,
-Semgrep reports a `Fixpoint timeout` only in its profiling data
-(`time.fixpoint_timeouts`), leaves `errors` empty and exits 0. Findings that analysis
-would have reached are missing. Lintro reads those entries too and treats them like any
-other `warn`-level entry.
+The policy: lintro fails when you can configure your way out of the loss; when the loss
+depends on timing nobody controls, lintro shows it and keeps the scan out of the
+baseline, but does not fail.
 
-With `incomplete: fail`, the default, such a scan fails:
+That second kind is the taint (dataflow) **fixpoint timeout**. Semgrep gives the taint
+analysis of each function a fixed CPU budget (0.2 seconds) that no flag controls, so
+whether it runs out depends on how busy the machine is, and the affected functions
+change from run to run. Semgrep reports such a timeout only in its profiling data
+(`time.fixpoint_timeouts`), leaves `errors` empty and exits 0. What is lost is the taint
+analysis of that one function for the rules the entry names; other rules and other
+functions still ran. Lintro reads these entries and, in either mode:
+
+- shows a note such as
+  `1 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there (try semgrep:jobs=1)`
+  in the Notes column, and under Semgrep's output one line per timeout with the file,
+  the function's line and the rules Semgrep names (`2 rules, first: <rule id>`);
+- adds one `diagnostics` entry per timeout to the JSON (`path`, `line`, `type`,
+  `message`);
+- keeps the scan out of the fingerprint baseline;
+- does not fail the run: pass or fail comes from the findings, and `--exit-code-detail`
+  never gives 3 for a fixpoint timeout alone.
+
+Running Semgrep with fewer parallel jobs (`semgrep:jobs` 1 or 2) makes these timeouts
+rare. Because a scan with fixpoint timeouts is not accepted into the baseline, a
+baseline write on a loaded machine can be refused; retry it with fewer jobs. The
+profiling data is not a stable Semgrep contract: if lintro cannot read it, it adds a
+note saying the fixpoint timeouts could not be read, keeps the scan out of the baseline,
+and does not fail.
+
+With `incomplete: fail`, the default, a scan with any other coverage loss fails:
 
 - the summary table shows `FAIL` with `incomplete: Semgrep could not fully analyse …` in
   its Notes column, and the console lists each file and reason under Semgrep's findings
@@ -2299,7 +2322,7 @@ config, an unreadable report and a directory-scoped pack that could not see some
 stay failures under `warn`.
 
 In neither mode is the scan's verdict complete, so a fingerprint baseline acknowledges
-none of its findings.
+none of its findings. Fixpoint timeouts, described above, behave the same in both modes.
 
 Not every loss is reported: Semgrep skips a file larger than its size limit
 (`max_target_bytes`, 1 MB by default) without an `errors` entry, so lintro does not flag
@@ -2319,11 +2342,13 @@ the type:
 | `Timeout`                                         | that rule's findings on that file                                           | raise `rule_timeout`, or exclude the file                                                                                   |
 | `Too many matches`                                | **all** of that rule's findings on that file: Semgrep drops them            | exclude the rule with `exclude_rule`, or exclude the file                                                                   |
 | `Internal matching error`                         | that rule on every file it touches; Semgrep exits 0 with one entry per file | exclude the rule with `exclude_rule`: the open-source engine cannot run it (for example `metavariable-name` with `module:`) |
-| `Fixpoint timeout`                                | taint findings past the point the analysis stopped                          | exclude the rule or the file; `rule_timeout` does not raise this limit                                                      |
 | `Out of memory`, `Stack overflow`                 | that rule's findings on that file                                           | exclude the rule or the file                                                                                                |
 
 For example, `--tool-options "semgrep:exclude_rule=rule.one|rule.two"` skips two rules.
-To keep the old pass/fail behaviour while still seeing the reasons:
+A `Fixpoint timeout` is not in this table because it never fails the run: it is
+non-deterministic, excluding the rule or the file does not stop it (the affected files
+change on every run), and fewer jobs (`semgrep:jobs` 1 or 2) make it rare. To keep the
+old pass/fail behaviour while still seeing the reasons:
 
 ```yaml
 tools:
