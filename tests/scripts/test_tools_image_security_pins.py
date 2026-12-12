@@ -230,7 +230,7 @@ def test_tools_build_callers_allow_the_verified_go_module_downloads() -> None:
             text,
             re.MULTILINE,
         )
-        assert "allowed-endpoints-mode: replace" in text
+        assert "allowed-endpoints-mode: append" in text
         assert "        proxy.golang.org:443\n" in text, name
         assert "        sum.golang.org:443\n" in text, name
         assert "        storage.googleapis.com:443\n" in text, name

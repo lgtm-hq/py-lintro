@@ -75,8 +75,9 @@ def test_version_hook_can_reach_artifact_results_service() -> None:
     allowed = set(str(options["allowed-endpoints"]).split())
 
     assert_that(options["egress-policy"]).is_equal_to("block")
+    # github-minimal supplies pipelines.actions.githubusercontent.com.
+    assert_that(options["egress-preset"]).is_equal_to("github-minimal")
     assert_that(allowed).contains(
-        "pipelines.actions.githubusercontent.com:443",
         "results-receiver.actions.githubusercontent.com:443",
     )
 
@@ -2027,3 +2028,136 @@ def test_no_lgtm_ci_reusable_caller_audits_egress() -> None:
     assert_that(audited).described_as(
         "lgtm-ci reusable callers with an egress-policy other than block",
     ).is_empty()
+
+
+def test_reusable_egress_overrides_are_append_only() -> None:
+    """Reserve replacement for jobs whose only preset grants forbidden hosts."""
+    replacements = set()
+    for path in _workflow_paths():
+        for job_id, job in _load_workflow(name=path.name)["jobs"].items():
+            if not str(job.get("uses", "")).startswith("lgtm-hq/lgtm-ci/"):
+                continue
+            options = job.get("with", {})
+            if "allowed-endpoints" not in options:
+                continue
+            label = (path.name, job_id)
+            assert_that(options["egress-policy"]).described_as(str(label)).is_equal_to(
+                "block",
+            )
+            assert_that(options["allowed-endpoints"]).does_not_contain("*")
+            if options.get("allowed-endpoints-mode") != "append":
+                assert_that(options.get("allowed-endpoints-mode")).is_equal_to(
+                    "replace",
+                )
+                replacements.add(label)
+    assert_that(replacements).is_equal_to(
+        {
+            ("test-ci.yml", "test-compat"),
+            ("test-ci.yml", "test-coverage"),
+            ("test-ci.yml", "test-shell"),
+            ("publish-pypi-on-tag.yml", "pypi-build"),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "preset", "extras"),
+    [
+        ("codeql", "codeql", "github-tooling", []),
+        ("publish-pypi-on-tag", "github-release", "github-tooling", []),
+        (
+            "ghcr-cleanup",
+            "prune-untagged",
+            "ghcr-cleanup",
+            ["pkg-containers.githubusercontent.com"],
+        ),
+        (
+            "ghcr-cleanup",
+            "prune-untagged-base",
+            "ghcr-cleanup",
+            ["pkg-containers.githubusercontent.com"],
+        ),
+        (
+            "dependency-review",
+            "dependency-review",
+            "dependency-review",
+            ["gcr.io", "api.osv.dev", "api.scorecard.dev"],
+        ),
+        (
+            "release-version-pr",
+            "version-pr",
+            "github-minimal",
+            [
+                "raw.githubusercontent.com",
+                "uploads.github.com",
+                "results-receiver.actions.githubusercontent.com",
+                "pypi.org",
+                "files.pythonhosted.org",
+            ],
+        ),
+        (
+            "scorecards",
+            "scorecards",
+            "scorecard",
+            [
+                "agent.api.stepsecurity.io",
+                "fulcio.sigstore.dev",
+                "rekor.sigstore.dev",
+                "sigstore.dev",
+                "tuf-repo-cdn.sigstore.dev",
+                "release-assets.githubusercontent.com",
+                "oss-fuzz-build-logs.storage.googleapis.com",
+                "ossf.github.io",
+                "www.bestpractices.dev",
+            ],
+        ),
+    ],
+)
+def test_reusable_github_egress_additions(
+    workflow: str,
+    job: str,
+    preset: str,
+    extras: list[str],
+) -> None:
+    """Keep the upstream baseline out of caller-owned additions.
+
+    Args:
+        workflow: Caller workflow stem.
+        job: Reusable job identifier.
+        preset: Accepted upstream preset.
+        extras: Additional HTTPS hosts this caller retains.
+    """
+    options = _load_workflow(name=f"{workflow}.yml")["jobs"][job]["with"]
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(options["egress-preset"]).is_equal_to(preset)
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(sorted(options.get("allowed-endpoints", "").split())).is_equal_to(
+        sorted(f"{host}:443" for host in extras),
+    )
+
+
+def test_pages_build_additions_do_not_reach_deploy() -> None:
+    """Only the build may reach the site toolchains and browser downloads."""
+    options = _load_workflow(name="deploy-pages.yml")["jobs"]["deploy"]["with"]
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(options["egress-build-preset"]).is_equal_to("github-pages")
+    assert_that(options["egress-deploy-preset"]).is_equal_to("github-pages")
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(options).does_not_contain_key(
+        "allowed-endpoints",
+        "allowed-endpoints-deploy",
+    )
+    assert_that(set(options["allowed-endpoints-build"].split())).is_equal_to(
+        {
+            "raw.githubusercontent.com:443",
+            "pypi.org:443",
+            "files.pythonhosted.org:443",
+            "registry.npmjs.org:443",
+            "bun.sh:443",
+            "cdn.playwright.dev:443",
+            "playwright.azureedge.net:443",
+            "playwright-akamai.azureedge.net:443",
+            "archive.ubuntu.com:80",
+            "security.ubuntu.com:80",
+        },
+    )

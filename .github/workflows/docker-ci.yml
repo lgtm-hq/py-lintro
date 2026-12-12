@@ -138,7 +138,7 @@ jobs:
         id: detect
         if: github.event_name == 'pull_request'
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
         with:
           # Pipeline relevance is NOT decided here (#1369): the resolve
           # step below computes it deny-by-default from the changed-file
@@ -576,12 +576,12 @@ jobs:
       needs.changes.outputs.lint-scope != 'changed' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       job-name: '🛠️ Dogfooding Lint'
       # Disable Semgrep's startup update request; keep scan metrics auto (#2521).
       semgrep-enable-version-check: '0'
@@ -590,49 +590,7 @@ jobs:
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
       egress-policy: block
-      # The reusable's enforcing harden-runner step consumes this input
-      # verbatim (the preset+append merge is only exposed as an output), so the
-      # caller repeats the `quality` preset baseline here.
-      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
-      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
-      # #2488).
-      # append (not replace) is deliberate: the merge is deduped first-seen, so
-      # it is a no-op against today's identical `quality` preset, and a host the
-      # preset gains later still reaches the resolved allowlist. It does NOT
-      # make the enforcing step append — this list must stay complete.
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        release-assets.githubusercontent.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
-        github-releases.githubusercontent.com:443
-        ghcr.io:443
-        pkg-containers.githubusercontent.com:443
-        docker.io:443
-        registry-1.docker.io:443
-        auth.docker.io:443
-        production.cloudflare.docker.com:443
-        production.cloudfront.docker.com:443
-        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
-        pypi.org:443
-        files.pythonhosted.org:443
-        static.rust-lang.org:443
-        bun.sh:443
-        astral.sh:443
-        releases.astral.sh:443
-        sh.rustup.rs:443
-        deb.debian.org:80
-        registry.npmjs.org:443
-        crates.io:443
-        static.crates.io:443
-        index.crates.io:443
-        semgrep.dev:443
-        metrics.semgrep.dev:443
-        api.osv.dev:443
-        api.deps.dev:443
+      egress-preset: quality
       allowed-endpoints-mode: append
       # Same-repo PRs: lint with the image built in this workflow run.
       # Fork PRs: CI images are not pushed to GHCR (artifact tarball only), so
@@ -934,12 +892,12 @@ jobs:
       needs.dogfooding-lint.result == 'failure' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       job-name: '🛠️ Dogfooding Lint (retry)'
       semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
@@ -947,49 +905,7 @@ jobs:
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
       egress-policy: block
-      # The reusable's enforcing harden-runner step consumes this input
-      # verbatim (the preset+append merge is only exposed as an output), so the
-      # caller repeats the `quality` preset baseline here.
-      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
-      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
-      # #2488).
-      # append (not replace) is deliberate: the merge is deduped first-seen, so
-      # it is a no-op against today's identical `quality` preset, and a host the
-      # preset gains later still reaches the resolved allowlist. It does NOT
-      # make the enforcing step append — this list must stay complete.
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        release-assets.githubusercontent.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
-        github-releases.githubusercontent.com:443
-        ghcr.io:443
-        pkg-containers.githubusercontent.com:443
-        docker.io:443
-        registry-1.docker.io:443
-        auth.docker.io:443
-        production.cloudflare.docker.com:443
-        production.cloudfront.docker.com:443
-        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
-        pypi.org:443
-        files.pythonhosted.org:443
-        static.rust-lang.org:443
-        bun.sh:443
-        astral.sh:443
-        releases.astral.sh:443
-        sh.rustup.rs:443
-        deb.debian.org:80
-        registry.npmjs.org:443
-        crates.io:443
-        static.crates.io:443
-        index.crates.io:443
-        semgrep.dev:443
-        metrics.semgrep.dev:443
-        api.osv.dev:443
-        api.deps.dev:443
+      egress-preset: quality
       allowed-endpoints-mode: append
       # Same image selection as dogfooding-lint: CI-built image for
       # same-repo PRs, pinned release digest for forks (no CI push).
@@ -1152,7 +1068,7 @@ jobs:
       github.event.pull_request.head.repo.fork == false &&
       github.event.pull_request.draft == false
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       contents: read
       pull-requests: write # post lintro results as PR comment
@@ -1166,7 +1082,7 @@ jobs:
           needs.dogfooding_lint_retry.outputs.exit-code
         )
         || needs.dogfooding-lint.outputs.exit-code }}
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       job-name: '🛠️ Dogfooding Lint PR Comment'
       egress-policy: block
 
@@ -1186,11 +1102,11 @@ jobs:
         github.event.pull_request.draft == false
       )
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       contents: read
     with:
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       job-name: '🛠️ Lintro Code Quality'
       runner-image: ubuntu-26.04
       # Consumes the rolled-up gate verdict (#1313), which itself mirrors
@@ -1286,7 +1202,7 @@ jobs:
           github.event_name == 'pull_request'
         continue-on-error: true
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
         with:
           file: security-audit-comment.txt
           marker: security-audit-report
