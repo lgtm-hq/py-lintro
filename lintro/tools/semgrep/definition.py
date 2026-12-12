@@ -32,7 +32,7 @@ from lintro.models.core.tool_outcome import Checked, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.semgrep.semgrep_parser import parse_semgrep_output
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import COMMON_RUN_OPTIONS, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.rules import resolve_rule_pack, rule_pack_info, validate_rule_packs
 from lintro.tools.core.option_validators import (
@@ -474,6 +474,15 @@ class SemgrepPlugin(BaseToolPlugin):
                 "quiet": False,
             },
             default_timeout=SEMGREP_DEFAULT_TIMEOUT,
+            run_options=COMMON_RUN_OPTIONS
+            | {
+                "jobs",
+                "rule_timeout",
+                "rule_timeout_threshold",
+                "max_target_bytes",
+                "verbose",
+                "quiet",
+            },
         )
 
     def set_options(

@@ -14,8 +14,8 @@ directly.
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +26,11 @@ from lintro.config.config_loader import (
     MAPPING_SECTIONS,
     _convert_pyproject_to_config,
     _find_config_file,
+    _find_global_config_file,
     _pyproject_lintro_catalog,
     build_config_from_dict,
     known_config_tool_names,
+    load_config,
 )
 from lintro.config.lintro_config import (
     EnforceConfig,
@@ -40,7 +42,10 @@ from lintro.config.lintro_config import (
     WatchConfig,
 )
 from lintro.enums.validation_code import ValidationCode
+from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.config import STRUCTURAL_SECTIONS, _find_pyproject
+from lintro.utils.run_options import DEPRECATED_KEYS
+from lintro.utils.run_options import suggest as _suggest
 from lintro.utils.yaml_loader import safe_load
 
 # Recognized top-level sections in .lintro-config.yaml. Derived from the real
@@ -67,13 +72,6 @@ KNOWN_TOOL_KEYS: frozenset[str] = frozenset(LintroToolConfig.model_fields)
 KNOWN_REVIEW_KEYS: frozenset[str] = frozenset(ReviewConfig.model_fields)
 KNOWN_OUTPUT_KEYS: frozenset[str] = frozenset(OutputConfig.model_fields)
 KNOWN_WATCH_KEYS: frozenset[str] = frozenset(WatchConfig.model_fields)
-
-# Deprecated option names mapped to their modern replacement.
-DEPRECATED_KEYS: dict[str, str] = {
-    "line-length": "line_length",
-    "target-python": "target_python",
-    "global": "enforce",
-}
 
 
 def known_tool_names() -> frozenset[str]:
@@ -146,20 +144,6 @@ class ValidationResult:
             bool: True when there are no errors.
         """
         return not self.errors
-
-
-def _suggest(name: str, candidates: frozenset[str]) -> str | None:
-    """Return the closest known candidate for a possibly-misspelled name.
-
-    Args:
-        name: The provided (possibly invalid) name.
-        candidates: Recognized names to match against.
-
-    Returns:
-        str | None: Closest match, or None if nothing is close enough.
-    """
-    matches = get_close_matches(name, sorted(candidates), n=1, cutoff=0.6)
-    return matches[0] if matches else None
 
 
 def _check_unknown_keys(
@@ -703,7 +687,7 @@ def _schema_check_normalized(
         )
 
 
-def validate_config_file(path: Path | str | None = None) -> ValidationResult:
+def _validate_file_schema(path: Path | str | None = None) -> ValidationResult:
     """Validate a Lintro configuration file.
 
     Loads the config (or locates one by searching upward), checks it against
@@ -822,4 +806,57 @@ def validate_config_file(path: Path | str | None = None) -> ValidationResult:
         return result
 
     _schema_check_normalized(parsed, result, skip_unknown_keys=False)
+    return result
+
+
+def validate_config_file(
+    path: Path | str | None = None,
+    *,
+    check_options: Callable[[LintroConfig], list[dict[str, str]]] | None = None,
+) -> ValidationResult:
+    """Validate the file schema and optionally resolve effective tool settings.
+
+    Args:
+        path: Explicit config path or automatic discovery.
+        check_options: Plugin-aware checker supplied by the CLI.
+
+    Returns:
+        Schema findings plus the same option diagnostics used by execution.
+    """
+    result = _validate_file_schema(path)
+    if check_options is None:
+        return result
+    try:
+        if path is None and any(
+            e.code == ValidationCode.NOT_FOUND for e in result.errors
+        ):
+            global_file = _find_global_config_file()
+            if global_file:
+                result = _validate_file_schema(global_file)
+        if result.errors:
+            return result
+        yaml_path = path if path and Path(path).suffix != ".toml" else None
+        config = load_config(config_path=yaml_path)
+    except (ConfigurationError, OSError) as exc:
+        result.errors.append(
+            ValidationMessage(code=ValidationCode.INVALID_TYPE, message=str(exc)),
+        )
+        return result
+
+    # Replace the schema-only guesses for YAML with plugin-aware findings.
+    if result.config_path and result.config_path.suffix != ".toml":
+        result.warnings = [
+            w
+            for w in result.warnings
+            if w.location != "tools" and not (w.location or "").startswith("tools.")
+        ]
+    result.warnings.extend(
+        ValidationMessage(
+            code=ValidationCode(item["code"]),
+            location=item["location"],
+            message=item["message"],
+            suggestion=item.get("suggestion"),
+        )
+        for item in check_options(config)
+    )
     return result

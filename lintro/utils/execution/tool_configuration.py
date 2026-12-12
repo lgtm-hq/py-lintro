@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lintro.config.config_loader import get_config
+from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
@@ -23,10 +23,12 @@ from lintro.models.core.python_formatting_decision import PythonFormattingDecisi
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
+from lintro.utils.config import load_lintro_tool_config
 from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
+from lintro.utils.run_options import resolve_run_options, suggest
 from lintro.utils.unified_config import UnifiedConfigManager
 
 if TYPE_CHECKING:
@@ -71,6 +73,64 @@ def _resolve_registered_tool_name(name: str) -> str | None:
         if tool_manager.is_tool_registered(candidate):
             return candidate
     return None
+
+
+def tool_option_diagnostics(
+    config: LintroConfig,
+    selected: Collection[str] | None = None,
+    overrides: dict[str, dict[str, object]] | None = None,
+    *,
+    explicit: bool = False,
+) -> list[dict[str, str]]:
+    """Check all configured tools for validation or a run's selected subset.
+
+    Args:
+        config: Loaded configuration with both YAML tiers.
+        selected: Registered names selected for execution.
+        overrides: Parsed command-line overrides.
+        explicit: Whether the user named specific tools on the command line.
+
+    Returns:
+        Structured diagnostics for the run and config validate.
+    """
+    findings: list[dict[str, str]] = []
+    for name, block in config.tools.items():
+        registered = _resolve_registered_tool_name(name)
+        if not registered:
+            if explicit:
+                continue
+            path = config.config_path
+            if block.global_options or any(
+                key == f"tools.{name}" or key.startswith(f"tools.{name}.")
+                for key in config.global_contributed_keys
+            ):
+                path = config.global_config_path
+            item = {
+                "code": "unknown_tool",
+                "location": "tools",
+                "message": f"unknown tool '{name}' ({path})",
+            }
+            hint = suggest(name, known_config_tool_names())
+            if hint:
+                item["suggestion"] = hint
+            findings.append(item)
+            continue
+        if selected is not None and registered not in selected:
+            continue
+        if not block.plugin_options and not block.global_options:
+            continue
+        findings.extend(
+            resolve_run_options(
+                tool=tool_manager.get_tool(registered),
+                candidates=block.plugin_options,
+                global_options=block.global_options,
+                effective=load_lintro_tool_config(registered).copy(),
+                project_path=config.config_path,
+                global_path=config.global_config_path,
+                cli=(overrides or {}).get(registered),
+            ),
+        )
+    return findings
 
 
 def _unknown_tool_error_message(*, name: str, available_names: list[str]) -> str:
@@ -283,14 +343,17 @@ def configure_tool_for_execution(
     # Apply unified config with CLI overrides
     if lintro_config is None:
         lintro_config = get_config()
+    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_name == ToolName.SEMGREP.value:
         cli_overrides.setdefault(
             "rule_packs",
-            lintro_config.get_tool_config(tool_name).rule_packs,
+            tool_cfg.rule_packs,
         )
     config_manager.apply_config_to_tool(
         tool=tool,
         cli_overrides=cli_overrides if cli_overrides else None,
+        yaml_options=tool_cfg.plugin_options,
+        global_options=tool_cfg.global_options,
     )
 
     # Set common options
@@ -309,7 +372,6 @@ def configure_tool_for_execution(
         tool.set_options(diff_base=diff_base)
 
     # Resolve per-tool auto_install: per-tool config > global effective > False
-    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_cfg.auto_install is not None:
         effective_tool_auto_install = tool_cfg.auto_install
     else:

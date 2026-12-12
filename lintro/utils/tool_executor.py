@@ -68,6 +68,7 @@ from lintro.utils.execution.tool_configuration import (
     get_tool_display_name,
     get_tools_to_run,
     resolve_run_formatting,
+    tool_option_diagnostics,
 )
 from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
@@ -553,6 +554,28 @@ def _run_verify_phase(
     )
 
 
+def _warn_config_options(ctx: RunContext, diagnostics: list[dict[str, str]]) -> None:
+    """Emit actionable findings once through the format-aware logger.
+
+    Args:
+        ctx: Current run.
+        diagnostics: Findings including informational overrides.
+    """
+    warnings = []
+    for item in diagnostics:
+        if item["code"] == "overridden_option":
+            continue
+        detail = f"{item['location']}: {item['message']}"
+        if hint := item.get("suggestion"):
+            detail += f" (did you mean '{hint}'?)"
+        warnings.append(detail)
+    if warnings:
+        ctx.logger.console_output(
+            text="Configuration warning: " + "; ".join(warnings),
+            color="yellow",
+        )
+
+
 def execute_run(
     *,
     ctx: RunContext,
@@ -726,6 +749,15 @@ def execute_run(
             text=f"Ignoring reserved internal tool option: {dropped}",
             color="yellow",
         )
+
+    diagnostics = tool_option_diagnostics(
+        ctx.lintro_config,
+        tools_to_run,
+        tool_option_dict,
+        explicit=bool(tools and tools.lower() != "all"),
+    )
+    if output_format.lower() != "json":
+        _warn_config_options(ctx, diagnostics)
 
     # Create UnifiedConfigManager once before the loop
     config_manager = UnifiedConfigManager()
@@ -965,6 +997,7 @@ def execute_run(
         partial_scan=incremental or diff_base is not None,
     )
 
+    artifact.config_diagnostics = diagnostics
     artifact.python_formatting = decision
     return artifact
 

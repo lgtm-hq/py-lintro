@@ -773,12 +773,32 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
             f"tools.{tool_name}.auto_install must be a boolean, got {type_name}",
         )
 
-    return LintroToolConfig(
+    config = LintroToolConfig(
         enabled=enabled,
         config_source=config_source,
         auto_install=auto_install,
         rule_packs=data.get("rule_packs", []),
     )
+    config._plugin_options = _plugin_keys(data)
+    return config
+
+
+def _plugin_keys(block: object) -> dict[str, object]:
+    """Extract candidates without treating structural fields as plugin input.
+
+    Args:
+        block: One tool's raw options from a single tier.
+
+    Returns:
+        Non-structural keys, empty for scalar declarations.
+    """
+    if not isinstance(block, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in block.items()
+        if key not in LintroToolConfig.model_fields
+    }
 
 
 def _parse_tools_config(data: dict[str, Any]) -> dict[str, LintroToolConfig]:
@@ -1333,6 +1353,15 @@ def load_config(
             pyproject_data, pyproject_path = _load_pyproject_fallback()
             if pyproject_data:
                 project_data = _convert_pyproject_to_config(pyproject_data)
+                # The unified manager reads TOML plugin options separately.
+                # Keep only structural fields here, before merging global YAML.
+                for name, block in project_data["tools"].items():
+                    if isinstance(block, dict):
+                        project_data["tools"][name] = {
+                            k: v
+                            for k, v in block.items()
+                            if k in LintroToolConfig.model_fields
+                        }
                 resolved_path = (
                     str(pyproject_path.resolve()) if pyproject_path else None
                 )
@@ -1370,6 +1399,14 @@ def load_config(
         else:
             tool_enable_paths = []
         config = build_config_from_dict(data, resolved_path=resolved_path)
+        # Keep both values even when a project key shadows a global key.
+        # Plugin validation can reject the higher tier after discovery.
+        if isinstance(global_tools, dict):
+            for name, block in config.tools.items():
+                project = (project_tools or {}).get(name, {})
+                if isinstance(project, dict):
+                    block._global_options = _plugin_keys(global_tools.get(name))
+                    block._plugin_options = _plugin_keys(project)
         config.global_config_path = global_config_path
         config.global_contributed_keys = sorted(
             [

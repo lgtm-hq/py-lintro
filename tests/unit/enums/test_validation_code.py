@@ -14,6 +14,8 @@ def test_validation_code_json_values_are_snake_case() -> None:
     assert_that(ValidationCode.EMPTY_CONFIG.value).is_equal_to("empty_config")
     assert_that(ValidationCode.INVALID_TYPE.value).is_equal_to("invalid_type")
     assert_that(ValidationCode.UNKNOWN_OPTION.value).is_equal_to("unknown_option")
+    assert_that(ValidationCode.IGNORED_OPTION.value).is_equal_to("ignored_option")
+    assert_that(ValidationCode.OVERRIDDEN_OPTION.value).is_equal_to("overridden_option")
     assert_that(ValidationCode.DEPRECATED_OPTION.value).is_equal_to(
         "deprecated_option",
     )
@@ -24,7 +26,7 @@ def test_validation_code_json_values_are_snake_case() -> None:
 
 
 def test_validation_code_members_match_explicit_vocabulary() -> None:
-    """The public JSON vocabulary must stay exactly these eight codes."""
+    """The public JSON vocabulary must stay exactly these ten codes."""
     assert_that({member.value for member in ValidationCode}).is_equal_to(
         {
             "not_found",
@@ -32,6 +34,8 @@ def test_validation_code_members_match_explicit_vocabulary() -> None:
             "empty_config",
             "invalid_type",
             "unknown_option",
+            "ignored_option",
+            "overridden_option",
             "deprecated_option",
             "unknown_tool",
             "missing_dependency",

@@ -87,6 +87,9 @@ def is_compatible_api_version(declared: object) -> bool:
     return declared == LINTRO_PLUGIN_API_VERSION
 
 
+COMMON_RUN_OPTIONS = frozenset({"timeout"})
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     """Metadata describing a Lintro tool.
@@ -132,6 +135,7 @@ class ToolDefinition:
         min_version: Minimum required version string.
         default_options: Default tool-specific options.
         default_timeout: Default execution timeout in seconds.
+        run_options: Options accepted under tools.<name> in YAML.
     """
 
     # Identity
@@ -166,6 +170,7 @@ class ToolDefinition:
     # Default options
     default_options: dict[str, object] = field(default_factory=dict)
     default_timeout: int = 30
+    run_options: frozenset[str] = COMMON_RUN_OPTIONS
 
     def __post_init__(self) -> None:
         """Validate tool definition.

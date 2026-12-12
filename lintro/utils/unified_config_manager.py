@@ -6,6 +6,7 @@ loading, merging, and applying configurations from multiple sources.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +21,7 @@ from lintro.utils.config_validation import (
     validate_config_consistency,
 )
 from lintro.utils.native_parsers import _load_native_tool_config
+from lintro.utils.run_options import resolve_run_options
 
 
 @dataclass
@@ -85,17 +87,22 @@ class UnifiedConfigManager:
         self,
         tool: Any,
         cli_overrides: dict[str, Any] | None = None,
+        yaml_options: Mapping[str, object] | None = None,
+        global_options: Mapping[str, object] | None = None,
     ) -> None:
         """Apply effective configuration to a tool instance.
 
         Priority order:
         1. CLI overrides (if provided).
-        2. [tool.lintro.<tool>] config.
-        3. Global [tool.lintro] settings.
+        2. Declared YAML run options.
+        3. [tool.lintro.<tool>] config.
+        4. Global [tool.lintro] settings.
 
         Args:
             tool: Tool instance with set_options method.
             cli_overrides: Optional CLI override options.
+            yaml_options: Project YAML candidates.
+            global_options: Global YAML candidates below TOML.
 
         Raises:
             TypeError: If tool configuration has type mismatches.
@@ -119,6 +126,15 @@ class UnifiedConfigManager:
 
         # Apply tool-specific lintro config from cache
         effective_opts.update(tool_config.lintro_tool_config)
+
+        if yaml_options or global_options:
+            resolve_run_options(
+                tool,
+                yaml_options or {},
+                effective_opts,
+                global_options=global_options,
+                cli=cli_overrides,
+            )
 
         # Apply CLI overrides last (highest priority)
         if cli_overrides:
