@@ -2253,7 +2253,7 @@ none of its findings.
 **Migration:** this is a breaking change. A repository whose Semgrep run was green can
 now fail when Semgrep could not fully analyse some file, for example TypeScript syntax
 it only partially parses. To see whether a repository is affected, run
-`lintro chk --tools semgrep` and look for `incomplete:` in the Notes column, or for
+`lintro check --tools semgrep` and look for `incomplete:` in the Notes column, or for
 `diagnostics` on the `semgrep` entry of `--output-format json`. Fix or exclude the file,
 raise `rule_timeout` for a rule that timed out, or keep the old pass/fail behaviour
 while still seeing the reasons:
