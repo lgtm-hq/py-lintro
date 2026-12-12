@@ -88,16 +88,11 @@ def test_load_yamllint_config_yaml_error_logs_warning() -> None:
     with (
         patch("lintro.utils.native_parsers.Path.exists", return_value=True),
         patch(
-            "builtins.open",
+            "lintro.utils.native_parsers.Path.open",
             mock_open(read_data="invalid: yaml: content: ["),
         ),
-        patch("lintro.utils.native_parsers.yaml") as mock_yaml,
         patch("lintro.utils.native_parsers.logger") as mock_logger,
     ):
-        # Make yaml.YAMLError available for isinstance check
-        mock_yaml.YAMLError = type("YAMLError", (Exception,), {})
-        mock_yaml.safe_load.side_effect = mock_yaml.YAMLError("bad yaml")
-
         result = _load_native_tool_config("yamllint")
 
         assert_that(result).is_equal_to({})
@@ -108,11 +103,11 @@ def test_load_yamllint_config_os_error_returns_empty() -> None:
     """Verify OS error reading yamllint config returns empty dict."""
     with (
         patch("lintro.utils.native_parsers.Path.exists", return_value=True),
-        patch("builtins.open", side_effect=OSError("Permission denied")),
-        patch("lintro.utils.native_parsers.yaml") as mock_yaml,
+        patch(
+            "lintro.utils.native_parsers.Path.open",
+            side_effect=OSError("Permission denied"),
+        ),
     ):
-        mock_yaml.YAMLError = type("YAMLError", (Exception,), {})
-
         result = _load_native_tool_config("yamllint")
 
         # OS errors should return empty dict gracefully

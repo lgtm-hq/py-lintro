@@ -41,6 +41,8 @@ from lintro.utils.plugin_tool_names import known_plugin_tool_names
 
 try:
     import yaml
+
+    from lintro.utils.yaml_loader import safe_load
 except ImportError:
     yaml = None  # type: ignore[assignment]
 
@@ -522,7 +524,7 @@ def _load_yaml_file(path: Path) -> dict[str, Any]:
         )
 
     with path.open(encoding="utf-8") as f:
-        content = yaml.safe_load(f)
+        content = safe_load(f)
 
     if not isinstance(content, dict):
         actual = "null" if content is None else type(content).__name__

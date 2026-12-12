@@ -41,6 +41,7 @@ from lintro.config.lintro_config import (
 )
 from lintro.enums.validation_code import ValidationCode
 from lintro.utils.config import STRUCTURAL_SECTIONS, _find_pyproject
+from lintro.utils.yaml_loader import safe_load
 
 # Recognized top-level sections in .lintro-config.yaml. Derived from the real
 # schema rather than hand-copied: every ``LintroConfig`` field (minus the
@@ -419,7 +420,7 @@ def _is_empty_mapping(parsed: Any) -> bool:
     documents, including null, are errors in both validation and loading.
 
     Args:
-        parsed: Value returned by ``yaml.safe_load``.
+        parsed: Value returned by ``safe_load``.
 
     Returns:
         bool: True when the document is an empty mapping.
@@ -464,7 +465,7 @@ def _parse_config_file(
     is_pyproject = config_path.name == "pyproject.toml"
     try:
         raw = config_path.read_text(encoding="utf-8")
-        parsed = tomllib.loads(raw) if is_pyproject else yaml.safe_load(raw)
+        parsed = tomllib.loads(raw) if is_pyproject else safe_load(raw)
     except (OSError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
         result.errors.append(
             ValidationMessage(

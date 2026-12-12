@@ -90,12 +90,12 @@ def read_install_lock(path: Path) -> InstallLock:
     text = path.read_text(encoding="utf-8")
     if path.suffix in {".yaml", ".yml"}:
         try:
-            import yaml
+            from lintro.utils.yaml_loader import safe_load
         except ImportError as exc:
             raise ValueError(
                 "PyYAML required to read YAML lock files; use .json instead",
             ) from exc
-        data = yaml.safe_load(text)
+        data = safe_load(text)
     else:
         data = json.loads(text)
     if not isinstance(data, dict):
