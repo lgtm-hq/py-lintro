@@ -148,3 +148,87 @@ def test_ruff_conflict_note_on_final_result(
             "ruff used line length 100",
             "line-length 90 in [tool.ruff]",
         )
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(
+            {"ruff.toml": "line-length = 120\n"},
+            "line-length 120 in ruff.toml",
+            id="ruff-toml",
+        ),
+        pytest.param(
+            {
+                "ruff.toml": "line-length = 120\n",
+                "pyproject.toml": "[tool.ruff]\nline-length = 90\n",
+            },
+            "line-length 120 in ruff.toml",
+            id="ruff-toml-over-pyproject",
+        ),
+        pytest.param(
+            {
+                ".ruff.toml": "line-length = 110\n",
+                "ruff.toml": "line-length = 120\n",
+            },
+            "line-length 110 in .ruff.toml",
+            id="dot-ruff-toml-first",
+        ),
+        pytest.param(
+            {
+                "ruff.toml": "[lint]\nselect = ['E']\n",
+                "pyproject.toml": "[tool.ruff]\nline-length = 90\n",
+            },
+            None,
+            id="standalone-without-length-shadows-pyproject",
+        ),
+        pytest.param(
+            {"ruff.toml": "line-length = 100\n"},
+            None,
+            id="standalone-equal",
+        ),
+    ],
+)
+def test_ruff_note_reads_standalone_config_with_ruff_precedence(
+    ruff_plugin: RuffPlugin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, str],
+    expected: str | None,
+) -> None:
+    """The note names the Ruff file Ruff itself would take the value from.
+
+    Args:
+        ruff_plugin: Ruff plugin under test.
+        tmp_path: Project directory.
+        monkeypatch: Working-directory isolation.
+        files: Config files to write in the project directory.
+        expected: Text naming the native value and file, or None for no note.
+    """
+    files = {"pyproject.toml": "[project]\nname = 'demo'\n", **files}
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    monkeypatch.chdir(tmp_path)
+    clean = ToolResult.from_outcome(
+        ToolOutcome(execution=Checked(success=True)),
+        name="ruff",
+        issues=[],
+    )
+
+    with (
+        patch.object(
+            ruff_plugin,
+            "_get_lintro_config",
+            return_value=LintroConfig(enforce=EnforceConfig(line_length=100)),
+        ),
+        patch("lintro.tools.ruff.fix.execute_ruff_fix", return_value=clean),
+    ):
+        result = ruff_plugin.fix(["a.py"], {})
+
+    notes = tool_notes(result.metadata)
+    assert_that(notes).is_length(0 if expected is None else 1)
+    if expected is not None:
+        assert_that(notes[0]["message"]).contains(
+            "ruff used line length 100",
+            expected,
+        )

@@ -54,8 +54,6 @@ from lintro.tools.core.option_validators import (
 
 # Constants for Black configuration
 BLACK_DEFAULT_TIMEOUT: int = 30
-#: Black's built-in line length, used when no source sets one.
-BLACK_DEFAULT_LINE_LENGTH: int = 88
 BLACK_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
 BLACK_SILENT_EXIT_NOTE: str = (
     "Black exited with code 1 but printed no report. Black prints nothing "
@@ -173,8 +171,7 @@ class BlackPlugin(BaseToolPlugin):
 
         ``enforce`` arguments come first; options fill in each setting
         ``enforce`` leaves unset (#3068). With neither, Black reads its own
-        ``line-length``, which is what :func:`resolve_line_length` falls
-        back to for the E501 supplement.
+        ``line-length`` and the E501 supplement lets Ruff read its own.
 
         Returns:
             CLI arguments for Black.
@@ -191,14 +188,15 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
-        line_length: int,
+        line_length: int | None,
     ) -> list[BlackIssue]:
         """Check for line length violations using the shared line-length checker.
 
         Args:
             files: List of file paths to check.
             cwd: Working directory for the check.
-            line_length: The line length Black was given for this execution.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             List of line length violations converted to BlackIssue objects.
@@ -247,14 +245,15 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
-        line_length: int,
+        line_length: int | None,
     ) -> _LineLengthResult:
         """Collect E501 issues while preserving execution failures and skips.
 
         Args:
             files: Files included in the Black run.
             cwd: Working directory for the supplement.
-            line_length: The line length Black was given for this execution.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             Findings, a visible skip note, or an execution failure.
@@ -347,10 +346,8 @@ class BlackPlugin(BaseToolPlugin):
         ctx = self.prepare(paths, options)
         if isinstance(ctx, ToolResult):
             return ctx
-        line_length = resolve_line_length(
-            self,
-            default=BLACK_DEFAULT_LINE_LENGTH,
-        ).value
+        resolved = resolve_line_length(self)
+        line_length = resolved.value if resolved else None
 
         cmd: list[str] = self._get_executable_command(tool_name="black") + ["--check"]
         if self.options.get("_baseline_coverage", False):
@@ -548,10 +545,8 @@ class BlackPlugin(BaseToolPlugin):
         if isinstance(ctx, ToolResult):
             return ctx
         # One value for every Black pass and both E501 supplements (#3068).
-        line_length = resolve_line_length(
-            self,
-            default=BLACK_DEFAULT_LINE_LENGTH,
-        ).value
+        resolved = resolve_line_length(self)
+        line_length = resolved.value if resolved else None
 
         # Build reusable check command
         check_cmd: list[str] = self._get_executable_command(tool_name="black") + [

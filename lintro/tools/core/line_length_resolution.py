@@ -1,21 +1,27 @@
 """One line length per Python tool execution (#3068).
 
 ``enforce.line_length`` is injected as ``--line-length`` for Ruff and Black,
-and wins over every other source. This module resolves the value a tool was
-actually given, so that companion passes (Black's E501 supplement) use the
+and wins over every other source. This module resolves the explicit value a
+tool was given, so that companion passes (Black's E501 supplement) use the
 same number, merges option-based flags per setting rather than all or
 nothing, and builds the note shown when ``enforce`` overrides a different
 native value.
+
+When neither ``enforce`` nor the tool option supplies a value, nothing is
+resolved: the tools and the supplement read their own configuration.
 """
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from loguru import logger
+
 from lintro.models.core.tool_result import ToolResult
-from lintro.utils.config import load_tool_config_from_pyproject
+from lintro.utils.config import _find_pyproject, load_tool_config_from_pyproject
 from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
 if TYPE_CHECKING:
@@ -56,7 +62,7 @@ LINE_LENGTH_CONFLICT_SUMMARY: str = "enforce.line_length overrides native"
 
 @dataclass(frozen=True)
 class ResolvedLineLength:
-    """The line length a tool runs with, and where it came from.
+    """A line length and where it came from.
 
     Attributes:
         value: Maximum line length.
@@ -67,21 +73,90 @@ class ResolvedLineLength:
     source: str
 
 
-def native_line_length(tool_name: str) -> int | None:
-    """Read ``line-length`` from the tool's ``[tool.<name>]`` pyproject table.
+#: Ruff's standalone config files, in Ruff's precedence order. Both win over
+#: ``[tool.ruff]`` in a ``pyproject.toml`` in the same directory.
+RUFF_STANDALONE_CONFIGS: tuple[str, ...] = (".ruff.toml", "ruff.toml")
+
+
+def _line_length_value(table: dict[str, Any]) -> int | None:
+    """Return the integer ``line-length`` from a config table.
 
     Args:
-        tool_name: Tool whose native table to read (``black`` or ``ruff``).
+        table: A ``[tool.<name>]`` table or a standalone Ruff config.
 
     Returns:
-        The native line length, or None when the table does not set one.
+        The line length, or None when the table does not set one.
     """
-    native = load_tool_config_from_pyproject(tool_name)
     for key in ("line-length", "line_length"):
-        value = native.get(key)
+        value = table.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             return value
     return None
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    """Load a TOML file, or an empty table when it cannot be read.
+
+    Args:
+        path: TOML file to read.
+
+    Returns:
+        The parsed table, or {} on a read or parse error.
+    """
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        logger.debug(f"Could not read {path} for line-length: {e}")
+        return {}
+
+
+def _ruff_native_line_length(config_dir: Path) -> ResolvedLineLength | None:
+    """Read ``line-length`` from the Ruff config Ruff itself would pick.
+
+    In one directory Ruff prefers ``.ruff.toml``, then ``ruff.toml``, then
+    ``[tool.ruff]`` in ``pyproject.toml``. A standalone file that exists
+    wins even when it sets no ``line-length``.
+
+    Args:
+        config_dir: Directory of the ``pyproject.toml`` lintro loads.
+
+    Returns:
+        The value and the file it came from, or None when unset.
+    """
+    for name in RUFF_STANDALONE_CONFIGS:
+        path = config_dir / name
+        if path.is_file():
+            value = _line_length_value(_read_toml(path))
+            return None if value is None else ResolvedLineLength(value, name)
+    value = _line_length_value(load_tool_config_from_pyproject("ruff"))
+    if value is None:
+        return None
+    return ResolvedLineLength(value, "[tool.ruff] of pyproject.toml")
+
+
+def native_line_length(tool_name: str) -> ResolvedLineLength | None:
+    """Read the tool's own ``line-length`` next to the loaded ``pyproject.toml``.
+
+    Black reads ``[tool.black]``. Ruff also reads ``.ruff.toml`` and
+    ``ruff.toml`` in the same directory, with Ruff's precedence. Nested
+    configs below the working directory, which the tools discover from the
+    target files, are not read.
+
+    Args:
+        tool_name: Tool whose native config to read (``black`` or ``ruff``).
+
+    Returns:
+        The native line length and its file, or None when unset.
+    """
+    if tool_name == "ruff":
+        pyproject = _find_pyproject()
+        config_dir = pyproject.parent if pyproject else Path.cwd()
+        return _ruff_native_line_length(config_dir)
+    value = _line_length_value(load_tool_config_from_pyproject(tool_name))
+    if value is None:
+        return None
+    return ResolvedLineLength(value, f"[tool.{tool_name}] of pyproject.toml")
 
 
 def _enforce_source(lintro_config: LintroConfig) -> str:
@@ -103,22 +178,18 @@ def _enforce_source(lintro_config: LintroConfig) -> str:
     return "enforce.line_length"
 
 
-def resolve_line_length(
-    tool: LineLengthTool,
-    *,
-    default: int,
-) -> ResolvedLineLength:
-    """Resolve the one line length a tool's passes must share.
+def resolve_line_length(tool: LineLengthTool) -> ResolvedLineLength | None:
+    """Resolve the explicit line length a tool's passes must share.
 
     Precedence: ``enforce.line_length``, then the tool's ``line_length``
-    option, then ``[tool.<name>] line-length``, then ``default``.
+    option. With neither, return None so that every pass reads the tool's own
+    configuration, exactly as before #3068.
 
     Args:
         tool: The tool plugin about to run.
-        default: The tool's built-in line length.
 
     Returns:
-        The resolved value and its source.
+        The resolved value and its source, or None when nothing supplies one.
     """
     lintro_config = tool._get_lintro_config()
     enforced = lintro_config.enforce.line_length
@@ -127,11 +198,7 @@ def resolve_line_length(
     option = tool.options.get("line_length")
     if option is not None and not isinstance(option, bool):
         return ResolvedLineLength(int(str(option)), "line_length option")
-    name = tool.definition.name
-    native = native_line_length(name)
-    if native is not None:
-        return ResolvedLineLength(native, f"[tool.{name}] line-length")
-    return ResolvedLineLength(default, f"{name} default")
+    return None
 
 
 def unenforced_option_args(tool: LineLengthTool) -> list[str]:
@@ -170,14 +237,14 @@ def line_length_conflict_note(tool: LineLengthTool) -> ToolNote | None:
     enforced = lintro_config.enforce.line_length
     name = tool.definition.name
     native = native_line_length(name)
-    if enforced is None or native is None or native == enforced:
+    if enforced is None or native is None or native.value == enforced:
         return None
     return ToolNote(
         summary=LINE_LENGTH_CONFLICT_SUMMARY,
         message=(
             f"{name} used line length {enforced} from "
             f"{_enforce_source(lintro_config)}; it overrides line-length "
-            f"{native} in [tool.{name}] of pyproject.toml"
+            f"{native.value} in {native.source}"
         ),
     )
 

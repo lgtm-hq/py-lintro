@@ -669,3 +669,88 @@ def test_unwrappable_long_line_still_fails(
     assert_that(checked.exit_code).is_equal_to(1)
     assert_that(checked.output).contains("E501", "115 > 100")
     assert_that(target.read_text()).is_equal_to(_UNWRAPPABLE)
+
+
+#: Execution settings every no-enforce fixture shares.
+_LINTRO_EXECUTION = "[tool.lintro.execution]\nparallel = false\n"
+
+
+@pytest.mark.parametrize("owner", _OWNERS)
+@pytest.mark.parametrize(
+    ("files", "target", "line"),
+    [
+        pytest.param(
+            {
+                "pyproject.toml": _LINTRO_EXECUTION,
+                "sub/pyproject.toml": (
+                    "[tool.black]\nline-length = 120\n"
+                    "[tool.ruff]\nline-length = 120\n"
+                ),
+            },
+            "sub/m.py",
+            f'x = "{"a" * 100}"\n',
+            id="nested-monorepo-config",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": _LINTRO_EXECUTION,
+                "ruff.toml": "line-length = 120\n",
+            },
+            "m.py",
+            f'x = "{"a" * 94}"\n',
+            id="standalone-ruff-toml",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": (
+                    f"{_LINTRO_EXECUTION}[tool.ruff]\nline-length = 120\n"
+                ),
+            },
+            "m.py",
+            f'x = "{"a" * 94}"\n',
+            id="tool-ruff-only",
+        ),
+    ],
+)
+def test_without_enforce_ruff_reads_its_own_line_length(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: str,
+    files: dict[str, str],
+    target: str,
+    line: str,
+) -> None:
+    """With no enforce, an over-88 line allowed by Ruff's own config passes.
+
+    Black's E501 supplement gets no explicit ``--line-length``, so Ruff
+    reads a nested ``pyproject.toml`` or a ``ruff.toml`` as it did before
+    #3068.
+
+    Args:
+        tmp_path: Isolated fixture project.
+        monkeypatch: Working directory and Black visibility.
+        owner: The tool that owns Python formatting.
+        files: Config files relative to the project root.
+        target: The Python file, relative to the project root.
+        line: An unwrappable line longer than 88 and within 120 columns.
+    """
+    from lintro.config.config_loader import clear_config_cache
+
+    monkeypatch.chdir(tmp_path)
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content)
+    clear_config_cache()
+    if owner == "ruff":
+        _hide_black(monkeypatch)
+    source = tmp_path / target
+    source.write_text(line)
+    args = [str(Path(target).parent), "--tools", "black,ruff", "--yes", "--no-art"]
+    runner = CliRunner()
+
+    formatted = runner.invoke(format_command, args)
+    checked = runner.invoke(check_command, args)
+
+    assert_that(formatted.exit_code).described_as(formatted.output).is_equal_to(0)
+    assert_that(checked.exit_code).described_as(checked.output).is_equal_to(0)
+    assert_that(source.read_text()).is_equal_to(line)
