@@ -2,13 +2,11 @@
 /**
  * Publishes the real height of the pinned header and section tabs as the two layout
  * variables that every sticky offset and the in-page anchor offset derive from
- * (see "Pinned chrome" in highend.css).
+ * (see "Pinned chrome" in chrome.css). Also drives mobile scroll-reactive chrome
+ * hiding on downward scroll while keeping controls visible for focus and open menus.
  *
- * The first measurement waits for DOMContentLoaded. Measuring as soon as the header
- * is parsed forces a layout while the parser is blocked. That split the first paint in
- * two and moved Lighthouse's simulated mobile largest paint from about 1.1s to about
- * 2.0s on three pages. Until the script runs, and whenever it cannot, the stylesheets'
- * rem fallbacks apply.
+ * The first measurement waits for DOMContentLoaded so we do not force layout while
+ * the HTML parser is blocked. Until then, the stylesheets' rem fallbacks apply.
  */
 ---
 
@@ -30,6 +28,75 @@
       }
     }
 
+    function setupMobileScrollChrome() {
+      var narrow = window.matchMedia('(max-width: 767px)');
+      var lastY = window.scrollY;
+      var ticking = false;
+
+      function shouldKeepVisible() {
+        if (!narrow.matches) return true;
+        if (window.scrollY <= 48) return true;
+        if (
+          document.querySelector('.mobile-menu[open], #theme-picker.is-open, #site-search[open]')
+        ) {
+          return true;
+        }
+        var active = document.activeElement;
+        if (
+          active &&
+          active.closest &&
+          active.closest('.site-header, .docs-section-tabs, .skip-link')
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      function setHidden(hidden) {
+        if (hidden && shouldKeepVisible()) hidden = false;
+        root.classList.toggle('chrome-hidden', hidden);
+      }
+
+      function onScroll() {
+        if (ticking) return;
+        ticking = true;
+        window.requestAnimationFrame(function () {
+          ticking = false;
+          var y = window.scrollY;
+          if (shouldKeepVisible()) {
+            setHidden(false);
+            lastY = y;
+            return;
+          }
+          var delta = y - lastY;
+          if (delta > 8 && y > 72) {
+            setHidden(true);
+            lastY = y;
+          } else if (delta < -6) {
+            setHidden(false);
+            lastY = y;
+          }
+        });
+      }
+
+      window.addEventListener('scroll', onScroll, { passive: true });
+      document.addEventListener('focusin', function (event) {
+        var target = event.target;
+        if (
+          target &&
+          target.closest &&
+          target.closest('.site-header, .docs-section-tabs, .skip-link')
+        ) {
+          setHidden(false);
+        }
+      });
+      if (narrow.addEventListener) {
+        narrow.addEventListener('change', function () {
+          if (!narrow.matches) setHidden(false);
+        });
+      }
+    }
+
     function watch() {
       track('.site-header', '--site-header-height');
       track('.docs-section-tabs', '--docs-tabs-height');
@@ -40,6 +107,7 @@
       } else {
         window.addEventListener('resize', measure);
       }
+      setupMobileScrollChrome();
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch);

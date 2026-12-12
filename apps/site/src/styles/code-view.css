@@ -1,37 +1,59 @@
-/* Plain view is an explicit reader preference, using the exported plain code role. */
-.prose pre[data-code-view='plain'] code,
-.prose pre[data-code-view='plain'] code span {
-  color: var(--site-syntax-fg) !important;
+/* Plain view is an explicit global reader preference, controlled from the theme menu. */
+html[data-code-view='plain'] .prose pre,
+html[data-code-view='plain'] .prose pre.astro-code,
+html[data-code-view='plain'] .synthesis-surface pre,
+html[data-code-view='plain'] .showcase .bench-out {
+  background: var(--turbo-code-block-bg) !important;
+  color: var(--turbo-code-block-fg) !important;
 }
-.code-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-  min-width: 0;
+
+html[data-code-view='plain'] .prose pre code,
+html[data-code-view='plain'] .prose pre code span,
+html[data-code-view='plain'] .synthesis-surface pre *,
+html[data-code-view='plain']
+  .showcase
+  .bench-out
+  :is(.ok, .wr, .er, .dim, .hi, .key, .run-line, .findings, .watch-log, .sim-foot) {
+  color: var(--turbo-code-block-fg) !important;
+  background: transparent !important;
 }
+
 .code-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
   min-height: 44px;
-  padding: 0.5rem 0.875rem;
-  border: 1px solid var(--turbo-border-default);
-  border-radius: 0.5rem;
-  background: var(--turbo-bg-surface);
-  color: var(--turbo-text-primary);
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--wb-control-edge);
+  border-radius: var(--radius);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
   font: inherit;
   font-size: 0.8125rem;
   cursor: pointer;
-  white-space: normal;
+  text-align: left;
 }
+
+.code-view-toggle:hover {
+  background: var(--wb-surface-2);
+}
+
 .code-view-toggle[aria-pressed='true'] {
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 0.25em;
+  font-weight: 600;
+  background: var(--wb-accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--wb-indicator);
 }
-.code-view-toggle:focus-visible {
-  outline: 2px solid var(--turbo-link-default);
-  outline-offset: 3px;
+
+.code-view-toggle-state {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--wb-muted);
 }
-html .prose-code-shell .code-actions .copy-button {
-  margin: 0;
+
+.code-view-toggle[aria-pressed='true'] .code-view-toggle-state {
+  color: var(--wb-ink);
 }

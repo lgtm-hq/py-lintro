@@ -4,9 +4,28 @@ import { existsSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
 import sitemap from '@astrojs/sitemap';
+import { flavors } from '@lgtm-hq/turbo-themes/tokens';
+import { buildThemeMenuGroups } from './src/data/theme-menu-groups.mjs';
 import { rehypeSiteImages } from './src/lib/rehype-site-images.mjs';
 import { rehypeTableScroll } from './src/lib/rehype-table-scroll.mjs';
 import { remarkHeadingIds } from './src/lib/remark-heading-ids.mjs';
+
+const VIRTUAL_THEME_MENU_ID = 'virtual:theme-menu';
+const RESOLVED_VIRTUAL_THEME_MENU_ID = `\0${VIRTUAL_THEME_MENU_ID}`;
+
+/** Serve only display metadata (id, label, swatch, appearance) to the lazy theme picker. */
+function themeMenuVirtualPlugin() {
+  const payload = `export const themeMenuGroups = ${JSON.stringify(buildThemeMenuGroups(flavors))};\n`;
+  return {
+    name: 'lintro-virtual-theme-menu',
+    resolveId(id) {
+      return id === VIRTUAL_THEME_MENU_ID ? RESOLVED_VIRTUAL_THEME_MENU_ID : null;
+    },
+    load(id) {
+      return id === RESOLVED_VIRTUAL_THEME_MENU_ID ? payload : null;
+    },
+  };
+}
 
 const base = process.env.ASTRO_BASE || '/';
 
@@ -85,6 +104,7 @@ export default defineConfig({
   },
   build: { format: 'directory' },
   vite: {
+    plugins: [themeMenuVirtualPlugin()],
     build: {
       target: 'esnext',
       assetsInlineLimit: 0,
