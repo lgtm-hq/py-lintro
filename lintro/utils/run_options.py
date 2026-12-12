@@ -69,6 +69,55 @@ def _validate_option(
         raise ValueError("jobs must be a positive integer")
 
 
+def _sibling_context(
+    tool: Any,
+    options: Mapping[str, object],
+    effective: Mapping[str, object],
+) -> dict[str, object]:
+    """Find usable sibling repairs before producing source diagnostics.
+
+    Args:
+        tool: Plugin template.
+        options: YAML replacements across both tiers, in precedence order.
+        effective: Inherited settings including CLI overrides.
+
+    Returns:
+        Settings with successful repairs, independent of declaration order.
+    """
+    eligible = {}
+    for key, value in options.items():
+        if key not in tool.definition.run_options:
+            continue
+        try:
+            _validate_option(tool, key, value, {})
+        except (TypeError, ValueError, OverflowError):
+            continue
+        eligible[key] = value
+    # Do not let inherited values block their own proposed repairs. Aliases and
+    # CLI settings without eligible replacements still constrain every probe.
+    context = {key: value for key, value in effective.items() if key not in eligible}
+    accepted = {}
+    for key, value in eligible.items():
+        try:
+            _validate_option(tool, key, value, context)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        accepted[key] = value
+    while True:
+        context = {**effective, **accepted}
+        rejected = []
+        for key, value in accepted.items():
+            try:
+                _validate_option(tool, key, value, context)
+            except (TypeError, ValueError, OverflowError):
+                rejected.append(key)
+        if not rejected:
+            return context
+        # Restoring a rejected replacement can invalidate another candidate.
+        for key in rejected:
+            del accepted[key]
+
+
 def _known_option(tool: Any, key: str) -> bool:
     """Recognize defaults and explicit parameters such as Oxlint's config.
 
@@ -158,6 +207,16 @@ def resolve_run_options(
     toml_path = toml_path or (
         project_path if project_path and project_path.endswith(".toml") else None
     )
+    cli = cli or {}
+    repairs = {
+        **{k: v for k, v in (global_options or {}).items() if k not in toml_keys},
+        **candidates,
+    }
+    context = _sibling_context(
+        tool,
+        {k: v for k, v in repairs.items() if k not in cli},
+        {**effective, **cli},
+    )
     for is_global, options, path in (
         (True, global_options or {}, global_path),
         (False, candidates, project_path),
@@ -168,15 +227,8 @@ def resolve_run_options(
                 code, message, hint = _ignored_option(tool, key)
             else:
                 try:
-                    _validate_option(
-                        tool,
-                        key,
-                        value,
-                        {
-                            **effective,
-                            **{k: v for k, v in (cli or {}).items() if k != key},
-                        },
-                    )
+                    _validate_option(tool, key, value, {})
+                    _validate_option(tool, key, value, context)
                 except (TypeError, ValueError, OverflowError) as exc:
                     code = ValidationCode.INVALID_TYPE
                     fallback = "the retained settings"

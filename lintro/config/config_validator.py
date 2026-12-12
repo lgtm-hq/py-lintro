@@ -868,11 +868,26 @@ def validate_config_file(
             if global_file:
                 result = _validate_file_schema(global_file)
         global_file = _find_global_config_file()
+        if (
+            global_file
+            and result.config_path
+            and global_file.resolve() == result.config_path.resolve()
+        ):
+            for warning in result.warnings:
+                warning.message = f"{warning.message} ({global_file})"
         if global_file and (
             result.config_path is None
             or global_file.resolve() != result.config_path.resolve()
         ):
             global_result = _validate_file_schema(global_file)
+            for warning in global_result.warnings:
+                if warning.location != "tools" and not (
+                    warning.location or ""
+                ).startswith(
+                    "tools.",
+                ):
+                    warning.message = f"{warning.message} ({global_file})"
+                    result.warnings.append(warning)
             for message in global_result.errors:
                 if message.code != ValidationCode.EMPTY_CONFIG:
                     message.message = f"{message.message} ({global_file})"

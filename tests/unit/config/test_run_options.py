@@ -20,6 +20,7 @@ from lintro.utils.execution.tool_configuration import (
     configure_tool_for_execution,
     tool_option_diagnostics,
 )
+from lintro.utils.run_options import resolve_run_options
 from lintro.utils.unified_config import UnifiedConfigManager
 
 
@@ -798,3 +799,143 @@ def test_grid_diagnostics_refresh_json_artifact(
     assert_that(report["diagnostics"]).is_not_empty()
     assert_that(report["results"]).is_empty()
     assert_that(result.stdout).does_not_contain('"diagnostics"', '"results"')
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("multiple", [False, True])
+def test_yaml_siblings_repair_inherited_values(
+    project: Path,
+    reverse: bool,
+    multiple: bool,
+) -> None:
+    """Repair inherited invalid values before probing any YAML sibling.
+
+    Args:
+        project: Isolated project config.
+        reverse: Reverse the YAML declaration order.
+        multiple: Repair several invalid inherited values together.
+    """
+    inherited = "jobs=-1\n" + ("rule_timeout=-1\n" if multiple else "")
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\n" + inherited,
+    )
+    entries = ["timeout: 123", "jobs: 2"]
+    if multiple:
+        entries.append("rule_timeout: 7")
+    if reverse:
+        entries.reverse()
+    project.write_text("tools: {semgrep: {" + ", ".join(entries) + "}}")
+    notes = tool_option_diagnostics(load_config())
+    assert_that([n["code"] for n in notes]).contains_only("overridden_option")
+    assert_that(len(notes)).is_equal_to(2 if multiple else 1)
+    tool = _semgrep()
+    assert_that(tool.options["timeout"]).is_equal_to(123)
+    assert_that(tool.options["jobs"]).is_equal_to(2)
+    if multiple:
+        assert_that(tool.options["rule_timeout"]).is_equal_to(7)
+
+
+@pytest.mark.parametrize("source", ["yaml", "toml", "global_only"])
+@pytest.mark.parametrize("warning", ["execution: {max_worker: 4}", "executoin: {}"])
+def test_global_non_tool_warnings(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    warning: str,
+) -> None:
+    """Keep global schema warnings once alongside plugin diagnostics.
+
+    Args:
+        project: Isolated project config.
+        cli_runner: Click runner.
+        monkeypatch: Global source isolation.
+        source: Project source format or absence.
+        warning: Unknown global schema key.
+    """
+    user = project.with_name("user.yaml")
+    user.write_text(warning + "\ntools: {ruff: {typo: 1}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    if source == "yaml":
+        project.write_text("tools: {semgrep: {jobs: 2}}")
+    elif source == "toml":
+        project.with_name("pyproject.toml").write_text(
+            "[tool.lintro.semgrep]\njobs=2\n",
+        )
+    result = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    warnings = json.loads(result.stdout)["warnings"]
+    assert_that(warnings).is_length(2)
+    assert_that([w["location"] for w in warnings]).contains("tools.ruff.typo")
+    for item in warnings:
+        assert_that(item["message"]).contains(str(user))
+
+
+def test_invalid_timeout_keeps_multiple_yaml_repairs(project: Path) -> None:
+    """Reject only the invalid timeout while repairing both inherited values.
+
+    Args:
+        project: Isolated project config.
+    """
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\njobs=-1\nrule_timeout=-1\n",
+    )
+    project.write_text(
+        "tools: {semgrep: {jobs: 2, rule_timeout: 7, timeout: -1}}",
+    )
+    notes = tool_option_diagnostics(load_config())
+    invalid = [note for note in notes if note["code"] == "invalid_type"]
+    assert_that([note["location"] for note in invalid]).is_equal_to(
+        ["tools.semgrep.timeout"],
+    )
+    tool = _semgrep()
+    assert_that(tool.options["jobs"]).is_equal_to(2)
+    assert_that(tool.options["rule_timeout"]).is_equal_to(7)
+    assert_that(tool._get_effective_timeout()).is_equal_to(300)
+
+
+def test_project_repair_preserves_global_timeout(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Validate global settings with repairs supplied by project YAML.
+
+    Args:
+        project: Isolated project config.
+        monkeypatch: Global source isolation.
+    """
+    user = project.with_name("user.yaml")
+    user.write_text("tools: {semgrep: {timeout: 123}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\njobs=-1\n",
+    )
+    project.write_text("tools: {semgrep: {jobs: 2}}")
+    notes = tool_option_diagnostics(load_config())
+    assert_that([note["code"] for note in notes]).is_equal_to(["overridden_option"])
+    tool = _semgrep()
+    assert_that(tool.options["jobs"]).is_equal_to(2)
+    assert_that(tool._get_effective_timeout()).is_equal_to(123)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_alias_conflict_keeps_multiple_repairs(reverse: bool) -> None:
+    """Keep valid repairs when an unreplaced alias rejects another sibling.
+
+    Args:
+        reverse: Reverse the replacement declaration order.
+    """
+    effective = {"jobs": -1, "rule_timeout_threshold": -1, "timeout_threshold": 5}
+    entries = [("jobs", 2), ("rule_timeout_threshold", 7), ("rule_timeout", 10)]
+    if reverse:
+        entries.reverse()
+    notes = resolve_run_options(
+        tool_manager.get_tool("semgrep"),
+        dict(entries),
+        effective,
+    )
+    assert_that(effective).is_equal_to(
+        {"jobs": 2, "rule_timeout_threshold": 7, "timeout_threshold": 5},
+    )
+    invalid = [note["location"] for note in notes if note["code"] == "invalid_type"]
+    assert_that(invalid).is_equal_to(["tools.semgrep.rule_timeout"])
