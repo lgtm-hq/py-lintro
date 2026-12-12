@@ -35,6 +35,18 @@ configure specific commands rather than tool resolution.
 3. **`defaults` provide fallbacks** - Only used when a tool has no native config file
 4. **Simple and transparent** - Users know exactly which config is used
 
+### YAML merge precedence
+
+With `<<: [*first, *second]`, keys in `first` take precedence over keys in `second`.
+Local keys override both. Lintro applies this on every PyYAML version. yamllint reads
+its own config with the installed PyYAML, so on PyYAML 6.0.4 it resolves a merge
+sequence whose mappings share a key of two or more characters the other way round, until
+PyYAML releases its fix.
+
+For duplicate local keys, the last value wins. YAML 1.1 rules still apply. For example,
+`yes` and `off` are booleans, `012` is octal, and `null` and `~` both mean null. Quote
+these values to keep them as strings.
+
 ### Section Types and Null Values
 
 Omitting a section uses its defaults. When present, each of `enforce`, `execution`,

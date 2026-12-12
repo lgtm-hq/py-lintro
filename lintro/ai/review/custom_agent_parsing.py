@@ -21,6 +21,7 @@ from lintro.ai.review.custom_agent_types import (
 from lintro.ai.review.enums.review_strictness import ReviewStrictness
 from lintro.ai.review.finding_parser import parse_severity_label
 from lintro.ai.review.models.review_finding import Severity
+from lintro.utils.yaml_loader import safe_load
 
 __all__ = [
     "parse_custom_agent",
@@ -96,7 +97,7 @@ def _load_front_matter(*, front_matter: str) -> dict[str, Any]:
             mapping, or when it declares unknown fields.
     """
     try:
-        parsed = yaml.safe_load(front_matter)
+        parsed = safe_load(front_matter)
     except yaml.YAMLError as error:
         raise CustomAgentConfigError(
             field="front-matter",
