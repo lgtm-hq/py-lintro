@@ -112,6 +112,7 @@ lintro_build/
 scripts/ci/generate-tool-versions.py
 scripts/ci/generate-builtin-tool-index.py
 scripts/utils/install-tools.sh
+scripts/utils/install-node.sh
 scripts/utils/install-semgrep.sh
 scripts/utils/utils.sh
 scripts/utils/gitleaks/go.mod

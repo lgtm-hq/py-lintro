@@ -241,6 +241,7 @@ jobs:
         files.pythonhosted.org:443
         static.rust-lang.org:443
         dl.google.com:443
+        nodejs.org:443
         proxy.golang.org:443
         sum.golang.org:443
         storage.googleapis.com:443

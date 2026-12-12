@@ -2,7 +2,8 @@
 # =============================================================================
 # Lintro Tools Base Image
 # =============================================================================
-# Pre-built external linting toolchains (Rust, Node/bun, ~40 linter binaries).
+# Pre-built external linting toolchains (Rust, Node.js, bun, ~40 linter
+# binaries).
 # Published as ghcr.io/lgtm-hq/lintro-tools by
 # .github/workflows/docker-tools-publish.yml (weekly maintenance rebuilds) and
 # .github/workflows/docker-tools-candidate.yml (Renovate tool-version bumps).
@@ -26,6 +27,14 @@ ARG BUN_VERSION=1.4.5
 ARG UV_VERSION=0.13.14
 ARG PIP_VERSION=26.2.2
 ARG GO_VERSION=1.27.5
+# Node.js runs the Node-based linters; bun only installs them (#3619). The
+# hashes are the linux .tar.gz entries of the release's SHASUMS256.txt, taken
+# after verifying its signature with the Node.js release keys. Renovate bumps
+# NODE_VERSION alone (it cannot compute hashes), so a bump fails the build in
+# scripts/utils/install-node.sh until both hashes are updated by hand.
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
+ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
 
 LABEL maintainer="lgtm-hq"
 LABEL org.opencontainers.image.source="https://github.com/lgtm-hq/py-lintro"
@@ -71,6 +80,18 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
+# Real Node.js is `node` on PATH. Bun used to be linked as `node`, and Bun
+# auto-installs a module it cannot resolve from the registry at run time, so
+# tools resolving a preset or plugin from the linted repository downloaded
+# packages while linting (#3619). Only `node` is linked: npm and npx stay
+# inside /opt/node.
+COPY scripts/utils/install-node.sh /tmp/install-node.sh
+RUN NODE_VERSION="${NODE_VERSION}" \
+    NODE_SHA256_X64="${NODE_SHA256_X64}" \
+    NODE_SHA256_ARM64="${NODE_SHA256_ARM64}" \
+    bash /tmp/install-node.sh && \
+    rm -f /tmp/install-node.sh
+
 # Release downloads retry transient transport errors (e.g. curl 92, an HTTP/2
 # stream reset): one dropped connection on a single platform otherwise fails the
 # whole multi-arch candidate build and leaves a merged PR without a candidate
@@ -91,7 +112,6 @@ RUN --mount=type=cache,target=/root/.cache/bun,sharing=locked \
     mv "bun-linux-${BUN_ARCH}/bun" /usr/local/bin/bun && \
     chmod +x /usr/local/bin/bun && \
     ln -sf /usr/local/bin/bun /usr/local/bin/bunx && \
-    ln -sf /usr/local/bin/bun /usr/local/bin/node && \
     rm -rf /tmp/bun* /tmp/SHASUMS256.txt
 
 # hadolint ignore=DL3003,SC2086
@@ -204,6 +224,8 @@ RUN chgrp -R tools /opt/cargo /opt/rustup /opt/bun /opt/semgrep-venv /opt/uv-too
 
 RUN echo "=== Verifying all tools ===" && \
     bun --version && uv --version && go version && \
+    test "$(node --version)" = "v${NODE_VERSION}" && \
+    test -z "$(node -p 'process.versions.bun || ""')" && \
     cargo --version && rustc --version && \
     rustfmt --version && cargo clippy --version && cargo audit --version && \
     cargo deny --version && actionlint --version && bandit --version && \

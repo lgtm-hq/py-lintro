@@ -312,6 +312,7 @@ Shared utilities and helper scripts.
 | `extract_comment_body.py`            | Extract comment body from GitHub API JSON by ID                     | `python scripts/utils/extract_comment_body.py <json> <comment_id>`      |
 | `find_comment_with_marker.py`        | Find GitHub comment ID containing a specific marker                 | `python scripts/utils/find_comment_with_marker.py <json> <marker>`      |
 | `install-ai-tools.sh`                | Install the AI agent CLIs (claude, codex, agent)                    | `./scripts/utils/install-ai-tools.sh --help`                            |
+| `install-node.sh`                    | Install the tools image's pinned, sha256-verified Node.js runtime   | `./scripts/utils/install-node.sh --help`                                |
 | `install-semgrep.sh`                 | Install lockfile-pinned semgrep into an isolated venv               | `./scripts/utils/install-semgrep.sh --help`                             |
 | `install-tools.sh`                   | Install external tools (hadolint, prettier, etc.)                   | `./scripts/utils/install-tools.sh [--dry-run] [--verbose] --local`      |
 | `install.sh`                         | Install Lintro with dependencies                                    | `./scripts/utils/install.sh`                                            |
@@ -569,6 +570,28 @@ Installs all external tools required by Lintro.
 
 # Docker installation
 ./scripts/utils/install-tools.sh --docker
+```
+
+#### `install-node.sh`
+
+Installs the Node.js release the tools image runs its Node-based linters on (#3619).
+Used by `docker/tools.Dockerfile`; bun stays the package installer but is no longer
+`node`.
+
+**Features:**
+
+- Verifies the tarball against a sha256 pinned per architecture in
+  `docker/tools.Dockerfile`, not against a checksum file from the same origin
+- Links only `node` onto `PATH`; npm, npx and corepack stay inside the prefix
+- Fails if `node` reports another version or answers as Bun
+
+**Usage:**
+
+```bash
+NODE_VERSION=26.15.0 \
+NODE_SHA256_X64=<sha256 of node-v26.15.0-linux-x64.tar.gz> \
+NODE_SHA256_ARM64=<sha256 of node-v26.15.0-linux-arm64.tar.gz> \
+  ./scripts/utils/install-node.sh
 ```
 
 #### `install-ai-tools.sh`

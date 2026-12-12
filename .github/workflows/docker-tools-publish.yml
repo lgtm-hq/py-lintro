@@ -30,6 +30,7 @@ name: Build - Lintro Tools Image
       - 'lintro/_tool_packages.py'
       - 'lintro_build/**'
       - 'scripts/utils/install-tools.sh'
+      - 'scripts/utils/install-node.sh'
       - 'scripts/utils/install-semgrep.sh'
       - 'scripts/ci/smoke-test-semgrep-scan.sh'
       - 'scripts/utils/utils.sh'
@@ -113,7 +114,8 @@ jobs:
       # sigstore hosts cover cosign keyless signing in the merge job;
       # GitHub release hosts serve the checksum-verified Trivy binary;
       # mirror.gcr.io is the Trivy vulnerability DB fallback. dl.google.com
-      # serves the bundled Go toolchain tarball + checksum (#1500).
+      # serves the bundled Go toolchain tarball + checksum (#1500). nodejs.org
+      # serves the pinned Node.js tarball the linters run on (#3619).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -137,6 +139,7 @@ jobs:
         files.pythonhosted.org:443
         static.rust-lang.org:443
         dl.google.com:443
+        nodejs.org:443
         proxy.golang.org:443
         sum.golang.org:443
         storage.googleapis.com:443
