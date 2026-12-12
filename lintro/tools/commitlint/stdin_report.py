@@ -147,9 +147,8 @@ def _parse_report(payload: str) -> StdinReport | None:
         if not isinstance(result, dict):
             return None
         raw_input = result.get("input")
-        subject = (
-            raw_input.strip().splitlines()[0] if isinstance(raw_input, str) else ""
-        )
+        lines = raw_input.strip().splitlines() if isinstance(raw_input, str) else []
+        subject = lines[0] if lines else ""
         for key, level, found in (
             ("errors", "error", errors),
             ("warnings", "warning", warnings),

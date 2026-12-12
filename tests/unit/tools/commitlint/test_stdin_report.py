@@ -152,3 +152,26 @@ def test_unicode_line_separators_inside_the_report_do_not_split_it() -> None:
     assert parsed is not None
     assert_that(parsed.errors).is_empty()
     assert_that(parsed.warnings).is_empty()
+
+
+def test_report_for_a_blank_input_is_read_without_a_subject() -> None:
+    """A report whose ``input`` is blank still yields its findings."""
+    report = {
+        "results": [
+            {
+                "input": "  \n",
+                "errors": [
+                    {"level": 2, "name": "subject-empty", "message": "no subject"},
+                ],
+                "warnings": [],
+            },
+        ],
+    }
+
+    parsed = read_stdin_report(_line(report), _RUN_KEY)
+
+    assert_that(parsed).is_not_none()
+    assert parsed is not None
+    assert_that([(issue.rule, issue.file) for issue in parsed.errors]).is_equal_to(
+        [("subject-empty", "")],
+    )
