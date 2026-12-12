@@ -206,10 +206,22 @@ def changed_files_from_git(*, base: str, head: str) -> list[str] | None:
         if probe is None:
             return None
         base, head = "HEAD^1", "HEAD"
-    output = _git("diff", "--name-only", "--no-renames", base, head)
+    # NUL-separated and unquoted: by default git prints a path containing
+    # non-ASCII, a quote, a tab or a newline as a C-quoted string, which would
+    # match no entry of BUILD_PATHS and skip the build.
+    output = _git(
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        base,
+        head,
+    )
     if output is None:
         return None
-    return [line for line in output.splitlines() if line.strip()]
+    return [name for name in output.split("\0") if name]
 
 
 def _git(*args: str) -> str | None:
@@ -225,7 +237,8 @@ def _git(*args: str) -> str | None:
         completed = subprocess.run(  # nosec B603 B607 - fixed git argv
             ["git", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except OSError:
@@ -239,9 +252,14 @@ def _write_outputs(*, pairs: Iterable[tuple[str, str]]) -> None:
     """Print outputs and append them to ``GITHUB_OUTPUT`` when it is set.
 
     Args:
-        pairs: ``(name, value)`` pairs; values are single lines.
+        pairs: ``(name, value)`` pairs; unprintable characters in a value are
+            replaced so each pair stays on one line.
     """
-    lines = [f"{name}={value}" for name, value in pairs]
+    # A file name may hold a newline; it must not start a second output line.
+    lines = [
+        f"{name}={''.join(c if c.isprintable() else '?' for c in value)}"
+        for name, value in pairs
+    ]
     for line in lines:
         print(line)
     output_path = os.environ.get("GITHUB_OUTPUT", "")

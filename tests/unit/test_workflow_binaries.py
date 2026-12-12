@@ -10,9 +10,11 @@ import pytest
 from assertpy import assert_that
 
 from tests.unit.workflow_wiring_helpers import (
+    _BINARY_PR_WORKFLOW,
     _BINARY_WORKFLOWS,
     _BUILD_BINARY_WORKFLOW,
     _BUILD_STAGE_JOBS,
+    _LOCAL_ACTION_PREFIX,
     _NPM_PLATFORM_KEYS,
     _PUBLISH_BINARIES_WORKFLOW,
     _PUBLISH_JOBS,
@@ -24,6 +26,7 @@ from tests.unit.workflow_wiring_helpers import (
     _SHA_PIN_RE,
     _expand_steps,
     _job_ancestors,
+    _load_local_action,
     _load_workflow,
     _normalize_github_expr,
     _quoted_strings_in_block,
@@ -630,6 +633,58 @@ def test_build_binary_save_sha256_falls_back_to_the_reused_checksum() -> None:
         ).is_equal_to(
             "${{ steps.sha256.outputs.sha256 || steps.reuse.outputs.sha256 }}",
         )
+
+
+def test_finalize_action_exposes_the_checksum_the_release_reads() -> None:
+    """``steps.sha256.outputs.sha256`` only has a value if the action maps it.
+
+    The release step is ``id: sha256`` with ``uses:`` the finalize action, so
+    the checksum crosses the action boundary through the action's declared
+    output. A renamed inner step id or a dropped mapping would leave the
+    release writing an empty checksum file with every other contract green.
+    """
+    action = _load_local_action(uses="./.github/actions/binary/finalize")
+    mapping = _normalize_github_expr(action["outputs"]["sha256"]["value"])
+    match = re.fullmatch(
+        r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.sha256 \}\}",
+        mapping,
+    )
+
+    assert_that(match).described_as(mapping).is_not_none()
+    assert match is not None
+    producers = [
+        step for step in action["runs"]["steps"] if step.get("id") == match.group(1)
+    ]
+    assert_that(producers).is_length(1)
+    assert_that(producers[0]["run"]).contains("scripts/build/finalize_binary.sh")
+
+
+@pytest.mark.parametrize("workflow_name", [_BUILD_BINARY_WORKFLOW, _BINARY_PR_WORKFLOW])
+def test_binary_action_callers_pass_only_declared_inputs(
+    workflow_name: str,
+) -> None:
+    """A misspelled ``with:`` key is ignored by GitHub and reaches the script empty.
+
+    Args:
+        workflow_name: Workflow whose local binary action calls are checked.
+    """
+    workflow = _load_workflow(name=workflow_name)
+    calls = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith(f"{_LOCAL_ACTION_PREFIX}binary/")
+    ]
+
+    assert_that(calls).is_not_empty()
+    for step in calls:
+        declared = _load_local_action(uses=step["uses"]).get("inputs") or {}
+        passed = set(step.get("with") or {})
+        without_default = {
+            name for name, spec in declared.items() if "default" not in spec
+        }
+        assert_that(passed - set(declared)).described_as(step["uses"]).is_empty()
+        assert_that(without_default - passed).described_as(step["uses"]).is_empty()
 
 
 def test_build_binary_jobs_may_read_their_own_run_artifacts() -> None:

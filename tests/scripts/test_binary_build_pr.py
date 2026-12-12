@@ -321,6 +321,55 @@ def test_renames_list_both_paths(
     assert_that(script.classify(changed_files=changed).build).is_true()
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "scripts/build/h\u00e9llo.sh",
+        'scripts/build/q"uote.sh',
+        "scripts/build/t\tab.sh",
+        "scripts/build/x\ny.sh",
+        "scripts/build/with space.sh",
+    ],
+    ids=["non_ascii", "double_quote", "tab", "newline", "space"],
+)
+def test_unusual_file_names_still_select_the_build(
+    script: ModuleType,
+    merge_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    """Git quotes these names by default; quoted, they would match no build path.
+
+    Args:
+        script: The loaded script.
+        merge_repo: Repository used for its history.
+        tmp_path: Holds the output file.
+        monkeypatch: Changes the working directory and the environment.
+        name: Path of the only file the change adds.
+    """
+    base = _git(merge_repo, "rev-parse", "HEAD")
+    (merge_repo / name).write_text("#!/bin/sh\n", encoding="utf-8")
+    _git(merge_repo, "add", "-A")
+    _git(merge_repo, "commit", "-q", "-m", "add an oddly named build script")
+    head = _git(merge_repo, "rev-parse", "HEAD")
+    output = tmp_path / "github_output"
+    monkeypatch.chdir(merge_repo)
+    monkeypatch.setenv("BASE_SHA", base)
+    monkeypatch.setenv("HEAD_SHA", head)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    changed = script.changed_files_from_git(base=base, head=head)
+    exit_code = script.main(["classify"])
+
+    assert_that(changed).is_equal_to([name])
+    assert_that(exit_code).is_equal_to(0)
+    written = output.read_text(encoding="utf-8").splitlines()
+    assert_that(written).is_length(2)
+    assert_that(written[0]).is_equal_to("build=true")
+    assert_that(written[1]).starts_with("reason=build inputs changed: ")
+
+
 def test_classify_cli_writes_outputs(merge_repo: Path, tmp_path: Path) -> None:
     """The classify command writes build and reason for the workflow.
 
