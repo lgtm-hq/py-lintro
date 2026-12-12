@@ -245,7 +245,18 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: lintro --version
+      # A backfill checks out an old tag (source-ref) that has no copy of
+      # the scan script, so it keeps the version check it always ran. Every
+      # other run uses the script, which runs that check and then a real
+      # semgrep scan (#3618). The reusable rejects setting both inputs.
+      smoke-test: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && needs.validate-backfill-inputs.outputs.backfill_version != ''
+        && 'lintro --version' || '' }}
+      smoke-test-script: >-
+        ${{ (github.event_name != 'workflow_dispatch'
+        || needs.validate-backfill-inputs.outputs.backfill_version == '')
+        && 'scripts/ci/smoke-test-semgrep-scan.sh' || '' }}
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/py-lintro:cache
       # Release (tag) builds reuse the registry cache (#1358): BuildKit
@@ -335,7 +346,18 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: lintro --version
+      # A backfill checks out an old tag (source-ref) that has no copy of
+      # the scan script, so it keeps the version check it always ran. Every
+      # other run uses the script, which runs that check and then a real
+      # semgrep scan (#3618). The reusable rejects setting both inputs.
+      smoke-test: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && needs.validate-backfill-inputs.outputs.backfill_version != ''
+        && 'lintro --version' || '' }}
+      smoke-test-script: >-
+        ${{ (github.event_name != 'workflow_dispatch'
+        || needs.validate-backfill-inputs.outputs.backfill_version == '')
+        && 'scripts/ci/smoke-test-semgrep-scan.sh' || '' }}
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/py-lintro-ai:cache
       # Release (tag) builds reuse the registry cache (#1358): BuildKit

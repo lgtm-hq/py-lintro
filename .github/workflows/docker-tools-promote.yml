@@ -34,6 +34,7 @@ name: Promote - Lintro Tools Candidate
       - 'lintro_build/**'
       - 'scripts/utils/install-tools.sh'
       - 'scripts/utils/install-semgrep.sh'
+      - 'scripts/ci/smoke-test-semgrep-scan.sh'
       - 'scripts/utils/utils.sh'
       - 'package.json'
       - 'pyproject.toml'
@@ -206,7 +207,7 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: bun --version
+      smoke-test-script: scripts/ci/smoke-test-semgrep-scan.sh
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/lintro-tools:cache
       provenance: true

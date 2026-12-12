@@ -31,6 +31,7 @@ name: Build - Lintro Tools Image
       - 'lintro_build/**'
       - 'scripts/utils/install-tools.sh'
       - 'scripts/utils/install-semgrep.sh'
+      - 'scripts/ci/smoke-test-semgrep-scan.sh'
       - 'scripts/utils/utils.sh'
       - 'package.json'
       - 'pyproject.toml'
@@ -85,9 +86,11 @@ jobs:
         && inputs.force_publish == 'true') }}
       platforms: linux/amd64,linux/arm64
       runner-map: '{"linux/arm64":"ubuntu-24.04-arm"}'
-      # Build-time RUN steps already verify every bundled tool; the smoke
-      # test just proves the published manifest runs on each platform.
-      smoke-test: bun --version
+      # Build-time RUN steps already verify every bundled tool with
+      # `--version`, which never reaches semgrep's scan path. The smoke test
+      # runs a real semgrep scan on each platform under an unlimited hard
+      # stack limit (#3618).
+      smoke-test-script: scripts/ci/smoke-test-semgrep-scan.sh
       validate-on-pr: true
       cache-registry-ref: ghcr.io/lgtm-hq/lintro-tools:cache
       # Scheduled rebuilds must not reuse cached layers, otherwise the
