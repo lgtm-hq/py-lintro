@@ -446,7 +446,7 @@ def _parse_config_file(
         tuple[Any, bool] | None: ``(parsed, is_pyproject)`` on success, or
             None when a parse error was recorded.
     """
-    is_pyproject = config_path.name == "pyproject.toml"
+    is_pyproject = config_path.suffix == ".toml"
     try:
         raw = config_path.read_text(encoding="utf-8")
         parsed = tomllib.loads(raw) if is_pyproject else safe_load(raw)
@@ -835,8 +835,7 @@ def validate_config_file(
                 result = _validate_file_schema(global_file)
         if result.errors:
             return result
-        yaml_path = path if path and Path(path).suffix != ".toml" else None
-        config = load_config(config_path=yaml_path)
+        config = load_config(config_path=path)
     except (ConfigurationError, OSError) as exc:
         result.errors.append(
             ValidationMessage(code=ValidationCode.INVALID_TYPE, message=str(exc)),

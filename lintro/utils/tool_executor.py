@@ -690,50 +690,6 @@ def execute_run(
             color="cyan",
         )
 
-    if not tools_to_run and not skipped_tools:
-        if not_in_allowlist:
-            logger.console_output(
-                format_no_tools_message(
-                    excluded=len(not_in_allowlist),
-                    configured=ctx.lintro_config.execution.enabled_tools,
-                ),
-            )
-        else:
-            logger.console_output("No tools to run.")
-        return finalize_artifact(
-            ctx=ctx,
-            all_results=[],
-            total_issues=0,
-            total_fixed=0,
-            total_remaining=0,
-            paths=paths,
-            partial_scan=incremental or diff_base is not None,
-        )
-
-    if not tools_to_run and skipped_tools:
-        report_skipped_tools(
-            skipped_tools=skipped_tools,
-            output_format=output_format,
-            logger=logger,
-        )
-
-    # Print main header with output directory information
-    logger.print_lintro_header()
-
-    # Announce dry-run mode so users know no files will be modified.
-    if ctx.dry_run_preview and output_format.lower() not in {"json", "sarif"}:
-        logger.console_output(
-            text="Dry run - no files modified",
-            color="yellow",
-        )
-
-    # Show incremental mode message
-    if incremental:
-        logger.console_output(
-            text="Incremental mode: only checking files changed since last run",
-            color="cyan",
-        )
-
     # Parse tool options once for all tools
     from lintro.utils.tool_options import (
         merge_private_tool_options,
@@ -758,6 +714,52 @@ def execute_run(
     )
     if output_format.lower() != "json":
         _warn_config_options(ctx, diagnostics)
+
+    if not tools_to_run and not skipped_tools:
+        if not_in_allowlist:
+            logger.console_output(
+                format_no_tools_message(
+                    excluded=len(not_in_allowlist),
+                    configured=ctx.lintro_config.execution.enabled_tools,
+                ),
+            )
+        else:
+            logger.console_output("No tools to run.")
+        artifact = finalize_artifact(
+            ctx=ctx,
+            all_results=[],
+            total_issues=0,
+            total_fixed=0,
+            total_remaining=0,
+            paths=paths,
+            partial_scan=incremental or diff_base is not None,
+        )
+        artifact.config_diagnostics = diagnostics
+        return artifact
+
+    if not tools_to_run and skipped_tools:
+        report_skipped_tools(
+            skipped_tools=skipped_tools,
+            output_format=output_format,
+            logger=logger,
+        )
+
+    # Print main header with output directory information
+    logger.print_lintro_header()
+
+    # Announce dry-run mode so users know no files will be modified.
+    if ctx.dry_run_preview and output_format.lower() not in {"json", "sarif"}:
+        logger.console_output(
+            text="Dry run - no files modified",
+            color="yellow",
+        )
+
+    # Show incremental mode message
+    if incremental:
+        logger.console_output(
+            text="Incremental mode: only checking files changed since last run",
+            color="cyan",
+        )
 
     # Create UnifiedConfigManager once before the loop
     config_manager = UnifiedConfigManager()

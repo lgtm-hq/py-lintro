@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from lintro.cli import cli
 from lintro.config import load_config
 from lintro.enums.action import Action
+from lintro.exceptions.errors import ConfigurationError
 from lintro.tools import tool_manager
 from lintro.tools.semgrep.definition import SemgrepPlugin
 from lintro.utils.config import clear_pyproject_cache
@@ -181,7 +182,7 @@ def test_run_diagnostics(project: Path, cli_runner: CliRunner, command: str) -> 
     assert_that(validation.exit_code).is_zero()
     all_warnings = json.loads(validation.stdout)["warnings"]
     assert_that(all_warnings).is_length(3)
-    assert_that(all_warnings[-1]["message"]).contains("using the default")
+    assert_that(all_warnings[-1]["message"]).contains("using the retained settings")
     assert_that(diagnostics).is_length(2).is_equal_to(
         [{k: v for k, v in item.items() if v is not None} for item in all_warnings[:2]],
     )
@@ -412,3 +413,113 @@ def test_override_visibility(project: Path, cli_runner: CliRunner) -> None:
     assert_that(json.loads(cli_runner.invoke(cli, args).stdout)).does_not_contain(
         "diagnostics",
     )
+
+
+@pytest.mark.parametrize("command", ["chk", "fmt"])
+def test_unknown_allowlist_no_tools(
+    project: Path,
+    cli_runner: CliRunner,
+    command: str,
+) -> None:
+    """Report misspelled tools even when the allowlist excludes every plugin.
+
+    Args:
+        project: Isolated project config.
+        cli_runner: Click runner.
+        command: Execution verb.
+    """
+    project.write_text("execution: {enabled_tools: [ruf]}\ntools: {ruf: {timeout: 30}}")
+    human = cli_runner.invoke(cli, [command, "."], catch_exceptions=False)
+    assert_that(human.exit_code).is_zero()
+    assert_that(human.output).contains("unknown tool 'ruf'", "did you mean 'ruff'")
+    machine = cli_runner.invoke(
+        cli,
+        [command, ".", "--output-format", "json"],
+        catch_exceptions=False,
+    )
+    report = json.loads(machine.stdout)
+    assert_that(machine.exit_code).is_zero()
+    assert_that(report["diagnostics"][0]).contains_entry(
+        code="unknown_tool",
+        suggestion="ruff",
+    )
+
+
+def test_semgrep_inherited_alias_conflict(project: Path) -> None:
+    """Reject conflicting YAML while preserving TOML and valid YAML siblings.
+
+    Args:
+        project: Isolated project config.
+    """
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\ntimeout_threshold = 5\n",
+    )
+    project.write_text("tools: {semgrep: {rule_timeout: 10, jobs: 2}}")
+    template = tool_manager.get_tool("semgrep")
+    before = template.options.copy()
+    notes = tool_option_diagnostics(load_config())
+    assert_that(notes).is_length(1)
+    assert_that(notes[0]["location"]).is_equal_to("tools.semgrep.rule_timeout")
+    assert_that(notes[0]["message"]).contains(
+        "invalid value",
+        "using the retained settings",
+    )
+    tool = _semgrep()
+    argv = tool._build_check_command(["."])
+    assert_that(argv[argv.index("--timeout") + 1]).is_equal_to("5")
+    assert_that(argv[argv.index("--jobs") + 1]).is_equal_to("2")
+    assert_that(template.options).is_equal_to(before)
+
+
+@pytest.mark.parametrize("cwd_yaml", ["tools: {ruf: {timeout: 3}}", "tools: []"])
+def test_explicit_toml_validation_context(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    cwd_yaml: str,
+) -> None:
+    """Validate the requested TOML and its inherited options away from cwd.
+
+    Args:
+        project: Unrelated current project.
+        cli_runner: Click runner.
+        monkeypatch: Global configuration isolation.
+        cwd_yaml: Unrelated YAML that must never be discovered.
+    """
+    project.write_text(cwd_yaml)
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\ntimeout_threshold = 10\n",
+    )
+    other = project.parent / "other"
+    other.mkdir()
+    target = other / "custom.toml"
+    target.write_text("[tool.lintro.semgrep]\ntimeout_threshold = 5\n")
+    user = project.with_name("user.yaml")
+    user.write_text("tools: {semgrep: {rule_timeout: 10, jobs: 2}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--path", str(target), "--json"],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    report = json.loads(result.stdout)
+    assert_that(report["warnings"]).is_length(1)
+    assert_that(report["warnings"][0]["location"]).is_equal_to(
+        "tools.semgrep.rule_timeout",
+    )
+    assert_that(report["warnings"][0]["message"]).contains("invalid value", str(user))
+
+
+@pytest.mark.parametrize("section", ["tool", "tool.lintro"])
+def test_explicit_toml_requires_tables(project: Path, section: str) -> None:
+    """Reject scalar TOML sections with a configuration error.
+
+    Args:
+        project: Isolated project path.
+        section: Table replaced with a scalar.
+    """
+    target = project.with_name("custom.toml")
+    target.write_text(f"{section} = false\n")
+    with pytest.raises(ConfigurationError, match="must be a mapping"):
+        load_config(config_path=target)

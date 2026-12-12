@@ -760,6 +760,13 @@ def render_run(
     _record_severity_baseline(artifact, ctx=ctx)
 
     if not artifact.tool_results:
+        if output_format.lower() == "json" and artifact.config_diagnostics:
+            _render_stdout_document(
+                artifact,
+                ctx=ctx,
+                output_format=output_format,
+                ai_enrichment=ai_enrichment,
+            )
         return
 
     from lintro.enums.group_by import GroupBy, normalize_group_by

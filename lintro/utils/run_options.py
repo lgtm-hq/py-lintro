@@ -33,13 +33,19 @@ def suggest(name: str, candidates: frozenset[str]) -> str | None:
     return matches[0] if matches else None
 
 
-def _validate_option(tool: Any, key: str, value: object) -> None:
+def _validate_option(
+    tool: Any,
+    key: str,
+    value: object,
+    effective: Mapping[str, object],
+) -> None:
     """Probe the plugin on an isolated copy before applying YAML.
 
     Args:
         tool: Plugin template.
         key: Declared run option.
         value: Raw YAML value.
+        effective: Retained lower-priority and accepted sibling options.
 
     Raises:
         ValueError: If the value cannot be used for this run.
@@ -48,7 +54,7 @@ def _validate_option(tool: Any, key: str, value: object) -> None:
         raise ValueError(f"{key} cannot be null")
     probe = tool.copy_for_execution()
     probe.reset_options()
-    probe.set_options(**{key: value})
+    probe.set_options(**{**effective, key: value})
     if key == "timeout" and (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
@@ -147,6 +153,9 @@ def resolve_run_options(
     findings = []
     name = tool.definition.name
     toml_keys = set(effective)
+    toml_path = (
+        project_path if project_path and project_path.endswith(".toml") else None
+    )
     for is_global, options, path in (
         (True, global_options or {}, global_path),
         (False, candidates, project_path),
@@ -157,12 +166,14 @@ def resolve_run_options(
                 code, message, hint = _ignored_option(tool, key)
             else:
                 try:
-                    _validate_option(tool, key, value)
+                    _validate_option(tool, key, value, effective)
                 except (TypeError, ValueError, OverflowError) as exc:
                     code = ValidationCode.INVALID_TYPE
-                    fallback = "the default"
+                    fallback = "the retained settings"
                     if key in toml_keys:
-                        fallback = f"[tool.lintro.{name}] in {_find_pyproject()}"
+                        fallback = (
+                            f"[tool.lintro.{name}] in {toml_path or _find_pyproject()}"
+                        )
                     elif key in effective:
                         fallback = str(global_path)
                     message = f"invalid value ({exc}), using {fallback}"
@@ -173,7 +184,10 @@ def resolve_run_options(
                     if key not in toml_keys or key in (cli or {}):
                         continue
                     code = ValidationCode.OVERRIDDEN_OPTION
-                    message = f"overrides [tool.lintro.{name}] in {_find_pyproject()}"
+                    message = (
+                        f"overrides [tool.lintro.{name}] in "
+                        f"{toml_path or _find_pyproject()}"
+                    )
             item = {
                 "code": str(code),
                 "location": f"tools.{name}.{key}",

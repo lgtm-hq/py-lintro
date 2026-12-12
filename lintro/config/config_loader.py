@@ -1257,6 +1257,26 @@ def _convert_pyproject_to_config(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _structural_pyproject_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Convert TOML settings, leaving plugin options to the unified manager.
+
+    Args:
+        data: Raw [tool.lintro] section.
+
+    Returns:
+        Configuration containing only structural per-tool fields.
+    """
+    result = _convert_pyproject_to_config(data)
+    for name, block in result["tools"].items():
+        if isinstance(block, dict):
+            result["tools"][name] = {
+                key: value
+                for key, value in block.items()
+                if key in LintroToolConfig.model_fields
+            }
+    return result
+
+
 def load_config(
     config_path: Path | str | None = None,
     allow_pyproject_fallback: bool = True,
@@ -1317,7 +1337,19 @@ def load_config(
         if config_path:
             path = Path(config_path)
             if path.exists():
-                project_data = _load_yaml_file(path)
+                if path.suffix == ".toml":
+                    with path.open("rb") as stream:
+                        tool = _require_mapping_value(
+                            tomllib.load(stream).get("tool", {}),
+                            "tool",
+                        )
+                    lintro_section = _require_mapping_value(
+                        tool.get("lintro", {}),
+                        "tool.lintro",
+                    )
+                    project_data = _structural_pyproject_config(lintro_section)
+                else:
+                    project_data = _load_yaml_file(path)
                 resolved_path = str(path.resolve())
                 logger.debug(f"Loaded config from explicit path: {resolved_path}")
             else:
@@ -1352,16 +1384,7 @@ def load_config(
         if not project_data and allow_pyproject_fallback:
             pyproject_data, pyproject_path = _load_pyproject_fallback()
             if pyproject_data:
-                project_data = _convert_pyproject_to_config(pyproject_data)
-                # The unified manager reads TOML plugin options separately.
-                # Keep only structural fields here, before merging global YAML.
-                for name, block in project_data["tools"].items():
-                    if isinstance(block, dict):
-                        project_data["tools"][name] = {
-                            k: v
-                            for k, v in block.items()
-                            if k in LintroToolConfig.model_fields
-                        }
+                project_data = _structural_pyproject_config(pyproject_data)
                 resolved_path = (
                     str(pyproject_path.resolve()) if pyproject_path else None
                 )

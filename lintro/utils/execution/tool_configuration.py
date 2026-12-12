@@ -7,6 +7,7 @@ and determining which tools to run.
 from __future__ import annotations
 
 import difflib
+import tomllib
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -94,6 +95,10 @@ def tool_option_diagnostics(
         Structured diagnostics for the run and config validate.
     """
     findings: list[dict[str, str]] = []
+    toml_options = None
+    if config.config_path and Path(config.config_path).suffix == ".toml":
+        with Path(config.config_path).open("rb") as stream:
+            toml_options = tomllib.load(stream).get("tool", {}).get("lintro", {})
     for name, block in config.tools.items():
         registered = _resolve_registered_tool_name(name)
         if not registered:
@@ -119,12 +124,17 @@ def tool_option_diagnostics(
             continue
         if not block.plugin_options and not block.global_options:
             continue
+        raw_options = (
+            toml_options.get(registered, {})
+            if toml_options is not None
+            else load_lintro_tool_config(registered)
+        )
         findings.extend(
             resolve_run_options(
                 tool=tool_manager.get_tool(registered),
                 candidates=block.plugin_options,
                 global_options=block.global_options,
-                effective=load_lintro_tool_config(registered).copy(),
+                effective=raw_options.copy() if isinstance(raw_options, dict) else {},
                 project_path=config.config_path,
                 global_path=config.global_config_path,
                 cli=(overrides or {}).get(registered),
