@@ -14,7 +14,7 @@ import dataclasses
 from collections.abc import Callable
 from typing import Any, ClassVar, Protocol, TypeVar
 
-from lintro.models.core.tool_outcome import Checked, ToolOutcome
+from lintro.models.core.tool_outcome import Checked, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 
 
@@ -63,7 +63,10 @@ def with_unread_paths(*, result: ToolResult, reason: str) -> ToolResult:
     """Mark a run over the readable paths as incomplete.
 
     Findings, fix accounting and parse failures for the files the tool did
-    read are kept. The run is an execution failure with unknown inspection,
+    read are kept, and so is everything else the result carries: its
+    metadata (notes, suppressions, diagnostics), an unknown residual and its
+    reason, uninspected rule codes and a timeout with what else failed beside
+    it (#3613). The run is an execution failure with unknown inspection,
     because some files were never inspected.
 
     Args:
@@ -74,18 +77,22 @@ def with_unread_paths(*, result: ToolResult, reason: str) -> ToolResult:
         A failed, incomplete result that names the reason first.
     """
     output = f"{reason}\n{result.output}" if (result.output or "").strip() else reason
-    return ToolResult.from_outcome(
+    outcome = result.outcome
+    execution = (
+        TimedOut(output)
+        if isinstance(outcome.execution, TimedOut)
+        else Checked(success=False, inspected_files=None)
+    )
+    failed = result.with_outcome(
         ToolOutcome(
-            execution=Checked(success=False, inspected_files=None),
-            accounting=result.outcome.accounting,
+            execution=execution,
+            accounting=outcome.accounting,
             issues_count=result.issues_count,
         ),
-        name=result.name,
+    )
+    return dataclasses.replace(
+        failed,
         output=output,
-        issues=list(result.issues),
-        initial_issues=list(result.initial_issues),
-        cwd=result.cwd,
-        parse_failures_count=result.parse_failures_count,
         execution_failed=True,
         findings_complete=False,
     )

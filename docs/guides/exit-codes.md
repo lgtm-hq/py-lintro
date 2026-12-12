@@ -72,6 +72,8 @@ These do **not** produce `3`:
 - an unavailable tool without strict mode, which passes as it does by default;
 - a coverage gap the configuration downgraded to a warning (for example
   `semgrep:incomplete=warn`): the tool's result passes, so it is not a blocking gap.
+- Semgrep taint fixpoint timeouts, which depend on machine load and never fail the run
+  (see [Incomplete Semgrep scans](../configuration.md#incomplete-semgrep-scans)).
 
 `3` is decided from each tool's outcome, never from `findings_complete`, which older
 plugins leave at its default.

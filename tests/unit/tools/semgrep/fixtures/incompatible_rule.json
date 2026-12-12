@@ -1,0 +1,50 @@
+{
+  "version": "1.189.0",
+  "results": [
+    {
+      "check_id": "eval-now",
+      "path": "a.py",
+      "start": {
+        "line": 1,
+        "col": 1,
+        "offset": 0
+      },
+      "end": {
+        "line": 1,
+        "col": 8,
+        "offset": 7
+      },
+      "extra": {
+        "message": "eval",
+        "metadata": {},
+        "severity": "WARNING",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 0,
+      "level": "info",
+      "type": [
+        "IncompatibleRule",
+        {
+          "rule_id": "future-rule",
+          "this_version": "1.189.0",
+          "min_version": "99.0.0"
+        }
+      ],
+      "rule_id": "future-rule",
+      "message": "Incompatible rule future-rule:\n This rule requires upgrading Semgrep from version 1.189.0 to at least 99.0.0",
+      "path": "rules.yml"
+    }
+  ],
+  "paths": {
+    "scanned": ["a.py"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}

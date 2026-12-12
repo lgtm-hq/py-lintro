@@ -1,0 +1,43 @@
+{
+  "version": "1.189.0",
+  "results": [
+    {
+      "check_id": "os-system",
+      "path": "big.py",
+      "start": {
+        "line": 2,
+        "col": 1,
+        "offset": 10
+      },
+      "end": {
+        "line": 2,
+        "col": 13,
+        "offset": 22
+      },
+      "extra": {
+        "message": "os.system",
+        "metadata": {},
+        "severity": "ERROR",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 2,
+      "level": "warn",
+      "type": "Timeout",
+      "rule_id": "slow-rule",
+      "message": "Timeout when running slow-rule on big.py:\n ",
+      "path": "big.py"
+    }
+  ],
+  "paths": {
+    "scanned": ["big.py"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}
