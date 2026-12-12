@@ -34,7 +34,9 @@ class _SafeLoader(yaml.SafeLoader):
 
             del node.value[index]
             sequence = isinstance(value, SequenceNode)
-            sources = reversed(value.value) if sequence else (value,)
+            sources = list(value.value) if sequence else [value]
+            # Validate and flatten in document order, as stock PyYAML does, so
+            # the first invalid operand is the one reported.
             for source in sources:
                 if not isinstance(source, MappingNode):
                     expected = (
@@ -47,6 +49,9 @@ class _SafeLoader(yaml.SafeLoader):
                         source.start_mark,
                     )
                 self.flatten_mapping(source)
+            # Later sources go in first so earlier ones replace them. The
+            # resulting key order is not the one PyYAML 6.0.3 produced.
+            for source in reversed(sources):
                 for pair in source.value:
                     merged.pop(pair, None)
                     merged[pair] = None
