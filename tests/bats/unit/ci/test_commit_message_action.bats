@@ -7,7 +7,12 @@ setup() {
 	cd "$BATS_TEST_TMPDIR"
 	mkdir bin workspace
 	export PATH="$PWD/bin:$PATH" RUNNER_TEMP="$PWD"
-	export GITHUB_ACTION_PATH="$PROJECT_ROOT/actions/commit-message"
+	cp -R "$PROJECT_ROOT/actions" .
+	export GITHUB_ACTION_PATH="$PWD/actions/commit-message"
+	local digest
+	digest=$(printf fixture | sha256sum | cut -d' ' -f1)
+	jq --arg digest "$digest" '.uv_linux_x86_64_sha256=$digest | .bun_linux_x86_64_sha256=$digest' \
+		"$PROJECT_ROOT/actions/runtime.json" >actions/runtime.json
 	export GITHUB_WORKSPACE="$PWD/workspace" GITHUB_OUTPUT="$PWD/out" GITHUB_STEP_SUMMARY="$PWD/summary"
 	export CHECK_DIRECTORY=. CHECK_CONFIG='' ALLOW_REPO_CONFIG=false
 	export CHECK_MESSAGE=$'--"quotes" \'single\' `exit` $(touch injected)\r\n\n--line\n'
@@ -32,23 +37,30 @@ fi
 STUB
 	cat >bin/lintro <<'STUB'
 #!/usr/bin/env bash
-[[ $* == 'chk --tools commitlint --tool-options commitlint:message_from=stdin --exit-code-detail' ]] || exit 3
+[[ $* == 'chk --tools commitlint --tool-options commitlint:message_from=stdin --exit-code-detail --output-format json --output '* ]] || exit 3
 exec node_modules/.bin/commitlint --format fixture
 STUB
 	cat >bin/commitlint <<'STUB'
 #!/usr/bin/env bash
-[[ $1 == --cwd && $2 == "$INSTALL" && $3 == --format && -f $2/.commitlintrc.json ]] || exit 3
+if [[ $3 == --config ]]; then
+	[[ $4 == "$GITHUB_WORKSPACE/./custom.json" ]] || exit 3
+else
+	[[ $1 == --cwd && $2 == "$LINTRO_ACTION_INSTALL" && $3 == --format && -f $2/.commitlintrc.json ]] || exit 3
+fi
 cat >"$RUNNER_TEMP/received"
-exit 1
+exit "${MOCK_CODE:-1}"
 STUB
-	ln -s /usr/bin/true bin/curl
-	chmod +x bin/{uname,unzip,tar,lintro,commitlint}
+	cat >bin/curl <<'STUB'
+#!/usr/bin/env bash
+printf '%s' "${PAYLOAD:-fixture}" >"${!#}"
+STUB
+	chmod +x bin/{curl,uname,unzip,tar,lintro,commitlint}
 	cd workspace
 }
 
 @test "title without checkout reaches the pinned binary byte for byte" {
 	run bash "$GITHUB_ACTION_PATH/check.sh"
-	assert_success
+	[[ $status == 1 ]]
 	diff -u <(printf '%s' "$CHECK_MESSAGE") "$RUNNER_TEMP/received"
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=findings\nexit-code=1' ]]
 	grep -q findings "$GITHUB_STEP_SUMMARY"
@@ -57,30 +69,28 @@ STUB
 @test "a missing install cannot fall back to another commitlint on PATH" {
 	export MISSING=true
 	run bash "$GITHUB_ACTION_PATH/check.sh"
-	assert_success
+	[[ $status == 3 ]]
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
 
 @test "the launcher forwards an opted-in config as a single path" {
-	export INSTALL="$RUNNER_TEMP" CONFIG_ROOT="$PWD" CHECK_CONFIG="custom file.js"
-	mkdir -p "$INSTALL/node_modules/.bin"
-	cat >"$INSTALL/node_modules/.bin/commitlint" <<'STUB'
+	export LINTRO_ACTION_INSTALL="$RUNNER_TEMP" LINTRO_ACTION_CONFIG_ROOT="$PWD" CHECK_CONFIG="custom file.js"
+	mkdir -p "$LINTRO_ACTION_INSTALL/node_modules/.bin"
+	cat >"$LINTRO_ACTION_INSTALL/node_modules/.bin/commitlint" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$#:$4"
 STUB
-	chmod +x "$INSTALL/node_modules/.bin/commitlint"
+	chmod +x "$LINTRO_ACTION_INSTALL/node_modules/.bin/commitlint"
 	run bash "$GITHUB_ACTION_PATH/commitlint.sh" --version
 	assert_success
 	[[ $output == "5:$PWD/custom file.js" ]]
 }
 
 @test "an incomplete manifest stops before a title can pass" {
-	cp -R "$PROJECT_ROOT/actions" "$RUNNER_TEMP/actions"
-	export GITHUB_ACTION_PATH="$RUNNER_TEMP/actions/commit-message"
 	echo '{"schema":1}' >"$RUNNER_TEMP/actions/runtime.json"
 	run bash "$GITHUB_ACTION_PATH/check.sh"
-	assert_success
+	[[ $status == 3 ]]
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
@@ -89,7 +99,74 @@ STUB
 	export CHECK_CONFIG=custom.js ALLOW_REPO_CONFIG=true GITHUB_TOKEN=fixture
 	touch custom.js
 	run bash "$GITHUB_ACTION_PATH/check.sh"
-	assert_success
+	[[ $status == 2 ]]
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=usage-error\nexit-code=2' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
+}
+
+@test "an archive checksum mismatch fails before extraction" {
+	export PAYLOAD=tampered
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $status == 3 && $output == *'Could not download or verify uv.tar.gz'* ]]
+	[[ ! -e $RUNNER_TEMP/received ]]
+}
+
+@test "publishing failure cannot turn a clean check green" {
+	export MOCK_CODE=0 GITHUB_STEP_SUMMARY="$PWD"
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	assert_failure
+	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=pass\nexit-code=0' ]]
+}
+
+@test "the config checkout is inspected independently from the working directory" {
+	git init -q head
+	touch head/own.js
+	printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: fixture\n' >>head/.git/config
+	run env -i PATH="$PATH" HOME="$PWD" CHECK_CONFIG=head/own.js CHECK_DIRECTORY=. CHECK_MESSAGE=fixture \
+		ALLOW_REPO_CONFIG=true GITHUB_ACTION_PATH="$GITHUB_ACTION_PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+		GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+		bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $status == 2 && $output == *'Git credentials'* ]]
+	[[ ! -e $RUNNER_TEMP/received ]]
+}
+
+@test "unrelated tokenizer setting and a plain global helper permit opt-in" {
+	echo '{}' >custom.json
+	printf '[credential]\n\thelper = manager\n' >.gitconfig
+	run env -i PATH="$PATH" HOME="$PWD" CHECK_CONFIG=custom.json CHECK_DIRECTORY=. CHECK_MESSAGE=fixture \
+		TOKENIZERS_PARALLELISM=false ALLOW_REPO_CONFIG=true GITHUB_ACTION_PATH="$GITHUB_ACTION_PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+		GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+		bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $status == 1 && $output == *findings* ]]
+	[[ $(cat "$RUNNER_TEMP/received") == fixture ]]
+}
+
+@test "the classifier skips only an unrelated diff" {
+	cat >"$RUNNER_TEMP/bin/git" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == 'diff --quiet HEAD^1 HEAD -- actions/ scripts/ci/update_action_runtime.py .github/workflows/commit-message-pr.yml' ]] || exit 2
+exit "$DIFF"
+STUB
+	chmod +x "$RUNNER_TEMP/bin/git"
+	for code in 0 1 128; do
+		run env DIFF="$code" bash "$GITHUB_ACTION_PATH/tests/changes.sh"
+		assert_success
+	done
+	[[ $(cat "$GITHUB_OUTPUT") == $'run=false\nrun=true\nrun=true' ]]
+}
+
+@test "the matrix rejects a successful step with a findings verdict" {
+	export EXPECTED=findings/1 VERDICT=findings CODE=1
+	run env OUTCOME=success python3 -I "$GITHUB_ACTION_PATH/tests/self_test.py" step
+	assert_failure
+	run env OUTCOME=failure python3 -I "$GITHUB_ACTION_PATH/tests/self_test.py" step
+	assert_success
+}
+
+@test "the result accepts a deliberate skip and fails a missing title job" {
+	export CHANGES=success TITLE=skipped
+	run env RUN_CHECKS=false MATRIX=skipped python3 -I "$GITHUB_ACTION_PATH/tests/self_test.py" result
+	assert_success
+	run env RUN_CHECKS=true MATRIX=success python3 -I "$GITHUB_ACTION_PATH/tests/self_test.py" result
+	assert_failure
 }

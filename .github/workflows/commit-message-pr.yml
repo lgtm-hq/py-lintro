@@ -14,7 +14,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify action paths
+        id: paths
+        run: bash actions/commit-message/tests/changes.sh
+
   check:
+    needs: changes
+    if: ${{ needs.changes.outputs.run == 'true' }}
     name: Commit message (${{ matrix.case }})
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -42,6 +70,14 @@ jobs:
 
               --another line
             expected: findings/1
+          - case: trusted
+            message: 'review: use the custom type'
+            config: actions/commit-message/tests/custom.json
+            expected: pass/0
+          - case: no-rules
+            message: 'feat: cannot check this'
+            config: actions/commit-message/tests/empty.json
+            expected: no-verdict/3
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
@@ -50,7 +86,6 @@ jobs:
           egress-policy: block
           allowed-endpoints: >
             github.com:443
-            api.github.com:443
             release-assets.githubusercontent.com:443
             pypi.org:443
             files.pythonhosted.org:443
@@ -63,13 +98,97 @@ jobs:
 
       - name: Check message
         id: check
+        continue-on-error: true
         uses: ./actions/commit-message
         with:
           message: ${{ matrix.message }}
+          allow-repo-config: ${{ matrix.config != '' }}
+          config: ${{ matrix.config }}
 
       - name: Verify verdict and exit code
         env:
+          OUTCOME: ${{ steps.check.outcome }}
           EXPECTED: ${{ matrix.expected }}
           VERDICT: ${{ steps.check.outputs.verdict }}
           CODE: ${{ steps.check.outputs.exit-code }}
-        run: python3 -I scripts/ci/assert_commit_message.py
+        run: python3 -I actions/commit-message/tests/self_test.py step
+
+  title:
+    name: Title without project checkout
+    needs: changes
+    if: ${{ needs.changes.outputs.run == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            registry.npmjs.org:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          sparse-checkout: /actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Create empty project directory
+        run: python3 -I source/actions/commit-message/tests/self_test.py prepare
+
+      - name: Check only a title
+        id: check
+        continue-on-error: true
+        uses: ./source/actions/commit-message
+        with:
+          message: 'fix: accept a title alone'
+          working-directory: empty
+
+      - name: Verify the title result
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+          EXPECTED: pass/0
+          VERDICT: ${{ steps.check.outputs.verdict }}
+          CODE: ${{ steps.check.outputs.exit-code }}
+        run: python3 -I source/actions/commit-message/tests/self_test.py step
+
+  result:
+    name: Commit Message Action Result
+    needs: [changes, check, title]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: actions/commit-message/tests/self_test.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check both results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN_CHECKS: ${{ needs.changes.outputs.run }}
+          MATRIX: ${{ needs.check.result }}
+          TITLE: ${{ needs.title.result }}
+        run: python3 -I actions/commit-message/tests/self_test.py result
