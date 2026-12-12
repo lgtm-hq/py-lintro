@@ -36,6 +36,7 @@ from lintro.config.review_config import (
 from lintro.config.watch_config import WatchConfig
 from lintro.enums.config_key import ConfigKey
 from lintro.exceptions.errors import ConfigurationError
+from lintro.utils.config import _find_pyproject
 from lintro.utils.path_utils import find_file_upward
 from lintro.utils.plugin_tool_names import known_plugin_tool_names
 
@@ -1442,6 +1443,7 @@ def load_config(
         config = build_config_from_dict(data, resolved_path=resolved_path)
         config._toml_options = toml_options
         config._discovered_toml_options = discovered_toml_options
+        _load_companion_options(config, validate_source_tools)
         # Keep both values even when a project key shadows a global key.
         # Plugin validation can reject the higher tier after discovery.
         if isinstance(global_tools, dict):
@@ -1465,6 +1467,43 @@ def load_config(
         return config
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from exc
+
+
+def _load_companion_options(config: LintroConfig, strict: bool) -> None:
+    """Snapshot the resolved YAML project's companion for every consumer.
+
+    Args:
+        config: Loaded project configuration.
+        strict: Raise source errors during execution; validation reports them.
+
+    Raises:
+        ConfigurationError: If a companion cannot be read or has invalid tables.
+    """
+    if config.config_path is None:
+        return
+    project = Path(config.config_path)
+    if project.suffix == ".toml":
+        config._toml_path = str(project)
+        return
+    companion = _find_pyproject(project.parent)
+    config._toml_options = {}
+    if companion is None:
+        return
+    config._toml_path = str(companion)
+    location = str(companion)
+    code = "parse_error"
+    try:
+        document = tomllib.loads(companion.read_text(encoding="utf-8"))
+        code = "invalid_type"
+        location = "tool"
+        tool = _require_mapping_value(document.get("tool", {}), location)
+        location = "tool.lintro"
+        config._toml_options = _require_mapping_value(tool.get("lintro", {}), location)
+    except (ValueError, OSError) as exc:
+        message = f"{exc} ({companion})"
+        config._toml_error = (code, location, message)
+        if strict:
+            raise ConfigurationError(message) from exc
 
 
 def _require_mapping_value(value: Any, label: str) -> dict[str, Any]:

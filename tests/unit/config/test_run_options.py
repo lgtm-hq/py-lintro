@@ -705,6 +705,9 @@ def test_explicit_yaml_invalid_companion(
     assert_that(error["message"]).contains(str(companion))
     assert_that(report["warnings"]).is_empty()
 
+    with pytest.raises(ConfigurationError, match=str(companion)):
+        load_config(config_path=target)
+
 
 @pytest.mark.parametrize(
     "content",
@@ -1080,25 +1083,40 @@ def test_explicit_toml_line_length(
     )
 
 
+@pytest.mark.parametrize("yaml_present", [False, True])
 @pytest.mark.parametrize("global_length", ["line_length=99\n", ""])
 def test_automatic_toml_keeps_ruff_line_length(
     project: Path,
     global_length: str,
+    yaml_present: bool,
 ) -> None:
     """Ordinary discovery keeps native Ruff line length fallback.
 
     Args:
         project: Isolated project path.
         global_length: Optional Lintro global setting.
+        yaml_present: Discover YAML with a TOML companion.
     """
     project.with_name("pyproject.toml").write_text(
         f"[tool.lintro]\n{global_length}[tool.ruff]\nline-length=120\n",
     )
+    if yaml_present:
+        project.write_text("tools: {black: {enabled: true}}")
     config = load_config()
-    assert config._toml_options is None
-    tool = tool_manager.get_tool("black").copy_for_execution()
-    tool.reset_options()
-    UnifiedConfigManager().apply_config_to_tool(tool)
+    if not yaml_present:
+        assert config._toml_options is None
+    tool = configure_tool_for_execution(
+        tool=tool_manager.get_tool("black"),
+        tool_name="black",
+        config_manager=UnifiedConfigManager(),
+        tool_option_dict={},
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={"black"},
+        lintro_config=config,
+    )
     assert tool.options["line_length"] == (99 if global_length else 120)
 
 
@@ -1236,3 +1254,68 @@ def test_explicit_prettier_line_length(
     assert not manager.get_tool_config("prettier").is_injectable
     manager.apply_config_to_tool(tool, toml_options=config._toml_options)
     assert tool.options.get("line_length") == (tool_length or default)
+
+
+@pytest.mark.parametrize("companion", [False, True])
+@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.parametrize("cli_timeout", [None, 55])
+def test_yaml_execution_uses_resolved_companion(
+    project: Path,
+    companion: bool,
+    symlink: bool,
+    cli_timeout: int | None,
+) -> None:
+    """Keep execution and diagnostics on one immutable YAML companion snapshot.
+
+    Args:
+        project: Unrelated current project.
+        companion: Whether the selected YAML has a companion.
+        symlink: Select the YAML through a link in the current project.
+        cli_timeout: Optional highest-priority timeout.
+    """
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.ruff]\ntimeout=70\nformat=true\n",
+    )
+    other = project.parent.with_name(project.parent.name + "-other")
+    other.mkdir()
+    target = other / "custom.yaml"
+    target.write_text("tools: {ruff: {enabled: true}}")
+    toml = other / "pyproject.toml"
+    if companion:
+        toml.write_text("[tool.lintro.ruff]\ntimeout=40\nformat=false\n")
+    selected = project if symlink else target
+    if symlink:
+        selected.symlink_to(target)
+    config = load_config(config_path=selected)
+    manager = UnifiedConfigManager()
+    toml.write_text("[invalid TOML")
+    configured = configure_tool_for_execution(
+        tool=tool_manager.get_tool("ruff"),
+        tool_name="ruff",
+        config_manager=manager,
+        tool_option_dict={"ruff": {"timeout": cli_timeout}} if cli_timeout else {},
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={"ruff"},
+        lintro_config=config,
+    )
+    default = tool_manager.get_tool("ruff").options["timeout"]
+    assert configured.options["timeout"] == (
+        cli_timeout or (40 if companion else default)
+    )
+    config.tools["ruff"]._plugin_options = {"timeout": 30}
+    findings = tool_option_diagnostics(config)
+    assert bool(findings) == companion
+    if companion:
+        assert str(toml) in findings[0]["message"]
+    decision = resolve_run_formatting(
+        {"ruff", "black"},
+        action=Action.CHECK,
+        paths=[str(other)],
+        config_manager=manager,
+        lintro_config=config,
+    )
+    assert decision is not None
+    assert decision.ruff_format is False

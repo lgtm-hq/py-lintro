@@ -23,7 +23,7 @@ from lintro.models.core.python_formatting_decision import PythonFormattingDecisi
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
-from lintro.utils.config import load_lintro_tool_config
+from lintro.utils.config import _find_pyproject, load_lintro_tool_config
 from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
@@ -105,8 +105,7 @@ def tool_option_diagnostics(
             if config._toml_options is not None
             else config._discovered_toml_options
         )
-        if toml_options is not None:
-            toml_path = Path(config.config_path) if config.config_path else None
+        toml_path = Path(config._toml_path) if config._toml_path else None
     for name, block in config.tools.items():
         registered = _resolve_registered_tool_name(name)
         if not registered:
@@ -380,6 +379,17 @@ def configure_tool_for_execution(
         yaml_options=tool_cfg.plugin_options,
         global_options=tool_cfg.global_options,
         toml_options=lintro_config._toml_options,
+        native_line_length=(
+            lintro_config.config_path is not None
+            and Path(lintro_config.config_path).suffix != ".toml"
+            and (
+                Path(lintro_config.config_path).parent == Path.cwd().resolve()
+                or (
+                    lintro_config._toml_path is not None
+                    and Path(lintro_config._toml_path) == _find_pyproject()
+                )
+            )
+        ),
     )
 
     # Set common options

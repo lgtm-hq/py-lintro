@@ -97,6 +97,8 @@ class LintroConfig(BaseModel):
     baseline: StrictStr | None = Field(default=None, min_length=1)
     _toml_options: dict[str, Any] | None = PrivateAttr(default=None)
     _discovered_toml_options: dict[str, Any] | None = PrivateAttr(default=None)
+    _toml_path: str | None = PrivateAttr(default=None)
+    _toml_error: tuple[str, str, str] | None = PrivateAttr(default=None)
 
     config_path: str | None = None
     global_config_path: str | None = None

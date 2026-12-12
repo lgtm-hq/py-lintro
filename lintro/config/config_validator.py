@@ -822,24 +822,21 @@ def _check_companion_pyproject(
     Returns:
         Parsed companion options and their source path.
     """
-    if config.config_path is None:
-        return {}, None
-    project = Path(config.config_path)
-    companion = (
-        project if project.suffix == ".toml" else _find_pyproject(project.parent)
+    if config._toml_error is not None:
+        code, location, message = config._toml_error
+        result.errors.append(
+            ValidationMessage(
+                code=ValidationCode(code),
+                location=location,
+                message=message,
+            ),
+        )
+    options = (
+        config._toml_options
+        if config._toml_options is not None
+        else config._discovered_toml_options
     )
-    if companion is None:
-        return {}, None
-    companion_result = ValidationResult(config_path=companion)
-    parsed_pair = _parse_config_file(companion, companion_result)
-    options = {}
-    if parsed_pair is not None:
-        options = _pyproject_lintro_table(parsed_pair[0], companion_result.errors) or {}
-    for error in companion_result.errors:
-        error.message = f"{error.message} ({companion})"
-        error.location = error.location or str(companion)
-        result.errors.append(error)
-    return options, companion
+    return options or {}, (Path(config._toml_path) if config._toml_path else None)
 
 
 def validate_config_file(

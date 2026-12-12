@@ -44,7 +44,7 @@ def _explicit_toml_options(
     result = {
         k: v for k, v in options.items() if k not in {"line_length", "line-length"}
     }
-    for source in ((options, toml) if injectable else (options,)):
+    for source in (options, toml) if injectable else (options,):
         for key in ("line_length", "line-length"):
             value = source.get(key)
             if type(value) is int and value > 0:
@@ -118,6 +118,7 @@ class UnifiedConfigManager:
         yaml_options: Mapping[str, object] | None = None,
         global_options: Mapping[str, object] | None = None,
         toml_options: Mapping[str, Any] | None = None,
+        native_line_length: bool = False,
     ) -> None:
         """Apply effective configuration to a tool instance.
 
@@ -133,6 +134,7 @@ class UnifiedConfigManager:
             yaml_options: Project YAML candidates.
             global_options: Global YAML candidates below TOML.
             toml_options: Loaded project TOML snapshot, including absent tools.
+            native_line_length: Preserve native fallback for the current project.
 
         Raises:
             TypeError: If tool configuration has type mismatches.
@@ -149,7 +151,7 @@ class UnifiedConfigManager:
         tool_config = self.get_tool_config(tool_name)
 
         # Apply global line_length if tool supports it
-        if tool_config.is_injectable and toml_options is None:
+        if tool_config.is_injectable and (toml_options is None or native_line_length):
             line_length = self.get_effective_line_length(tool_name)
             if line_length is not None:
                 effective_opts["line_length"] = line_length
