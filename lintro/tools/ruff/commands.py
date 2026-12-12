@@ -7,6 +7,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from lintro.enums.env_bool import EnvBool
+from lintro.tools.core.line_length_resolution import unenforced_option_args
 
 if TYPE_CHECKING:
     from lintro.tools.ruff.definition import RuffPlugin
@@ -70,9 +71,6 @@ def build_ruff_check_command(
     """
     cmd: list[str] = tool._get_executable_command(tool_name="ruff") + ["check"]
 
-    # Get enforced settings to avoid duplicate CLI args
-    enforced = tool._get_enforced_settings()
-
     # Add Lintro config injection args (--line-length, --target-version)
     # from enforce tier. This takes precedence over native config and options
     config_args = tool._build_config_args()
@@ -110,13 +108,8 @@ def build_ruff_check_command(
     extend_ignored_rules = _get_list_option(tool.options, "extend_ignore")
     if extend_ignored_rules:
         cmd.extend(["--extend-ignore", ",".join(extend_ignored_rules)])
-    # Only add line_length/target_version from options if not enforced.
-    # Note: enforced uses Lintro's generic names (line_length, target_python)
-    # while options use tool-specific names (line_length, target_version).
-    if tool.options.get("line_length") and "line_length" not in enforced:
-        cmd.extend(["--line-length", str(tool.options["line_length"])])
-    if tool.options.get("target_version") and "target_python" not in enforced:
-        cmd.extend(["--target-version", str(tool.options["target_version"])])
+    # Options fill in each setting enforce leaves unset (#3068).
+    cmd.extend(unenforced_option_args(tool))
 
     # Fix options
     if fix:
@@ -157,16 +150,10 @@ def build_ruff_format_command(
     if check_only:
         cmd.append("--check")
 
-    # Add Lintro config injection args (--isolated, --config)
-    config_args = tool._build_config_args()
-    if config_args:
-        cmd.extend(config_args)
-    else:
-        # Fallback to options-based configuration
-        if tool.options.get("line_length"):
-            cmd.extend(["--line-length", str(tool.options["line_length"])])
-        if tool.options.get("target_version"):
-            cmd.extend(["--target-version", str(tool.options["target_version"])])
+    # Enforce args first; options fill in each setting enforce leaves unset,
+    # exactly as ruff check does, so format and check agree (#3068).
+    cmd.extend(tool._build_config_args())
+    cmd.extend(unenforced_option_args(tool))
 
     # Add files
     cmd.extend(files)

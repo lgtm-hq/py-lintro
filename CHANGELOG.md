@@ -13,6 +13,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Black: with `enforce.line_length` set, Black's check and format now use that one value
+  for formatting and for Black's E501 line-length check. Previously the E501 check used
+  the native `line-length`, so lines between the native and enforced limits now stop
+  failing Black's check when the enforced limit is higher, and start failing when it is
+  lower. Black and Ruff each add one note naming both values when `enforce.line_length`
+  overrides their own `line-length`. Without `enforce.line_length`, nothing changes
+  (#3068).
+
 ### Deprecated
 
 ### Removed

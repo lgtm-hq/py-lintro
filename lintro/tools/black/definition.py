@@ -40,6 +40,11 @@ from lintro.tools.core.line_length_checker import (
     RuffNotFoundError,
     check_line_length_violations,
 )
+from lintro.tools.core.line_length_resolution import (
+    resolve_line_length,
+    unenforced_option_args,
+    with_line_length_conflict_note,
+)
 from lintro.tools.core.option_validators import (
     filter_none_options,
     validate_bool,
@@ -164,20 +169,14 @@ class BlackPlugin(BaseToolPlugin):
     def _build_common_args(self) -> list[str]:
         """Build common CLI arguments for Black.
 
+        ``enforce`` arguments come first; options fill in each setting
+        ``enforce`` leaves unset (#3068). With neither, Black reads its own
+        ``line-length`` and the E501 supplement lets Ruff read its own.
+
         Returns:
             CLI arguments for Black.
         """
-        args: list[str] = []
-
-        # Try Lintro config injection first
-        config_args = self._build_config_args()
-        if config_args:
-            args.extend(config_args)
-        else:
-            if self.options.get("line_length"):
-                args.extend(["--line-length", str(self.options["line_length"])])
-            if self.options.get("target_version"):
-                args.extend(["--target-version", str(self.options["target_version"])])
+        args = [*self._build_config_args(), *unenforced_option_args(self)]
 
         if self.options.get("fast"):
             args.append("--fast")
@@ -189,12 +188,15 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
+        line_length: int | None,
     ) -> list[BlackIssue]:
         """Check for line length violations using the shared line-length checker.
 
         Args:
             files: List of file paths to check.
             cwd: Working directory for the check.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             List of line length violations converted to BlackIssue objects.
@@ -202,13 +204,7 @@ class BlackPlugin(BaseToolPlugin):
         if not files:
             return []
 
-        line_length_opt = self.options.get("line_length")
         timeout_opt = self.options.get("timeout", BLACK_DEFAULT_TIMEOUT)
-        line_length_val: int | None = None
-        if isinstance(line_length_opt, int):
-            line_length_val = line_length_opt
-        elif line_length_opt is not None:
-            line_length_val = int(str(line_length_opt))
         if isinstance(timeout_opt, bool) or timeout_opt is None:
             timeout_val = BLACK_DEFAULT_TIMEOUT
         elif isinstance(timeout_opt, (int, float)):
@@ -221,7 +217,7 @@ class BlackPlugin(BaseToolPlugin):
         violations = check_line_length_violations(
             files=files,
             cwd=cwd,
-            line_length=line_length_val,
+            line_length=line_length,
             timeout=timeout_val,
             validate_command=self._validate_subprocess_command,
         )
@@ -249,18 +245,23 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
+        line_length: int | None,
     ) -> _LineLengthResult:
         """Collect E501 issues while preserving execution failures and skips.
 
         Args:
             files: Files included in the Black run.
             cwd: Working directory for the supplement.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             Findings, a visible skip note, or an execution failure.
         """
         try:
-            return _LineLengthResult(self._check_line_length_violations(files, cwd))
+            return _LineLengthResult(
+                self._check_line_length_violations(files, cwd, line_length),
+            )
         except RuffNotFoundError as e:
             return _LineLengthResult(
                 [],
@@ -329,10 +330,24 @@ class BlackPlugin(BaseToolPlugin):
         Returns:
             ToolResult with check results.
         """
+        return with_line_length_conflict_note(self, self._check(paths, options))
+
+    def _check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Run Black's check and its E501 supplement at one line length.
+
+        Args:
+            paths: List of file or directory paths to check.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with check results.
+        """
         # Use shared preparation for version check, path validation, file discovery
         ctx = self.prepare(paths, options)
         if isinstance(ctx, ToolResult):
             return ctx
+        resolved = resolve_line_length(self)
+        line_length = resolved.value if resolved else None
 
         cmd: list[str] = self._get_executable_command(tool_name="black") + ["--check"]
         if self.options.get("_baseline_coverage", False):
@@ -366,6 +381,7 @@ class BlackPlugin(BaseToolPlugin):
         supplement = self._line_length_result(
             files=ctx.rel_files,
             cwd=ctx.cwd,
+            line_length=line_length,
         )
 
         all_issues = black_issues + supplement.issues
@@ -492,6 +508,18 @@ class BlackPlugin(BaseToolPlugin):
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Format files using Black, noting an overridden native line length.
+
+        Args:
+            paths: List of file or directory paths to format.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with fix results.
+        """
+        return with_line_length_conflict_note(self, self._fix(paths, options))
+
+    def _fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Format files using Black.
 
         An incomplete Black pass cannot certify inspection or fix counts. An
@@ -516,6 +544,9 @@ class BlackPlugin(BaseToolPlugin):
         )
         if isinstance(ctx, ToolResult):
             return ctx
+        # One value for every Black pass and both E501 supplements (#3068).
+        resolved = resolve_line_length(self)
+        line_length = resolved.value if resolved else None
 
         # Build reusable check command
         check_cmd: list[str] = self._get_executable_command(tool_name="black") + [
@@ -543,6 +574,7 @@ class BlackPlugin(BaseToolPlugin):
             initial_supplement = self._line_length_result(
                 files=ctx.rel_files,
                 cwd=ctx.cwd,
+                line_length=line_length,
             )
             # Pre-fix findings describe proposed changes. They are retained
             # unchanged whenever a later pass fails, so never claim a write.
@@ -612,6 +644,7 @@ class BlackPlugin(BaseToolPlugin):
         supplement = self._line_length_result(
             files=ctx.rel_files,
             cwd=ctx.cwd,
+            line_length=line_length,
         )
 
         # A failed or skipped measurement cannot prove earlier E501 findings
