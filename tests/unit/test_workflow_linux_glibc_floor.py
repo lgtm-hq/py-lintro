@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from assertpy import assert_that
 
+from lintro_build.builtin_index import resolve_paths
 from tests.unit.workflow_wiring_helpers import (
     _BUILD_BINARY_WORKFLOW,
     _REPO_ROOT,
@@ -98,7 +100,11 @@ def test_glibc_floor_steps_run_on_every_attempt_before_attestation() -> None:
 
 
 def test_linux_allowlist_covers_the_container_registries() -> None:
-    """harden-runner keeps its audit policy and lists the image registries."""
+    """harden-runner keeps its audit policy and lists the image registry.
+
+    Both images (builder and floor distro) come from quay.io, whose blob
+    pulls redirect to its CDN hosts, so no Docker Hub host is listed.
+    """
     harden = next(
         step
         for step in _linux_steps()
@@ -109,11 +115,12 @@ def test_linux_allowlist_covers_the_container_registries() -> None:
     assert_that(harden["with"]["egress-policy"]).is_equal_to("audit")
     assert_that(endpoints).contains(
         "quay.io:443",
+        "cdn.quay.io:443",
         "cdn01.quay.io:443",
-        "registry-1.docker.io:443",
-        "auth.docker.io:443",
-        "production.cloudflare.docker.com:443",
+        "cdn02.quay.io:443",
+        "cdn03.quay.io:443",
     )
+    assert_that([e for e in endpoints if "docker" in e]).is_empty()
 
 
 def test_floor_scripts_are_executable() -> None:
@@ -128,3 +135,89 @@ def test_floor_scripts_are_executable() -> None:
         script = _REPO_ROOT / "scripts" / "build" / name
         assert_that(script.is_file()).described_as(name).is_true()
         assert_that(script.stat().st_mode & 0o111).described_as(name).is_not_zero()
+
+
+def test_floor_steps_do_not_depend_on_the_build_step() -> None:
+    """A rerun that reuses the release asset can still run both floor steps.
+
+    On reuse ``Build binary`` (the only ``uv sync``, inside the container) is
+    skipped, so nothing it writes may be needed by the floor steps. The floor
+    smoke reads the gitignored ``_builtin_index.py``; an ungated host step
+    must generate it before both floor steps on every attempt.
+    """
+    steps = _linux_steps()
+    names = [step.get("name") for step in steps]
+    by_name = {step.get("name"): step for step in steps}
+    generate = by_name["Generate builtin tool index"]
+
+    assert_that(generate.get("if")).is_none()
+    assert_that(generate["run"]).is_equal_to(
+        "python3 scripts/ci/generate-builtin-tool-index.py",
+    )
+    for step_name in _FLOOR_STEPS:
+        step = by_name[step_name]
+        assert_that(step.get("if")).described_as(step_name).is_none()
+        assert_that(str(step)).described_as(step_name).does_not_contain("steps.")
+        assert_that(names.index("Generate builtin tool index")).is_less_than(
+            names.index(step_name),
+        )
+    # Every step before the floor steps that a reuse attempt skips is one
+    # that only makes sense after a fresh compile.
+    first_floor_step = min(names.index(name) for name in _FLOOR_STEPS)
+    skipped_on_reuse = {
+        str(step.get("name"))
+        for step in steps[:first_floor_step]
+        if _normalize_github_expr(str(step.get("if", ""))) == _REUSE_GUARD
+    }
+    assert_that(skipped_on_reuse).is_equal_to(
+        {
+            "Build binary",
+            "Verify binary",
+            "Smoke-test tool registry",
+            "Finalize binary",
+        },
+    )
+
+
+def test_generated_index_is_the_one_the_floor_smoke_reads() -> None:
+    """The host step writes the file the floor smoke's driver parses."""
+    generator = (
+        _REPO_ROOT / "scripts" / "ci" / "generate-builtin-tool-index.py"
+    ).read_text(
+        encoding="utf-8",
+    )
+    smoke = (_REPO_ROOT / "scripts" / "build" / "smoke_floor_distro.sh").read_text(
+        encoding="utf-8",
+    )
+    driver = (_REPO_ROOT / "scripts" / "ci" / "smoke-test-binary.py").read_text(
+        encoding="utf-8",
+    )
+
+    assert_that(generator).contains("resolve_paths(REPO_ROOT)")
+    assert_that(resolve_paths(_REPO_ROOT)[1]).is_equal_to(
+        _REPO_ROOT / "lintro" / "plugins" / "_builtin_index.py",
+    )
+    assert_that(smoke).contains("scripts/ci/smoke-test-binary.py")
+    assert_that(driver).contains(
+        'REPO_ROOT / "lintro" / "plugins" / "_builtin_index.py"',
+    )
+
+
+def test_floor_scripts_never_cut_a_pipe_short() -> None:
+    """No floor script pipes into ``head``.
+
+    ``head`` closes the pipe once it has its lines; under ``pipefail`` the
+    writer (docker) then fails with a broken pipe before the binary is
+    tested. The scripts use an ``awk`` expression that reads everything.
+    """
+    for name in (
+        "build_linux_in_manylinux.sh",
+        "manylinux_build.sh",
+        "smoke_floor_distro.sh",
+        "floor_distro_lintro.sh",
+    ):
+        text = (_REPO_ROOT / "scripts" / "build" / name).read_text(encoding="utf-8")
+        code = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        )
+        assert_that(re.search(r"\|\s*head\b", code)).described_as(name).is_none()

@@ -46,8 +46,10 @@ log_info "Floor image: $FLOOR_IMAGE"
 docker_pull_with_retry "$FLOOR_IMAGE"
 
 # A floor image that drifted to a newer glibc would make this smoke prove
-# nothing, so the image has to report exactly the stated floor.
-IMAGE_GLIBC="$(docker run --rm "$FLOOR_IMAGE" ldd --version | head -n 1 | awk '{print $NF}')"
+# nothing, so the image has to report exactly the stated floor. awk reads
+# all of ldd's output: `head -n 1` would close the pipe early, and under
+# pipefail docker's "write /dev/stdout: broken pipe" then fails the step.
+IMAGE_GLIBC="$(docker run --rm "$FLOOR_IMAGE" ldd --version | awk 'NR == 1 {print $NF}')"
 if [[ "$IMAGE_GLIBC" != "$FLOOR_GLIBC" ]]; then
 	log_error "Floor image reports glibc ${IMAGE_GLIBC}, expected ${FLOOR_GLIBC}"
 	exit 1
