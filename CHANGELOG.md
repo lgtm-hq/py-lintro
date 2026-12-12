@@ -21,6 +21,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.188.2] - 2026-12-12
+
+### Changed
+
+- **binary**: build Linux binaries in a `manylinux_2_28` container on ubuntu-26.04
+  runners (#3643) (9669db9)
+
+### Fixed
+
+- **astro-check**: never report a pass for a check that did not run (#3656) (66355d4)
+
 ## [0.188.1] - 2026-12-12
 
 ### Fixed
