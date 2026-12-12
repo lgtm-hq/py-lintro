@@ -250,6 +250,7 @@ def test_review_schema_and_opt_in(
         (before.stdout_bytes, before.stderr_bytes, before.exit_code),
     )
     data = json.loads(path.read_text())
+    assert_that(path.stat().st_mode & 0o777).is_equal_to(0o644)
     assert_that(len(data.pop("attempt_id"))).is_equal_to(32)
     assert_that(
         datetime.fromisoformat(data.pop("finished_at")),
@@ -415,7 +416,9 @@ def test_bot_notice_retries(
         data = json.loads((tmp_path / "result.json").read_text())
         assert_that(data["notice_lookup"]).is_equal_to(method)
         assert_that(data["notice_author"]).is_equal_to(BOT_LOGIN)
-        assert_that(data["comment_url"]).is_equal_to(f"{COMMENT_URL}1")
+        assert_that(data["comment_url"]).is_equal_to(
+            f"{COMMENT_URL}{data['comment_id']}",
+        )
     assert_that(json.loads((tmp_path / "comments").read_text())).is_length(1)
 
 

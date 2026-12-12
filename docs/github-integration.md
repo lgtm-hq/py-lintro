@@ -224,13 +224,18 @@ top-level `error` key.
 #### Review result file (schema 1)
 
 Use `lintro review --pr 7 --post --result-file result.json` to capture the outcome
-independently of stdout and stderr. The parent directory must exist and be writable.
+independently of stdout and stderr. The parent directory must exist and be writable. In
+a container, mount the **directory** rather than a single result file. Lintro writes a
+temporary file beside the destination and atomically renames it over the result. Both
+records use mode `0644` so another runner user can read them.
+
 After argument parsing and before loading review configuration, the CLI atomically
-replaces any previous result with a `started` record. An initial write failure or
-argument parsing error exits 2 and can leave an older file in place. Treat a record
-whose `attempt_id` differs from the current attempt as missing. Use a fresh path for
-each standalone invocation. A handled exit replaces the start record again. A crash or
-kill can leave `started` even after GitHub accepted a comment.
+replaces any previous result with a `started` record. An unwritable result path exits 2
+before any review or posting runs. An initial write failure or argument parsing error
+can leave an older file in place. Treat a record whose `attempt_id` differs from the
+current attempt as missing. Use a fresh path for each standalone invocation. A handled
+exit replaces the start record again. A crash or kill can leave `started` even after
+GitHub accepted a comment.
 
 The JSON object always has these fields. Unknown or inapplicable values are `null`.
 
@@ -247,8 +252,8 @@ The JSON object always has these fields. Unknown or inapplicable values are `nul
 | `comment_kind`                           | `sticky` for a board or skip banner, `failure_notice` for an error notice.                                                                                                                                       |
 | `comment_id`, `comment_url`              | Numeric GitHub issue comment ID and API-supplied `html_url` after confirmation, when available.                                                                                                                  |
 | `posting_error`                          | Safe failure description, including HTTP status when available.                                                                                                                                                  |
-| `notice_lookup`                          | Source of the author filter for failure notices, either `viewer`, `environment` or `marker` for an attempt-only match.                                                                                           |
-| `notice_author`                          | REST login used for matching or learned from the write response.                                                                                                                                                 |
+| `notice_lookup`                          | Author lookup method. `viewer` and `environment` identify a login before posting. `marker` creates first without editing any candidate.                                                                          |
+| `notice_author`                          | REST login used for matching or learned from the create response.                                                                                                                                                |
 
 A failed post leaves the review exit code unchanged. Confirmation covers only a primary
 comment write acknowledged during this invocation. Looking up an old board, archiving it
@@ -257,15 +262,21 @@ timeout or a missing create ID means `unknown` because GitHub may have accepted 
 write. With `--post` and no token, `posting` is `failed` and `posting_error` is
 `missing_github_token`.
 
-The table tells a fallback whether it owes a notice that no review ran. For every
-reason, `disabled` and `confirmed` mean **no**. For `unknown`, reconcile existing
-comments first. A size refusal still exits 2.
+For a caller that requested posting, reconcile an unknown outcome by marker and current
+attempt ID before issuing a notice. Treat a missing, unparseable or mismatched record as
+`unknown`. Use the author rules below during reconciliation. If delivery is already
+confirmed, no fallback notice is owed. `disabled` also requires no notice.
+
+**Yes** means post a “review did not run” notice. **Delivery** means post “review
+produced but not delivered”, including a partial review interrupted before posting.
+**No** means no notice is owed. A dash means the combination cannot occur.
 
 | Status      | Reason                                                                 | `not-attempted` | `failed` | `unknown` |
 | ----------- | ---------------------------------------------------------------------- | --------------- | -------- | --------- |
+| Missing     | Absent, unparseable or wrong `attempt_id`                              | —               | —        | Yes       |
 | `started`   | `started`                                                              | —               | —        | Yes       |
-| `reviewed`  | `completed`                                                            | No              | No       | No        |
-| `reviewed`  | `partial`                                                              | No              | No       | No        |
+| `reviewed`  | `completed`                                                            | Delivery        | Delivery | Delivery  |
+| `reviewed`  | `partial`                                                              | Delivery        | Delivery | Delivery  |
 | `skipped`   | `already_reviewed`                                                     | No              | No       | No        |
 | `skipped`   | `converged`                                                            | No              | No       | No        |
 | `skipped`   | `no_changes`                                                           | No              | No       | No        |
@@ -277,23 +288,21 @@ comments first. A size refusal still exits 2.
 | `no-review` | Any other context code or provider kind above, including `auth_failed` | Yes             | Yes      | Yes       |
 | `no-review` | `no_review_requested`                                                  | No              | No       | No        |
 
-A dash means the combination cannot occur. A completed or partial review with
-unconfirmed delivery needs its own publication check. Do not report that no review ran.
-A skip banner needs recoverable board state, so `no_changes` or `converged` can
-legitimately leave the board untouched.
+A size refusal still exits 2. A skip banner needs recoverable board state, so
+`no_changes` or `converged` can legitimately leave the board untouched.
 
 With the flag, a failure leaves the board intact and posts a separate notice. A fallback
-must use the same GitHub account and match both opening lines exactly, substituting the
-current attempt ID below. Match the REST `user.login` against `notice_author` when
-known. Otherwise resolve GraphQL `viewer.login`, adding `[bot]` for a `Bot`. Actions
-using installation tokens should set `LINTRO_NOTICE_AUTHOR=<app-slug>[bot]` (for
-example, `github-actions[bot]`) for use when GitHub refuses the viewer query. Only when
-neither source works, match the two lines alone. This weaker match cannot distinguish
-authors. Use the returned comment's `user.login` after creation.
+must use the same GitHub account. Resolve GraphQL `viewer.login`, adding `[bot]` for a
+`Bot`. If GitHub refuses that query, use the `LINTRO_NOTICE_AUTHOR` environment variable
+(there is no flag). Set it to the exact REST `user.login`, for example
+`lintro-review[bot]` or `github-actions[bot]`.
 
-Edit the matching comment. Create one only after a successful listing confirms absence.
-Once the write is confirmed, remove other notices starting with the failure marker from
-the same author. A successful review clears the notice.
+With a known login, edit only that author's newest comment matching both opening lines
+below, substituting the current attempt ID. Create if no match exists or the edit
+returns 403 or 404. Without a known login, **always create first**. Anyone can copy the
+marker and public attempt ID. Only a create response can establish a new author. After
+confirmation, delete only anchored notices by the same author with IDs lower than the
+confirmed comment ID. Skip cleanup if the response lacks a login.
 
 ```html
 <!-- lintro-ai-review-failure-notice -->

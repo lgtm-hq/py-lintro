@@ -1714,7 +1714,8 @@ def _render_post_and_exit(
         resolved_profile: The transport profile the run used.
 
     Raises:
-        SystemExit: Always; ``1`` for a blocking outcome, ``0`` otherwise.
+        Exception: Posting error propagated when no result file was requested.
+        SystemExit: Review verdict, 1 for a blocking outcome and 0 otherwise.
     """
     if attempt := current_attempt.get():
         attempt.reviewed(result=result)
@@ -1778,6 +1779,10 @@ def _render_post_and_exit(
                         resolved_profile=resolved_profile,
                         render=render,
                     )
+        except Exception as post_error:
+            if attempt is None:
+                raise
+            attempt.post_failed(error=post_error)
         finally:
             _emit_output(
                 options=options,

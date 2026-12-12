@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.error import HTTPError
 from uuid import uuid4
 
 from lintro import __version__
@@ -63,7 +64,8 @@ class ReviewAttempt:
         Args:
             error: Exception raised by the poster.
         """
-        self.posting = "failed"
+        uncertain = isinstance(error, HTTPError) and 500 <= error.code < 600
+        self.posting = "unknown" if uncertain else "failed"
         self.posting_error = f"Publication raised {type(error).__name__}."
 
     def write(self, *, path: Path) -> None:
@@ -75,7 +77,7 @@ class ReviewAttempt:
         atomic_write_bytes(
             path=path,
             data=json.dumps(asdict(self)).encode(),
-            mode=0o600,
+            mode=0o644,
         )
 
     def finish(self, *, code: int) -> None:

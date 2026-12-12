@@ -146,10 +146,8 @@ class UpsertOutcome:
 
     Attributes:
         ok: Whether the comment ended up carrying the new body.
-        comment_id: The comment a later refresh must PATCH: the original id
-            after an in-place edit, the replacement id after a supersede, or
-            ``None`` after a first-time create (the caller re-locates it by
-            marker) unless tracking an attempt, and after a failure.
+        comment_id: Id for refresh or cleanup. First creates return it only
+            for tracked attempts or when explicitly requested.
         status: HTTP status for a rejected write, when known.
     """
 
@@ -227,6 +225,7 @@ def upsert_comment(
     kind: CommentKind,
     existing: ExistingComment,
     body: str,
+    require_id: bool = False,
 ) -> UpsertOutcome:
     """Write a comment of one kind, creating, editing or replacing it.
 
@@ -242,6 +241,7 @@ def upsert_comment(
         kind: Which of the review's comments is being written.
         existing: What is already on the pull request for that kind.
         body: Markdown body to write.
+        require_id: Obtain the create receipt even outside a CLI attempt.
 
     Returns:
         UpsertOutcome: Whether the write landed, and the id later refreshes
@@ -261,7 +261,7 @@ def upsert_comment(
 
     plan = decide(kind=kind, existing=existing, new=body)
     if plan.action is CommentAction.CREATE:
-        if attempt is not None:
+        if attempt is not None or require_id:
             created = _create(reporter=reporter, body=plan.body, marker=_MARKERS[kind])
             receipt = UpsertOutcome(
                 ok=created is not None,

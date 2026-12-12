@@ -171,38 +171,44 @@ def post_attempt_notice(
         attempt.notice_lookup = method
         attempt.notice_author = author
     prefix = f"{FAILURE_NOTICE_MARKER}\n<!-- attempt_id: {attempt_id} -->"
-    notices = _list_notices(reporter=reporter, author=author)
+    # Attempt IDs are public. Without a trusted login, always create first.
+    notices = _list_notices(reporter=reporter, author=author) if author else []
     if notices is None:
         return False
-    existing = next(
-        (
-            ExistingComment(comment_id=key, body=text)
-            for key, text in notices
-            if text.splitlines()[:2] == prefix.splitlines()
-        ),
-        ExistingComment(),
+    candidate = max(
+        (key for key, text in notices if text.splitlines()[:2] == prefix.splitlines()),
+        default=None,
     )
+    content = prefix + body.removeprefix(FAILURE_NOTICE_MARKER)
     outcome = upsert_comment(
         reporter=reporter,
         kind=CommentKind.FAILURE_NOTICE,
-        existing=existing,
-        body=prefix + body.removeprefix(FAILURE_NOTICE_MARKER),
+        existing=ExistingComment(comment_id=candidate),
+        body=content,
+        require_id=True,
     )
-    if not outcome.ok:
+    if candidate is not None and outcome.status in {403, 404}:
+        outcome = upsert_comment(
+            reporter=reporter,
+            kind=CommentKind.FAILURE_NOTICE,
+            existing=ExistingComment(),
+            body=content,
+            require_id=True,
+        )
+    if not outcome.ok or outcome.comment_id is None:
         return False
-    login = reporter.last_comment_author or author
+    created = outcome.comment_id != candidate
+    login = reporter.last_comment_author if created else author
     if attempt:
         attempt.notice_author = login
-    if login:
-        if login != author:
+    if login and reporter.last_comment_author == login:
+        if created:
             notices = _list_notices(reporter=reporter, author=login) or []
+        live_id = outcome.comment_id
         clear_failure_notice(
             reporter=reporter,
             notices=[
-                item
-                for item in notices
-                if item[0] != outcome.comment_id
-                and (outcome.comment_id is not None or not item[1].startswith(prefix))
+                item for item in notices if item[0] < live_id and item[0] != candidate
             ],
         )
     return True
@@ -228,7 +234,7 @@ def _notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
             if viewer.get("__typename") == "Bot" and not login.endswith("[bot]"):
                 login += "[bot]"
             return login, "viewer"
-    if configured := os.getenv("LINTRO_NOTICE_AUTHOR", "").strip():
+    if configured := os.getenv("LINTRO_NOTICE_AUTHOR"):
         return configured, "environment"
     return None, "marker"
 
@@ -236,13 +242,13 @@ def _notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
 def _list_notices(
     *,
     reporter: GitHubPRReporter,
-    author: str | None,
+    author: str,
 ) -> list[tuple[int, str]] | None:
-    """Collect all anchored notices before deciding whether to create one.
+    """Collect anchored notices for one REST login.
 
     Args:
         reporter: GitHub client.
-        author: Required REST login when available.
+        author: Required REST login.
 
     Returns:
         Matched notices, or None if the listing failed.
