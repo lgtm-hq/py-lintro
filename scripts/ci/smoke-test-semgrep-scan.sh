@@ -14,15 +14,24 @@ set -euo pipefail
 # an 8 MiB soft limit and an unlimited hard limit, which is what docker run
 # hands every container on a stock Docker daemon.
 #
+# Before the scan it runs the check this script took over from the workflows'
+# `smoke-test` input, unchanged in what it exercises: an application image
+# (one whose entrypoint is entrypoint.sh) runs `lintro --version` through that
+# entrypoint and its privilege drop; the tools image (no entrypoint) runs
+# `bun --version`. Both checks must pass.
+#
 # The scan runs offline (`--network none`, `--metrics off`, a local rule file)
-# and as the image's non-root user: `lintro` when the image ships it, uid 1000
-# otherwise (the tools image carries the toolchain, not the user).
+# and as the image's non-root user. An application image must ship `lintro`;
+# only the tools image, which carries the toolchain but not the user, falls
+# back to uid 1000, and only when `getent` reports the user absent.
 #
 # Called two ways:
 #   - by .github/workflows/docker-{tools-publish,tools-candidate,
 #     tools-promote,build-publish}.yml through the reusable-docker
 #     `smoke-test-script` input, once per platform staging image, with
-#     IMAGE and PLATFORM set;
+#     IMAGE and PLATFORM set (docker-build-publish.yml backfills of old
+#     tags keep the `smoke-test` input, because the old checkout has no
+#     copy of this script);
 #   - by .github/workflows/docker-ci.yml against the CI-built image, with
 #     IMAGE set and PLATFORM unset (the runner's native platform).
 #
@@ -36,8 +45,10 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 Usage: smoke-test-semgrep-scan.sh [--help]
 
 Semgrep Image Smoke Test
-Scans a known violation with a local rule inside the given image, under an
-8 MiB soft / unlimited hard stack limit, as the image's non-root user.
+Runs the image's version check (`lintro --version` through the entrypoint of
+an application image, `bun --version` in the tools image), then scans a known
+violation with a local rule inside the image, under an 8 MiB soft / unlimited
+hard stack limit, as the image's non-root user.
 
 Options:
   --help, -h     Show this help message
@@ -72,17 +83,49 @@ run_container() {
 	timeout 300 docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} "$@"
 }
 
-echo "==> ${LABEL}: version probe"
-# Keeps the checks this script replaces: the tools image answers `bun`, the
-# application images answer lintro from the venv their entrypoint runs.
-run_container --entrypoint sh "$IMAGE" -c \
-	'if [ -x /app/.venv/bin/python ]; then /app/.venv/bin/python -m lintro --version; else bun --version; fi'
-
-# Resolve the non-root user the image ships.
-if run_container --entrypoint getent "$IMAGE" passwd lintro >/dev/null 2>&1; then
-	RUN_USER="lintro"
+# Classify the image by its entrypoint: the application images (full, AI)
+# start through entrypoint.sh; the tools image has none. LINTRO_TOOLS_IMAGE
+# cannot tell them apart, because the application images inherit it.
+if ! entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE")"; then
+	echo "ERROR: ${LABEL}: cannot inspect ${IMAGE}" >&2
+	exit 1
+fi
+if [[ "$entrypoint" == *entrypoint.sh* ]]; then
+	IMAGE_KIND="application"
+	VERSION_CHECK=(lintro --version)
 else
+	IMAGE_KIND="tools"
+	VERSION_CHECK=(bun --version)
+fi
+
+echo "==> ${LABEL}: ${IMAGE_KIND} image: ${VERSION_CHECK[*]}"
+# No --entrypoint override: an application image must answer through its own
+# entrypoint, exactly as `docker run <image> lintro --version` did before.
+if ! run_container "$IMAGE" "${VERSION_CHECK[@]}"; then
+	echo "ERROR: ${LABEL}: '${VERSION_CHECK[*]}' failed in ${IMAGE}" >&2
+	exit 1
+fi
+
+# Resolve the non-root user the image ships. getent exits 2 when the key is
+# absent; any other non-zero status (docker, timeout, a broken image) is a
+# failure, never a reason to scan as a different user.
+set +e
+getent_output="$(run_container --entrypoint getent "$IMAGE" passwd lintro 2>&1)"
+getent_status=$?
+set -e
+if [[ $getent_status -eq 0 ]]; then
+	RUN_USER="lintro"
+elif [[ $getent_status -eq 2 && "$IMAGE_KIND" == "tools" ]]; then
 	RUN_USER="1000:1000"
+elif [[ $getent_status -eq 2 ]]; then
+	echo "ERROR: ${LABEL}: application image ${IMAGE} has no lintro user" >&2
+	exit 1
+else
+	echo "ERROR: ${LABEL}: looking up the lintro user failed (exit ${getent_status})" >&2
+	if [[ -n "$getent_output" ]]; then
+		echo "$getent_output" >&2
+	fi
+	exit 1
 fi
 echo "==> ${LABEL}: scanning as ${RUN_USER}"
 
@@ -122,6 +165,10 @@ set -e
 
 if [[ $status -ne 0 ]]; then
 	echo "ERROR: ${LABEL}: semgrep exited ${status}" >&2
+	# With --json --quiet semgrep reports its own errors in the JSON on stdout.
+	if [[ -n "$output" ]]; then
+		echo "$output" >&2
+	fi
 	cat "$stderr_file" >&2
 	exit 1
 fi

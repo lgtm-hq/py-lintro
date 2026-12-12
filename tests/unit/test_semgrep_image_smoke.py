@@ -10,24 +10,39 @@ semgrep runs it.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess  # nosec B404 - runs the script under test; every call is shell=False
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 from assertpy import assert_that
 
-from tests.unit.workflow_wiring_helpers import _REPO_ROOT, _load_workflow
+from tests.unit.workflow_wiring_helpers import (
+    _REPO_ROOT,
+    _evaluate_github_if,
+    _load_workflow,
+)
 
 _SCRIPT = _REPO_ROOT / "scripts" / "ci" / "smoke-test-semgrep-scan.sh"
 _SCRIPT_REF = "scripts/ci/smoke-test-semgrep-scan.sh"
+_IMAGE = "ghcr.io/example/image:tag"
 
-# A stand-in `docker` that logs its argv, answers `getent` and the version
-# probe, and prints a canned scan report for the `semgrep` entrypoint.
+# `docker image inspect --format '{{json .Config.Entrypoint}}'` output for the
+# application images (full, AI) and for the tools image, which has none.
+_APP_ENTRYPOINT = '["/usr/local/bin/entrypoint.sh"]'
+_TOOLS_ENTRYPOINT = "null"
+
+# A stand-in `docker` that logs its argv, answers `image inspect`, `getent`
+# and the version check, and prints a canned scan report for the `semgrep`
+# entrypoint.
 _STUB_DOCKER = """\
 #!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$STUB_LOG"
 case " $* " in
+*" image inspect "*) printf '%s\\n' "$STUB_ENTRYPOINT" ;;
+*" lintro --version "* | *" bun --version "*) exit "${STUB_VERSION_RC:-0}" ;;
 *" --entrypoint getent "*) exit "${STUB_GETENT_RC:-0}" ;;
 *" --entrypoint semgrep "*)
 	printf '%s' "${STUB_SCAN_JSON:-}"
@@ -59,10 +74,12 @@ requires_jq = pytest.mark.skipif(
 def _run_script(
     *,
     tmp_path: Path,
-    report: dict[str, object] | None = None,
+    report: Mapping[str, object] | None = None,
     scan_rc: int = 0,
     getent_rc: int = 0,
-    image: str | None = "ghcr.io/example/image:tag",
+    version_rc: int = 0,
+    entrypoint: str = _APP_ENTRYPOINT,
+    image: str | None = _IMAGE,
     platform: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the smoke script against a stub ``docker``.
@@ -72,6 +89,8 @@ def _run_script(
         report: JSON report the stub scan prints; ``None`` prints nothing.
         scan_rc: Exit status the stub scan returns.
         getent_rc: Exit status of the stub ``getent passwd lintro`` lookup.
+        version_rc: Exit status of the stub version check.
+        entrypoint: Entrypoint JSON the stub ``image inspect`` prints.
         image: ``IMAGE`` value; ``None`` leaves it unset.
         platform: ``PLATFORM`` value; ``None`` leaves it unset.
 
@@ -91,6 +110,8 @@ def _run_script(
         "TMPDIR": str(tmp_path),
         "STUB_LOG": str(log),
         "STUB_GETENT_RC": str(getent_rc),
+        "STUB_VERSION_RC": str(version_rc),
+        "STUB_ENTRYPOINT": entrypoint,
         "STUB_SCAN_RC": str(scan_rc),
         "STUB_SCAN_JSON": json.dumps(report) if report is not None else "",
     }
@@ -158,7 +179,12 @@ def test_scan_falls_back_to_a_numeric_user_when_the_image_has_no_lintro(
     Args:
         tmp_path: Scratch directory for the stubs.
     """
-    result, calls = _run_script(tmp_path=tmp_path, report=_GOOD_REPORT, getent_rc=2)
+    result, calls = _run_script(
+        tmp_path=tmp_path,
+        report=_GOOD_REPORT,
+        getent_rc=2,
+        entrypoint=_TOOLS_ENTRYPOINT,
+    )
 
     assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
     scan = _scan_call(calls)
@@ -209,7 +235,7 @@ def test_scan_falls_back_to_a_numeric_user_when_the_image_has_no_lintro(
 )
 def test_scan_fails_unless_the_expected_rule_and_file_come_back(
     tmp_path: Path,
-    report: dict[str, object],
+    report: Mapping[str, object],
     case: str,
 ) -> None:
     """A clean exit status alone is not enough; the finding must match.
@@ -236,6 +262,125 @@ def test_scan_fails_when_semgrep_crashes(tmp_path: Path) -> None:
 
     assert_that(result.returncode).is_not_equal_to(0)
     assert_that(result.stderr).contains("semgrep exited 139")
+
+
+@requires_jq
+def test_semgrep_failure_shows_the_error_from_its_json_report(
+    tmp_path: Path,
+) -> None:
+    """``--json --quiet`` puts semgrep's error on stdout; the log must show it.
+
+    Args:
+        tmp_path: Scratch directory for the stubs.
+    """
+    report = {
+        "errors": [{"type": "InvalidRuleSchemaError", "message": "bad rule"}],
+        "results": [],
+    }
+
+    result, _ = _run_script(tmp_path=tmp_path, report=report, scan_rc=7)
+
+    assert_that(result.returncode).is_not_equal_to(0)
+    assert_that(result.stderr).contains("semgrep exited 7")
+    assert_that(result.stderr).contains("InvalidRuleSchemaError", "bad rule")
+
+
+@requires_jq
+@pytest.mark.parametrize(
+    ("entrypoint", "check"),
+    [
+        pytest.param(_APP_ENTRYPOINT, "lintro --version", id="application"),
+        pytest.param(_TOOLS_ENTRYPOINT, "bun --version", id="tools"),
+    ],
+)
+def test_original_version_check_runs_unchanged_before_the_scan(
+    tmp_path: Path,
+    entrypoint: str,
+    check: str,
+) -> None:
+    """The check the workflows used to run still runs, entrypoint intact.
+
+    An application image answers ``lintro --version`` through its own
+    entrypoint (gosu privilege drop and console script), exactly as
+    ``docker run <image> lintro --version`` did; the tools image answers
+    ``bun --version``.
+
+    Args:
+        tmp_path: Scratch directory for the stubs.
+        entrypoint: Entrypoint the stub image reports.
+        check: Version check the image must run.
+    """
+    result, calls = _run_script(
+        tmp_path=tmp_path,
+        report=_GOOD_REPORT,
+        entrypoint=entrypoint,
+        platform="linux/arm64",
+    )
+
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    expected = f"run --rm --platform linux/arm64 {_IMAGE} {check}"
+    assert_that(calls).contains(expected)
+    assert_that(calls.index(expected)).is_less_than(
+        calls.index(_scan_call(calls)),
+    )
+
+
+@requires_jq
+def test_failing_version_check_fails_without_scanning(tmp_path: Path) -> None:
+    """A broken entrypoint fails publish verification; the scan never runs.
+
+    Args:
+        tmp_path: Scratch directory for the stubs.
+    """
+    result, calls = _run_script(tmp_path=tmp_path, report=_GOOD_REPORT, version_rc=1)
+
+    assert_that(result.returncode).is_not_equal_to(0)
+    assert_that(result.stderr).contains("'lintro --version' failed")
+    assert_that([c for c in calls if "--entrypoint semgrep" in c]).is_empty()
+
+
+@requires_jq
+def test_application_image_without_a_lintro_user_fails(tmp_path: Path) -> None:
+    """Only the tools image may scan as uid 1000; an application image may not.
+
+    Args:
+        tmp_path: Scratch directory for the stubs.
+    """
+    result, calls = _run_script(tmp_path=tmp_path, report=_GOOD_REPORT, getent_rc=2)
+
+    assert_that(result.returncode).is_not_equal_to(0)
+    assert_that(result.stderr).contains("has no lintro user")
+    assert_that([c for c in calls if "--entrypoint semgrep" in c]).is_empty()
+
+
+@requires_jq
+@pytest.mark.parametrize(
+    "entrypoint",
+    [
+        pytest.param(_APP_ENTRYPOINT, id="application"),
+        pytest.param(_TOOLS_ENTRYPOINT, id="tools"),
+    ],
+)
+def test_failed_user_lookup_never_falls_back_to_uid_1000(
+    tmp_path: Path,
+    entrypoint: str,
+) -> None:
+    """A lookup that errors (not "absent") fails instead of guessing a user.
+
+    Args:
+        tmp_path: Scratch directory for the stubs.
+        entrypoint: Entrypoint the stub image reports.
+    """
+    result, calls = _run_script(
+        tmp_path=tmp_path,
+        report=_GOOD_REPORT,
+        getent_rc=125,
+        entrypoint=entrypoint,
+    )
+
+    assert_that(result.returncode).is_not_equal_to(0)
+    assert_that(result.stderr).contains("looking up the lintro user failed (exit 125)")
+    assert_that([c for c in calls if "--entrypoint semgrep" in c]).is_empty()
 
 
 def test_scan_requires_an_image(tmp_path: Path) -> None:
@@ -285,10 +430,120 @@ def test_every_image_that_ships_semgrep_runs_the_scan_per_platform(
         job: Job that calls the reusable docker workflow.
     """
     inputs = _load_workflow(name=workflow)["jobs"][job]["with"]
+    smoke_test, smoke_test_script = _resolved_smoke_inputs(
+        inputs=inputs,
+        dispatch=False,
+        backfill_version="",
+    )
 
     assert_that(inputs["platforms"]).contains("linux/amd64", "linux/arm64")
-    assert_that(inputs["smoke-test-script"]).is_equal_to(_SCRIPT_REF)
-    assert_that(inputs).does_not_contain_key("smoke-test")
+    assert_that(smoke_test_script).is_equal_to(_SCRIPT_REF)
+    assert_that(smoke_test).is_empty()
+
+
+_CONDITIONAL_VALUE = re.compile(
+    r"\$\{\{ (?P<condition>.+?) && '(?P<value>[^']*)' \|\| '' \}\}",
+)
+
+
+def _resolve_conditional_input(
+    *,
+    value: str,
+    dispatch: bool,
+    backfill_version: str,
+) -> str:
+    """Resolve a ``${{ <condition> && '<value>' || '' }}`` workflow input.
+
+    Args:
+        value: The raw input value; a plain string resolves to itself.
+        dispatch: Whether the run is a ``workflow_dispatch``.
+        backfill_version: The validated ``backfill_version`` output.
+
+    Returns:
+        The value the reusable workflow would receive.
+    """
+    match = _CONDITIONAL_VALUE.fullmatch(" ".join(value.split()))
+    if match is None:
+        return value
+    holds = _evaluate_github_if(
+        match.group("condition"),
+        cancelled=False,
+        results={},
+        outputs={"validate-backfill-inputs": {"backfill_version": backfill_version}},
+        context_conditions={
+            "github.event_name == 'workflow_dispatch'": dispatch,
+            "github.event_name != 'workflow_dispatch'": not dispatch,
+        },
+    )
+    return match.group("value") if holds else ""
+
+
+def _resolved_smoke_inputs(
+    *,
+    inputs: dict[str, str],
+    dispatch: bool,
+    backfill_version: str,
+) -> tuple[str, str]:
+    """Resolve the ``smoke-test`` and ``smoke-test-script`` inputs for a run.
+
+    Args:
+        inputs: The job's ``with:`` mapping.
+        dispatch: Whether the run is a ``workflow_dispatch``.
+        backfill_version: The validated ``backfill_version`` output.
+
+    Returns:
+        The resolved ``smoke-test`` and ``smoke-test-script`` values.
+    """
+    return (
+        _resolve_conditional_input(
+            value=inputs.get("smoke-test", ""),
+            dispatch=dispatch,
+            backfill_version=backfill_version,
+        ),
+        _resolve_conditional_input(
+            value=inputs.get("smoke-test-script", ""),
+            dispatch=dispatch,
+            backfill_version=backfill_version,
+        ),
+    )
+
+
+@pytest.mark.parametrize("job", ["docker-full", "docker-ai"])
+@pytest.mark.parametrize(
+    ("dispatch", "backfill_version", "expected"),
+    [
+        pytest.param(True, "0.65.0", ("lintro --version", ""), id="backfill"),
+        pytest.param(True, "", ("", _SCRIPT_REF), id="manual-dispatch"),
+        pytest.param(False, "", ("", _SCRIPT_REF), id="release-or-main"),
+    ],
+)
+def test_backfills_keep_the_version_check_instead_of_the_script(
+    job: str,
+    dispatch: bool,
+    backfill_version: str,
+    expected: tuple[str, str],
+) -> None:
+    """A backfill checks out an old tag with no copy of the scan script.
+
+    The reusable looks the script up in the ``source-ref`` checkout, so a
+    backfill routed to it would fail with "smoke-test-script not found".
+    Exactly one of the two mutually exclusive inputs is set on every path.
+
+    Args:
+        job: Job in ``docker-build-publish.yml`` that calls the reusable.
+        dispatch: Whether the run is a ``workflow_dispatch``.
+        backfill_version: The validated ``backfill_version`` output.
+        expected: Resolved ``smoke-test`` and ``smoke-test-script`` values.
+    """
+    inputs = _load_workflow(name="docker-build-publish.yml")["jobs"][job]["with"]
+
+    resolved = _resolved_smoke_inputs(
+        inputs=inputs,
+        dispatch=dispatch,
+        backfill_version=backfill_version,
+    )
+
+    assert_that(resolved).is_equal_to(expected)
 
 
 def test_docker_ci_scans_the_ci_built_image_on_pull_requests() -> None:
@@ -303,24 +558,29 @@ def test_docker_ci_scans_the_ci_built_image_on_pull_requests() -> None:
 
 
 @pytest.mark.parametrize(
-    "workflow",
+    ("workflow", "triggers_on_script"),
     [
-        "docker-tools-publish.yml",
-        "docker-tools-promote.yml",
-        "docker-tools-candidate.yml",
+        pytest.param("docker-tools-publish.yml", True, id="publish"),
+        pytest.param("docker-tools-promote.yml", True, id="promote"),
+        # The candidate trigger runs on renovate/** only and is pinned to the
+        # paths that change the image (CANDIDATE_PATHS); the script is not one.
+        pytest.param("docker-tools-candidate.yml", False, id="candidate"),
     ],
 )
 def test_editing_the_script_triggers_the_tools_image_workflows(
     workflow: str,
+    triggers_on_script: bool,
 ) -> None:
-    """A change to the smoke script re-runs the workflows that depend on it.
+    """A change to the smoke script re-runs the workflows that validate it.
 
     Args:
         workflow: Workflow file name under ``.github/workflows``.
+        triggers_on_script: Whether the script must be in the path filter.
     """
-    loaded = _load_workflow(name=workflow)
-    # YAML 1.1 reads an unquoted ``on`` as True; these files quote it.
-    triggers = loaded.get("on", loaded.get(True))
+    # YAML 1.1 reads an unquoted ``on`` as True; these files quote it, so the
+    # key is the string.
+    triggers = _load_workflow(name=workflow)["on"]
+    assert isinstance(triggers, dict)
     paths = [
         path
         for event in triggers.values()
@@ -328,4 +588,4 @@ def test_editing_the_script_triggers_the_tools_image_workflows(
         for path in event.get("paths", [])
     ]
 
-    assert_that(paths).contains(_SCRIPT_REF)
+    assert_that(_SCRIPT_REF in paths).is_equal_to(triggers_on_script)
