@@ -54,6 +54,17 @@ class ReviewAttempt:
     comment_id: int | None = None
     comment_url: str | None = None
     posting_error: str | None = None
+    notice_author: str | None = None
+    notice_lookup: str | None = None
+
+    def post_failed(self, *, error: Exception) -> None:
+        """Record a publication exception without leaking its contents.
+
+        Args:
+            error: Exception raised by the poster.
+        """
+        self.posting = "failed"
+        self.posting_error = f"Publication raised {type(error).__name__}."
 
     def write(self, *, path: Path) -> None:
         """Replace the record in one rename.
@@ -142,6 +153,7 @@ class ReviewAttempt:
         *,
         kind: str,
         comment_id: int | None,
+        comment_url: str | None,
         status: int | None,
     ) -> None:
         """Record only a primary comment write, never a lookup or archive.
@@ -149,23 +161,25 @@ class ReviewAttempt:
         Args:
             kind: Comment kind.
             comment_id: Acknowledged comment id, if available.
+            comment_url: Browser URL from the comment response.
             status: HTTP result, absent for uncertain delivery.
         """
         self.comment_kind = kind
         if comment_id is not None:
             self.posting = "confirmed"
             self.comment_id = comment_id
-            self.comment_url = (
-                f"https://github.com/{self.repository}/pull/{self.pull_request}"
-                f"#issuecomment-{comment_id}"
-            )
+            self.comment_url = comment_url
             self.posting_error = None
-        elif status is not None and not 200 <= status < 300:
+        elif status is not None and 400 <= status < 500:
             self.posting = "failed"
             self.posting_error = f"GitHub rejected the comment (HTTP {status})."
         else:
             self.posting = "unknown"
-            self.posting_error = "GitHub did not return a usable acknowledgement."
+            self.posting_error = (
+                f"GitHub delivery uncertain (HTTP {status})."
+                if status
+                else "GitHub did not return a usable acknowledgement."
+            )
 
 
 current_attempt: ContextVar[ReviewAttempt | None] = ContextVar(

@@ -37,6 +37,7 @@ class CommentReporter(GitHubPRReporter):
         *,
         markers: tuple[str, ...],
         anchored: tuple[str, ...] = (),
+        author: str | None = None,
         strict: bool = True,
         all_matches: list[tuple[int, str]] | None = None,
     ) -> dict[str, tuple[int, str]] | None:
@@ -45,6 +46,7 @@ class CommentReporter(GitHubPRReporter):
         Args:
             markers: Markers to locate.
             anchored: Markers that must lead the comment body.
+            author: Optional login of the simulated author.
             strict: Whether malformed entries invalidate the listing.
             all_matches: Collect all anchored matches when supplied.
 
@@ -54,6 +56,8 @@ class CommentReporter(GitHubPRReporter):
         if self.lookup_unknown:
             return None
         found: dict[str, tuple[int, str]] = {}
+        if author is not None and author != "lintro-review[bot]":
+            return found
         for comment_id, body in self.comments.items():
             for marker in markers:
                 if body.startswith(marker) if marker in anchored else marker in body:

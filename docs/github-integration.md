@@ -224,10 +224,13 @@ top-level `error` key.
 #### Review result file (schema 1)
 
 Use `lintro review --pr 7 --post --result-file result.json` to capture the outcome
-independently of stdout and stderr. The parent directory must exist. After argument
-parsing and before loading review configuration, the CLI atomically replaces the file
-with a `started` record. A handled exit replaces it again. A crash or kill can leave
-`started` even after GitHub accepted a comment.
+independently of stdout and stderr. The parent directory must exist and be writable.
+After argument parsing and before loading review configuration, the CLI atomically
+replaces any previous result with a `started` record. An initial write failure or
+argument parsing error exits 2 and can leave an older file in place. Treat a record
+whose `attempt_id` differs from the current attempt as missing. Use a fresh path for
+each standalone invocation. A handled exit replaces the start record again. A crash or
+kill can leave `started` even after GitHub accepted a comment.
 
 The JSON object always has these fields. Unknown or inapplicable values are `null`.
 
@@ -242,21 +245,55 @@ The JSON object always has these fields. Unknown or inapplicable values are `nul
 | `exit_code`                              | Null until exit, then the original integer exit code (0, 1 or 2).                                                                                                                                                |
 | `posting`                                | `disabled` without `--post`, `not-attempted` when no write was tried, `confirmed` for an acknowledged write by this invocation, `failed` for rejection or publication failure, `unknown` for uncertain delivery. |
 | `comment_kind`                           | `sticky` for a board or skip banner, `failure_notice` for an error notice.                                                                                                                                       |
-| `comment_id`, `comment_url`              | Numeric GitHub issue comment ID and browser URL after confirmation.                                                                                                                                              |
+| `comment_id`, `comment_url`              | Numeric GitHub issue comment ID and API-supplied `html_url` after confirmation, when available.                                                                                                                  |
 | `posting_error`                          | Safe failure description, including HTTP status when available.                                                                                                                                                  |
+| `notice_lookup`                          | Source of the author filter for failure notices, either `viewer`, `environment` or `marker` for an attempt-only match.                                                                                           |
+| `notice_author`                          | REST login used for matching or learned from the write response.                                                                                                                                                 |
 
-A round is `completed` or `partial`. Skips include `diff-too-large`,
-`gh-diff-size-refused`, `budget` before any work, `no_changes`, `already_reviewed` and
-`converged`. A size refusal still exits 2. Failures use the JSON error code or kind
-above, such as `auth_failed`. Other reasons are `started`, `nothing_reviewed`,
-`command_error` and `no_review_requested`. A rejected post leaves the exit code
-unchanged. Confirmation covers the primary comment only, excluding inline findings and
-archives. Finding an old board never confirms delivery.
+A failed post leaves the review exit code unchanged. Confirmation covers only a primary
+comment write acknowledged during this invocation. Looking up an old board, archiving it
+or posting inline findings cannot confirm delivery. HTTP 4xx means `failed`. HTTP 5xx, a
+timeout or a missing create ID means `unknown` because GitHub may have accepted the
+write. With `--post` and no token, `posting` is `failed` and `posting_error` is
+`missing_github_token`.
+
+The table tells a fallback whether it owes a notice that no review ran. For every
+reason, `disabled` and `confirmed` mean **no**. For `unknown`, reconcile existing
+comments first. A size refusal still exits 2.
+
+| Status      | Reason                                                                 | `not-attempted` | `failed` | `unknown` |
+| ----------- | ---------------------------------------------------------------------- | --------------- | -------- | --------- |
+| `started`   | `started`                                                              | —               | —        | Yes       |
+| `reviewed`  | `completed`                                                            | No              | No       | No        |
+| `reviewed`  | `partial`                                                              | No              | No       | No        |
+| `skipped`   | `already_reviewed`                                                     | No              | No       | No        |
+| `skipped`   | `converged`                                                            | No              | No       | No        |
+| `skipped`   | `no_changes`                                                           | No              | No       | No        |
+| `skipped`   | `diff-too-large`                                                       | Yes             | Yes      | Yes       |
+| `skipped`   | `gh-diff-size-refused`                                                 | Yes             | Yes      | Yes       |
+| `skipped`   | `budget` before any work                                               | Yes             | Yes      | Yes       |
+| `no-review` | `nothing_reviewed`                                                     | Yes             | Yes      | Yes       |
+| `no-review` | `command_error`                                                        | Yes             | Yes      | Yes       |
+| `no-review` | Any other context code or provider kind above, including `auth_failed` | Yes             | Yes      | Yes       |
+| `no-review` | `no_review_requested`                                                  | No              | No       | No        |
+
+A dash means the combination cannot occur. A completed or partial review with
+unconfirmed delivery needs its own publication check. Do not report that no review ran.
+A skip banner needs recoverable board state, so `no_changes` or `converged` can
+legitimately leave the board untouched.
 
 With the flag, a failure leaves the board intact and posts a separate notice. A fallback
-must use the same GitHub account and match its login and both opening lines exactly,
-substituting the recorded attempt ID below. Edit the matching comment, creating one only
-after a successful listing confirms absence.
+must use the same GitHub account and match both opening lines exactly, substituting the
+current attempt ID below. Match the REST `user.login` against `notice_author` when
+known. Otherwise resolve GraphQL `viewer.login`, adding `[bot]` for a `Bot`. Actions
+using installation tokens should set `LINTRO_NOTICE_AUTHOR=<app-slug>[bot]` (for
+example, `github-actions[bot]`) for use when GitHub refuses the viewer query. Only when
+neither source works, match the two lines alone. This weaker match cannot distinguish
+authors. Use the returned comment's `user.login` after creation.
+
+Edit the matching comment. Create one only after a successful listing confirms absence.
+Once the write is confirmed, remove other notices starting with the failure marker from
+the same author. A successful review clears the notice.
 
 ```html
 <!-- lintro-ai-review-failure-notice -->

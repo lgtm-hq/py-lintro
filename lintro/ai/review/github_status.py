@@ -10,6 +10,7 @@ comment from another actor is handled identically whichever one runs.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 from loguru import logger
@@ -164,25 +165,96 @@ def post_attempt_notice(
     Returns:
         Whether GitHub accepted this write.
     """
-    data = reporter.graphql_request(query="query { viewer { login } }", variables={})
-    viewer = data.get("viewer") if data else None
-    author = viewer.get("login") if isinstance(viewer, dict) else None
-    if not isinstance(author, str) or not author:
-        return False
+    author, method = _notice_author(reporter=reporter)
+    attempt = current_attempt.get()
+    if attempt:
+        attempt.notice_lookup = method
+        attempt.notice_author = author
     prefix = f"{FAILURE_NOTICE_MARKER}\n<!-- attempt_id: {attempt_id} -->"
-    comments = reporter.lookup_issue_comments(
-        markers=(prefix,),
-        anchored=(prefix,),
-        author=author,
-    )
-    if comments is None:
+    notices = _list_notices(reporter=reporter, author=author)
+    if notices is None:
         return False
-    return upsert_comment(
+    existing = next(
+        (
+            ExistingComment(comment_id=key, body=text)
+            for key, text in notices
+            if text.splitlines()[:2] == prefix.splitlines()
+        ),
+        ExistingComment(),
+    )
+    outcome = upsert_comment(
         reporter=reporter,
         kind=CommentKind.FAILURE_NOTICE,
-        existing=_comment_from_lookup(comments=comments, marker=prefix),
+        existing=existing,
         body=prefix + body.removeprefix(FAILURE_NOTICE_MARKER),
-    ).ok
+    )
+    if not outcome.ok:
+        return False
+    login = reporter.last_comment_author or author
+    if attempt:
+        attempt.notice_author = login
+    if login:
+        if login != author:
+            notices = _list_notices(reporter=reporter, author=login) or []
+        clear_failure_notice(
+            reporter=reporter,
+            notices=[
+                item
+                for item in notices
+                if item[0] != outcome.comment_id
+                and (outcome.comment_id is not None or not item[1].startswith(prefix))
+            ],
+        )
+    return True
+
+
+def _notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
+    """Resolve the REST login for notice lookups.
+
+    Args:
+        reporter: GitHub client for the posting token.
+
+    Returns:
+        Login and lookup method, including the installation-token fallback.
+    """
+    data = reporter.graphql_request(
+        query="query { viewer { __typename login } }",
+        variables={},
+    )
+    viewer = data.get("viewer") if data else None
+    if isinstance(viewer, dict):
+        login = viewer.get("login")
+        if isinstance(login, str) and login:
+            if viewer.get("__typename") == "Bot" and not login.endswith("[bot]"):
+                login += "[bot]"
+            return login, "viewer"
+    if configured := os.getenv("LINTRO_NOTICE_AUTHOR", "").strip():
+        return configured, "environment"
+    return None, "marker"
+
+
+def _list_notices(
+    *,
+    reporter: GitHubPRReporter,
+    author: str | None,
+) -> list[tuple[int, str]] | None:
+    """Collect all anchored notices before deciding whether to create one.
+
+    Args:
+        reporter: GitHub client.
+        author: Required REST login when available.
+
+    Returns:
+        Matched notices, or None if the listing failed.
+    """
+    notices: list[tuple[int, str]] = []
+    comments = reporter.lookup_issue_comments(
+        markers=(FAILURE_NOTICE_MARKER,),
+        anchored=(FAILURE_NOTICE_MARKER,),
+        author=author,
+        all_matches=notices,
+    )
+    return notices if comments is not None else None
 
 
 def _comment_from_lookup(

@@ -255,6 +255,7 @@ def upsert_comment(
                 kind=kind.value,
                 comment_id=outcome.comment_id if outcome.ok else None,
                 status=outcome.status,
+                comment_url=getattr(reporter, "last_comment_url", None),
             )
         return outcome
 

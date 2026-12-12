@@ -348,10 +348,7 @@ def _fail_review_command(
             )
         except Exception as post_error:
             if attempt:
-                attempt.posting = "failed"
-                attempt.posting_error = (
-                    f"Failure notice publication raised {type(post_error).__name__}."
-                )
+                attempt.post_failed(error=post_error)
         else:
             if attempt and not posted and attempt.posting == "not-attempted":
                 attempt.posting = "failed"
@@ -449,13 +446,16 @@ def _finish_converged_review(
     if post and resolved_pr is not None and effective_repo:
         from lintro.ai.review.github import post_review_converged_to_github
 
-        with suppress(Exception):
+        try:
             post_review_converged_to_github(
                 decision=decision,
                 pr_number=resolved_pr,
                 repo=effective_repo,
                 prior_state=prior_state,
             )
+        except Exception as post_error:
+            if attempt:
+                attempt.post_failed(error=post_error)
     # A skipped round changes nothing about what is open, so it reports what
     # the open records say: an open P1 record still exits 1 here. A P1 the
     # posting policy demoted to a note keeps its record open on purpose, so
@@ -769,7 +769,8 @@ def _record_review(*, options: ReviewCommandOptions, path: Path) -> None:
         path: Result file destination.
 
     Raises:
-        click.ClickException: If the initial record cannot be written or Click exits.
+        click.UsageError: If the initial record cannot be written.
+        click.ClickException: If Click exits during review.
         SystemExit: Original command exit.
     """
     attempt = ReviewAttempt(
@@ -780,9 +781,12 @@ def _record_review(*, options: ReviewCommandOptions, path: Path) -> None:
     try:
         attempt.write(path=path)
     except OSError as exc:
-        raise click.ClickException(f"Cannot write review result: {exc}") from exc
+        raise click.UsageError(f"Cannot write review result: {exc}") from exc
     if options.post:
         attempt.posting = "not-attempted"
+        if not os.getenv("GITHUB_TOKEN"):
+            attempt.posting = "failed"
+            attempt.posting_error = "missing_github_token"
     token = current_attempt.set(attempt)
     try:
         _review(options=options)
@@ -889,6 +893,7 @@ def _review(*, options: ReviewCommandOptions) -> None:
     targets = _resolve_targets(options=options)
     if attempt := current_attempt.get():
         attempt.pull_request = targets.state_pr
+        attempt.repository = targets.effective_repo
     # Fail on a missing provider before git/gh work so an invalid base or a
     # non-repo cwd cannot hide the required-provider migration error.
     if ai_config.provider is None:
@@ -1091,12 +1096,15 @@ def _finish_context_failure(
         for skipped in exc.skipped_files:
             click.echo(f"  {skipped.path}: {skipped.label}")
     if options.post and targets.resolved_pr is not None:
-        with suppress(Exception):
+        try:
             post_review_no_changes_to_github(
                 pr_number=targets.resolved_pr,
                 repo=targets.effective_repo,
                 prior_state=prior_state,
             )
+        except Exception as post_error:
+            if attempt:
+                attempt.post_failed(error=post_error)
     raise SystemExit(0)
 
 
