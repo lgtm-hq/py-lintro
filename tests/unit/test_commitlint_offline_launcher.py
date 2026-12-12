@@ -5,7 +5,9 @@ In the Docker image bun doubles as ``node``. Run from a repository with no
 auto-installing the latest release into its cache, which then crashes on its own
 missing dependency, instead of using the pinned preset installed beside the CLI.
 ``install-tools.sh --docker`` therefore puts a launcher in front of the global
-commitlint that runs it with ``--no-install``. These tests run the real launcher
+commitlint that runs it with ``--no-install``, as long as ``node`` is bun: the
+tools image now ships real Node.js (#3619), and the launcher stays only for the
+app image's bridge on the older tools digest. These tests run the real launcher
 function against a stub ``bun`` and a fake commitlint, and pin the Dockerfile
 wiring; the end-to-end behaviour is covered by
 ``tests/integration/tools/test_commitlint_integration.py`` inside the image.
@@ -31,18 +33,21 @@ _BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(_BASH is None, reason="bash is required")
 
 
-def _function_source() -> str:
-    """Return the launcher function's source from the installer.
+def _function_source(name: str = _FUNCTION) -> str:
+    """Return a function's source from the installer.
+
+    Args:
+        name: Shell function to extract.
 
     Returns:
         The function definition, from its name through its closing brace.
     """
     lines = _INSTALL_TOOLS.read_text(encoding="utf-8").splitlines()
     start = next(
-        (i for i, line in enumerate(lines) if line.startswith(f"{_FUNCTION}() {{")),
+        (i for i, line in enumerate(lines) if line.startswith(f"{name}() {{")),
         None,
     )
-    assert_that(start).described_as(f"{_FUNCTION} definition").is_not_none()
+    assert_that(start).described_as(f"{name} definition").is_not_none()
     assert start is not None  # narrow for mypy
     end = next(i for i in range(start, len(lines)) if lines[i] == "}")
     return "\n".join(lines[start : end + 1])
@@ -208,10 +213,52 @@ def test_installer_adds_the_launcher_for_docker_installs_only() -> None:
 
     add_at = block.find("bun add -g")
     guard_at = block.find('"$INSTALL_MODE" = "--docker"')
+    bun_guard_at = block.find("&& node_is_bun; then")
     call_at = block.find(_FUNCTION)
     assert_that(add_at).is_not_equal_to(-1)
     assert_that(add_at).is_less_than(guard_at)
-    assert_that(guard_at).is_less_than(call_at)
+    assert_that(guard_at).is_less_than(bun_guard_at)
+    assert_that(bun_guard_at).is_less_than(call_at)
+
+
+@pytest.mark.parametrize(
+    ("node_body", "is_bun"),
+    [
+        pytest.param('printf "1.4.5\\n"', True, id="bun-as-node"),
+        pytest.param('printf "\\n"', False, id="real-node"),
+        pytest.param("return 127", False, id="no-node"),
+    ],
+)
+def test_launcher_is_only_for_an_image_where_bun_is_node(
+    node_body: str,
+    is_bun: bool,
+) -> None:
+    """Real Node.js never auto-installs, so it needs no launcher (#3619).
+
+    ``node_is_bun`` asks ``node`` for ``process.versions.bun``: Bun answers
+    with its version, real Node.js with an empty line.
+
+    Args:
+        node_body: Body of the stub ``node`` function.
+        is_bun: Whether the installer must treat ``node`` as bun.
+    """
+    assert _BASH is not None
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            f"node() {{ {node_body}; }}",
+            _function_source("node_is_bun"),
+            "if node_is_bun; then echo bun; else echo node; fi",
+        ],
+    )
+    result = subprocess.run(  # nosec B603 - fixed argv; script built above
+        [_BASH, "-c", script],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+    assert_that(result.stdout.strip()).is_equal_to("bun" if is_bun else "node")
 
 
 def test_app_image_bridges_the_launcher_until_the_tools_digest_has_it() -> None:

@@ -129,6 +129,16 @@
       "automerge": false
     },
     {
+      "description": "Keep the tools runtime on Node 26 LTS and the trixie-slim variant (#3619)",
+      "matchDatasources": ["docker"],
+      "allowedVersions": "/^26\\.\\d+\\.\\d+-trixie-slim$/",
+      "matchFileNames": [
+        "docker/tools.Dockerfile"
+      ],
+      "matchPackageNames": ["node"],
+      "automerge": false
+    },
+    {
       "description": "Agent CLIs release close to daily; batch them into one weekly PR \u2014 the hybrid capability guard (#1612) tolerates the lag",
       "groupName": "ai agent CLIs",
       "groupSlug": "ai-agent-clis",

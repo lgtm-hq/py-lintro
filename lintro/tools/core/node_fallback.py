@@ -91,10 +91,22 @@ NODE_ENGINE_REQUIREMENTS: dict[str, str] = {
     "html-validate": "^22.22.0 || >= 24.8.0",
 }
 
+#: Set to ``1`` by ``docker/tools.Dockerfile`` and inherited by every lintro
+#: image built on it. The image carries every Node tool, so a tool that is not
+#: installed there is an image regression, never a reason to download one at
+#: lint time: under this switch the registry fallback is refused (#3619), the
+#: same policy the integration suite applies to a missing tool (#465). The name
+#: is shared with ``tests/integration/_tools.py``.
+TOOLS_IMAGE_ENV = "LINTRO_TOOLS_IMAGE"
+
 # Packages whose fallback-selected notice has already been emitted. The notice
 # is diagnostic, not per-invocation news, so it is emitted once per process to
 # stay out of the way of a run that checks many files.
 _FALLBACK_NOTICES_EMITTED: set[str] = set()
+
+# Binaries whose refused-fallback error has already been logged, for the same
+# reason.
+_REFUSAL_NOTICES_EMITTED: set[str] = set()
 
 
 def reset_registry_fallback_notices() -> None:
@@ -104,6 +116,56 @@ def reset_registry_fallback_notices() -> None:
     notice more than once in a single process.
     """
     _FALLBACK_NOTICES_EMITTED.clear()
+    _REFUSAL_NOTICES_EMITTED.clear()
+
+
+def registry_fallback_disabled(env: Mapping[str, str] | None = None) -> bool:
+    """Report whether the ``bunx``/``npx`` registry fallback is refused.
+
+    It is refused inside the lintro tools image and the images built on it
+    (``LINTRO_TOOLS_IMAGE=1``). Everywhere else the fallback stays available.
+
+    Args:
+        env: Environment to read. Defaults to the process environment.
+
+    Returns:
+        True when lintro must not fetch a Node tool from the registry.
+    """
+    source = os.environ if env is None else env
+    return source.get(TOOLS_IMAGE_ENV, "") == "1"
+
+
+def registry_fallback_refusal(binary_name: str, spec: str) -> str:
+    """Explain why a Node tool missing from the lintro image is not fetched.
+
+    Args:
+        binary_name: Executable that is neither project-local nor on ``PATH``.
+        spec: The pinned ``package@version`` the fallback would have fetched.
+
+    Returns:
+        Message naming the missing executable, the refused fetch and the fix.
+    """
+    return (
+        f"{binary_name} is not installed, and inside the lintro image "
+        f"({TOOLS_IMAGE_ENV}=1) lintro does not fetch {spec} from the package "
+        "registry at lint time. The image ships every Node tool, so this is an "
+        "image regression; report it at "
+        "https://github.com/lgtm-hq/py-lintro/issues, or add "
+        f"{spec} to the project's devDependencies"
+    )
+
+
+def notify_registry_fallback_refused(binary_name: str, spec: str) -> None:
+    """Log once, as an error, that a Node tool's registry fallback was refused.
+
+    Args:
+        binary_name: Executable that is neither project-local nor on ``PATH``.
+        spec: The pinned ``package@version`` the fallback would have fetched.
+    """
+    if binary_name in _REFUSAL_NOTICES_EMITTED:
+        return
+    _REFUSAL_NOTICES_EMITTED.add(binary_name)
+    logger.error(registry_fallback_refusal(binary_name, spec))
 
 
 def split_npm_spec(spec: str) -> tuple[str, str | None]:
