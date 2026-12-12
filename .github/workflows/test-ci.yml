@@ -51,7 +51,7 @@ jobs:
   test-compat:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     with:
       publish-test-summary: false
       python-versions: '3.11,3.12,3.13,3.14,3.15'
@@ -71,17 +71,11 @@ jobs:
       # default `python` so stage-coverage-html still finds python-coverage.
       artifact-prefix: python_compat
       runner-image: ubuntu-26.04
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
       egress-preset: pypi
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the pypi preset baseline plus setup-uv's
-      # GitHub Releases fallback while the Astral mirror lags. Test jobs only
-      # DOWNLOAD from real PyPI (pypi.org + files.pythonhosted.org). Publish
-      # hosts (test.pypi.org, upload.pypi.org) are unused here; keep
-      # replace-mode so egress-preset: pypi cannot reintroduce them or
-      # upload.test.pypi.org (#1351).
+      # The only accepted preset grants upload.pypi.org and test.pypi.org.
+      # Tests only download from production PyPI (#1351).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -107,7 +101,7 @@ jobs:
   test-coverage:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     with:
       publish-test-summary: true
       python-version: '3.15'
@@ -124,17 +118,11 @@ jobs:
       pipeline-skip: false
       job-name: Python Coverage
       runner-image: ubuntu-26.04
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
       egress-preset: pypi
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the pypi preset baseline plus setup-uv's
-      # GitHub Releases fallback while the Astral mirror lags. Test jobs only
-      # DOWNLOAD from real PyPI (pypi.org + files.pythonhosted.org). Publish
-      # hosts (test.pypi.org, upload.pypi.org) are unused here; keep
-      # replace-mode so egress-preset: pypi cannot reintroduce them or
-      # upload.test.pypi.org (#1351).
+      # The only accepted preset grants upload.pypi.org and test.pypi.org.
+      # Tests only download from production PyPI (#1351).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -163,7 +151,7 @@ jobs:
   test-shell:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-shell.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-shell.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     with:
       job-name: 🐚 Shell Tests
       test-path: tests/bats
@@ -171,9 +159,9 @@ jobs:
       publish-test-summary: false
       draft-pr-skip: true
       runner-image: ubuntu-26.04
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
-      # The reusable accepts only shell-test (lgtm-ci v0.120.0).
+      # The reusable accepts only shell-test (lgtm-ci v0.121.1).
       egress-preset: shell-test
       # Replace semantics (see test-compat): the GitHub hosts and nothing else.
       # The shell-test preset's apt hosts are only for kcov, and coverage is
@@ -227,7 +215,7 @@ jobs:
 
       - name: Checkout
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
 
       - name: Setup Bun
         # Same action pin and bun version as lgtm-ci's setup-node action at
@@ -280,11 +268,11 @@ jobs:
     needs: [test-gate]
     if: always() && !cancelled()
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       contents: read
     with:
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       job-name: '🧪 Test Suite & Coverage'
       runner-image: ubuntu-26.04
       upstream-result: ${{ needs.test-gate.outputs.result }}
@@ -329,11 +317,11 @@ jobs:
 
       - name: Checkout
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
 
       - name: Setup Python and uv
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
         with:
           python-version: '3.15'
           install-dependencies: 'true'

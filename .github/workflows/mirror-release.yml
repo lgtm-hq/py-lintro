@@ -159,7 +159,7 @@ jobs:
         with:
           repository: lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
-          ref: 3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+          ref: 68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
           sparse-checkout: scripts/ci/
           sparse-checkout-cone-mode: true
           persist-credentials: false

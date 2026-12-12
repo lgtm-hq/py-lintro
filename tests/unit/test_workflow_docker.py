@@ -21,13 +21,11 @@ from tests.unit.workflow_wiring_helpers import (
     _LINTRO_REPORT_SCRIPT,
     _NIGHTLY_IMAGE_CONSUMERS,
     _NIGHTLY_IMAGE_STEP_CONSUMERS,
-    _OIDC_HOST,
     _PINNED_IMAGE_SITES,
     _PROMOTED_IMAGE_DIGESTS,
     _RELEASE_IMAGE_DIGEST_OUTPUTS,
     _RELEASE_IMAGE_JOBS,
     _REPO_ROOT,
-    _SIGSTORE_HOSTS,
     _canonical_lgtm_ci_pin,
     _evaluate_github_if,
     _github_event_name_is_pull_request_token,
@@ -606,36 +604,16 @@ def test_docker_ci_retries_dogfooding_lint_on_failure() -> None:
 
 @pytest.mark.parametrize("job_id", ["dogfooding-lint", "dogfooding_lint_retry"])
 def test_dogfood_lint_callers_carry_no_githubapp_grant(job_id: str) -> None:
-    """Dogfood lint callers must not allowlist githubapp.com (#2352, #2488).
-
-    harden-runner v2.21.0 block mode denied `hosted-compute-watchdog-*` and
-    `hosted-compute-request-orchestrator-*` under githubapp.com and long jobs
-    were reclaimed mid-run with exit 143, so #2353 added a `*.githubapp.com:443`
-    grant. v2.21.1 allows those hosts from GitHub meta on its own, so the grant
-    is redundant and must not come back. The reusable workflow's enforcing
-    harden-runner step reads `allowed-endpoints` verbatim, so the caller must
-    still carry the whole baseline — asserting a couple of baseline hosts
-    keeps a future edit from shrinking the list to one entry.
+    """The quality preset covers both attempts without a wildcard (#2488).
 
     Args:
-        job_id: Dogfooding lint caller whose egress allowlist is under test.
+        job_id: Dogfooding lint caller to inspect.
     """
-    docker_ci = _load_workflow(name="docker-ci.yml")
-    job_with = docker_ci["jobs"][job_id]["with"]
-    allowed = set(str(job_with["allowed-endpoints"]).split())
-
-    assert_that(job_with["egress-policy"]).is_equal_to("block")
-    assert_that(job_with["allowed-endpoints-mode"]).is_equal_to("append")
-    for endpoint in allowed:
-        assert_that(endpoint.lower()).described_as(endpoint).does_not_contain(
-            "githubapp.com",
-        )
-    assert_that(allowed).contains(
-        "github.com:443",
-        "api.github.com:443",
-        "ghcr.io:443",
-        "pypi.org:443",
-    )
+    options = _load_workflow(name="docker-ci.yml")["jobs"][job_id]["with"]
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(options["egress-preset"]).is_equal_to("quality")
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(options).does_not_contain_key("allowed-endpoints")
 
 
 @pytest.mark.parametrize("workflow_name", ["docker-ci.yml", "dogfood-nightly.yml"])
@@ -662,24 +640,6 @@ def test_dogfood_callers_disable_semgrep_version_network_check(
             f"{workflow_name}:{job_id}",
         ).is_equal_to("0")
         assert_that(job).does_not_contain_key("env")
-
-
-def test_dogfood_lint_callers_share_one_egress_allowlist() -> None:
-    """Both dogfood lint callers must carry the identical allowlist (#2352).
-
-    The reusable workflow's enforcing harden-runner step reads the caller's
-    `allowed-endpoints` verbatim, so each caller repeats the whole baseline.
-    Two hand-maintained copies drift silently — a host added for the primary
-    and forgotten on the retry fails only on the retry, during an incident.
-    """
-    docker_ci = _load_workflow(name="docker-ci.yml")
-    primary = str(docker_ci["jobs"]["dogfooding-lint"]["with"]["allowed-endpoints"])
-    retry = str(
-        docker_ci["jobs"]["dogfooding_lint_retry"]["with"]["allowed-endpoints"],
-    )
-
-    assert_that(primary.split()).is_equal_to(retry.split())
-    assert_that(primary.split()).does_not_contain_duplicates()
 
 
 @pytest.mark.parametrize(
@@ -1604,10 +1564,11 @@ def test_docker_image_jobs_share_one_allowed_endpoints_source() -> None:
     for job_name in ("docker-base", "docker-full", "docker-ai"):
         job = jobs[job_name]
         assert_that(job["with"]["allowed-endpoints"]).is_equal_to(expected)
-        assert_that(job["with"]["allowed-endpoints-mode"]).is_equal_to("replace")
+        assert_that(job["with"]["allowed-endpoints-mode"]).is_equal_to("append")
+        assert_that(job["with"]["egress-preset"]).is_equal_to("docker")
+        assert_that(job["with"]["egress-policy"]).is_equal_to("block")
         assert_that(job["needs"]).contains("resolve-endpoints")
-        # An empty output would blank the allowlist under replace semantics and
-        # block all egress, so the image jobs must not start without it.
+        # Without the resolver the image build loses its toolchain hosts.
         assert_that(_normalize_github_expr(job["if"])).contains(
             "needs.resolve-endpoints.result == 'success'",
         )
@@ -1639,13 +1600,27 @@ def test_resolve_endpoints_job_publishes_the_shared_allowlist() -> None:
     assert_that((_REPO_ROOT / resolve_steps[0]["env"]["ENDPOINTS_FILE"]).exists())
 
 
-def test_docker_allowlist_file_keeps_the_baseline_and_signing_hosts() -> None:
-    """The shared allowlist must stay a superset of the docker preset baseline.
+_IMAGE_EXTRAS = {
+    "deb.debian.org:80",
+    "pypi.org:443",
+    "files.pythonhosted.org:443",
+    "static.rust-lang.org:443",
+    "bun.sh:443",
+    "astral.sh:443",
+    "releases.astral.sh:443",
+    "sh.rustup.rs:443",
+    "registry.npmjs.org:443",
+    "crates.io:443",
+    "static.crates.io:443",
+    "index.crates.io:443",
+    "semgrep.dev:443",
+    "metrics.semgrep.dev:443",
+    "oauth2.sigstore.dev:443",
+}
 
-    ``allowed-endpoints-mode: replace`` means the list is passed verbatim to
-    harden-runner, so dropping a registry or sigstore host silently breaks
-    pushes or cosign signing on the next release only.
-    """
+
+def test_docker_allowlist_file_only_adds_image_hosts() -> None:
+    """The docker preset owns registry redirects, OIDC and signing hosts."""
     allowlist = (
         _REPO_ROOT / ".github" / "allowed-endpoints" / "docker-build-publish.txt"
     ).read_text(encoding="utf-8")
@@ -1656,19 +1631,48 @@ def test_docker_allowlist_file_keeps_the_baseline_and_signing_hosts() -> None:
     ]
 
     assert_that(endpoints).does_not_contain_duplicates()
-    for endpoint in (
-        "ghcr.io:443",
-        "registry-1.docker.io:443",
-        "auth.docker.io:443",
-        "pypi.org:443",
-        "files.pythonhosted.org:443",
-        # The full signing set, shared with the attesting-jobs test so the
-        # resolver-fed image jobs are held to the same hosts as every
-        # literal replace-mode list (#2562).
-        *sorted(_SIGSTORE_HOSTS),
-        _OIDC_HOST,
-    ):
-        assert_that(endpoints).contains(endpoint)
+    assert_that(set(endpoints)).is_equal_to(_IMAGE_EXTRAS)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [
+        ("docker-tools-candidate.yml", "candidate-build"),
+        ("docker-tools-promote.yml", "publish-fallback"),
+        ("docker-tools-publish.yml", "tools-image"),
+        ("docker-ai-tools-publish.yml", "ai-tools-image"),
+    ],
+)
+def test_tools_image_preset_additions(workflow: str, job: str) -> None:
+    """Limit docker additions to the toolchain for each image.
+
+    Args:
+        workflow: Workflow filename.
+        job: Reusable Docker caller.
+    """
+    options = _load_workflow(name=workflow)["jobs"][job]["with"]
+    expected = _IMAGE_EXTRAS | {
+        "dl.google.com:443",
+        "proxy.golang.org:443",
+        "sum.golang.org:443",
+        "storage.googleapis.com:443",
+    }
+    if job == "ai-tools-image":
+        expected = {
+            "deb.debian.org:80",
+            "downloads.cursor.com:443",
+            "files.pythonhosted.org:443",
+            "nodejs.org:443",
+            "oauth2.sigstore.dev:443",
+            "pypi.org:443",
+            "registry.npmjs.org:443",
+        }
+    assert_that(options["egress-preset"]).is_equal_to("docker")
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(sorted(options["allowed-endpoints"].split())).is_equal_to(
+        sorted(expected),
+    )
 
 
 def test_dogfood_tool_options_are_identical_and_give_gitleaks_a_timeout() -> None:
