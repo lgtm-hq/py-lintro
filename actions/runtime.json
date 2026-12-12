@@ -1,0 +1,10 @@
+{
+  "lintro": "0.188.1",
+  "app_digest": "sha256:8309ff78ab2f449e3e8f74bc2582bdc769d85cefb8263b12bb0623f3e4bc2b61",
+  "ai_digest": "sha256:9ddd25cbb9d3f5a80be5db433d94e43095b102c254d8f886294c3c253e253413",
+  "claude": "2.1.318",
+  "codex": "0.159.2",
+  "cursor": "2026.07.23-e383d2b",
+  "@commitlint/cli": "21.3.0",
+  "@commitlint/config-conventional": "21.3.0"
+}

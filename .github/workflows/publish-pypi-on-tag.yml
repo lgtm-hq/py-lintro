@@ -64,7 +64,8 @@ jobs:
       # steps, which fire only on an exact match with their own name.
       release_fault: ${{ steps.classify.outputs.release_fault }}
     steps:
-      - name: Harden runner
+      - &github-only
+        name: Harden runner
         # yamllint disable-line rule:line-length
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -771,6 +772,59 @@ jobs:
           TAGS: ${{ steps.meta-ai.outputs.tags }}
         run: scripts/ci/promote-ci-docker-images.sh
 
+  action-runtime:
+    name: Propose public action runtime
+    needs: [classify-tag, pypi-upload, docker-build, docker-promote]
+    if: >-
+      github.ref_type == 'tag' &&
+      !startsWith(github.ref_name, 'actions-v') &&
+      needs.classify-tag.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BRANCH: chore/action-runtime-${{ github.ref_name }}
+    steps:
+      - *github-only
+      - name: Checkout release pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate the runtime manifest
+        env:
+          FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
+          AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
+        run: python3 -m scripts.ci.update_action_runtime
+      # Keep the two tooling checkouts on Renovate-managed release SHAs.
+      - name: Checkout token action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: actions/create-github-app-token
+          ref: f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+          path: .release-token
+          persist-credentials: false
+      - name: Checkout signed commit tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lgtm-hq/lgtm-ci
+          ref: 3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0 lgtm-hq/lgtm-ci
+          path: .lgtm-ci-tooling
+          sparse-checkout: scripts/ci/
+          persist-credentials: false
+      - name: Mint release app token
+        id: app
+        uses: ./.release-token
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open runtime pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash scripts/ci/open-action-runtime-pr.sh
+
   notify-failure:
     name: Report release failure
     # #2562 PR (d): one deduplicated issue per failed tag run, with the
@@ -798,6 +852,7 @@ jobs:
       - npm-publish
       - docker-build
       - docker-promote
+      - action-runtime
     if: >-
       !cancelled() &&
       github.ref_type == 'tag' &&
