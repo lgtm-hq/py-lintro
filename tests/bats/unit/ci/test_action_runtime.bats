@@ -38,7 +38,9 @@ echo "$*" >>"$LOG"
 case "$1" in
 rev-parse) if [[ $2 == --show-toplevel ]]; then echo "$TREE"; else echo abc123; fi ;;
 fetch|tag) exit 0 ;;
-merge-base) [[ $3 == abc123 && $4 == origin/main && -z ${OFF_MAIN:-} ]] ;;
+merge-base)
+	if [[ $4 == origin/main ]]; then [[ $3 == abc123 && -z ${OFF_MAIN:-} ]]; else [[ -z ${BACKWARDS:-} ]]; fi
+	;;
 ls-remote) echo "${TAGS:-}" ;;
 show-ref) [[ -n ${LOCAL_TAG:-} ]] ;;
 show) [[ $2 == abc123:actions/runtime.json ]] && cat target.json ;;
@@ -48,6 +50,12 @@ STUB
 	cat >bin/docker <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$LOG"
+if [[ $* == *--format* ]]; then
+	key=app_digest
+	[[ $* == *py-lintro-ai* ]] && key=ai_digest
+	if [[ -n ${OTHER_VERSION:-} ]]; then echo '{"digest":"sha256:other"}'; else jq "{digest: .$key}" "$TREE/target.json"; fi
+	exit
+fi
 if [[ $* == *py-lintro-ai* && -n ${BAD_INDEX:-} ]]; then echo '{}'; exit; fi
 echo '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
 STUB
@@ -121,14 +129,17 @@ STUB
 	done
 	run bash "$TAGGER" 2.1.0
 	assert_success
+	run env BACKWARDS=1 bash "$TAGGER" 2.0.11 --push
+	assert_failure
+	[[ $output == *'older than actions-v2.0.10'* ]]
 	run bash "$TAGGER" 2.0.11 --push
 	assert_success
 	[[ $(grep -c '^tag ' "$LOG") == 1 ]]
 	grep -q '^lgtm-ai git push origin refs/tags/actions-v2.0.11$' "$LOG"
 }
 
-@test "off-main commit, existing local tag, missing wheel, invalid index or bad schema prevent tagging" {
-	for reason in OFF_MAIN LOCAL_TAG NO_WHEEL BAD_INDEX; do
+@test "off-main commit, existing local tag, missing wheel, invalid index, another version's digest or bad schema prevent tagging" {
+	for reason in OFF_MAIN LOCAL_TAG NO_WHEEL BAD_INDEX OTHER_VERSION; do
 		run env "$reason=1" bash "$TAGGER" 2.0.0 --push
 		assert_failure
 	done

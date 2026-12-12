@@ -14,12 +14,17 @@ Each stable CLI publication proposes [runtime.json](runtime.json) after PyPI upl
 image promotion. The rolling `chore/action-runtime` PR tracks the newest proposal.
 Review the pins before merging. The generator reads uv and Bun from `UV_VERSION` and
 `BUN_VERSION` in `docker/tools.Dockerfile`, provider versions from
-`docker/ai-tools.Dockerfile` and both commitlint packages from `package.json`. A
-proposal failure appears in the action runtime job. Rerun that job independently of CLI
-release recovery.
+`docker/ai-tools.Dockerfile` and both commitlint packages from `package.json`.
+
+A failed proposal does not fail the release and notifies nobody: it shows only as a red
+"Propose public action runtime" job, with an "Action runtime PR failed" annotation, on
+the release tag's run page. Check that job after each release and before tagging an
+action release, and rerun it independently of CLI release recovery. Only one proposal
+job runs at a time; if an older release's job is rerun while a newer one is waiting, the
+newer one can be cancelled and must be rerun by hand.
 
 A maintainer or authorized agent runs the following from a trusted checkout with Git,
-uv, jq, curl, Docker Buildx and lgtm-ai installed. Start at `2.0.0` once the first
+Python 3, jq, curl, Docker Buildx and lgtm-ai installed. Start at `2.0.0` once the first
 action has landed. For a manifest-only update increment the patch number. For a new
 action input or output increment the minor number and reset patch to zero. Never bump
 the major without a migration note. This script accepts only v2.
@@ -27,8 +32,10 @@ the major without a migration note. This script accepts only v2.
 1. Choose the reviewed merge commit on main. Replace `<sha>` with its full SHA and
    `2.0.0` with the intended version in both commands.
 2. Run `./scripts/ci/tag-action-release.sh 2.0.0 <sha>` to preview. The script fetches
-   main, verifies ancestry and the next unused tag, validates the selected manifest,
-   checks the PyPI wheel and resolves both image indexes for Linux amd64 and arm64.
+   main, verifies ancestry (on main, and not older than the newest action tag) and the
+   next unused tag, validates the selected manifest, checks the PyPI wheel, and requires
+   each pinned digest to be the Linux amd64 and arm64 index published under the pinned
+   lintro version.
 3. Confirm the printed commit and tag. Run
    `./scripts/ci/tag-action-release.sh 2.0.0 <sha> --push` to repeat validation, create
    the tag locally and push it through lgtm-ai. Action tags skip CLI publication.

@@ -33,6 +33,16 @@ next=$(printf '%s\n' "$tags" | jq -Rrs '
 	 | split(".") | map(tonumber)] | max |
 	if . == null then ["2.0.0"] else ["2.\(.[1]).\(.[2]+1)", "2.\(.[1]+1).0"] end')
 jq -e --arg v "$version" 'index($v) != null' <<<"$next" >/dev/null || fail "Expected next version from $next"
+# An action release must never move consumers backwards: the newest existing
+# action tag has to be an ancestor of the commit being tagged.
+latest=$(printf '%s\n' "$tags" | jq -Rrs '
+	[split("\n")[] | capture("refs/tags/actions-v(?<v>2\\.[0-9]+\\.[0-9]+)$").v]
+	| sort_by(split(".") | map(tonumber)) | last // empty')
+if [[ -n $latest ]]; then
+	git fetch --no-tags origin "+refs/tags/actions-v$latest:refs/lintro/latest-action-tag"
+	git merge-base --is-ancestor refs/lintro/latest-action-tag "$commit" ||
+		fail "Target is older than actions-v$latest"
+fi
 if git show-ref --verify --quiet "refs/tags/$tag"; then
 	fail "$tag already exists locally"
 fi
@@ -44,9 +54,16 @@ pins=$(python3 -I -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
 from actions._lib.runtime import validate
 print(json.dumps(validate(json.load(sys.stdin))))' "$root" <<<"$manifest")
-bash scripts/ci/mirror/wait-for-pypi-wheel.sh lintro "$(jq -r .lintro <<<"$pins")" 1
+lintro=$(jq -r .lintro <<<"$pins")
+bash scripts/ci/mirror/wait-for-pypi-wheel.sh lintro "$lintro" 1
 check_index() {
-	local image="ghcr.io/lgtm-hq/$1@$2"
+	local image="ghcr.io/lgtm-hq/$1@$2" published
+	# The pinned digest must be the index published under the pinned version,
+	# not merely some valid index of the same image.
+	published=$(docker buildx imagetools inspect "ghcr.io/lgtm-hq/$1:$lintro" \
+		--format '{{json .Manifest}}' | jq -r .digest)
+	[[ $published == "$2" ]] ||
+		fail "ghcr.io/lgtm-hq/$1:$lintro is $published, but the manifest pins $2"
 	docker buildx imagetools inspect --raw "$image" | jq -e '
 		(.mediaType == "application/vnd.oci.image.index.v1+json" or
 		 .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json") and
