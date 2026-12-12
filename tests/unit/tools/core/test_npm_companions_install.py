@@ -1,0 +1,475 @@
+"""``lintro install commitlint`` end to end, through the CLI (#3621).
+
+A stand-in package manager (``npm`` or ``bun``) records each call's argv and
+working directory, then behaves like the real one closely enough to be
+checked: a global add writes the packages into that manager's global layout
+and links the executable onto PATH; a project add writes them into
+``node_modules``, links ``node_modules/.bin`` and records the specs as
+devDependencies in ``package.json``; a bare restore installs what
+``package.json`` declares. Every test drives the real ``install`` command,
+including its ``--global`` and ``--upgrade`` flags.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess  # nosec B404 - runs the test's own stub with shell=False
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from assertpy import assert_that
+from click.testing import CliRunner
+
+from lintro.cli_utils.commands.install import install_command
+from lintro.tools.core.manifest_models import ManifestTool
+from lintro.tools.core.tool_registry import ManifestRegistry
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX executables and symlinks",
+)
+
+_CLI = "@commitlint/cli"
+_PRESET = "@commitlint/config-conventional"
+
+_STUB = """
+import json
+import os
+import sys
+from pathlib import Path
+
+manager = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"manager": manager, "cwd": os.getcwd(), "argv": args}))
+    log.write("\\n")
+specs = [arg for arg in args[1:] if not arg.startswith("-")]
+if "-g" in args:
+    prefix = Path(os.environ["STUB_GLOBAL"])
+    layout = "install/global/node_modules" if manager == "bun" else "lib/node_modules"
+    modules = prefix / layout
+    bindir = prefix / "bin"
+else:
+    project = Path.cwd()
+    modules = project / "node_modules"
+    bindir = modules / ".bin"
+    manifest_path = project / "package.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    declared = dict(manifest.get("devDependencies", {}))
+    if specs:
+        for spec in specs:
+            name, _, version = spec.rpartition("@")
+            declared[name] = version
+        manifest["devDependencies"] = declared
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    specs = [f"{name}@{spec.lstrip('^~')}" for name, spec in declared.items()]
+for spec in specs:
+    name, _, version = spec.rpartition("@")
+    package = modules.joinpath(*name.split("/"))
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "package.json").write_text(
+        json.dumps({"name": name, "version": version}),
+        encoding="utf-8",
+    )
+    if name == "@commitlint/cli":
+        cli = package / "cli.js"
+        cli.write_text(f"#!/bin/sh\\necho {version}\\n", encoding="utf-8")
+        cli.chmod(0o755)
+        bindir.mkdir(parents=True, exist_ok=True)
+        link = bindir / "commitlint"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(cli)
+"""
+
+
+@dataclass(frozen=True)
+class _Sandbox:
+    """A project, a fake global prefix and stub package managers.
+
+    Attributes:
+        project: Node project root (a git repository).
+        workdir: Subdirectory of the project the CLI runs from.
+        global_prefix: Directory the stubs treat as the global prefix.
+        log: File the stubs append one JSON line per call to.
+        tool: The shipped commitlint manifest entry.
+    """
+
+    project: Path
+    workdir: Path
+    global_prefix: Path
+    log: Path
+    tool: ManifestTool
+
+    @property
+    def cli_spec(self) -> str:
+        """Return the pinned ``@commitlint/cli`` spec."""
+        return f"{_CLI}@{self.tool.version}"
+
+    @property
+    def preset_spec(self) -> str:
+        """Return the pinned preset spec."""
+        return f"{_PRESET}@{self.preset_pin}"
+
+    @property
+    def preset_pin(self) -> str:
+        """Return lintro's pin of the preset."""
+        return next(c.version for c in self.tool.companions if c.package == _PRESET)
+
+    def calls(self) -> list[dict[str, object]]:
+        """Return the recorded package-manager calls, oldest first.
+
+        Returns:
+            One ``{"manager", "cwd", "argv"}`` mapping per call.
+        """
+        if not self.log.exists():
+            return []
+        lines = self.log.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines]
+
+    def run_manager(self, manager: str, *args: str) -> None:
+        """Run a stub directly, to set up what is already installed.
+
+        Args:
+            manager: ``npm`` or ``bun``.
+            *args: Arguments for the stub.
+        """
+        subprocess.run(  # nosec B603 - the test's own stub, fixed argv
+            [str(self.global_prefix.parent / "stubs" / manager), *args],
+            check=True,
+            cwd=self.project,
+        )
+        self.log.unlink()
+
+    def declare(self, dev_dependencies: dict[str, str]) -> None:
+        """Write the project's devDependencies.
+
+        Args:
+            dev_dependencies: Package name to declared spec.
+        """
+        manifest = {"name": "demo", "devDependencies": dev_dependencies}
+        (self.project / "package.json").write_text(
+            json.dumps(manifest),
+            encoding="utf-8",
+        )
+
+    def package_json(self) -> dict[str, object]:
+        """Return the project's parsed package.json.
+
+        Returns:
+            The manifest.
+        """
+        data: dict[str, object] = json.loads(
+            (self.project / "package.json").read_text(encoding="utf-8"),
+        )
+        return data
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Sandbox:
+    """Build the sandbox and point PATH and HOME at it.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The sandbox.
+    """
+    project = tmp_path / "repo"
+    (project / ".git").mkdir(parents=True)
+    (project / "package.json").write_text('{"name": "demo"}', encoding="utf-8")
+    (project / "package-lock.json").write_text("{}\n", encoding="utf-8")
+    (project / "bun.lock").write_text("lock\n", encoding="utf-8")
+    workdir = project / "packages" / "app"
+    workdir.mkdir(parents=True)
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for manager in ("npm", "bun"):
+        stub = stubs / manager
+        stub.write_text(f"#!{sys.executable}\n{_STUB}", encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    global_prefix = tmp_path / "global"
+    log = tmp_path / "calls.jsonl"
+    path = [str(global_prefix / "bin"), str(stubs), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("STUB_GLOBAL", str(global_prefix))
+    monkeypatch.setenv("STUB_LOG", str(log))
+    monkeypatch.chdir(workdir)
+    return _Sandbox(
+        project=project,
+        workdir=workdir,
+        global_prefix=global_prefix,
+        log=log,
+        tool=ManifestRegistry.load().get("commitlint"),
+    )
+
+
+def _install(manager: str, *flags: str) -> tuple[int, str]:
+    """Run ``lintro install commitlint`` through the CLI.
+
+    Args:
+        manager: Node package manager to force.
+        *flags: Extra flags such as ``--global`` or ``--upgrade``.
+
+    Returns:
+        The exit code and the output.
+    """
+    result = CliRunner().invoke(
+        install_command,
+        ["commitlint", "--yes", "--node-package-manager", manager, *flags],
+    )
+    return result.exit_code, result.output
+
+
+def _global_modules(sandbox: _Sandbox, manager: str) -> Path:
+    """Return the stub manager's global ``node_modules``.
+
+    Args:
+        sandbox: The sandbox.
+        manager: ``npm`` or ``bun``.
+
+    Returns:
+        The directory.
+    """
+    layout = "install/global/node_modules" if manager == "bun" else "lib/node_modules"
+    return sandbox.global_prefix / layout
+
+
+def _installed(modules: Path, package: str) -> str | None:
+    """Return the version of *package* installed under *modules*.
+
+    Args:
+        modules: A ``node_modules`` directory.
+        package: Package name.
+
+    Returns:
+        The version, or None when the package is absent.
+    """
+    manifest = modules.joinpath(*package.split("/"), "package.json")
+    if not manifest.exists():
+        return None
+    version: str = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    return version
+
+
+_GLOBAL_ADD = {"npm": ["install", "-g"], "bun": ["add", "-g"]}
+_DEV_ADD = {"npm": ["install", "-D"], "bun": ["add", "-D"]}
+
+_MANAGERS = pytest.mark.parametrize("manager", ["npm", "bun"])
+
+
+# ---------------------------------------------------------------------------
+# Fresh install
+# ---------------------------------------------------------------------------
+
+
+@_MANAGERS
+def test_global_flag_installs_both_pins_and_leaves_the_project_alone(
+    sandbox: _Sandbox,
+    manager: str,
+) -> None:
+    """``--global`` adds the CLI and preset globally and writes nothing local.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+    """
+    before = {p.name: p.read_bytes() for p in sandbox.project.iterdir() if p.is_file()}
+
+    code, output = _install(manager, "--global")
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.workdir),
+                "argv": [*_GLOBAL_ADD[manager], sandbox.cli_spec, sandbox.preset_spec],
+            },
+        ],
+    )
+    modules = _global_modules(sandbox, manager)
+    assert_that(_installed(modules, _PRESET)).is_equal_to(sandbox.preset_pin)
+    after = {p.name: p.read_bytes() for p in sandbox.project.iterdir() if p.is_file()}
+    assert_that(after).is_equal_to(before)
+    assert_that((sandbox.project / "node_modules").exists()).is_false()
+
+
+@_MANAGERS
+def test_project_install_adds_both_pins_from_the_project_root(
+    sandbox: _Sandbox,
+    manager: str,
+) -> None:
+    """Without ``--global`` both pins become devDependencies of the project.
+
+    The command runs in the detected project root, not the nested directory
+    lintro was started from, and the plan names what it adds.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+    """
+    code, output = _install(manager)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD[manager], sandbox.cli_spec, sandbox.preset_spec],
+            },
+        ],
+    )
+    assert_that(sandbox.package_json()["devDependencies"]).is_equal_to(
+        {_CLI: sandbox.tool.version, _PRESET: sandbox.preset_pin},
+    )
+    assert_that(output).contains(f"adds {sandbox.preset_spec} to devDependencies")
+
+
+# ---------------------------------------------------------------------------
+# The CLI is installed, the preset is not (or is at another version)
+# ---------------------------------------------------------------------------
+
+
+@_MANAGERS
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+@pytest.mark.parametrize("preset", [None, "1.0.0"], ids=["missing", "other-version"])
+def test_global_cli_at_pin_still_brings_the_preset_to_pin(
+    sandbox: _Sandbox,
+    manager: str,
+    flags: tuple[str, ...],
+    preset: str | None,
+) -> None:
+    """An installed CLI does not hide a missing or outdated global preset.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+        flags: Extra CLI flags.
+        preset: Preset version installed beforehand, or None for none.
+    """
+    sandbox.run_manager(manager, *_GLOBAL_ADD[manager], sandbox.cli_spec)
+    if preset is not None:
+        sandbox.run_manager(manager, *_GLOBAL_ADD[manager], f"{_PRESET}@{preset}")
+
+    code, output = _install(manager, "--global", *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).does_not_contain("already installed")
+    assert_that([call["argv"] for call in sandbox.calls()]).is_equal_to(
+        [[*_GLOBAL_ADD[manager], sandbox.preset_spec]],
+    )
+    modules = _global_modules(sandbox, manager)
+    assert_that(_installed(modules, _PRESET)).is_equal_to(sandbox.preset_pin)
+    rerun_code, rerun = _install(manager, "--global", *flags)
+    assert_that(rerun_code).is_equal_to(0)
+    assert_that(rerun).contains("All tools are already installed")
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+def test_project_cli_at_pin_adds_the_missing_preset(
+    sandbox: _Sandbox,
+    flags: tuple[str, ...],
+) -> None:
+    """A project that has the CLI but not the preset gets the preset added.
+
+    Args:
+        sandbox: The sandbox.
+        flags: Extra CLI flags.
+    """
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], sandbox.cli_spec)
+
+    code, output = _install("npm", *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": "npm",
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD["npm"], sandbox.preset_spec],
+            },
+        ],
+    )
+    assert_that(output).contains(f"adds {sandbox.preset_spec} to devDependencies")
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, _PRESET)).is_equal_to(sandbox.preset_pin)
+
+
+# ---------------------------------------------------------------------------
+# The project declares the CLI but not the preset
+# ---------------------------------------------------------------------------
+
+
+@_MANAGERS
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+@pytest.mark.parametrize("cli_installed", [False, True], ids=["fresh", "restored"])
+def test_declared_cli_gets_the_undeclared_preset_added(
+    sandbox: _Sandbox,
+    manager: str,
+    flags: tuple[str, ...],
+    cli_installed: bool,
+) -> None:
+    """The preset is added at its pin; the CLI declaration is left alone.
+
+    Install and ``--upgrade`` plan the same command, whether or not the
+    declared CLI is already installed: the add also restores the declared
+    dependencies.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+        flags: Extra CLI flags.
+        cli_installed: Whether the declared CLI was restored beforehand.
+    """
+    sandbox.declare({_CLI: sandbox.tool.version})
+    if cli_installed:
+        sandbox.run_manager(manager, "install")
+
+    code, output = _install(manager, *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD[manager], sandbox.preset_spec],
+            },
+        ],
+    )
+    assert_that(output).contains(f"adds {sandbox.preset_spec} to devDependencies")
+    assert_that(sandbox.package_json()["devDependencies"]).is_equal_to(
+        {_CLI: sandbox.tool.version, _PRESET: sandbox.preset_pin},
+    )
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+def test_declared_preset_keeps_the_project_pin(
+    sandbox: _Sandbox,
+    flags: tuple[str, ...],
+) -> None:
+    """A preset the project declares is restored at its own pin, never re-pinned.
+
+    Args:
+        sandbox: The sandbox.
+        flags: Extra CLI flags.
+    """
+    sandbox.declare({_CLI: sandbox.tool.version, _PRESET: "1.0.0"})
+    before = (sandbox.project / "package.json").read_bytes()
+
+    code, output = _install("npm", *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that([call["argv"] for call in sandbox.calls()]).is_equal_to([["install"]])
+    assert_that((sandbox.project / "package.json").read_bytes()).is_equal_to(before)
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, _PRESET)).is_equal_to("1.0.0")
+    assert_that(output).does_not_contain("to devDependencies")

@@ -56,6 +56,10 @@ class InstallPlan:
             that install the whole project's dependencies (``npm install``)
             rather than the tool alone. The plan display announces these
             (#2045).
+        package_json_additions: Tool name to the project root and the
+            companion specs its planned command adds to that project's
+            ``package.json`` as dev dependencies, so the plan can say the
+            file changes (#3621).
     """
 
     to_install: list[tuple[ManifestTool, str]] = field(default_factory=list)
@@ -65,6 +69,9 @@ class InstallPlan:
     skipped: list[tuple[ManifestTool, str]] = field(default_factory=list)
     manual: list[tuple[ManifestTool, str]] = field(default_factory=list)
     project_installs: dict[str, Path] = field(default_factory=dict)
+    package_json_additions: dict[str, tuple[Path, tuple[str, ...]]] = field(
+        default_factory=dict,
+    )
 
     @property
     def has_work(self) -> bool:

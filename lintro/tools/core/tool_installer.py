@@ -47,7 +47,11 @@ from lintro.tools.core.install_hints import (
 )
 from lintro.tools.core.install_plan import InstallPlan, InstallResult
 from lintro.tools.core.install_strategies import get_strategy
+from lintro.tools.core.install_strategies.npm_companions import (
+    package_json_additions,
+)
 from lintro.tools.core.install_strategies.npm_strategy import (
+    NpmStrategy,
     whole_project_install_root,
 )
 from lintro.tools.core.install_strategies.package_names import script_tool_name
@@ -300,31 +304,12 @@ class ToolInstaller:
         installed_version = self._get_installed_version(tool)
 
         if installed_version:
-            meets_min = self._version_meets_minimum(
+            self._plan_installed_tool(
+                plan,
+                tool,
                 installed_version,
-                tool.min_version,
+                upgrade=upgrade,
             )
-            meets_recommended = self._version_meets_minimum(
-                installed_version,
-                tool.version,
-            )
-            if meets_recommended:
-                plan.already_ok.append(tool)
-            elif upgrade or (not meets_min and tool.min_version != tool.version):
-                skip_reason = self._check_prerequisites(tool)
-                if skip_reason:
-                    plan.manual.append((tool, skip_reason))
-                    return
-                hint = self._get_install_command(tool, upgrade=True)
-                if self._is_manual_hint(hint):
-                    if self._has_install_script(tool):
-                        hint = f"{SCRIPT_HINT_PREFIX} ({tool.name})"
-                    else:
-                        plan.manual.append((tool, hint))
-                        return
-                plan.to_upgrade.append((tool, installed_version, hint))
-            else:
-                plan.outdated.append((tool, installed_version))
             return
 
         # Missing prerequisites → manual install (not a hard skip)
@@ -343,13 +328,113 @@ class ToolInstaller:
         plan.to_install.append((tool, hint))
         self._note_project_install(plan, tool, hint)
 
+    def _plan_installed_tool(
+        self,
+        plan: InstallPlan,
+        tool: ManifestTool,
+        installed_version: str,
+        *,
+        upgrade: bool,
+    ) -> None:
+        """Plan a tool that is already installed.
+
+        Args:
+            plan: Plan to add to.
+            tool: Tool to plan for.
+            installed_version: The tool's installed version.
+            upgrade: Whether to upgrade if below the recommended version.
+        """
+        meets_min = self._version_meets_minimum(installed_version, tool.min_version)
+        if self._version_meets_minimum(installed_version, tool.version):
+            if not self._plan_companions(plan, tool, installed_version):
+                plan.already_ok.append(tool)
+            return
+        if not upgrade and (meets_min or tool.min_version == tool.version):
+            plan.outdated.append((tool, installed_version))
+            return
+        skip_reason = self._check_prerequisites(tool)
+        if skip_reason:
+            plan.manual.append((tool, skip_reason))
+            return
+        hint = self._get_install_command(tool, upgrade=True)
+        if self._is_manual_hint(hint):
+            if not self._has_install_script(tool):
+                plan.manual.append((tool, hint))
+                return
+            hint = f"{SCRIPT_HINT_PREFIX} ({tool.name})"
+        plan.to_upgrade.append((tool, installed_version, hint))
+        self._note_project_install(plan, tool, hint)
+
+    def _plan_companions(
+        self,
+        plan: InstallPlan,
+        tool: ManifestTool,
+        installed_version: str,
+    ) -> bool:
+        """Plan the companions of a tool that is already at lintro's version.
+
+        The tool's own version says nothing about its companions: a preset
+        can be missing, or a lintro upgrade can move only the preset's pin.
+        Companion state is read from disk for the target this install uses
+        (#3621), so the check spawns nothing.
+
+        Args:
+            plan: Plan to add to.
+            tool: Installed tool, already at or above its recommended version.
+            installed_version: The tool's installed version.
+
+        Returns:
+            True when a companion action (or a manual hint for one) was
+            planned, so the tool is not reported as already installed.
+        """
+        strategy = get_strategy(tool.install_type)
+        if not tool.companions or not isinstance(strategy, NpmStrategy):
+            return False
+        repair = strategy.companion_hint(
+            self._context.environment,
+            tool,
+            executable=self._installed_executable(tool),
+        )
+        if repair is None:
+            return False
+        command, upgrading = repair
+        if self._is_manual_hint(command):
+            plan.manual.append((tool, command))
+        elif upgrading:
+            plan.to_upgrade.append((tool, installed_version, command))
+        else:
+            plan.to_install.append((tool, command))
+        self._note_project_install(plan, tool, command)
+        return True
+
+    def _installed_executable(self, tool: ManifestTool) -> Path | None:
+        """Return the path of the executable a run of *tool* will use.
+
+        Args:
+            tool: Installed tool.
+
+        Returns:
+            The executable's path, or None when the version command does not
+            name one that exists.
+        """
+        if not tool.version_command:
+            return None
+        main_cmd = self._resolved_version_command(tool)[0]
+        if has_path_separator(main_cmd):
+            return Path(main_cmd)
+        found = shutil.which(main_cmd)
+        return Path(found) if found is not None else None
+
     def _note_project_install(
         self,
         plan: InstallPlan,
         tool: ManifestTool,
         command: str,
     ) -> None:
-        """Record a planned command that installs the whole Node project.
+        """Record what a planned npm command does to the Node project.
+
+        Notes a command that installs the whole project, and the companion
+        packages a command adds to the project's ``package.json``.
 
         Args:
             plan: Plan to annotate.
@@ -358,9 +443,13 @@ class ToolInstaller:
         """
         if tool.install_type != "npm":
             return
-        root = whole_project_install_root(self._context.environment, command)
+        env = self._context.environment
+        root = whole_project_install_root(env, command)
         if root is not None:
             plan.project_installs[tool.name] = root
+        added = package_json_additions(env, tool, command)
+        if added and env.node_project is not None:
+            plan.package_json_additions[tool.name] = (env.node_project.root, added)
 
     def _check_prerequisites(self, tool: ManifestTool) -> str | None:
         """Check if prerequisites for installing a tool are met.

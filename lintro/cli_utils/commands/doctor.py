@@ -994,7 +994,10 @@ def _run_fix(
     )
     plan = installer.plan(tools=tool_names, upgrade=has_outdated)
     for tool, command in plan.to_install:
-        if tool.name in plan.project_installs:
+        if (
+            tool.name in plan.project_installs
+            or tool.name in plan.package_json_additions
+        ):
             render_planned_install(console, plan, tool, command)
     install_results = installer.execute(plan)
 

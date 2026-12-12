@@ -1,24 +1,23 @@
 """Companion npm packages installed with a tool (#3621).
 
 ``lintro install commitlint`` must pin ``@commitlint/config-conventional``
-beside ``@commitlint/cli``, install both to the same target, keep a project's
-own pin, and leave the working directory's ``package.json`` and lockfiles
-alone under ``--global``.
+beside ``@commitlint/cli``, install both to the same target and keep a
+project's own pin. These tests cover the planned commands, the manifest
+parsing and the single version source; ``test_npm_companions_install.py``
+runs the CLI end to end.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import stat
-import sys
+import shutil
+import subprocess  # nosec B404 - runs a fixed bash probe with shell=False
 from pathlib import Path
 
 import pytest
 from assertpy import assert_that
 
 from lintro.enums.install_context import InstallContext, PackageManager
-from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_strategies import InstallEnvironment, get_strategy
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.node_project import detect_node_project
@@ -27,7 +26,6 @@ from lintro.tools.core.manifest_models import (
     ManifestError,
     ManifestTool,
 )
-from lintro.tools.core.tool_installer import ToolInstaller
 from lintro.tools.core.tool_registry import ManifestRegistry
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -164,18 +162,42 @@ def test_a_companion_the_project_declares_keeps_its_pin(tmp_path: Path) -> None:
     assert_that(upgrade).is_equal_to("npm install -D @commitlint/cli@1.2.3")
 
 
-def test_a_declared_tool_is_restored_without_adding_companions(
+def test_a_declared_tool_gets_its_undeclared_companion_added(
     tmp_path: Path,
 ) -> None:
-    """A project that declares the tool owns its dependency set.
+    """A declared tool's restore still adds the companion the project lacks.
 
-    The declared-but-missing tool is restored from the lockfile with the
-    manager's install-all command, which never rewrites a pin.
+    ``npm install`` alone installs only what the project declares, so the
+    companion is added at its pin instead; the add restores the declared tool
+    in the same run.
 
     Args:
         tmp_path: Temporary directory provided by pytest.
     """
     _write_project(tmp_path, dev_dependencies={"@commitlint/cli": "1.2.3"})
+
+    hint = _npm_strategy().tool_hint(_env(tmp_path), _TOOL, upgrade=False)
+
+    assert_that(hint).is_equal_to(
+        "npm install -D @commitlint/config-conventional@4.5.6",
+    )
+
+
+def test_a_project_declaring_tool_and_companion_is_only_restored(
+    tmp_path: Path,
+) -> None:
+    """When the project declares both packages, lintro adds nothing.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+    """
+    _write_project(
+        tmp_path,
+        dev_dependencies={
+            "@commitlint/cli": "1.2.3",
+            "@commitlint/config-conventional": "^19.0.0",
+        },
+    )
 
     hint = _npm_strategy().tool_hint(_env(tmp_path), _TOOL, upgrade=False)
 
@@ -200,6 +222,61 @@ def test_global_install_ignores_the_project_declarations(tmp_path: Path) -> None
     )
 
     assert_that(hint).ends_with("@commitlint/config-conventional@4.5.6")
+
+
+@pytest.mark.parametrize(
+    ("declared", "local"),
+    [
+        (
+            {"@commitlint/config-conventional": "^19.0.0"},
+            "yarn add --dev @commitlint/cli@1.2.3",
+        ),
+        (
+            {"@commitlint/cli": "1.0.0", "@commitlint/config-conventional": "^19.0.0"},
+            "yarn install",
+        ),
+    ],
+    ids=["preset-declared", "both-declared"],
+)
+def test_berry_global_hint_keeps_the_project_pins(
+    tmp_path: Path,
+    declared: dict[str, str],
+    local: str,
+) -> None:
+    """The project-local command a Yarn Berry hint suggests skips declared pins.
+
+    Yarn Berry has no global install, so ``--global`` there becomes a manual
+    hint naming a project-local ``yarn add``. That command must not
+    overwrite a package the project already declares.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        declared: devDependencies the project declares.
+        local: The project-local command the hint must suggest.
+    """
+    root = tmp_path / "berry"
+    root.mkdir()
+    manifest = {
+        "name": "demo",
+        "packageManager": "yarn@4.5.0",
+        "devDependencies": declared,
+    }
+    (root / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    env = InstallEnvironment(
+        install_context=InstallContext.PIP,
+        available_managers=frozenset({PackageManager.YARN}),
+        node_project=detect_node_project(root),
+        prefer_global=True,
+    )
+
+    hints = [
+        _npm_strategy().tool_hint(env, _TOOL, upgrade=upgrade)
+        for upgrade in (False, True)
+    ]
+
+    for hint in hints:
+        assert_that(hint).contains(f"Run `{local}` to add it")
+        assert_that(hint).does_not_contain("config-conventional@4.5.6`")
 
 
 # ---------------------------------------------------------------------------
@@ -316,7 +393,12 @@ def test_shipped_companion_pins_come_from_package_json() -> None:
 
 
 def test_renovate_groups_every_companion_with_the_linting_tools() -> None:
-    """Renovate updates each companion together with the tool it serves."""
+    """Renovate groups each companion with the tool it serves.
+
+    This checks group membership only. The guard that a companion pin is
+    the one Renovate updates is
+    :func:`test_shipped_companion_pins_come_from_package_json`.
+    """
     rules = json.loads((_REPO_ROOT / "renovate.json").read_text())["packageRules"]
     linting = next(rule for rule in rules if rule.get("groupSlug") == "linting-tools")
     registry = ManifestRegistry.load()
@@ -329,81 +411,57 @@ def test_renovate_groups_every_companion_with_the_linting_tools() -> None:
             )
 
 
-# ---------------------------------------------------------------------------
-# End to end: `lintro install commitlint --global`
-# ---------------------------------------------------------------------------
-
-
-def _write_executable(path: Path, body: str) -> None:
-    """Write a POSIX shell script and mark it executable.
+def _shell_function(name: str) -> str:
+    """Return one function's source from ``scripts/utils/install-tools.sh``.
 
     Args:
-        path: Script path.
-        body: Script body, without the shebang line.
+        name: Function name.
+
+    Returns:
+        The definition, from its name through its closing brace.
     """
-    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    script = _REPO_ROOT / "scripts" / "utils" / "install-tools.sh"
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = lines.index("}", start)
+    return "\n".join(lines[start : end + 1])
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stubs")
-def test_global_install_leaves_the_project_files_untouched(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``--global`` installs both pinned packages and writes nothing to the repo.
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
+def test_shell_installer_reads_companions_from_the_manifest() -> None:
+    """``install-tools.sh`` installs exactly the manifest's companions.
 
-    A stand-in ``npm`` records its argv and working directory, then installs a
-    ``commitlint`` stub on PATH, as a real global install would.
-
-    Args:
-        tmp_path: Temporary directory provided by pytest.
-        monkeypatch: Pytest monkeypatch fixture.
+    The image installer and ``lintro install`` read one list of companion
+    names, so no command in the script may name a companion itself; the
+    commitlint block takes its packages from ``get_companion_specs``.
     """
-    project = _write_project(tmp_path / "repo")
-    (project / "bun.lock").write_text("lock\n", encoding="utf-8")
-    before = {p.name: p.read_bytes() for p in project.iterdir()}
-    registry = ManifestRegistry.load()
-    tool = registry.get("commitlint")
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    log = tmp_path / "npm.log"
-    _write_executable(
-        bindir / "npm",
-        f'pwd > "{log}"\nprintf "%s\\n" "$@" >> "{log}"\n'
-        f"printf '#!/bin/sh\\necho {tool.version}\\n' > \"{bindir}/commitlint\"\n"
-        f'chmod +x "{bindir}/commitlint"\n',
-    )
-    monkeypatch.setenv("PATH", os.pathsep.join([str(bindir), "/usr/bin", "/bin"]))
-    monkeypatch.chdir(project)
-    installer = ToolInstaller(
-        registry,
-        RuntimeContext(
-            install_context=InstallContext.PIP,
-            platform_label="test",
-            environment=InstallEnvironment(
-                install_context=InstallContext.PIP,
-                available_managers=frozenset({PackageManager.NPM}),
-                node_project=detect_node_project(project),
-                explicit_node_manager=PackageManager.NPM,
-                prefer_global=True,
-            ),
-            is_ci=False,
-        ),
-    )
-
-    results = installer.execute(installer.plan(["commitlint"]))
-
-    recorded = log.read_text(encoding="utf-8").splitlines()
-    companion = tool.companions[0]
-    assert_that([r.outcome.name for r in results]).is_equal_to(["SUCCESS"])
-    assert_that(recorded[1:]).is_equal_to(
+    bash = shutil.which("bash")
+    assert bash is not None  # narrow type for mypy
+    script = "\n".join(
         [
-            "install",
-            "-g",
-            f"@commitlint/cli@{tool.version}",
-            f"{companion.package}@{companion.version}",
+            "set -euo pipefail",
+            f"PROJECT_ROOT={_REPO_ROOT}",
+            _shell_function("get_companion_specs"),
+            "get_companion_specs commitlint",
         ],
     )
-    assert_that({p.name: p.read_bytes() for p in project.iterdir()}).is_equal_to(
-        before,
+    result = subprocess.run(  # nosec B603 - fixed argv
+        [bash, "-c", script],
+        capture_output=True,
+        check=True,
+        text=True,
     )
+    tool = ManifestRegistry.load().get("commitlint")
+    installer = (_REPO_ROOT / "scripts" / "utils" / "install-tools.sh").read_text(
+        encoding="utf-8",
+    )
+    code = [
+        line for line in installer.splitlines() if not line.lstrip().startswith("#")
+    ]
+
+    assert_that(result.stdout.split()).is_equal_to(
+        [f"{c.package}@{c.version}" for c in tool.companions],
+    )
+    for companion in tool.companions:
+        naming = [line for line in code if companion.package in line]
+        assert_that(naming).described_as(companion.package).is_empty()

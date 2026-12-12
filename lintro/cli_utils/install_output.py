@@ -64,6 +64,7 @@ def render_planned_install(
         command: The planned command.
     """
     console.print(f"    {tool.name:<20} [dim]{escape(command)}[/dim]")
+    render_package_json_additions(console, plan, tool)
     root = plan.project_installs.get(tool.name)
     if root is None:
         return
@@ -71,6 +72,33 @@ def render_planned_install(
         f"      [yellow]installs the whole project's dependencies "
         f"(`{escape(command)}` in {escape(str(root))}), not only "
         f"{tool.name}[/yellow]",
+        highlight=False,
+    )
+
+
+def render_package_json_additions(
+    console: Console,
+    plan: InstallPlan,
+    tool: ManifestTool,
+) -> None:
+    """Say which companion packages a planned command adds to package.json.
+
+    A project install adds each companion the project does not declare as a
+    dev dependency, so the project owner must see that ``package.json``
+    changes (#3621).
+
+    Args:
+        console: Console to print to.
+        plan: Plan the command belongs to.
+        tool: Tool the command was planned for.
+    """
+    entry = plan.package_json_additions.get(tool.name)
+    if entry is None:
+        return
+    project_root, specs = entry
+    console.print(
+        f"      [yellow]adds {escape(', '.join(specs))} to devDependencies in "
+        f"{escape(str(project_root / 'package.json'))}[/yellow]",
         highlight=False,
     )
 
