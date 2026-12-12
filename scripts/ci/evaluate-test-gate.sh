@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Evaluate upstream test job results for the required org-ruleset gate.
 # Fails when any upstream job reports "failure" or "cancelled"; treats
-# "skipped" (draft PRs, pipeline-skip) as acceptable.
+# "skipped" (draft PRs, pipeline-skip) as acceptable for the reusable test
+# jobs. test-npm has no skip path of its own, so anything but "success" fails.
 #
 # Required environment variables:
 #   COMPAT_RESULT  - needs.test-compat.result
@@ -17,7 +18,8 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 Evaluate upstream test job results for the required org-ruleset gate.
 
 Fails when any upstream job reports "failure" or "cancelled"; treats
-"skipped" (draft PRs, pipeline-skip) as acceptable.
+"skipped" (draft PRs, pipeline-skip) as acceptable for the reusable test
+jobs. test-npm has no skip path of its own, so anything but "success" fails.
 
 Usage:
   COMPAT_RESULT=success COVERAGE_RESULT=success SHELL_RESULT=success \
@@ -43,13 +45,16 @@ echo "test-shell:    ${SHELL_RESULT}"
 echo "test-npm:      ${NPM_RESULT}"
 
 failed=()
-for job in "test-compat:${COMPAT_RESULT}" "test-coverage:${COVERAGE_RESULT}" "test-shell:${SHELL_RESULT}" "test-npm:${NPM_RESULT}"; do
+for job in "test-compat:${COMPAT_RESULT}" "test-coverage:${COVERAGE_RESULT}" "test-shell:${SHELL_RESULT}"; do
 	name="${job%%:*}"
 	result="${job##*:}"
 	if [[ "${result}" == "failure" || "${result}" == "cancelled" ]]; then
 		failed+=("${name} (${result})")
 	fi
 done
+if [[ "${NPM_RESULT}" != "success" ]]; then
+	failed+=("test-npm (${NPM_RESULT})")
+fi
 
 if ((${#failed[@]} > 0)); then
 	printf '::error::Upstream test jobs failed: %s\n' "${failed[*]}"

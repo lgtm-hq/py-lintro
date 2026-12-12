@@ -264,10 +264,57 @@ def test_test_ci_runs_the_npm_launcher_tests_and_gates_on_them() -> None:
     assert_that(evaluate[0]["env"]["NPM_RESULT"]).is_equal_to(
         "${{ needs.test-npm.result }}",
     )
-    gate_script = (_REPO_ROOT / "scripts" / "ci" / "evaluate-test-gate.sh").read_text(
-        encoding="utf-8",
+
+
+@pytest.mark.parametrize(
+    ("results", "expected_exit"),
+    [
+        (("success", "success", "success", "success"), 0),
+        (("skipped", "skipped", "skipped", "success"), 0),
+        (("success", "success", "success", "skipped"), 1),
+        (("success", "success", "success", "failure"), 1),
+        (("success", "failure", "success", "success"), 1),
+        (("cancelled", "success", "success", "success"), 1),
+    ],
+    ids=[
+        "all-success",
+        "reusable-jobs-skipped",
+        "npm-skipped",
+        "npm-failure",
+        "coverage-failure",
+        "compat-cancelled",
+    ],
+)
+def test_test_gate_requires_the_npm_job_to_succeed(
+    results: tuple[str, str, str, str],
+    expected_exit: int,
+) -> None:
+    """The gate fails on a failed job and on an npm job that did not succeed.
+
+    The reusable test jobs skip on draft pull requests, so a skip passes for
+    them. ``test-npm`` has no skip path of its own: a skipped result means it
+    did not run, which must not pass the required gate.
+
+    Args:
+        results: Results for test-compat, test-coverage, test-shell, test-npm.
+        expected_exit: Exit code the gate script must return.
+    """
+    compat, coverage, shell, npm = results
+    completed = subprocess.run(  # nosec B603 B607 - fixed argv, repo script
+        ["bash", str(_REPO_ROOT / "scripts" / "ci" / "evaluate-test-gate.sh")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "COMPAT_RESULT": compat,
+            "COVERAGE_RESULT": coverage,
+            "SHELL_RESULT": shell,
+            "NPM_RESULT": npm,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    assert_that(gate_script).contains(': "${NPM_RESULT:?}"', "test-npm:${NPM_RESULT}")
+
+    assert_that(completed.returncode).is_equal_to(expected_exit)
 
 
 def test_test_ci_suite_coverage_gate_mirrors_test_gate() -> None:
