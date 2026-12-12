@@ -1,8 +1,8 @@
 # Check one commit message
 
 Use this action to check a pull request title or a complete commit message. It writes a
-job summary and two outputs. It posts nothing and needs at most `contents: read`. The
-caller decides which verdicts fail the job.
+job summary and two outputs. It posts nothing and needs at most `contents: read`. Only a
+passing verdict succeeds.
 
 For a title on `pull_request_target`, use an empty workspace. No checkout, Docker, Git
 history or token is needed. Replace `<sha>` with the full action release SHA.
@@ -35,9 +35,15 @@ steps:
 | `usage-error` | 2           | Empty or whitespace-only message, invalid path or refused config.                   |
 | `no-verdict`  | 3           | Unsupported runner, failed installation, missing or broken config, or tool failure. |
 
-The step succeeds when it publishes a result, including a failure verdict. Require
-`steps.title.outputs.verdict == 'pass'` before proceeding. Treat missing outputs as a
-failed check.
+The step writes both outputs and the summary before exiting with the detailed code.
+Publishing failures also fail the step. Set `continue-on-error: true` on the action step
+for a non-blocking check. In that case inspect `steps.title.outcome` and both outputs.
+Treat missing outputs as a failed check.
+
+The log names the rules and their messages or explains why the check could not run.
+Workflow command processing is suspended while printing diagnostics. The summary
+includes rule names only for the built-in configuration. It never includes the message
+or repository diagnostics.
 
 ## Trust boundary
 
@@ -45,27 +51,47 @@ By default the action installs its own conventional commits preset and runs Lint
 outside the workspace. It ignores repository tools and configuration. Paths must stay
 inside their respective roots, including through symlinks.
 
-Opting in lets commitlint load **executable code** from the working directory or the
-selected file. Only use trusted checkouts with `persist-credentials: false`. Never check
-out a pull request head in a privileged title job. Keep secrets, provider logins, SSH
-agents and write permissions out of the job.
+Opting in lets commitlint execute repository code. **Using opt-in under
+`pull_request_target` with a checkout of the pull request head is remote code
+execution.** Use only trusted checkouts with `persist-credentials: false`.
 
-The action refuses opt-in when Git reports an extra HTTP header or credential setting,
-or when a nonempty environment variable name suggests a token (including read-only
-tokens), PAT, secret, password, credential, private or access key, API key,
-authorization header, SSH agent or Git askpass helper. It cannot determine token scopes,
-recognize arbitrary secret names or inspect every credential file. The caller owns job
-permissions and credential isolation.
+The credential check is a heuristic. Code running on the runner can reach the job's
+`GITHUB_TOKEN` whether or not it appears in the environment. Opt in only with
+`permissions: {}` or read-only permissions and no secrets, provider logins or SSH
+agents.
+
+The action checks Git settings in the working directory and at the selected config file,
+including its resolved location. It rejects extra HTTP headers, credentials in remote
+URLs, custom SSH commands and credential settings except plain system or global helper
+names and paths. It also checks nonempty environment variable names for tokens
+(including read-only tokens), PATs, secrets, passwords, credentials, private or access
+keys, API keys, authorization headers, SSH agents and Git askpass helpers. It cannot
+determine token scopes, recognize arbitrary secret names or inspect every credential
+file.
 
 ## Runner and network
 
-Use Linux x86-64 with Bash, Python 3.11+, Node.js 22.12+, Git, curl, tar, unzip and
-coreutils. Other platforms with Bash and Python return `no-verdict`. Without those
-prerequisites the step itself can fail.
+Use Linux x86-64 with glibc, Bash, CPython 3.14, Node.js 22.12+, Git, curl, tar, unzip
+and coreutils. Arm64 is not supported yet. Other platforms with Bash and Python return
+`no-verdict`. Without these prerequisites the step itself can fail.
 
-The [runtime manifest](../runtime.json) pins uv, Bun, Lintro, the commitlint CLI and its
-conventional preset. A cold default run uses HTTPS on port 443 to these hosts, excluding
-the runner's own action download and checkout traffic.
+Pinning the action SHA pins the [runtime manifest](../runtime.json) and both locks.
+
+- The action checks the Linux x86-64 uv and Bun archives against the manifest's SHA-256
+  digests before extraction. Release automation verifies the archives against the
+  vendors' published checksum files.
+- [requirements.txt](requirements.txt) locks Lintro and its complete Python dependency
+  set for CPython 3.14 on Linux x86-64. uv accepts only wheels matching a listed SHA-256
+  hash.
+- [bun.lock](bun.lock) pins the two direct commitlint packages and their transitive
+  dependencies with SHA-512 integrity hashes. Bun installs the frozen lock with
+  lifecycle scripts disabled.
+- The runner image, installed interpreters (including Node.js), system tools and
+  optional repository code are supplied by the caller and are outside these hashes. The
+  action uses a temporary home and private uv and Bun caches.
+
+A cold default run uses HTTPS on port 443 to these hosts, excluding the runner's own
+action download and checkout traffic.
 
 - `github.com` and `release-assets.githubusercontent.com` serve uv and Bun.
 - `pypi.org` and `files.pythonhosted.org` serve Lintro and its dependencies.

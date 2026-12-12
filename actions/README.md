@@ -11,10 +11,19 @@ release and keep the tag in the comment.
 ## Releasing an action
 
 Each stable CLI publication proposes [runtime.json](runtime.json) after PyPI upload and
-image promotion. The rolling `chore/action-runtime` PR tracks the newest proposal.
-Review the pins before merging. The generator reads uv and Bun from `UV_VERSION` and
-`BUN_VERSION` in `docker/tools.Dockerfile`, provider versions from
-`docker/ai-tools.Dockerfile` and both commitlint packages from `package.json`.
+image promotion, together with the hashed Python requirements for the action. The
+rolling `chore/action-runtime` PR tracks the newest proposal. Review the pins before
+merging. The generator reads uv and Bun from `UV_VERSION` and `BUN_VERSION` in
+`docker/tools.Dockerfile`, provider versions from `docker/ai-tools.Dockerfile` and both
+commitlint packages from `package.json`.
+
+The release job runs `scripts/ci/generate-action-runtime.sh` to fetch the Linux x86-64
+archives and vendor checksum files, compile the wheel hashes with the verified uv
+release, and run the manifest generator. If the root commitlint pins change, update both
+exact versions in `commit-message/package.json` and run
+`bun install --lockfile-only --ignore-scripts` in that directory in the same change. The
+generator rejects stale direct versions and unhashed packages. The tag script checks the
+locks from the selected commit.
 
 A failed proposal does not fail the release and notifies nobody: it shows only as a red
 "Propose public action runtime" job, with an "Action runtime PR failed" annotation, on

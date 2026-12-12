@@ -15,6 +15,8 @@ ACTION = runtime.MANIFEST.parent / "commit-message"
 def test_action_contract() -> None:
     """Inputs cross the shell boundary only as environment values."""
     action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
+    references = re.findall(r"inputs\.([\w-]+)", str(action))
+    assert_that(set(references)).is_equal_to(set(action["inputs"]))
     assert_that(set(action["inputs"])).is_equal_to(
         {"message", "working-directory", "config", "allow-repo-config"},
     )
@@ -34,7 +36,13 @@ def test_runtime_sources() -> None:
     script = (ACTION / "check.sh").read_text(encoding="utf-8")
     assert_that(script).contains('python3 -I "$lib/runtime.py" "$1"')
     assert_that(set(re.findall(r"\$\(pin ([^)]*)\)", script))).is_equal_to(
-        {"uv", "bun", "lintro", "@commitlint/cli", "@commitlint/config-conventional"},
+        {"uv", "bun", "uv_linux_x86_64_sha256", "bun_linux_x86_64_sha256"},
+    )
+    assert_that(script).contains(
+        "pin check-locks",
+        "--require-hashes",
+        "--only-binary :all:",
+        "--frozen-lockfile --ignore-scripts",
     )
     for source in ACTION.glob("*.sh"):
         contents = source.read_text(encoding="utf-8")
@@ -109,3 +117,54 @@ def test_publish(tmp_path: Path, code: int, expected: str, status: int) -> None:
         f"verdict={expected}\nexit-code={status}\n",
     )
     assert_that(summary.read_text(encoding="utf-8")).contains(expected, str(status))
+
+
+@pytest.mark.parametrize(
+    ("setting", "unsafe"),
+    [
+        (b"system\0credential.helper\nosxkeychain\0", False),
+        (b"global\0credential.helper\nmanager-core\0", False),
+        (b"global\0credential.helper\n!echo password\0", True),
+        (b"local\0core.sshcommand\nssh -i key\0", True),
+        (b"local\0remote.origin.url\nhttps://token@github.com/org/repo\0", True),
+        (b"local\0remote.origin.pushurl\nhttps://x:pass@example.com/\0", True),
+        (b"local\0http.https://github.com/.extraheader\nauth\0", True),
+        (b"local\0remote.origin.url\nhttps://github.com/org/repo\0", False),
+    ],
+)
+def test_git_config_scope(setting: bytes, unsafe: bool) -> None:
+    """Distinguish plain credential helpers from sensitive Git settings."""
+    assert_that(inputs.git_credentials(setting)).is_equal_to(unsafe)
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_safe_diagnostics(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    owned: bool,
+) -> None:
+    """Workflow commands cannot escape the log or enter the job summary."""
+    summary = tmp_path / "summary"
+    report = tmp_path / "report"
+    report.write_text(
+        '{"results":[{"issues":[{"code":"type-empty","message":"::error::unsafe"}]}]}',
+        encoding="utf-8",
+    )
+    findings, reason = verdict.diagnostics(report, "fallback")
+    code = verdict.publish(
+        1,
+        tmp_path / "output",
+        summary,
+        findings=findings,
+        reason=reason,
+        owned=owned,
+    )
+    assert_that(code).is_equal_to(1)
+    log = capsys.readouterr().out.splitlines()
+    token = log[0].removeprefix("::stop-commands::")
+    assert_that(token).matches("^[0-9a-f]{64}$")
+    assert_that(log[-1]).is_equal_to(f"::{token}::")
+    assert_that(log[1:-1]).contains("[type-empty] ::error::unsafe")
+    content = summary.read_text(encoding="utf-8")
+    assert_that(content).does_not_contain("unsafe")
+    assert_that("type-empty" in content).is_equal_to(owned)

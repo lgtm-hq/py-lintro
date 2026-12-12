@@ -43,7 +43,9 @@ merge-base)
 	;;
 ls-remote) echo "${TAGS:-}" ;;
 show-ref) [[ -n ${LOCAL_TAG:-} ]] ;;
-show) [[ $2 == abc123:actions/runtime.json ]] && cat target.json ;;
+show)
+	if [[ $2 == abc123:actions/runtime.json ]]; then cat target.json; else cat "${2#abc123:}"; fi
+	;;
 *) exit 8 ;;
 esac
 STUB
@@ -148,4 +150,30 @@ STUB
 	assert_failure
 	[[ $output == *'unsupported runtime schema'* ]]
 	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}
+
+@test "a stale lock in the selected tree blocks an action tag" {
+	echo 'lintro==0.0.0' >actions/commit-message/requirements.txt
+	run bash "$TAGGER" 2.0.0 --push
+	assert_failure
+	[[ $output == *'hashed Python requirement'* ]]
+	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}
+
+@test "runtime generation rejects a corrupt uv before running a compiler" {
+	mkdir docker
+	cp "$PROJECT_ROOT/docker/tools.Dockerfile" docker/
+	cp "$PROJECT_ROOT/scripts/ci/ai_tools_arg_pin.py" scripts/ci/
+	cat >bin/curl <<'STUB'
+#!/usr/bin/env bash
+printf 'corrupt' >"${!#}"
+STUB
+	cat >bin/tar <<'STUB'
+#!/usr/bin/env bash
+touch "$TREE/extracted"
+STUB
+	chmod +x bin/tar
+	run bash "$PROJECT_ROOT/scripts/ci/generate-action-runtime.sh"
+	assert_failure
+	[[ ! -e extracted ]]
 }

@@ -2,11 +2,12 @@
 
 import os
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 _CREDENTIAL = re.compile(
-    r"TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY|API_?KEY|ACCESS_KEY|"
+    r"TOKEN(?:_|$)|SECRET(?:_|$)|PASSWORD|CREDENTIAL|PRIVATE_KEY|API_?KEY|ACCESS_KEY|"
     r"AUTHORIZATION|SSH_AUTH_SOCK|(^|_)PAT($|_)|^GIT_ASKPASS$|"
     r"^(OPENAI|ANTHROPIC|CURSOR|GEMINI|CLAUDE|CODEX|GITHUB|GH)_.*KEY$",
     re.IGNORECASE,
@@ -63,8 +64,45 @@ def validate(env: Mapping[str, str]) -> None:
         raise ValueError("config must be a file")
 
 
+def git_credentials(data: bytes) -> bool:
+    """Inspect NUL-separated Git config without printing secrets.
+
+    Args:
+        data: Output of git config --show-scope --null --list.
+
+    Returns:
+        Whether settings expose credentials or a custom SSH command.
+    """
+    fields = data.split(b"\0")
+    if fields.pop() or len(fields) % 2:
+        return True
+    pairs = iter(fields)
+    for scope, entry in zip(pairs, pairs, strict=True):
+        key, _, value = entry.partition(b"\n")
+        key = key.lower()
+        if key.endswith(b".extraheader") or key == b"core.sshcommand":
+            return True
+        if key.startswith(b"credential."):
+            if (
+                scope in {b"global", b"system"}
+                and key == b"credential.helper"
+                and re.fullmatch(rb"[\w./-]*", value)
+            ):
+                continue
+            return True
+        if (
+            key.startswith(b"remote.")
+            and key.endswith((b".url", b".pushurl"))
+            and re.search(rb"://[^/]*@", value)
+        ):
+            return True
+    return False
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--git"]:
+        raise SystemExit(int(git_credentials(sys.stdin.buffer.read())))
     try:
         validate(os.environ)
     except (OSError, RuntimeError, ValueError):
-        raise SystemExit("Invalid action inputs or unsafe repository config") from None
+        raise SystemExit(2) from None

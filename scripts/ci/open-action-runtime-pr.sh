@@ -46,7 +46,8 @@ fi
 
 bash .lgtm-ci-tooling/scripts/ci/git/create-signed-commit.sh \
 	--mode reset --base "$base" --branch "$branch" \
-	--repository "$repo" --message "$title" --file actions/runtime.json
+	--repository "$repo" --message "$title" --file actions/runtime.json \
+	--file actions/commit-message/requirements.txt
 
 if [[ -n $existing ]]; then
 	gh pr edit "$number" --repo "$repo" --title "$title" --body "$body"
