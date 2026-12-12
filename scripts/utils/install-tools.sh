@@ -65,6 +65,33 @@ print(mod['get_min_version'](mod['ToolName']('$tool_name')))
 	echo "$version"
 }
 
+# Print the companion npm packages a tool installs with (install.companions in
+# lintro/tools/manifest.src.json, the list `lintro install` also reads) as
+# space-separated "package@version" specs, versions from _tool_versions.py.
+# Prints nothing for a tool without companions (#3621).
+get_companion_specs() {
+	local tool_name="$1"
+	python3 -c '
+import json
+import runpy
+import sys
+
+root, name = sys.argv[1], sys.argv[2]
+sys.path.insert(0, root)
+mod = runpy.run_path(f"{root}/lintro/_tool_versions.py")
+with open(f"{root}/lintro/tools/manifest.src.json", encoding="utf-8") as fh:
+    tools = json.load(fh)["tools"]
+entry = next(tool for tool in tools if tool["name"] == name)
+specs = []
+for package in entry.get("install", {}).get("companions", []):
+    version = mod["get_tool_version"](package)
+    if not version:
+        sys.exit(f"ERROR: Version for companion {package!r} not found")
+    specs.append(f"{package}@{version}")
+print(" ".join(specs))
+' "$PROJECT_ROOT" "$tool_name"
+}
+
 # Show help if requested
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	cat <<'EOF'
@@ -1597,10 +1624,11 @@ main() {
 
 	if should_install "commitlint"; then
 		# Install commitlint via bun (Conventional Commits message linting).
-		# The shared config package is installed alongside so user configs that
-		# extend @commitlint/config-conventional resolve. In Docker that only
-		# holds if bun cannot auto-install a different copy first, so the
-		# launcher below switches auto-install off.
+		# Its companions (the manifest's install.companions, the shared config
+		# @commitlint/config-conventional) are installed alongside so user
+		# configs that extend it resolve. In Docker that only holds if bun
+		# cannot auto-install a different copy first, so the launcher below
+		# switches auto-install off.
 		echo -e "${BLUE}Installing commitlint...${NC}"
 
 		# Ensure bun is available
@@ -1611,11 +1639,12 @@ main() {
 		# Read versions from _tool_versions.py (single source of truth).
 		# Package alias: "@commitlint/cli" -> ToolName.COMMITLINT
 		COMMITLINT_VERSION=$(get_tool_version "@commitlint/cli") || exit 1
-		COMMITLINT_CONFIG_VERSION=$(get_tool_version "@commitlint/config-conventional") || exit 1
+		COMMITLINT_COMPANIONS=$(get_companion_specs "commitlint") || exit 1
+		read -r -a COMMITLINT_COMPANION_SPECS <<<"$COMMITLINT_COMPANIONS"
 
 		if [ $DRY_RUN -eq 1 ]; then
-			log_info "[DRY-RUN] Would install @commitlint/cli@${COMMITLINT_VERSION} and @commitlint/config-conventional@${COMMITLINT_CONFIG_VERSION} globally via bun"
-		elif bun add -g "@commitlint/cli@${COMMITLINT_VERSION}" "@commitlint/config-conventional@${COMMITLINT_CONFIG_VERSION}"; then
+			log_info "[DRY-RUN] Would install @commitlint/cli@${COMMITLINT_VERSION} ${COMMITLINT_COMPANIONS} globally via bun"
+		elif bun add -g "@commitlint/cli@${COMMITLINT_VERSION}" ${COMMITLINT_COMPANION_SPECS[@]+"${COMMITLINT_COMPANION_SPECS[@]}"}; then
 			if [ "$INSTALL_MODE" = "--docker" ] || [ "$INSTALL_MODE" = "docker" ]; then
 				if ! install_commitlint_offline_launcher; then
 					echo -e "${RED}✗ Failed to install the commitlint offline launcher${NC}"
