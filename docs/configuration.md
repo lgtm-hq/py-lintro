@@ -1270,18 +1270,24 @@ present at this release's pins. The one exception is a package the project's
 - **Inside a Node project**, each companion the project does not declare is added as a
   dev dependency at lintro's pin, and the plan says so
   (`adds @commitlint/config-conventional@<pin> to devDependencies in …/package.json`). A
-  declared companion is left out of the command. This holds when the project declares
-  the tool itself: instead of the plain restore (`npm install`), lintro runs
-  `npm install -D @commitlint/config-conventional@<pin>`, which restores the declared
-  dependencies and adds the companion in one run. When the project declares both, the
-  plain restore runs and nothing is added.
+  declared package is never part of a versioned add. This holds when the project
+  declares the tool itself, on install and on `--upgrade`: instead of the plain restore
+  (`npm install`), lintro runs `npm install -D @commitlint/config-conventional@<pin>`,
+  which restores the declared dependencies from the project's own declaration and adds
+  the companion in one run. When the project declares both, the plain restore runs and
+  nothing is added.
 - **An installed tool does not hide its companions.** When the tool is already at its
   pin, lintro still checks each companion and plans an install for one that is missing
   or at another version, so a lintro upgrade that moves only a companion's pin reaches
-  existing installs. A companion counts as installed when its `package.json` is in the
-  project's `node_modules` (project installs) or in a `node_modules` directory above the
-  installed tool's real path, which is where npm, bun and pnpm put global siblings.
-  Reading these files runs no package-manager command.
+  existing installs. Companions are looked up only in the target the install writes to:
+  the project's `node_modules` for a project install, and for a global install the
+  global directory the package manager reports (`npm root -g`, `pnpm root -g`,
+  `yarn global dir`, or the header of `bun pm ls -g`). That query runs once per plan,
+  and only for a tool that has companions. Packages in the other target never count, and
+  neither does where the tool's executable lives, so a launcher script on `PATH` does
+  not matter. When the manager does not report its global directory, lintro plans the
+  companions at their pins again and says why. A companion the project declares is
+  checked for presence only, not for the declared version.
 
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary
