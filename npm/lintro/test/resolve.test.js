@@ -164,6 +164,43 @@ describe('detectLibc', () => {
     const alpine = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'] });
     expect(detectLibc(proc, alpine)).toEqual({ family: 'glibc', version: '2.38' });
   });
+
+  // A version that does not parse is unknown, not old: refusing would block a
+  // system that may be fine (the old comparison turned "unknown" into 0.0).
+  for (const version of ['unknown', 'glibc 2.41', '2.x']) {
+    it(`lets the binary run when the report gives glibc version "${version}"`, () => {
+      const proc = fakeProcess({ header: { glibcVersionRuntime: version } });
+      const alpine = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'] });
+      const libc = detectLibc(proc, alpine);
+      expect(libc).toBeNull();
+      expect(libcProblem('linux', libc)).toBeNull();
+      expect(libcProblem('linux', { family: 'glibc', version })).toBeNull();
+      expect(resolveBinary(() => ({ path: '/bin/lintro' }), 'linux', 'x64', libc)).toBe(
+        '/bin/lintro'
+      );
+    });
+  }
+
+  it('lets the binary run when the runtime is musl but a glibc loader exists too', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/lib/ld-musl-x86_64.so.1'] });
+    const both = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'], '/lib64': ['ld-linux-x86-64.so.2'] });
+    const libc = detectLibc(proc, both);
+    expect(libc).toBeNull();
+    expect(resolveBinary(() => ({ path: '/bin/lintro' }), 'linux', 'x64', libc)).toBe(
+      '/bin/lintro'
+    );
+  });
+
+  it('refuses a musl runtime when no glibc loader is on the system', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/lib/ld-musl-aarch64.so.1'] });
+    const alpine = fakeFs({ '/lib': ['ld-musl-aarch64.so.1'] });
+    expect(detectLibc(proc, alpine)).toEqual({ family: 'musl' });
+  });
+
+  it('does not take a shared object merely named after musl for the musl loader', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/opt/libmusl-helper.so'] });
+    expect(detectLibc(proc, noLoaders)).toBeNull();
+  });
 });
 
 describe('libcProblem', () => {
