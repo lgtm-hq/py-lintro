@@ -1,0 +1,34 @@
+---
+name: Check commit message
+description: Check one commit message or pull request title with Lintro
+inputs:
+  message:
+    description: Complete message or title
+    required: true
+  working-directory:
+    description: Directory under the workspace for repository configuration
+    default: '.'
+  config:
+    description: Optional commitlint file relative to working-directory
+    default: ''
+  allow-repo-config:
+    description: Allow trusted repository configuration in a credential-free job
+    default: 'false'
+outputs:
+  verdict:
+    description: pass, findings, usage-error or no-verdict
+    value: ${{ steps.check.outputs.verdict }}
+  exit-code:
+    description: Detailed Lintro exit code
+    value: ${{ steps.check.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        CHECK_MESSAGE: ${{ inputs.message }}
+        CHECK_DIRECTORY: ${{ inputs.working-directory }}
+        CHECK_CONFIG: ${{ inputs.config }}
+        ALLOW_REPO_CONFIG: ${{ inputs.allow-repo-config }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"

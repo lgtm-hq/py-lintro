@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT
+---
+name: CI - Commit Message Action
+
+'on':
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: commit-message-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Commit message (${{ matrix.case }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: good
+            message: 'feat: add a command'
+            expected: pass/0
+          - case: bad
+            message: invalid title
+            expected: findings/1
+          - case: empty
+            message: ''
+            expected: usage-error/2
+          - case: whitespace
+            message: " \t \n"
+            expected: usage-error/2
+          - case: literal
+            message: |
+              --bad "quotes" 'single' `exit 7` $(exit 8)
+
+              --another line
+            expected: findings/1
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            registry.npmjs.org:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check message
+        id: check
+        uses: ./actions/commit-message
+        with:
+          message: ${{ matrix.message }}
+
+      - name: Verify verdict and exit code
+        env:
+          EXPECTED: ${{ matrix.expected }}
+          VERDICT: ${{ steps.check.outputs.verdict }}
+          CODE: ${{ steps.check.outputs.exit-code }}
+        run: python3 -I scripts/ci/assert_commit_message.py
