@@ -21,6 +21,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.186.1] - 2026-12-12
+
+### Changed
+
+- **docker**: run a real semgrep scan as an image smoke test (#3638) (d9bbac7)
+
+### Fixed
+
+- **reporting**: report incomplete results from structured fields in the table and JSON
+  (#3633) (cee294c)
+
 ## [0.186.0] - 2026-12-11
 
 ### Added
