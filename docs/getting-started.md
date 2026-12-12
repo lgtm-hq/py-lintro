@@ -108,9 +108,14 @@ own runtime: macOS arm64, Linux arm64 and Linux x64. There is no current Intel m
 Windows npm binary; use a supported Python installation where applicable. External
 wrapped tools are separate dependencies.
 
-The Linux binaries need **glibc 2.28** or newer: RHEL, AlmaLinux and Rocky Linux 8,
-Ubuntu 20.04, Debian 12, or anything newer. Each release is built against that floor and
-smoke-tested on AlmaLinux 8 before it ships.
+Linux binaries built in the manylinux_2_28 container need **glibc 2.28** or newer: RHEL,
+AlmaLinux and Rocky Linux 8, Ubuntu 20.04, Debian 12, or anything newer. That applies
+from the first release built this way, which is gated at that floor and smoke-tested on
+AlmaLinux 8 before it ships. Earlier releases, v0.185.0 included, were built on the
+release runner and need a much newer system (Ubuntu 24.04, Debian 13 or RHEL 10). To
+check an installed binary, run `lintro --version`: if your system is too old, it fails
+at once with ``version `GLIBC_…' not found``. `ldd --version` prints your system's
+glibc.
 
 ### Tool Dependencies
 
