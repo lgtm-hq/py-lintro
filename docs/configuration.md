@@ -2223,22 +2223,31 @@ lintro check --tools semgrep \
 
 ##### Incomplete Semgrep scans
 
-Semgrep lists every problem it met in its report's `errors`. A `warn`-level entry means
-it ran but did not fully analyse part of the scan: a file only partially parsed
-(`PartialParsing`), did not parse (`Syntax error`, `Lexical error`), or a rule timed
-out, ran out of memory, overflowed the stack or hit the match limit on a file
-(`Timeout`, `Out of memory`, `Stack overflow`, `Too many matches`). Every `warn`-level
-type counts, including ones lintro does not know yet. An `error`-level entry, or one
-without a level, fails the run as before. `info`-level entries are ignored.
+Semgrep reports most problems it met in its report's `errors`. A `warn`-level entry
+means it ran but did not fully analyse part of the scan: a file only partially parsed
+(`PartialParsing`), did not parse (`Syntax error`, `Lexical error`), a rule timed out,
+ran out of memory, overflowed the stack or hit the match limit on a file (`Timeout`,
+`Out of memory`, `Stack overflow`, `Too many matches`), or a rule used an operator the
+open-source engine does not support (`Internal matching error`). Every `warn`-level type
+counts, including ones lintro does not know yet. An `error`-level entry, or one without
+a level, fails the run as before. `info`-level entries, such as a rule that needs a
+newer Semgrep or a Pro extension, are ignored.
+
+One kind of loss is not in `errors`: when a taint (dataflow) analysis runs out of time,
+Semgrep reports a `Fixpoint timeout` only in its profiling data
+(`time.fixpoint_timeouts`), leaves `errors` empty and exits 0. Findings that analysis
+would have reached are missing. Lintro reads those entries too and treats them like any
+other `warn`-level entry.
 
 With `incomplete: fail`, the default, such a scan fails:
 
 - the summary table shows `FAIL` with `incomplete: Semgrep could not fully analyse …` in
-  its Notes column, and the console lists each file and reason under Semgrep's findings;
+  its Notes column, and the console lists each file and reason under Semgrep's findings
+  (the first 20, then how many more);
 - findings Semgrep did report are kept and listed;
 - the JSON entry has `"incomplete": true`, `incomplete_reason` and one `diagnostics`
   entry per problem (`path`, `rule_id`, `type`, `message`); the Markdown report lists
-  them under the reason, and SARIF records each as a notification at its file;
+  the first 20 under the reason, and SARIF records each as a notification at its file;
 - the run exits 1, or 3 under `--exit-code-detail` (no usable verdict).
 
 With `incomplete: warn`, the findings alone decide pass or fail. The reason still shows:
@@ -2250,13 +2259,29 @@ stay failures under `warn`.
 In neither mode is the scan's verdict complete, so a fingerprint baseline acknowledges
 none of its findings.
 
+Not every loss is reported: Semgrep skips a file larger than its size limit
+(`max_target_bytes`, 1 MB by default) without an `errors` entry, so lintro does not flag
+it.
+
 **Migration:** this is a breaking change. A repository whose Semgrep run was green can
 now fail when Semgrep could not fully analyse some file, for example TypeScript syntax
-it only partially parses. To see whether a repository is affected, run
+it only partially parses. Findings may already have been missing then: the earlier green
+run did not prove the file was clean. To see whether a repository is affected, run
 `lintro check --tools semgrep` and look for `incomplete:` in the Notes column, or for
-`diagnostics` on the `semgrep` entry of `--output-format json`. Fix or exclude the file,
-raise `rule_timeout` for a rule that timed out, or keep the old pass/fail behaviour
-while still seeing the reasons:
+`diagnostics` on the `semgrep` entry of `--output-format json`. What to do depends on
+the type:
+
+| Type                                              | What was lost                                                               | What to do                                                                                                                  |
+| ------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `PartialParsing`, `Syntax error`, `Lexical error` | the parts of the file Semgrep could not parse                               | fix the syntax, or exclude the file                                                                                         |
+| `Timeout`                                         | that rule's findings on that file                                           | raise `rule_timeout`, or exclude the file                                                                                   |
+| `Too many matches`                                | **all** of that rule's findings on that file: Semgrep drops them            | exclude the rule with `exclude_rule`, or exclude the file                                                                   |
+| `Internal matching error`                         | that rule on every file it touches; Semgrep exits 0 with one entry per file | exclude the rule with `exclude_rule`: the open-source engine cannot run it (for example `metavariable-name` with `module:`) |
+| `Fixpoint timeout`                                | taint findings past the point the analysis stopped                          | exclude the rule or the file; `rule_timeout` does not raise this limit                                                      |
+| `Out of memory`, `Stack overflow`                 | that rule's findings on that file                                           | exclude the rule or the file                                                                                                |
+
+For example, `--tool-options "semgrep:exclude_rule=rule.one|rule.two"` skips two rules.
+To keep the old pass/fail behaviour while still seeing the reasons:
 
 ```yaml
 tools:
