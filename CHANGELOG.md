@@ -21,6 +21,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.188.1] - 2026-12-12
+
+### Fixed
+
+- **baseline**: require certified coverage before pruning entries (#3646) (303c316)
+
 ## [0.188.0] - 2026-12-12
 
 ### Added
