@@ -34,7 +34,6 @@ from lintro.tools.core.install_strategies.node_project import (
     add_dependency_command,
 )
 from lintro.tools.core.install_strategies.npm_companions import (
-    companion_search_roots,
     companion_spec,
     installed_companion_version,
     undeclared_companions,
@@ -220,6 +219,24 @@ class NpmStrategy(InstallStrategy):
         )
         if conflict is not None:
             return conflict
+        project = env.node_project
+        if (
+            companions
+            and project is not None
+            and not env.installs_globally()
+            and project.declared_spec(pkg) is not None
+        ):
+            # The project declares the tool at lintro's version. A versioned
+            # add would rewrite that declaration (``^1.2.3`` becomes
+            # ``1.2.3``), so the declared packages are restored from the
+            # project's own declaration and only the undeclared companions
+            # are added at their pins (#3621).
+            manager, _source = env.node_manager()
+            return _restore_with_companions(
+                env,
+                NODE_MANAGER_COMMANDS[manager].install_all,
+                companions,
+            )
         return _node_add_command(
             env,
             pkg,
@@ -232,7 +249,7 @@ class NpmStrategy(InstallStrategy):
         env: InstallEnvironment,
         tool: ManifestTool,
         *,
-        executable: Path | None,
+        root: Path | None,
     ) -> tuple[str, bool] | None:
         """Plan the command that brings an installed tool's companions to pin.
 
@@ -241,12 +258,15 @@ class NpmStrategy(InstallStrategy):
         :func:`~lintro.tools.core.install_strategies.npm_companions.undeclared_companions`)
         must be installed at its pin; a companion the project declares only
         has to be installed, at whatever version the project pins (#3621).
+        Companion state is read only from *root*, the requested target's
+        ``node_modules``. When that is not known every companion lintro owns
+        is planned at its pin, which is safe because the add is idempotent.
 
         Args:
             env: The current install environment.
             tool: Manifest entry of the installed tool.
-            executable: Path of the tool's executable that a run will use,
-                or None when it is not known.
+            root: The requested target's ``node_modules`` directory, or None
+                when it could not be determined.
 
         Returns:
             None when every companion is in place. Otherwise the command and
@@ -257,13 +277,16 @@ class NpmStrategy(InstallStrategy):
         """
         if not tool.companions:
             return None
-        roots = companion_search_roots(env, executable)
         owned = {c.package for c in undeclared_companions(env, tool.companions)}
         to_add: list[str] = []
         restore = False
         upgrading = False
         for companion in tool.companions:
-            found = installed_companion_version(companion.package, roots)
+            found = (
+                installed_companion_version(companion.package, root)
+                if root is not None
+                else None
+            )
             if companion.package not in owned:
                 restore = restore or found is None
                 continue

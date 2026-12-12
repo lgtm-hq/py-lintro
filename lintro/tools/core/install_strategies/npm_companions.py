@@ -6,23 +6,31 @@ the tool (#3621): commitlint needs ``@commitlint/config-conventional`` to
 be present at lintro's pins, except a package the project itself declares,
 whose own pin wins.
 
-Planning reads companion state from disk instead of asking a package manager:
-a companion counts as installed when its ``package.json`` sits in a
-``node_modules`` directory that Node would search, either the project's own
-(for a project install) or one above the real path of the installed tool. The
-second rule covers npm (``<prefix>/lib/node_modules``), bun
-(``~/.bun/install/global/node_modules``) and pnpm global layouts alike,
-because each links the tool's executable into the ``node_modules`` tree that
-also holds its globally installed siblings.
+Planning reads companion state from the ``node_modules`` directory of the
+target the install was asked for, and nowhere else: the project's own
+``node_modules`` for a project install, the package manager's global package
+directory for ``--global``. Where the tool's executable lives says nothing
+about that target (the executable on PATH may belong to another target, or be
+a wrapper outside any ``node_modules``), so it is not consulted. The global
+directory comes from the manager itself (:func:`global_node_modules`); when it
+cannot be determined the companions are planned again, because installing a
+pinned package is idempotent and guessing is not safe.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
-from collections.abc import Iterable
+import shutil
+import subprocess  # nosec B404 - asks a package manager for its global directory, shell=False
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from loguru import logger
+
+from lintro.enums.install_context import PackageManager
 
 if TYPE_CHECKING:
     from lintro.tools.core.install_strategies.environment import InstallEnvironment
@@ -65,62 +73,130 @@ def undeclared_companions(
     return tuple(c for c in companions if project.declared_spec(c.package) is None)
 
 
-def companion_search_roots(
-    env: InstallEnvironment,
-    executable: Path | None,
-) -> tuple[Path, ...]:
-    """Return the ``node_modules`` directories that can hold a tool's companions.
+#: Seconds to wait for a package manager to name its global directory.
+_GLOBAL_ROOT_TIMEOUT_SECONDS = 15
 
-    For a project install the project's ``node_modules`` comes first. Then
-    come the ``node_modules`` ancestors of the installed tool's real path,
-    nearest first, which is where Node itself looks for a package next to
-    the tool.
+#: ``bun pm ls -g`` heads its tree with ``<global dir> node_modules (N installed)``.
+_BUN_LS_HEADER = re.compile(r"^(?P<dir>.+) node_modules \(\d+ installed\)$")
+
+
+def _first_line_path(output: str) -> Path | None:
+    """Return the absolute path a manager printed on its first line.
 
     Args:
-        env: The current install environment.
-        executable: Path of the installed tool's executable, or None when it
-            is not known.
+        output: The manager's standard output.
 
     Returns:
-        Candidate directories, without duplicates.
+        The path, or None when the first line is not an absolute path.
     """
-    roots: list[Path] = []
-    project = env.node_project
-    if project is not None and not env.installs_globally():
-        roots.append(project.root / "node_modules")
-    if executable is not None:
-        try:
-            real = executable.resolve()
-        except OSError:
-            real = executable
-        roots.extend(parent for parent in real.parents if parent.name == "node_modules")
-    return tuple(dict.fromkeys(roots))
+    lines = output.strip().splitlines()
+    if not lines:
+        return None
+    path = Path(lines[0].strip())
+    return path if path.is_absolute() else None
 
 
-def installed_companion_version(
-    package: str,
-    roots: Iterable[Path],
-) -> str | None:
-    """Return the version of *package* found in the first root that holds it.
+def _yarn_global_modules(output: str) -> Path | None:
+    """Return the ``node_modules`` under the directory ``yarn global dir`` names.
+
+    Args:
+        output: Standard output of ``yarn global dir``.
+
+    Returns:
+        The directory, or None when the output names none.
+    """
+    path = _first_line_path(output)
+    return path / "node_modules" if path is not None else None
+
+
+def _bun_global_modules(output: str) -> Path | None:
+    """Return the ``node_modules`` named in the header of ``bun pm ls -g``.
+
+    bun has no command that prints its global install directory alone; the
+    tree listing names it on its first line.
+
+    Args:
+        output: Standard output of ``bun pm ls -g``.
+
+    Returns:
+        The directory, or None when the header is not in the expected shape.
+    """
+    lines = output.strip().splitlines()
+    match = _BUN_LS_HEADER.match(lines[0].strip()) if lines else None
+    if match is None:
+        return None
+    path = Path(match.group("dir"))
+    return path / "node_modules" if path.is_absolute() else None
+
+
+#: How to ask each manager for its global ``node_modules``: the arguments
+#: after the manager's executable, and how to read the answer.
+_GLOBAL_ROOT_QUERIES: dict[
+    PackageManager,
+    tuple[tuple[str, ...], Callable[[str], Path | None]],
+] = {
+    PackageManager.NPM: (("root", "-g"), _first_line_path),
+    PackageManager.PNPM: (("root", "-g"), _first_line_path),
+    PackageManager.YARN: (("global", "dir"), _yarn_global_modules),
+    PackageManager.BUN: (("pm", "ls", "-g"), _bun_global_modules),
+}
+
+
+def global_node_modules(manager: PackageManager) -> Path | None:
+    """Ask *manager* for the ``node_modules`` its global installs go to.
+
+    The answer comes from the manager, not from the executable a run would
+    use, so it holds when that executable is a wrapper or a shim, or belongs
+    to another target. Callers ask once per plan.
+
+    Args:
+        manager: Node package manager whose global directory is wanted.
+
+    Returns:
+        The directory, or None when the manager is not on PATH, fails, or
+        answers in a shape lintro cannot read.
+    """
+    query = _GLOBAL_ROOT_QUERIES.get(manager)
+    executable = shutil.which(manager)
+    if query is None or executable is None:
+        return None
+    args, parse = query
+    try:
+        result = (
+            subprocess.run(  # nosec B603 - fixed argv resolved from PATH, shell=False
+                [executable, *args],
+                capture_output=True,
+                text=True,
+                timeout=_GLOBAL_ROOT_TIMEOUT_SECONDS,
+                check=False,
+            )
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.debug(f"Could not ask {manager} for its global directory: {exc}")
+        return None
+    if result.returncode != 0:
+        return None
+    return parse(result.stdout)
+
+
+def installed_companion_version(package: str, root: Path) -> str | None:
+    """Return the version of *package* installed in the ``node_modules`` *root*.
 
     Args:
         package: npm package name (``@scope/name`` or ``name``).
-        roots: ``node_modules`` directories to search, in order.
+        root: The requested target's ``node_modules`` directory.
 
     Returns:
-        The ``version`` from the package's ``package.json``, or None when no
-        root holds a readable one.
+        The ``version`` from the package's ``package.json``, or None when
+        *root* holds no readable one.
     """
-    for root in roots:
-        manifest = root.joinpath(*package.split("/"), "package.json")
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        version = data.get("version") if isinstance(data, dict) else None
-        if isinstance(version, str) and version:
-            return version
-    return None
+    manifest = root.joinpath(*package.split("/"), "package.json")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) and version else None
 
 
 def package_json_additions(

@@ -997,6 +997,7 @@ def _run_fix(
         if (
             tool.name in plan.project_installs
             or tool.name in plan.package_json_additions
+            or tool.name in plan.companion_notes
         ):
             render_planned_install(console, plan, tool, command)
     install_results = installer.execute(plan)

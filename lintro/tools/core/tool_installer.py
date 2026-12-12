@@ -29,6 +29,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from lintro.enums.install_context import PackageManager
 from lintro.enums.install_outcome import InstallOutcome
 from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_destination import (
@@ -48,6 +49,7 @@ from lintro.tools.core.install_hints import (
 from lintro.tools.core.install_plan import InstallPlan, InstallResult
 from lintro.tools.core.install_strategies import get_strategy
 from lintro.tools.core.install_strategies.npm_companions import (
+    global_node_modules,
     package_json_additions,
 )
 from lintro.tools.core.install_strategies.npm_strategy import (
@@ -228,6 +230,7 @@ class ToolInstaller:
         """Initialize the installer with registry and context."""
         self._registry = registry
         self._context = context
+        self._global_roots: dict[PackageManager, Path | None] = {}
 
     def plan(
         self,
@@ -249,6 +252,8 @@ class ToolInstaller:
             InstallPlan describing what will happen.
         """
         plan = InstallPlan()
+        # A package manager's global directory is asked for once per plan.
+        self._global_roots.clear()
 
         # Determine which tools to consider
         if tools is not None:
@@ -375,8 +380,8 @@ class ToolInstaller:
 
         The tool's own version says nothing about its companions: a preset
         can be missing, or a lintro upgrade can move only the preset's pin.
-        Companion state is read from disk for the target this install uses
-        (#3621), so the check spawns nothing.
+        Companion state is read from the ``node_modules`` of the requested
+        target only (#3621); see :meth:`_companion_root`.
 
         Args:
             plan: Plan to add to.
@@ -390,11 +395,9 @@ class ToolInstaller:
         strategy = get_strategy(tool.install_type)
         if not tool.companions or not isinstance(strategy, NpmStrategy):
             return False
-        repair = strategy.companion_hint(
-            self._context.environment,
-            tool,
-            executable=self._installed_executable(tool),
-        )
+        env = self._context.environment
+        root = self._companion_root()
+        repair = strategy.companion_hint(env, tool, root=root)
         if repair is None:
             return False
         command, upgrading = repair
@@ -404,26 +407,37 @@ class ToolInstaller:
             plan.to_upgrade.append((tool, installed_version, command))
         else:
             plan.to_install.append((tool, command))
+        if root is None:
+            manager, _source = env.node_manager()
+            plan.companion_notes[tool.name] = (
+                f"{manager} did not report its global package directory, so "
+                f"lintro cannot tell which companions are installed there and "
+                f"installs them at their pins again"
+            )
         self._note_project_install(plan, tool, command)
         return True
 
-    def _installed_executable(self, tool: ManifestTool) -> Path | None:
-        """Return the path of the executable a run of *tool* will use.
+    def _companion_root(self) -> Path | None:
+        """Return the ``node_modules`` of the target this install writes to.
 
-        Args:
-            tool: Installed tool.
+        A project install reads the project's own ``node_modules``. A global
+        install asks the package manager for its global directory, once per
+        plan, and only when a tool with companions needs it; where the tool's
+        executable lives is not evidence, since it may be a wrapper or belong
+        to another target.
 
         Returns:
-            The executable's path, or None when the version command does not
-            name one that exists.
+            The directory, or None when the global directory could not be
+            determined.
         """
-        if not tool.version_command:
-            return None
-        main_cmd = self._resolved_version_command(tool)[0]
-        if has_path_separator(main_cmd):
-            return Path(main_cmd)
-        found = shutil.which(main_cmd)
-        return Path(found) if found is not None else None
+        env = self._context.environment
+        project = env.node_project
+        if project is not None and not env.installs_globally():
+            return project.root / "node_modules"
+        manager, _source = env.node_manager()
+        if manager not in self._global_roots:
+            self._global_roots[manager] = global_node_modules(manager)
+        return self._global_roots[manager]
 
     def _note_project_install(
         self,

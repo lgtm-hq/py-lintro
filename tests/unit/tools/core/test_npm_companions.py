@@ -21,6 +21,7 @@ from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.tools.core.install_strategies import InstallEnvironment, get_strategy
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.node_project import detect_node_project
+from lintro.tools.core.install_strategies.npm_companions import global_node_modules
 from lintro.tools.core.manifest_models import (
     CompanionPackage,
     ManifestError,
@@ -465,3 +466,54 @@ def test_shell_installer_reads_companions_from_the_manifest() -> None:
     for companion in tool.companions:
         naming = [line for line in code if companion.package in line]
         assert_that(naming).described_as(companion.package).is_empty()
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="needs /bin/sh")
+@pytest.mark.parametrize(
+    ("manager", "answer", "expected"),
+    [
+        (PackageManager.NPM, "{dir}/lib/node_modules", "{dir}/lib/node_modules"),
+        (
+            PackageManager.PNPM,
+            "{dir}/pnpm/global/5/node_modules",
+            "{dir}/pnpm/global/5/node_modules",
+        ),
+        (PackageManager.YARN, "{dir}/yarn/global", "{dir}/yarn/global/node_modules"),
+        (
+            PackageManager.BUN,
+            "{dir}/bun/install/global node_modules (3 installed)\n└── x@1.0.0",
+            "{dir}/bun/install/global/node_modules",
+        ),
+        (PackageManager.NPM, "relative/node_modules", None),
+        (PackageManager.BUN, "no tree here", None),
+    ],
+    ids=["npm", "pnpm", "yarn", "bun", "npm-relative", "bun-unreadable"],
+)
+def test_global_node_modules_reads_each_managers_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manager: PackageManager,
+    answer: str,
+    expected: str | None,
+) -> None:
+    """Each manager's global directory is read from its own answer.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+        manager: Package manager whose answer is stubbed.
+        answer: What the stub prints, with ``{dir}`` for *tmp_path*.
+        expected: The directory lintro should read, or None.
+    """
+    stub = tmp_path / str(manager)
+    stub.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' '{answer.format(dir=tmp_path)}'\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    found = global_node_modules(manager)
+
+    want = Path(expected.format(dir=tmp_path)) if expected is not None else None
+    assert_that(found).is_equal_to(want)

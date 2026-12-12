@@ -85,13 +85,17 @@ def render_package_json_additions(
 
     A project install adds each companion the project does not declare as a
     dev dependency, so the project owner must see that ``package.json``
-    changes (#3621).
+    changes (#3621). When the companions are planned without knowing what
+    the target holds, the plan says why.
 
     Args:
         console: Console to print to.
         plan: Plan the command belongs to.
         tool: Tool the command was planned for.
     """
+    note = plan.companion_notes.get(tool.name)
+    if note is not None:
+        console.print(f"      [yellow]{escape(note)}[/yellow]", highlight=False)
     entry = plan.package_json_additions.get(tool.name)
     if entry is None:
         return

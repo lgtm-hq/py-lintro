@@ -17,7 +17,7 @@ import os
 import stat
 import subprocess  # nosec B404 - runs the test's own stub with shell=False
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -44,6 +44,17 @@ from pathlib import Path
 
 manager = Path(sys.argv[0]).name
 args = sys.argv[1:]
+if args in (["root", "-g"], ["pm", "ls", "-g"]):
+    with open(os.environ["STUB_LOG"] + ".queries", "a", encoding="utf-8") as log:
+        log.write(json.dumps({"manager": manager, "argv": args}) + "\\n")
+    if os.environ.get("STUB_NO_ROOT"):
+        sys.exit(1)
+    prefix = Path(os.environ["STUB_GLOBAL"])
+    if manager == "bun":
+        print(f"{prefix / 'install' / 'global'} node_modules (0 installed)")
+    else:
+        print(prefix / "lib" / "node_modules")
+    sys.exit(0)
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({"manager": manager, "cwd": os.getcwd(), "argv": args}))
     log.write("\\n")
@@ -130,6 +141,18 @@ class _Sandbox:
             return []
         lines = self.log.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines]
+
+    def root_queries(self) -> list[list[str]]:
+        """Return the argv of every global-directory query, oldest first.
+
+        Returns:
+            One argv per ``npm root -g`` or ``bun pm ls -g`` call.
+        """
+        queries = self.log.with_name(f"{self.log.name}.queries")
+        if not queries.exists():
+            return []
+        lines = queries.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line)["argv"] for line in lines]
 
     def run_manager(self, manager: str, *args: str) -> None:
         """Run a stub directly, to set up what is already installed.
@@ -473,3 +496,204 @@ def test_declared_preset_keeps_the_project_pin(
     modules = sandbox.project / "node_modules"
     assert_that(_installed(modules, _PRESET)).is_equal_to("1.0.0")
     assert_that(output).does_not_contain("to devDependencies")
+
+
+# ---------------------------------------------------------------------------
+# Companion state is read from the requested target only
+# ---------------------------------------------------------------------------
+
+
+@_MANAGERS
+def test_project_packages_do_not_satisfy_a_global_install(
+    sandbox: _Sandbox,
+    manager: str,
+) -> None:
+    """``--global`` with both pins only in the project still fills the global root.
+
+    Only the preset's placement is asserted: which CLI the version probe
+    finds under ``--global`` is outside this check.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+    """
+    sandbox.run_manager(manager, *_DEV_ADD[manager], sandbox.cli_spec)
+    sandbox.run_manager(manager, *_DEV_ADD[manager], sandbox.preset_spec)
+
+    code, output = _install(manager, "--global")
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).does_not_contain("already installed")
+    calls = sandbox.calls()
+    assert_that(calls).is_length(1)
+    assert_that(calls[0]["argv"]).starts_with(_GLOBAL_ADD[manager][0])
+    assert_that(calls[0]["argv"]).contains(_GLOBAL_ADD[manager][1])
+    assert_that(calls[0]["argv"]).contains(sandbox.preset_spec)
+    modules = _global_modules(sandbox, manager)
+    assert_that(_installed(modules, _PRESET)).is_equal_to(sandbox.preset_pin)
+
+
+@_MANAGERS
+def test_global_packages_do_not_satisfy_a_project_install(
+    sandbox: _Sandbox,
+    manager: str,
+) -> None:
+    """A project install with both pins only in the global root adds the preset.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+    """
+    sandbox.run_manager(
+        manager,
+        *_GLOBAL_ADD[manager],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+
+    code, output = _install(manager)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).does_not_contain("already installed")
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD[manager], sandbox.preset_spec],
+            },
+        ],
+    )
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, _PRESET)).is_equal_to(sandbox.preset_pin)
+
+
+@_MANAGERS
+def test_wrapper_outside_node_modules_reads_the_global_root(
+    sandbox: _Sandbox,
+    manager: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A launcher outside any ``node_modules`` does not hide the global pins.
+
+    The Docker image runs commitlint through such a launcher. Both packages
+    are at their pins in the global root, so two runs in a row report
+    everything installed, and each plan asks the manager for its global
+    directory once.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    sandbox.run_manager(
+        manager,
+        *_GLOBAL_ADD[manager],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+    launchers = tmp_path / "launchers"
+    launchers.mkdir()
+    launcher = launchers / "commitlint"
+    launcher.write_text(f"#!/bin/sh\necho {sandbox.tool.version}\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{launchers}{os.pathsep}{os.environ['PATH']}")
+
+    outputs = [_install(manager, "--global") for _ in range(2)]
+
+    for code, output in outputs:
+        assert_that(code).described_as(output).is_equal_to(0)
+        assert_that(output).contains("All tools are already installed")
+    assert_that(sandbox.calls()).is_empty()
+    query = ["root", "-g"] if manager == "npm" else ["pm", "ls", "-g"]
+    assert_that(sandbox.root_queries()).is_equal_to([query, query])
+
+
+@_MANAGERS
+def test_unknown_global_root_plans_the_companions_and_says_why(
+    sandbox: _Sandbox,
+    manager: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the manager cannot name its global root the preset is planned anyway.
+
+    Args:
+        sandbox: The sandbox.
+        manager: Package manager under test.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    sandbox.run_manager(
+        manager,
+        *_GLOBAL_ADD[manager],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+    monkeypatch.setenv("STUB_NO_ROOT", "1")
+
+    code, output = _install(manager, "--global")
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).contains(
+        f"{manager} did not report its global package directory",
+    )
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.workdir),
+                "argv": [*_GLOBAL_ADD[manager], sandbox.preset_spec],
+            },
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# A declared CLI is never re-added at lintro's pin
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+def test_stale_declared_cli_is_restored_not_repinned(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+) -> None:
+    """A stale CLI declared at ``^<pin>`` keeps its declaration; the preset is added.
+
+    The install case drops lintro's minimum above the stale version, so a
+    plain install plans the same upgrade ``--upgrade`` does.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        flags: Extra CLI flags.
+    """
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], f"{_CLI}@1.0.0")
+    sandbox.declare({_CLI: f"^{sandbox.tool.version}"})
+    real = ManifestRegistry.load()
+    tools = {tool.name: tool for tool in real.all_tools(include_dev=True)}
+    tools["commitlint"] = replace(sandbox.tool, min_version="2.0.0")
+    patched = ManifestRegistry(
+        tools=tools,
+        language_map=real.language_map,
+        profiles=real.profiles,
+    )
+    monkeypatch.setattr(ManifestRegistry, "load", classmethod(lambda _cls: patched))
+
+    code, output = _install("npm", *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": "npm",
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD["npm"], sandbox.preset_spec],
+            },
+        ],
+    )
+    assert_that(sandbox.package_json()["devDependencies"]).is_equal_to(
+        {_CLI: f"^{sandbox.tool.version}", _PRESET: sandbox.preset_pin},
+    )
