@@ -544,8 +544,7 @@
         "/^\\.github/workflows/publish-pypi-on-tag\\.yml$/"
       ],
       "matchStrings": [
-        "ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+) (?<depName>lgtm-hq/lgtm-ci)",
-        "repository: (?<depName>actions/create-github-app-token)\\s+ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"
+        "ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+) (?<depName>lgtm-hq/lgtm-ci)"
       ],
       "datasourceTemplate": "github-tags"
     },

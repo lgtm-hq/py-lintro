@@ -64,8 +64,7 @@ jobs:
       # steps, which fire only on an exact match with their own name.
       release_fault: ${{ steps.classify.outputs.release_fault }}
     steps:
-      - &github-only
-        name: Harden runner
+      - name: Harden runner
         # yamllint disable-line rule:line-length
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -779,14 +778,26 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v') &&
       needs.classify-tag.outputs.is_prerelease == 'false'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
+    # Leave a red job and annotation without failing CLI publication.
+    continue-on-error: true
+    concurrency:
+      group: action-runtime
+      cancel-in-progress: false
     permissions:
       contents: read
-    env:
-      BRANCH: chore/action-runtime-${{ github.ref_name }}
     steps:
-      - *github-only
+      - name: Harden runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
       - name: Checkout release pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -796,14 +807,6 @@ jobs:
           FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
           AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
         run: python3 -m scripts.ci.update_action_runtime
-      # Keep the two tooling checkouts on Renovate-managed release SHAs.
-      - name: Checkout token action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: actions/create-github-app-token
-          ref: f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-          path: .release-token
-          persist-credentials: false
       - name: Checkout signed commit tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -814,7 +817,8 @@ jobs:
           persist-credentials: false
       - name: Mint release app token
         id: app
-        uses: ./.release-token
+        # yamllint disable-line rule:line-length
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -824,6 +828,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: bash scripts/ci/open-action-runtime-pr.sh
+      - name: Report action runtime proposal failure separately
+        if: failure()
+        run: bash scripts/ci/open-action-runtime-pr.sh --report-failure
 
   notify-failure:
     name: Report release failure
@@ -832,7 +839,7 @@ jobs:
     # every publish job unless the run was cancelled (a human stop is not an
     # incident); a green run closes the tag's
     # issue if one exists. Skipped channels (prereleases, no mirror token)
-    # count as success. Every job in the file is listed, build stage
+    # count as success. Every publication job is listed, build stage
     # included: when a build job fails, the gate and every publisher are
     # skipped, and a table made only of skipped rows would read as a green
     # run (and close an open issue), so the failed build must be a row too.
@@ -852,7 +859,6 @@ jobs:
       - npm-publish
       - docker-build
       - docker-promote
-      - action-runtime
     if: >-
       !cancelled() &&
       github.ref_type == 'tag' &&

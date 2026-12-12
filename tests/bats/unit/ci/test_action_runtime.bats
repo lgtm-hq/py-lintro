@@ -1,0 +1,140 @@
+#!/usr/bin/env bats
+# Exercise both write paths against a temporary tree and recorded commands.
+
+load "../../helpers/common"
+
+setup() {
+	cd "$BATS_TEST_TMPDIR"
+	export PATH="$PWD/bin:$PATH" LOG="$PWD/commands" TREE="$PWD"
+	export GITHUB_REPOSITORY=lgtm-hq/py-lintro GITHUB_RUN_ID=123 GITHUB_SERVER_URL=https://github.com
+	export SCRIPT="$PROJECT_ROOT/scripts/ci/open-action-runtime-pr.sh"
+	export TAGGER="$PROJECT_ROOT/scripts/ci/tag-action-release.sh"
+	mkdir -p bin .lgtm-ci-tooling/scripts/ci/git scripts/ci
+	ln -s "$PROJECT_ROOT/scripts/ci/mirror" scripts/ci/mirror
+	cp -R "$PROJECT_ROOT/actions" .
+	jq '.lintro="0.188.2"' actions/runtime.json >target.json
+	cp target.json actions/runtime.json
+	touch "$LOG"
+	cat >bin/gh <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$LOG"
+case "$1 $2" in
+'pr list') if [[ -f open ]]; then printf '42\tproposal\n'; fi ;;
+'pr create') touch open ;;
+'pr edit') [[ $3 == 42 ]] ;;
+'api repos/lgtm-hq/py-lintro/commits/main') echo mainsha ;;
+'api '*ref=mainsha) echo "${MAIN_PIN:-0.9.9}" ;;
+'api '*ref=proposal) cat pending ;;
+*) exit 7 ;;
+esac
+STUB
+	cat >.lgtm-ci-tooling/scripts/ci/git/create-signed-commit.sh <<'STUB'
+echo "signed $*" >>"$LOG"
+jq -r .lintro actions/runtime.json >pending
+STUB
+	cat >bin/git <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$LOG"
+case "$1" in
+rev-parse) if [[ $2 == --show-toplevel ]]; then echo "$TREE"; else echo abc123; fi ;;
+fetch|tag) exit 0 ;;
+merge-base) [[ $3 == abc123 && $4 == origin/main && -z ${OFF_MAIN:-} ]] ;;
+ls-remote) echo "${TAGS:-}" ;;
+show-ref) [[ -n ${LOCAL_TAG:-} ]] ;;
+show) [[ $2 == abc123:actions/runtime.json ]] && cat target.json ;;
+*) exit 8 ;;
+esac
+STUB
+	cat >bin/docker <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$LOG"
+if [[ $* == *py-lintro-ai* && -n ${BAD_INDEX:-} ]]; then echo '{}'; exit; fi
+echo '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+STUB
+	cat >bin/curl <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$LOG"
+[[ -z ${NO_WHEEL:-} ]] && echo '{"urls":[{"packagetype":"bdist_wheel"}]}'
+STUB
+	cat >bin/lgtm-ai <<'STUB'
+#!/usr/bin/env bash
+echo "lgtm-ai $*" >>"$LOG"
+STUB
+	chmod +x bin/*
+}
+
+@test "two releases update one proposal on main and a late older job cannot replace it" {
+	run bash "$SCRIPT"
+	assert_success
+	jq '.lintro="0.188.10"' target.json >actions/runtime.json
+	run bash "$SCRIPT"
+	assert_success
+	cp target.json actions/runtime.json
+	run bash "$SCRIPT"
+	assert_success
+	[[ $(grep -c '^pr create ' "$LOG") == 1 ]]
+	[[ $(grep -c '^signed --mode reset --base mainsha --branch chore/action-runtime ' "$LOG") == 2 ]]
+	grep -q '^pr edit 42 .*v0.188.10' "$LOG"
+	[[ $(cat pending) == 0.188.10 ]]
+}
+
+@test "older release rerun after a newer merge leaves main untouched" {
+	export MAIN_PIN=0.188.10
+	run bash "$SCRIPT"
+	assert_success
+	grep -q -- '--state all' "$LOG"
+	! grep -Eq '^signed|^pr (create|edit)' "$LOG"
+}
+
+@test "rerun of a merged release creates no duplicate" {
+	export MAIN_PIN
+	MAIN_PIN=$(jq -r .lintro target.json)
+	run bash "$SCRIPT"
+	assert_success
+	[[ $output == *'already pins'* ]]
+	[[ ! -f pending && ! -f open ]]
+}
+
+@test "failed manifest read stops before any write" {
+	export MAIN_PIN=invalid
+	run bash "$SCRIPT"
+	assert_failure
+	[[ ! -f pending ]]
+}
+
+@test "first release defaults to a dry run and validates both indexes at the target" {
+	echo '{}' >actions/runtime.json
+	run bash "$TAGGER" 2.0.0 abc123
+	assert_success
+	[[ $output == *'git tag actions-v2.0.0 abc123'* ]]
+	grep -Fq "py-lintro@$(jq -r .app_digest target.json)" "$LOG"
+	grep -Fq "py-lintro-ai@$(jq -r .ai_digest target.json)" "$LOG"
+	grep -Fq "pypi.org/pypi/lintro/$(jq -r .lintro target.json)/json" "$LOG"
+	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}
+
+@test "only the next numeric patch or minor can be pushed via the bot" {
+	export TAGS=$'aaa\trefs/tags/actions-v2.0.10\nbbb\trefs/tags/actions-v2.0.9'
+	for version in 2.0.10 2.0.12 2.1.1 3.0.0; do
+		run bash "$TAGGER" "$version" --push
+		assert_failure
+	done
+	run bash "$TAGGER" 2.1.0
+	assert_success
+	run bash "$TAGGER" 2.0.11 --push
+	assert_success
+	[[ $(grep -c '^tag ' "$LOG") == 1 ]]
+	grep -q '^lgtm-ai git push origin refs/tags/actions-v2.0.11$' "$LOG"
+}
+
+@test "off-main commit, existing local tag, missing wheel, invalid index or bad schema prevent tagging" {
+	for reason in OFF_MAIN LOCAL_TAG NO_WHEEL BAD_INDEX; do
+		run env "$reason=1" bash "$TAGGER" 2.0.0 --push
+		assert_failure
+	done
+	echo '{"schema":2}' >target.json
+	run bash "$TAGGER" 2.0.0 --push
+	assert_failure
+	[[ $output == *'unsupported runtime schema'* ]]
+	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}

@@ -9,6 +9,8 @@ MANIFEST = Path(__file__).resolve().parents[1] / "runtime.json"
 _VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 _DIGEST = r"sha256:[0-9a-f]{64}"
 _PATTERNS = {
+    "uv": _VERSION,
+    "bun": _VERSION,
     "lintro": _VERSION,
     "app_digest": _DIGEST,
     "ai_digest": _DIGEST,
@@ -34,13 +36,15 @@ def validate(pins: object) -> dict[str, str]:
     """
     if not isinstance(pins, dict):
         raise ValueError("expected a JSON object")
+    if type(pins.get("schema")) is not int or pins["schema"] != 1:
+        raise ValueError("unsupported runtime schema")
     for key, pattern in _PATTERNS.items():
         value = pins.get(key)
         if not isinstance(value, str) or not re.fullmatch(pattern, value):
             raise ValueError(f"missing or invalid pin for {key}")
-    if extra := pins.keys() - _PATTERNS.keys():
+    if extra := pins.keys() - _PATTERNS.keys() - {"schema"}:
         raise ValueError(f"unknown runtime entries: {sorted(extra)}")
-    return pins
+    return {key: pins[key] for key in _PATTERNS}
 
 
 def main() -> None:

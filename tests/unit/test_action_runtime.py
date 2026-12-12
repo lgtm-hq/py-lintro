@@ -25,19 +25,22 @@ def pins() -> dict[str, str]:
 
 def test_public_runtime(pins: dict[str, str]) -> None:
     """Every required pin has its exact format and is readable in isolation."""
-    versions = {
-        "lintro",
-        "claude",
-        "codex",
-        "@commitlint/cli",
-        "@commitlint/config-conventional",
-    }
-    assert_that(set(pins)).is_equal_to(versions | {"cursor", "app_digest", "ai_digest"})
-    for key in versions:
-        assert_that(pins[key]).matches(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-    for key in ("app_digest", "ai_digest"):
-        assert_that(pins[key]).matches(r"^sha256:[a-f0-9]{64}$")
-    assert_that(pins["cursor"]).matches(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[a-f0-9]{7}$")
+    assert_that(tuple(map(int, pins["lintro"].split(".")))).is_greater_than_or_equal_to(
+        (0, 188, 2),
+    )
+    assert_that(pins["app_digest"]).is_not_equal_to(pins["ai_digest"])
+    assert_that(pins["@commitlint/cli"]).is_equal_to(
+        pins["@commitlint/config-conventional"],
+    )
+    if pins["lintro"] == "0.188.2":
+        assert_that(pins["uv"]).is_equal_to("0.13.14")
+        assert_that(pins["bun"]).is_equal_to("1.4.5")
+        assert_that(pins["app_digest"]).is_equal_to(
+            "sha256:ba8596d842dc6f934026c8b94a43cbec11ee8ff5617845bec2364111d4c6eddf",
+        )
+        assert_that(pins["ai_digest"]).is_equal_to(
+            "sha256:8f49e2deb885dd122f7f186e11043d4df12ea486b9af9cfccee69efb1f3a8939",
+        )
     result = run_subprocess(
         cmd=[sys.executable, "-I", runtime.__file__, "lintro"],
         timeout=10,
@@ -52,9 +55,19 @@ def test_public_runtime(pins: dict[str, str]) -> None:
         (None, "lintro", "runtime.json"),
         ("{", "lintro", "Expecting"),
         ("[]", "lintro", "object"),
-        ("{}", "lintro", "lintro"),
-        ('{"lintro":"latest"}', "codex", "lintro"),
-        ('{"lintro":"1.0.0","app_digest":"sha256:abc"}', "lintro", "app_digest"),
+        ("{}", "lintro", "schema"),
+        ('{"schema":2}', "lintro", "schema"),
+        ('{"schema":true}', "lintro", "schema"),
+        (
+            '{"schema":1,"uv":"1.0.0","bun":"1.0.0","lintro":"latest"}',
+            "codex",
+            "lintro",
+        ),
+        (
+            '{"schema":1,"uv":"1.0.0","bun":"1.0.0","lintro":"1.0.0","app_digest":"sha256:abc"}',
+            "lintro",
+            "app_digest",
+        ),
         ("{}", "absent", "invalid choice"),
     ],
 )
@@ -80,12 +93,12 @@ def test_generate_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     """Use the tagged inputs and reject an unpromoted digest before writing."""
     target = tmp_path / "runtime.json"
     monkeypatch.setattr(update_action_runtime, "MANIFEST", target)
-    monkeypatch.setenv("GITHUB_REF_NAME", "v1.2.3")
+    monkeypatch.setenv("GITHUB_REF_NAME", "v1.2.3+build.1")
     monkeypatch.setenv("FULL_DIGEST", "sha256:" + "a" * 64)
     monkeypatch.setenv("AI_DIGEST", "sha256:" + "b" * 64)
     update_action_runtime.main()
     generated = json.loads(target.read_text(encoding="utf-8"))
-    assert_that(generated["lintro"]).is_equal_to("1.2.3")
+    assert_that(runtime.validate(generated)["lintro"]).is_equal_to("1.2.3")
     assert_that(generated["app_digest"]).is_equal_to("sha256:" + "a" * 64)
     assert_that(generated["ai_digest"]).is_equal_to("sha256:" + "b" * 64)
     monkeypatch.setenv("AI_DIGEST", "latest")
@@ -110,7 +123,38 @@ def test_runtime_publication_order() -> None:
     assert_that(update["if"]).contains(
         "needs.classify-tag.outputs.is_prerelease == 'false'",
     )
-    assert_that(jobs["notify-failure"]["needs"]).contains("action-runtime")
+    assert_that(jobs["notify-failure"]["needs"]).does_not_contain("action-runtime")
+    assert_that(update["continue-on-error"]).is_true()
+    assert_that(update["steps"][-1]["if"]).is_equal_to("failure()")
+    assert_that(update["concurrency"]).is_equal_to(
+        {"group": "action-runtime", "cancel-in-progress": False},
+    )
+
+
+def test_runtime_job_security() -> None:
+    """Only the final write receives the App token on a restricted runner."""
+    job = _load_workflow(name="publish-pypi-on-tag.yml")["jobs"]["action-runtime"]
+    assert_that(job["permissions"]).is_equal_to({"contents": "read"})
+    assert_that(job["runs-on"]).is_equal_to("ubuntu-26.04")
+    assert_that(str(job)).does_not_contain("always()")
+    steps = job["steps"]
+    assert_that(steps[0]["uses"]).starts_with("step-security/harden-runner@")
+    assert_that(steps[0]["with"]["egress-policy"]).is_equal_to("block")
+    assert_that(set(steps[0]["with"]["allowed-endpoints"].split())).is_equal_to(
+        {
+            "github.com:443",
+            "api.github.com:443",
+            "codeload.github.com:443",
+            "objects.githubusercontent.com:443",
+        },
+    )
+    for step in steps:
+        if step.get("uses", "").startswith("actions/checkout@"):
+            assert_that(step["with"]["persist-credentials"]).is_false()
+    generate = next(s for s in steps if "update_action_runtime" in s.get("run", ""))
+    mint = next(s for s in steps if s.get("id") == "app")
+    assert_that(mint["uses"]).matches(r"^actions/create-github-app-token@[a-f0-9]{40}$")
+    assert_that(steps.index(generate)).is_less_than(steps.index(mint))
 
 
 def test_action_flags(monkeypatch: pytest.MonkeyPatch, pins: dict[str, str]) -> None:
@@ -151,7 +195,13 @@ def test_renovate_consumer(consumer: str) -> None:
     readme = (runtime.MANIFEST.parent / "README.md").read_text(encoding="utf-8")
     config = json.loads(readme.split("```json\n")[1].split("```")[0])
     manager = config["customManagers"][0]
-    rule = config["packageRules"][1]
+    native, rule = config["packageRules"]
+    assert_that(native["matchJsonata"][0]).contains("$substringBefore(replaceString")
+    for action in ("commit-message", "review", "check"):
+        assert_that(native["matchJsonata"][0]).contains(
+            f"'{manager['packageNameTemplate']}/actions/{action}'",
+        )
+        assert_that(rule["matchDepNames"]).contains(action)
     assert_that(rule["matchPackageNames"]).contains(manager["packageNameTemplate"])
     assert_that(rule["groupName"]).is_equal_to("Lintro actions")
     pattern = re.compile(manager["matchStrings"][0].replace("(?<", "(?P<"))
