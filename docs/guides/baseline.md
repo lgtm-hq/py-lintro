@@ -289,10 +289,13 @@ Requested inputs, discovery messages, exclusion messages, and summary counts alo
 not authorize pruning. Black's separate E501 supplement does not yet supply exact file
 coverage, so E501 entries are retained. Other producers retain entries until they supply
 exact coverage. Producers list uncovered codes in `uninspected_codes` to narrow their
-coverage claim. After a completed inspection proves a formatting finding fixed, `update`
-and `prune` remove its acknowledgement; a later regression fails the check. An execution
-failure cannot remove entries. Occurrence budgets shrink only over the same coverage.
-Deleted files are retained because their absence alone is not a successful inspection.
+coverage claim. Exact coverage must also be certified before it can prune: a result that
+sets `inspected_paths` must set `findings_complete` or name `uninspected_codes`,
+otherwise its findings may be partial and its entries are retained. After a completed
+inspection proves a formatting finding fixed, `update` and `prune` remove its
+acknowledgement; a later regression fails the check. An execution failure cannot remove
+entries. Occurrence budgets shrink only over the same coverage. Deleted files are
+retained because their absence alone is not a successful inspection.
 
 ### File validation, locking and recovery
 
