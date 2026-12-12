@@ -13,11 +13,20 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Black: when `enforce.line_length` and `[tool.black]` or `[tool.ruff]` `line-length`
+  disagree, Black's E501 check now uses the enforced value Black formats to. Lines
+  between the two limits stop failing Black's check. Black and Ruff each add one note
+  naming both values when `enforce.line_length` overrides their own `line-length`
+  (#3068).
+
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+- **black**: format and check at one line length; enforcing only `target_python` no
+  longer drops the `line_length` option for Black or `ruff format` (#3068)
 
 ### Security
 

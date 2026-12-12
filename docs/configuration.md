@@ -1347,6 +1347,27 @@ Prettier is not in this table: `enforce.line_length` is not injected as `--print
 Use `printWidth` in Prettier's native configuration, or under `defaults.prettier` when
 the project has no native Prettier config.
 
+**Line length precedence for Ruff and Black:**
+
+`enforce` wins over native configuration. Each setting is resolved on its own, so
+enforcing only `target_python` keeps the line length from the next source, and the
+reverse:
+
+1. `enforce.line_length`
+2. the tool's `line_length` option (`[tool.lintro.<tool>]`, `--tool-options`). For
+   Black, lintro also fills this option from `[tool.ruff] line-length` when that is set,
+   so without `enforce` Black follows Ruff's value
+3. the tool's own `line-length` (`[tool.black]` for Black, Ruff's own config for Ruff)
+4. the tool's default (88)
+
+Black resolves this value once per run and uses it for formatting and for its E501
+line-length check, which runs `ruff check --select E501` with an explicit
+`--line-length`. `ruff format` and `ruff check` receive the same `--line-length`.
+
+When `enforce.line_length` differs from the `line-length` in a tool's `pyproject.toml`
+table, the tool's result carries one note naming both values and where each came from.
+It shows in the summary table's Notes column and under `metadata.notes` in JSON output.
+
 **Tools without CLI support:**
 
 Some tools (Yamllint, Markdownlint, Prettier) receive no enforce flag for line length.
