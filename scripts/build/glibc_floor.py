@@ -24,9 +24,13 @@ directory under ``$TMPDIR`` that it deletes again on exit. ``check`` therefore
 starts the binary as ``lintro mcp`` (which waits on stdin) with ``TMPDIR``
 pointing at a directory of its own, waits until a process is running from
 inside that directory (the launcher starts the program only after the whole
-payload is written), scans the unpacked tree, and then closes stdin. That
+payload is written), scans the unpacked tree, and then closes stdin. The
+scan only counts if the program was still running when it finished and no
+file seen before it had gone: the launcher deletes the payload when the
+program exits, and a scan overlapping that would pass on part of it. That
 works the same on a fresh build and on a release asset reused by a rerun,
-and needs nothing beyond the standard library and ``/proc``.
+and needs nothing beyond the standard library and ``/proc``. The launcher's
+own verdict is printed before the binary is started.
 
 Stdlib only: it runs on the release runner's ``python3``, outside any lintro
 environment.
@@ -84,9 +88,11 @@ BUILDER_PYTHON = "/opt/python/cp315-cp315/bin/python"
 
 #: A distribution whose glibc is exactly the floor; the smoke test runs the
 #: built binary on it. Multi-arch index digest, so both legs pull the same pin.
+#: AlmaLinux's own quay.io repository, so the job pulls from quay.io alone,
+#: like the builder images, and needs no Docker Hub hosts.
 FLOOR_IMAGE = (
-    "docker.io/library/almalinux:8.10"
-    "@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342"
+    "quay.io/almalinuxorg/almalinux:8.10"
+    "@sha256:e85b75cd6ce05cd1e7616d4b2590077e0acc395e7ee73a9f887b17d1591b6ef3"
 )
 
 #: Symbol-version families the gate checks, e.g. ``GLIBC_2.28``.
@@ -457,6 +463,45 @@ def violations(
     return found
 
 
+def _report_header() -> None:
+    """Print the floor and the ceilings the verdict is measured against."""
+    ceilings = ", ".join(f"{family}_{version}" for family, version in CEILINGS.items())
+    print(f"glibc floor {GLIBC_FLOOR}; ceilings: {ceilings}")
+
+
+def _report_part(part: str, result: ScanResult) -> int:
+    """Print the verdict for one scanned part.
+
+    Args:
+        part: Part name (``launcher``, ``payload``, a path).
+        result: Its scan.
+
+    Returns:
+        ``0`` when the part has ELF files and none exceeds a ceiling.
+    """
+    status = 0
+    print(f"{part}: {result.elf_files} ELF file(s)")
+    if result.elf_files == 0:
+        print(f"FAIL {part}: no ELF file found, nothing was checked")
+        status = 1
+    for family, (version, owner) in sorted(highest_by_family(result.requirements).items()):
+        dotted = ".".join(str(piece) for piece in version)
+        print(f"  max {family}_{dotted} (from {owner.path} via {owner.library})")
+    for bad in violations(result.requirements):
+        print(f"FAIL {part}: {bad.path} needs {bad.name} from {bad.library}")
+        status = 1
+    return status
+
+
+def _report_verdict(status: int) -> None:
+    """Print the overall verdict line.
+
+    Args:
+        status: Combined status of every part.
+    """
+    print("OK: within the glibc floor" if status == 0 else "FAIL: above the glibc floor")
+
+
 def report(results: dict[str, ScanResult]) -> int:
     """Print the verdict for each scanned part and return the exit code.
 
@@ -466,21 +511,11 @@ def report(results: dict[str, ScanResult]) -> int:
     Returns:
         ``0`` when every part has ELF files and none exceeds a ceiling.
     """
-    ceilings = ", ".join(f"{family}_{version}" for family, version in CEILINGS.items())
-    print(f"glibc floor {GLIBC_FLOOR}; ceilings: {ceilings}")
+    _report_header()
     status = 0
     for part, result in results.items():
-        print(f"{part}: {result.elf_files} ELF file(s)")
-        if result.elf_files == 0:
-            print(f"FAIL {part}: no ELF file found, nothing was checked")
-            status = 1
-        for family, (version, owner) in sorted(highest_by_family(result.requirements).items()):
-            dotted = ".".join(str(piece) for piece in version)
-            print(f"  max {family}_{dotted} (from {owner.path} via {owner.library})")
-        for bad in violations(result.requirements):
-            print(f"FAIL {part}: {bad.path} needs {bad.name} from {bad.library}")
-            status = 1
-    print("OK: within the glibc floor" if status == 0 else "FAIL: above the glibc floor")
+        status |= _report_part(part, result)
+    _report_verdict(status)
     return status
 
 
@@ -536,6 +571,52 @@ def _wait_for_payload(
     raise FloorError(f"no process ran from an unpacked payload within {timeout:.0f}s")
 
 
+def _stderr_tail(stderr_log: Path) -> str:
+    """Return the end of the binary's stderr, for an error message.
+
+    Args:
+        stderr_log: File the binary's stderr goes to.
+
+    Returns:
+        The last 2000 characters, quoted.
+    """
+    return repr(stderr_log.read_text(encoding="utf-8", errors="replace")[-2000:])
+
+
+def _confirm_scan_complete(
+    child: subprocess.Popen[bytes],
+    *,
+    payload_dir: Path,
+    files: tuple[Path, ...],
+) -> None:
+    """Prove the payload stayed on disk for the whole scan.
+
+    The launcher deletes the payload when the program exits. A scan that
+    overlapped that exit skipped whatever had already gone and would pass on
+    part of the payload, so the program must still be running afterwards and
+    every file seen before the scan must still be there.
+
+    Args:
+        child: The running binary.
+        payload_dir: The unpacked payload directory.
+        files: The payload's regular files, listed before the scan.
+
+    Raises:
+        FloorError: If the binary exited or a file vanished during the scan.
+    """
+    if child.poll() is not None:
+        raise FloorError(
+            f"binary exited {child.returncode} during the scan; the payload may "
+            "have been deleted under it, so the scan is incomplete",
+        )
+    gone = [path for path in files if not path.is_file()]
+    if gone:
+        raise FloorError(
+            f"{len(gone)} payload file(s) vanished during the scan, so it is "
+            f"incomplete; first: {gone[0].relative_to(payload_dir)}",
+        )
+
+
 @contextlib.contextmanager
 def unpacked_payload(
     binary: Path,
@@ -545,6 +626,10 @@ def unpacked_payload(
 ) -> Iterator[Path]:
     """Run a onefile binary and yield its payload directory while it runs.
 
+    When the ``with`` body finishes without an error, the binary must still
+    be running and every payload file seen when the payload was found must
+    still exist; otherwise the body's scan may have missed files.
+
     Args:
         binary: The onefile binary.
         timeout: Seconds to wait for the payload to appear.
@@ -552,7 +637,12 @@ def unpacked_payload(
 
     Yields:
         The directory the binary unpacked its payload into.
+
+    Raises:
+        FloorError: If no payload appears, it holds no files, or it did not
+            stay intact until the body finished.
     """
+    binary = binary.absolute()
     with tempfile.TemporaryDirectory(prefix="lintro-glibc-floor-") as scratch:
         temp_root = Path(scratch) / "tmp"
         workspace = Path(scratch) / "workspace"
@@ -561,6 +651,8 @@ def unpacked_payload(
         env = {**os.environ, "TMPDIR": str(temp_root), "LINTRO_GLOBAL_CONFIG": "off"}
         stderr_log = Path(scratch) / "stderr.log"
         with stderr_log.open("wb") as stderr:
+            # cwd is the scratch workspace, so the binary path must not be
+            # relative to the caller's directory (the release job passes one).
             child = subprocess.Popen(  # nosec B603 - fixed argv, shell=False
                 [str(binary), "mcp", "--workspace", str(workspace)],
                 stdin=subprocess.PIPE,
@@ -572,10 +664,16 @@ def unpacked_payload(
             try:
                 try:
                     payload_dir = _wait_for_payload(child, temp_root, timeout=timeout)
+                    files = tuple(_candidate_files(payload_dir))
+                    if not files:
+                        raise FloorError(f"payload directory {payload_dir.name} holds no files")
                 except FloorError as exc:
-                    tail = stderr_log.read_text(encoding="utf-8", errors="replace")
-                    raise FloorError(f"{exc}; stderr: {tail[-2000:]!r}") from exc
+                    raise FloorError(f"{exc}; stderr: {_stderr_tail(stderr_log)}") from exc
                 yield payload_dir
+                try:
+                    _confirm_scan_complete(child, payload_dir=payload_dir, files=files)
+                except FloorError as exc:
+                    raise FloorError(f"{exc}; stderr: {_stderr_tail(stderr_log)}") from exc
             finally:
                 _stop(child, grace=grace)
 
@@ -604,23 +702,33 @@ def _stop(child: subprocess.Popen[bytes], *, grace: float) -> None:
 def check_binary(binary: Path) -> int:
     """Gate a onefile binary: its launcher and every ELF file in its payload.
 
+    The launcher's verdict is printed before the binary is started, so a
+    launcher that cannot start on the host still shows which symbol version
+    is the cause.
+
     Args:
-        binary: The onefile binary.
+        binary: The onefile binary, absolute or relative to the current
+            directory.
 
     Returns:
-        The exit code from :func:`report`.
+        ``0`` when the launcher and the payload are within every ceiling.
 
     Raises:
         FloorError: If the binary is missing or not an ELF file.
     """
+    binary = binary.absolute()
     if not binary.is_file():
         raise FloorError(f"binary not found: {binary}")
     if not _is_elf(binary):
         raise FloorError(f"not an ELF file: {binary}")
-    launcher = scan([binary])
+    _report_header()
+    status = _report_part("launcher", scan([binary]))
+    sys.stdout.flush()
     with unpacked_payload(binary) as payload_dir:
         payload = scan([payload_dir], label_root=payload_dir)
-    return report({"launcher": launcher, "payload": payload})
+    status |= _report_part("payload", payload)
+    _report_verdict(status)
+    return status
 
 
 def show(key: str, *, arch: str | None) -> str:

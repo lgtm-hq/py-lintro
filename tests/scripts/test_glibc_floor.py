@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import shlex
 import shutil
+import signal
 import struct
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 from assertpy import assert_that
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +33,17 @@ _FLOOR_READERS = (
     _REPO_ROOT / "scripts" / "build" / "smoke_floor_distro.sh",
     _REPO_ROOT / ".github" / "workflows" / "build-binaries.yml",
 )
+
+_BUILD_BINARIES = _REPO_ROOT / ".github" / "workflows" / "build-binaries.yml"
+
+_NEEDS_PROC = pytest.mark.skipif(
+    not Path("/proc/self/exe").exists(),
+    reason="needs Linux /proc",
+)
+
+# Ceilings no host binary reaches, for tests about the gate's mechanics
+# that gate the host's own executables, whatever its glibc.
+_OPEN_CEILINGS = {"GLIBC": "99", "GLIBCXX": "99", "CXXABI": "99"}
 
 _VADDR_BASE = 0x10000
 _PT_LOAD = 1
@@ -351,26 +367,15 @@ def test_find_running_payload_is_none_before_the_program_starts(
     assert_that(found).is_none()
 
 
-@pytest.mark.skipif(not Path("/proc/self/exe").exists(), reason="needs Linux /proc")
+@_NEEDS_PROC
 def test_unpacked_payload_yields_the_running_program_directory(
     floor: ModuleType,
     tmp_path: Path,
 ) -> None:
     """A launcher that unpacks into $TMPDIR and starts from there is found."""
-    sleep = shutil.which("sleep")
-    assert sleep is not None
-    launcher = tmp_path / "launcher"
-    launcher.write_text(
-        "#!/bin/sh\n"
-        'dir="$TMPDIR/onefile_test"\n'
-        'mkdir -p "$dir"\n'
-        f'cp "{sleep}" "$dir/lintro"\n'
-        'exec "$dir/lintro" 60\n',
-        encoding="utf-8",
-    )
-    launcher.chmod(0o755)
+    launcher = _shell_launcher(tmp_path, _unpack_and_run())
 
-    with floor.unpacked_payload(launcher, timeout=30, grace=0.1) as payload:
+    with floor.unpacked_payload(launcher, timeout=30, grace=5) as payload:
         unpacked = sorted(path.name for path in payload.iterdir())
         name = payload.name
 
@@ -392,6 +397,325 @@ def test_unpacked_payload_fails_when_the_launcher_exits_first(
         floor.unpacked_payload(launcher, timeout=30, grace=0.1),
     ):
         pass
+
+
+def _bash() -> Path:
+    """Locate the host's bash, the one ELF executable the stand-ins copy.
+
+    Copies of coreutils programs cannot stand in: where coreutils is one
+    multi-call binary (ubuntu-26.04), a copy dispatches on its own file name
+    and refuses to run as ``lintro``. bash runs under any name, waits on
+    stdin with a builtin, and, given a script name it cannot find in the
+    working directory, looks the script up on ``PATH``.
+
+    Returns:
+        bash's resolved path.
+    """
+    found = shutil.which("bash")
+    assert found is not None, "bash not on PATH"
+    return Path(found).resolve()
+
+
+#: Keeps a stand-in program alive until stdin closes, as ``lintro mcp`` does.
+_WAIT_FOR_STDIN = "-c 'while read -r _; do :; done'"
+
+
+def _shell_launcher(tmp_path: Path, body: str) -> Path:
+    """Write a stand-in onefile launcher that runs ``body`` under /bin/sh.
+
+    Args:
+        tmp_path: Directory to write it in.
+        body: Shell commands; ``$TMPDIR`` is the gate's private temp root.
+
+    Returns:
+        The executable launcher.
+    """
+    launcher = tmp_path / "launcher"
+    launcher.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    launcher.chmod(0o755)
+    return launcher
+
+
+def _unpack_and_run(*, extra: str = "") -> str:
+    """Shell body that unpacks a program and runs it from the payload.
+
+    Args:
+        extra: Commands run after the program is unpacked, before it starts.
+
+    Returns:
+        The shell commands.
+    """
+    return (
+        'dir="$TMPDIR/onefile_test"\n'
+        'mkdir -p "$dir"\n'
+        f'cp "{_bash()}" "$dir/lintro"\n'
+        f"{extra}"
+        f'exec "$dir/lintro" {_WAIT_FOR_STDIN}\n'
+    )
+
+
+def _run_deleted(*, extra: str = "") -> str:
+    """Shell body whose program runs from a payload file already deleted.
+
+    ``/proc`` still points the process into the payload directory, so the
+    gate finds the directory, but the file is no longer there to scan.
+
+    Args:
+        extra: Commands run after the program is unpacked, before it starts.
+
+    Returns:
+        The shell commands.
+    """
+    return (
+        'dir="$TMPDIR/onefile_test"\n'
+        'mkdir -p "$dir"\n'
+        f'cp "{_bash()}" "$dir/lintro"\n'
+        f"{extra}"
+        'exec 3<"$dir/lintro"\n'
+        'rm "$dir/lintro"\n'
+        f"exec /proc/self/fd/3 {_WAIT_FOR_STDIN}\n"
+    )
+
+
+def _payload_pids(payload: Path) -> list[int]:
+    """List the processes whose executable lives in ``payload``.
+
+    Args:
+        payload: An unpacked payload directory.
+
+    Returns:
+        Their process ids.
+    """
+    pids = []
+    for exe_link in Path("/proc").glob("[0-9]*/exe"):
+        try:
+            target = Path(os.readlink(exe_link))
+        except OSError:
+            continue
+        if target.is_relative_to(payload):
+            pids.append(int(exe_link.parent.name))
+    return pids
+
+
+def _kill_and_wait_for_zombie(pid: int) -> None:
+    """Kill a child process and wait until it has exited (but is not reaped).
+
+    Args:
+        pid: The process to kill.
+
+    Raises:
+        AssertionError: If the process is still running after ten seconds.
+    """
+    os.kill(pid, signal.SIGKILL)
+    stat = Path(f"/proc/{pid}/stat")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+        if state == "Z":
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"process {pid} did not exit after SIGKILL")
+
+
+@_NEEDS_PROC
+def test_unpacked_payload_fails_when_a_file_vanishes_during_the_scan(
+    floor: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """A payload file deleted mid-scan makes the scan incomplete, not clean.
+
+    This is the partial scan a review turned into exit 0 by deleting the one
+    ELF file that needed GLIBC_2.38.
+    """
+    extra = f'cp "{_bash()}" "$dir/libneeds238.so"\n'
+    launcher = _shell_launcher(tmp_path, _unpack_and_run(extra=extra))
+
+    with (
+        pytest.raises(
+            floor.FloorError,
+            match="vanished during the scan.*libneeds238.so",
+        ),
+        floor.unpacked_payload(launcher, timeout=30, grace=5) as payload,
+    ):
+        (payload / "libneeds238.so").unlink()
+
+
+@_NEEDS_PROC
+def test_unpacked_payload_fails_when_the_binary_exits_during_the_scan(
+    floor: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """The program must still be running when the scan ends.
+
+    A real launcher deletes the payload when the program exits, so a scan
+    that overlapped the exit may have skipped files.
+    """
+    launcher = _shell_launcher(tmp_path, _unpack_and_run())
+
+    with (
+        pytest.raises(floor.FloorError, match="exited -9 during the scan"),
+        floor.unpacked_payload(launcher, timeout=30, grace=5) as payload,
+    ):
+        (pid,) = _payload_pids(payload)
+        _kill_and_wait_for_zombie(pid)
+
+
+@_NEEDS_PROC
+def test_unpacked_payload_fails_when_no_payload_appears(
+    floor: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """A binary that keeps running without unpacking anything times out."""
+    launcher = _shell_launcher(tmp_path, f'exec "{_bash()}" {_WAIT_FOR_STDIN}\n')
+
+    with (
+        pytest.raises(
+            floor.FloorError,
+            match="no process ran from an unpacked payload",
+        ),
+        floor.unpacked_payload(launcher, timeout=0.5, grace=5),
+    ):
+        pass
+
+
+@_NEEDS_PROC
+def test_unpacked_payload_fails_when_the_payload_holds_no_files(
+    floor: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """A payload directory found empty is not a pass: nothing was there."""
+    launcher = _shell_launcher(tmp_path, _run_deleted())
+
+    with (
+        pytest.raises(floor.FloorError, match="holds no files"),
+        floor.unpacked_payload(launcher, timeout=30, grace=5),
+    ):
+        pass
+
+
+@pytest.fixture
+def workflow_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[str], Path]:
+    """Set up the release job's view: its argv and its working directory.
+
+    The binary sits at the relative path the ``Check glibc floor`` step
+    passes, under a stand-in checkout that becomes the working directory, as
+    the workflow's steps run from the checkout root. The binary is a copy of
+    bash (a real ELF executable), so ``<binary> mcp ...`` runs the ``mcp``
+    script the test puts first on ``PATH``.
+
+    Args:
+        tmp_path: Stand-in checkout root.
+        monkeypatch: Changes the working directory and ``PATH``.
+
+    Returns:
+        The step's arguments after ``glibc_floor.py``, and the directory
+        first on ``PATH`` where the test writes its ``mcp`` script.
+    """
+    workflow = yaml.safe_load(_BUILD_BINARIES.read_text(encoding="utf-8"))
+    step = next(
+        step
+        for step in workflow["jobs"]["build-linux"]["steps"]
+        if step.get("name") == "Check glibc floor"
+    )
+    assert_that(step["env"]["BUILD_ARCH"]).is_equal_to("${{ matrix.arch }}")
+    argv = shlex.split(step["run"].replace("$BUILD_ARCH", "x64"))
+    assert_that(argv[:3]).is_equal_to(
+        ["python3", "scripts/build/glibc_floor.py", "check"],
+    )
+    binary = tmp_path / argv[3]
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(_bash(), binary)
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"{stub_bin}{os.pathsep}{os.environ['PATH']}")
+    return argv[2:], stub_bin
+
+
+def _write_mcp_script(stub_bin: Path, body: str) -> None:
+    """Write the ``mcp`` script the bash stand-in launcher runs.
+
+    Args:
+        stub_bin: Directory first on ``PATH``.
+        body: Shell commands; ``$TMPDIR`` is the gate's private temp root.
+    """
+    script = stub_bin / "mcp"
+    script.write_text(body, encoding="utf-8")
+    script.chmod(0o755)
+
+
+@_NEEDS_PROC
+def test_check_gates_the_binary_the_workflow_names_from_its_directory(
+    floor: ModuleType,
+    workflow_checkout: tuple[list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The relative path the release job passes reaches the launcher.
+
+    The gate runs the binary from a scratch working directory, so a path
+    left relative to the checkout was not found ([Errno 2]) on every run.
+    """
+    args, stub_bin = workflow_checkout
+    _write_mcp_script(stub_bin, _unpack_and_run())
+    monkeypatch.setattr(floor, "CEILINGS", _OPEN_CEILINGS)
+
+    exit_code = floor.main(args)
+
+    output = capsys.readouterr().out
+    assert_that(output).does_not_contain("No such file")
+    assert_that(output).contains("launcher: 1 ELF file(s)", "payload: 1 ELF file(s)")
+    assert_that(exit_code).is_equal_to(0)
+
+
+@_NEEDS_PROC
+def test_check_fails_when_the_payload_holds_no_elf_file(
+    floor: ModuleType,
+    workflow_checkout: tuple[list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A payload with no ELF file left to read fails, even with a clean launcher."""
+    args, stub_bin = workflow_checkout
+    extra = 'echo "not an ELF file" >"$dir/notes.txt"\n'
+    _write_mcp_script(stub_bin, _run_deleted(extra=extra))
+    monkeypatch.setattr(floor, "CEILINGS", _OPEN_CEILINGS)
+
+    exit_code = floor.main(args)
+
+    output = capsys.readouterr().out
+    assert_that(output).contains(
+        "payload: 0 ELF file(s)",
+        "FAIL payload: no ELF file found",
+    )
+    assert_that(exit_code).is_equal_to(1)
+
+
+@_NEEDS_PROC
+def test_check_prints_the_launcher_verdict_before_starting_it(
+    floor: ModuleType,
+    workflow_checkout: tuple[list[str], Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A launcher that cannot start still shows what it requires.
+
+    On a host whose glibc is too old the loader refuses the launcher; the
+    log must already name the symbol versions it needs.
+    """
+    args, stub_bin = workflow_checkout
+    _write_mcp_script(stub_bin, "echo 'version GLIBC_2.38 not found' >&2\nexit 1\n")
+
+    exit_code = floor.main(args)
+
+    output = capsys.readouterr().out
+    assert_that(exit_code).is_equal_to(1)
+    assert_that(output).contains("launcher: 1 ELF file(s)", "  max GLIBC_")
+    assert_that(output.index("  max GLIBC_")).is_less_than(
+        output.index("FAIL: binary exited 1 before unpacking"),
+    )
 
 
 @pytest.mark.parametrize(
