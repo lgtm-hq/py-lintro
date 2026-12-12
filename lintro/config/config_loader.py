@@ -1280,6 +1280,8 @@ def _structural_pyproject_config(data: dict[str, Any]) -> dict[str, Any]:
 def load_config(
     config_path: Path | str | None = None,
     allow_pyproject_fallback: bool = True,
+    *,
+    validate_source_tools: bool = True,
 ) -> LintroConfig:
     """Load Lintro configuration.
 
@@ -1311,6 +1313,8 @@ def load_config(
             .lintro-config.yaml.
         allow_pyproject_fallback: Whether to fall back to pyproject.toml
             if no .lintro-config.yaml is found.
+        validate_source_tools: Check structural tool fields before merging tiers.
+            Validation callers may disable this after collecting source errors.
 
     Returns:
         LintroConfig: Loaded configuration.
@@ -1398,6 +1402,16 @@ def load_config(
         for source_data in (global_data, project_data):
             for section in MAPPING_SECTIONS:
                 _require_mapping_section(data=source_data, section=section)
+
+        if validate_source_tools:
+            for source_data, source_path in (
+                (global_data, global_config_path),
+                (project_data, resolved_path),
+            ):
+                try:
+                    _parse_tools_config(source_data.get("tools", {}))
+                except ValueError as exc:
+                    raise ConfigurationError(f"{exc} ({source_path})") from exc
 
         # Tool names are case-insensitive, so both tiers must agree on one key per
         # tool before merging or tracking contributions.

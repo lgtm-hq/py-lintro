@@ -82,6 +82,8 @@ def tool_option_diagnostics(
     overrides: dict[str, dict[str, object]] | None = None,
     *,
     explicit: bool = False,
+    toml_options: dict[str, Any] | None = None,
+    toml_path: Path | None = None,
 ) -> list[dict[str, str]]:
     """Check all configured tools for validation or a run's selected subset.
 
@@ -90,14 +92,20 @@ def tool_option_diagnostics(
         selected: Registered names selected for execution.
         overrides: Parsed command-line overrides.
         explicit: Whether the user named specific tools on the command line.
+        toml_options: Already parsed companion settings, when validating.
+        toml_path: Source of already parsed companion settings.
 
     Returns:
         Structured diagnostics for the run and config validate.
     """
     findings: list[dict[str, str]] = []
-    toml_options = None
-    if config.config_path and Path(config.config_path).suffix == ".toml":
-        with Path(config.config_path).open("rb") as stream:
+    if (
+        toml_options is None
+        and config.config_path
+        and Path(config.config_path).suffix == ".toml"
+    ):
+        toml_path = Path(config.config_path)
+        with toml_path.open("rb") as stream:
             toml_options = tomllib.load(stream).get("tool", {}).get("lintro", {})
     for name, block in config.tools.items():
         registered = _resolve_registered_tool_name(name)
@@ -138,6 +146,7 @@ def tool_option_diagnostics(
                 project_path=config.config_path,
                 global_path=config.global_config_path,
                 cli=(overrides or {}).get(registered),
+                toml_path=str(toml_path) if toml_path else None,
             ),
         )
     return findings

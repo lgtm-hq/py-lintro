@@ -450,7 +450,7 @@ def _parse_config_file(
     try:
         raw = config_path.read_text(encoding="utf-8")
         parsed = tomllib.loads(raw) if is_pyproject else safe_load(raw)
-    except (OSError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
         result.errors.append(
             ValidationMessage(
                 code=ValidationCode.PARSE_ERROR,
@@ -809,10 +809,43 @@ def _validate_file_schema(path: Path | str | None = None) -> ValidationResult:
     return result
 
 
+def _check_companion_pyproject(
+    result: ValidationResult,
+    config: LintroConfig,
+) -> tuple[dict[str, Any], Path | None]:
+    """Validate the companion TOML before plugin option diagnostics read it.
+
+    Args:
+        result: YAML validation result to append path-qualified errors to.
+        config: Loaded config containing the resolved project path.
+
+    Returns:
+        Parsed companion options and their source path.
+    """
+    if config.config_path is None:
+        return {}, None
+    project = Path(config.config_path)
+    companion = (
+        project if project.suffix == ".toml" else _find_pyproject(project.parent)
+    )
+    if companion is None:
+        return {}, None
+    companion_result = ValidationResult(config_path=companion)
+    parsed_pair = _parse_config_file(companion, companion_result)
+    options = {}
+    if parsed_pair is not None:
+        options = _pyproject_lintro_table(parsed_pair[0], companion_result.errors) or {}
+    for error in companion_result.errors:
+        error.message = f"{error.message} ({companion})"
+        error.location = error.location or str(companion)
+        result.errors.append(error)
+    return options, companion
+
+
 def validate_config_file(
     path: Path | str | None = None,
     *,
-    check_options: Callable[[LintroConfig], list[dict[str, str]]] | None = None,
+    check_options: Callable[..., list[dict[str, str]]] | None = None,
 ) -> ValidationResult:
     """Validate the file schema and optionally resolve effective tool settings.
 
@@ -826,6 +859,7 @@ def validate_config_file(
     result = _validate_file_schema(path)
     if check_options is None:
         return result
+    global_errors: list[ValidationMessage] = []
     try:
         if path is None and any(
             e.code == ValidationCode.NOT_FOUND for e in result.errors
@@ -833,22 +867,39 @@ def validate_config_file(
             global_file = _find_global_config_file()
             if global_file:
                 result = _validate_file_schema(global_file)
+        global_file = _find_global_config_file()
+        if global_file and (
+            result.config_path is None
+            or global_file.resolve() != result.config_path.resolve()
+        ):
+            global_result = _validate_file_schema(global_file)
+            for message in global_result.errors:
+                if message.code != ValidationCode.EMPTY_CONFIG:
+                    message.message = f"{message.message} ({global_file})"
+                    global_errors.append(message)
         if result.errors:
+            result.errors.extend(global_errors)
             return result
-        config = load_config(config_path=path)
+        # Replace the schema-only guesses for YAML with plugin-aware findings.
+        if result.config_path and result.config_path.suffix != ".toml":
+            result.warnings = [
+                w
+                for w in result.warnings
+                if w.location != "tools" and not (w.location or "").startswith("tools.")
+            ]
+        config = load_config(config_path=path, validate_source_tools=False)
+        toml_options, toml_path = _check_companion_pyproject(result, config)
+        if result.errors:
+            result.errors.extend(global_errors)
+            return result
     except (ConfigurationError, OSError) as exc:
-        result.errors.append(
-            ValidationMessage(code=ValidationCode.INVALID_TYPE, message=str(exc)),
+        result.errors.extend(
+            global_errors
+            or [ValidationMessage(code=ValidationCode.INVALID_TYPE, message=str(exc))],
         )
         return result
 
-    # Replace the schema-only guesses for YAML with plugin-aware findings.
-    if result.config_path and result.config_path.suffix != ".toml":
-        result.warnings = [
-            w
-            for w in result.warnings
-            if w.location != "tools" and not (w.location or "").startswith("tools.")
-        ]
+    result.errors.extend(global_errors)
     result.warnings.extend(
         ValidationMessage(
             code=ValidationCode(item["code"]),
@@ -856,6 +907,10 @@ def validate_config_file(
             message=item["message"],
             suggestion=item.get("suggestion"),
         )
-        for item in check_options(config)
+        for item in check_options(
+            config,
+            toml_options=toml_options,
+            toml_path=toml_path,
+        )
     )
     return result

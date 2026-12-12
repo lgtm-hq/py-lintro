@@ -265,6 +265,7 @@ def _write_artifacts(
     profile_data: ProfileData | None = None,
     severity_counts: SeverityCounts | None = None,
     severity_delta: SeverityDelta | None = None,
+    diagnostics: list[dict[str, str]] | None = None,
 ) -> None:
     """Write side-channel artifact files alongside primary output.
 
@@ -296,6 +297,7 @@ def _write_artifacts(
             artifact only, for the same reason.
         severity_delta: Optional count delta, attached to the JSON artifact
             only, for the same reason.
+        diagnostics: Source-qualified configuration warnings.
     """
     import os
     from pathlib import Path
@@ -345,6 +347,7 @@ def _write_artifacts(
                 ai_enrichment=enrichment,
                 json_extras=(
                     JsonReportExtras(
+                        diagnostics=diagnostics,
                         profile_data=profile_data,
                         severity_counts=severity_counts,
                         severity_delta=severity_delta,
@@ -647,6 +650,7 @@ def _write_run_files(
                     total_issues=artifact.total_issues,
                     total_fixed=artifact.total_fixed,
                     json_extras=JsonReportExtras(
+                        diagnostics=artifact.config_diagnostics,
                         profile_data=file_profile,
                         severity_counts=artifact.severity_counts,
                         severity_delta=artifact.severity_delta,
@@ -672,6 +676,7 @@ def _write_run_files(
         total_fixed=artifact.total_fixed,
         warn_func=warn_func,
         ai_enrichment=ai_enrichment,
+        diagnostics=artifact.config_diagnostics,
         profile_data=artifact_profile,
         severity_counts=artifact.severity_counts,
         severity_delta=artifact.severity_delta,
@@ -759,14 +764,7 @@ def render_run(
 
     _record_severity_baseline(artifact, ctx=ctx)
 
-    if not artifact.tool_results:
-        if output_format.lower() == "json" and artifact.config_diagnostics:
-            _render_stdout_document(
-                artifact,
-                ctx=ctx,
-                output_format=output_format,
-                ai_enrichment=ai_enrichment,
-            )
+    if not artifact.tool_results and not artifact.config_diagnostics:
         return
 
     from lintro.enums.group_by import GroupBy, normalize_group_by
@@ -775,12 +773,13 @@ def render_run(
     if normalize_group_by(ctx.group_by) == GroupBy.CATEGORY:
         enrich_tool_results_with_categories(artifact.tool_results)
 
-    _render_stdout_document(
-        artifact,
-        ctx=ctx,
-        output_format=output_format,
-        ai_enrichment=ai_enrichment,
-    )
+    if artifact.tool_results or output_format.lower() == "json":
+        _render_stdout_document(
+            artifact,
+            ctx=ctx,
+            output_format=output_format,
+            ai_enrichment=ai_enrichment,
+        )
 
     # Route warnings to stderr (loguru) for clean-stdout formats so plain-text
     # messages don't corrupt the JSON/SARIF/CSV/Markdown document on stdout.

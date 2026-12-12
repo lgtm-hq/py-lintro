@@ -135,6 +135,7 @@ def resolve_run_options(
     project_path: str | None = None,
     global_path: str | None = None,
     cli: Mapping[str, object] | None = None,
+    toml_path: str | None = None,
 ) -> list[dict[str, str]]:
     """Apply valid YAML values around the existing TOML tier.
 
@@ -146,6 +147,7 @@ def resolve_run_options(
         project_path: Project YAML file.
         global_path: Global YAML file.
         cli: Command-line values that supersede configuration notes.
+        toml_path: Explicit project TOML source for attribution.
 
     Returns:
         Source-qualified diagnostics, independent of exit status.
@@ -153,7 +155,7 @@ def resolve_run_options(
     findings = []
     name = tool.definition.name
     toml_keys = set(effective)
-    toml_path = (
+    toml_path = toml_path or (
         project_path if project_path and project_path.endswith(".toml") else None
     )
     for is_global, options, path in (
@@ -166,7 +168,15 @@ def resolve_run_options(
                 code, message, hint = _ignored_option(tool, key)
             else:
                 try:
-                    _validate_option(tool, key, value, effective)
+                    _validate_option(
+                        tool,
+                        key,
+                        value,
+                        {
+                            **effective,
+                            **{k: v for k, v in (cli or {}).items() if k != key},
+                        },
+                    )
                 except (TypeError, ValueError, OverflowError) as exc:
                     code = ValidationCode.INVALID_TYPE
                     fallback = "the retained settings"

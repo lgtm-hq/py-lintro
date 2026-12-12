@@ -523,3 +523,278 @@ def test_explicit_toml_requires_tables(project: Path, section: str) -> None:
     target.write_text(f"{section} = false\n")
     with pytest.raises(ConfigurationError, match="must be a mapping"):
         load_config(config_path=target)
+
+
+def test_cli_sibling_repairs_probe(project: Path) -> None:
+    """Retain YAML timeout when CLI repairs an invalid TOML sibling.
+
+    Args:
+        project: Isolated project config.
+    """
+    project.with_name("pyproject.toml").write_text("[tool.lintro.semgrep]\njobs=-1\n")
+    project.write_text("tools: {semgrep: {timeout: 123}}")
+    notes = tool_option_diagnostics(load_config(), overrides={"semgrep": {"jobs": 3}})
+    assert_that(notes).is_empty()
+    tool = _semgrep(cli_jobs=3)
+    assert_that(tool.options["timeout"]).is_equal_to(123)
+    assert_that(tool.options["jobs"]).is_equal_to(3)
+
+
+@pytest.mark.parametrize("command", ["chk", "fmt"])
+def test_diagnostics_files_match_stdout(
+    project: Path,
+    cli_runner: CliRunner,
+    command: str,
+) -> None:
+    """Replace stale output and JSON artifacts on a diagnostics-only run.
+
+    Args:
+        project: Isolated project config.
+        cli_runner: Click runner.
+        command: Execution verb.
+    """
+    project.write_text(
+        "execution: {enabled_tools: [ruf], artifacts: [json]}\ntools: {ruf: {timeout: 30}}",
+    )
+    output = project.with_name("report.json")
+    artifact = project.parent / ".lintro/artifacts/json/results.json"
+    artifact.parent.mkdir(parents=True)
+    for target in (output, artifact):
+        target.write_text("stale")
+    result = cli_runner.invoke(
+        cli,
+        [command, ".", "--output-format", "json", "--output", str(output)],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    report = json.loads(result.stdout)
+    assert_that(report["diagnostics"]).is_not_empty()
+    for target in (output, artifact):
+        saved = json.loads(target.read_text())
+        assert_that(saved["diagnostics"]).is_equal_to(report["diagnostics"])
+        assert_that(saved["results"]).is_equal_to(report["results"])
+        assert_that(saved["summary"]["total_issues"]).is_equal_to(
+            report["summary"]["total_issues"],
+        )
+
+
+@pytest.mark.parametrize(
+    "global_yaml",
+    ["tools: {ruff: {auto_install: invalid}}", "{}"],
+)
+def test_global_schema_before_merge(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    global_yaml: str,
+) -> None:
+    """Validate hidden global structure while keeping empty globals valid.
+
+    Args:
+        project: Isolated project config.
+        cli_runner: Click runner.
+        monkeypatch: Global config isolation.
+        global_yaml: Global source content.
+    """
+    project.write_text("tools: {ruff: {auto_install: false, typo: 1}}")
+    user = project.with_name("user.yaml")
+    user.write_text(global_yaml)
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    result = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    report = json.loads(result.stdout)
+    if global_yaml == "{}":
+        assert_that(result.exit_code).is_zero()
+    else:
+        with pytest.raises(ConfigurationError, match="auto_install") as error:
+            load_config()
+        assert_that(str(error.value)).contains(str(user))
+        assert_that(result.exit_code).is_not_zero()
+        assert_that(report["errors"][0]["message"]).contains("auto_install", str(user))
+        assert_that(report["warnings"][0]["location"]).is_equal_to("tools.ruff.typo")
+
+
+def test_explicit_yaml_project_context(project: Path, cli_runner: CliRunner) -> None:
+    """Resolve inherited options and attribution beside the requested YAML.
+
+    Args:
+        project: Unrelated current project.
+        cli_runner: Click runner.
+    """
+    project.write_text("tools: []")
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\ntimeout_threshold=10\n",
+    )
+    other = project.parent / "other"
+    other.mkdir()
+    target = other / "custom.yaml"
+    target.write_text("tools: {semgrep: {rule_timeout: 10, timeout: 123}}")
+    toml = other / "pyproject.toml"
+    toml.write_text("[tool.lintro.semgrep]\ntimeout_threshold=5\ntimeout=40\n")
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--path", str(target), "--json"],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    warnings = json.loads(result.stdout)["warnings"]
+    assert_that(warnings).is_length(2)
+    assert_that(warnings[0]["message"]).contains("invalid value", str(target))
+    assert_that(warnings[1]["message"]).contains(str(toml), str(target))
+
+
+@pytest.mark.parametrize(
+    ("content", "code", "location"),
+    [
+        (b"tool=false\n", "invalid_type", "tool"),
+        (b"[tool]\nlintro=false\n", "invalid_type", "tool.lintro"),
+        (b"[not-toml", "parse_error", None),
+        (b"\xff", "parse_error", None),
+        (None, "parse_error", None),
+    ],
+)
+def test_explicit_yaml_invalid_companion(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes | None,
+    code: str,
+    location: str | None,
+) -> None:
+    """Report companion parse, read and shape failures in structured output.
+
+    Args:
+        project: Unrelated current project.
+        cli_runner: Click runner.
+        monkeypatch: Simulated unreadable companion.
+        content: Companion bytes, or None for a read failure.
+        code: Expected structured error code.
+        location: Expected table location, or the companion path.
+    """
+    other = project.parent / "other"
+    other.mkdir()
+    target = other / "a.yaml"
+    target.write_text("tools: {ruff: {timeout: 30}}")
+    companion = other / "pyproject.toml"
+    companion.write_bytes(content or b"[tool.lintro.ruff]\n")
+    if content is None:
+        original = Path.read_text
+
+        def read_text(
+            path: Path,
+            encoding: str | None = None,
+            errors: str | None = None,
+        ) -> str:
+            if path == companion:
+                raise PermissionError("companion is unreadable")
+            return original(path, encoding=encoding, errors=errors)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--path", str(target), "--json"],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(1)
+    report = json.loads(result.stdout)
+    assert_that(report["errors"]).is_length(1)
+    error = report["errors"][0]
+    assert_that(error["code"]).is_equal_to(code)
+    assert_that(error["location"]).is_equal_to(location or str(companion))
+    assert_that(error["message"]).contains(str(companion))
+    assert_that(report["warnings"]).is_empty()
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["tool=false\n", "[tool.lintro.ruff]\ntimeout=40\n"],
+)
+def test_symlink_companion_source(
+    project: Path,
+    cli_runner: CliRunner,
+    content: str,
+) -> None:
+    """Use the resolved YAML directory for companion validation.
+
+    Args:
+        project: Isolated project path.
+        cli_runner: Click runner.
+        content: Companion table content.
+    """
+    shared = project.parent / "shared"
+    shared.mkdir()
+    target = shared / "base.yaml"
+    target.write_text("tools: {ruff: {timeout: 30}}")
+    companion = shared / "pyproject.toml"
+    companion.write_text(content)
+    other = project.parent / "other"
+    other.mkdir()
+    link = other / "custom.yaml"
+    link.symlink_to(target)
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--path", str(link), "--json"],
+        catch_exceptions=False,
+    )
+    report = json.loads(result.stdout)
+    if content.startswith("tool=false"):
+        assert_that(result.exit_code).is_equal_to(1)
+        assert_that(report["errors"][0]["message"]).contains(str(companion))
+    else:
+        assert_that(result.exit_code).is_zero()
+        assert_that(report["warnings"][0]["message"]).contains(str(companion))
+
+
+def test_global_only_ignores_companion(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not adopt a TOML file beside the global source.
+
+    Args:
+        project: Isolated project path.
+        cli_runner: Click runner.
+        monkeypatch: Home and global source isolation.
+    """
+    home = project.parent / "home"
+    home.mkdir()
+    user = home / ".lintro-config.yaml"
+    user.write_text("tools: {ruff: {timeout: 30}}")
+    (home / "pyproject.toml").write_text("tool=false\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--json"],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    assert_that(json.loads(result.stdout)["errors"]).is_empty()
+
+
+def test_grid_diagnostics_refresh_json_artifact(
+    project: Path,
+    cli_runner: CliRunner,
+) -> None:
+    """Refresh JSON artifacts without emitting a document on grid stdout.
+
+    Args:
+        project: Isolated project config.
+        cli_runner: Click runner.
+    """
+    project.write_text(
+        "execution: {enabled_tools: [ruf], artifacts: [json]}\ntools: {ruf: {timeout: 30}}",
+    )
+    artifact = project.parent / ".lintro/artifacts/json/results.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("stale")
+    result = cli_runner.invoke(
+        cli,
+        ["chk", ".", "--output-format", "grid"],
+        catch_exceptions=False,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    report = json.loads(artifact.read_text())
+    assert_that(report["diagnostics"]).is_not_empty()
+    assert_that(report["results"]).is_empty()
+    assert_that(result.stdout).does_not_contain('"diagnostics"', '"results"')
