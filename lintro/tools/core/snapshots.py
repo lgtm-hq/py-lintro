@@ -30,7 +30,7 @@ from lintro.enums.probe_failure import ProbeFailure
 from lintro.enums.tool_name import normalize_tool_name, tool_name_aliases
 from lintro.models.core.tool_snapshot import ToolCapabilities as ToolCapabilities
 from lintro.models.core.tool_snapshot import ToolSnapshot as ToolSnapshot
-from lintro.tools.core.command_builders import CommandBuilderRegistry
+from lintro.tools.core.command_builders import CommandBuilderRegistry, NodeJSBuilder
 from lintro.tools.core.node_fallback import (
     EXACT_SEMVER,
     is_registry_fallback_command,
@@ -513,6 +513,20 @@ def probe_tool(
             probe_failure=None if binary_path else ProbeFailure.BINARY_MISSING,
         )
 
+    refusal = None if binary_path else _image_registry_refusal(name)
+    if refusal is not None:
+        return replace(
+            _unavailable_snapshot(
+                name,
+                probe_error=refusal,
+                remediation_hint=remediation,
+                capabilities=capabilities,
+                min_version=definition.min_version or "",
+                command=tuple(command),
+            ),
+            probe_failure=ProbeFailure.BINARY_MISSING,
+        )
+
     if is_registry_fallback_command(command):
         return _registry_fallback_snapshot(
             name,
@@ -541,6 +555,23 @@ def probe_tool(
         command=tuple(command),
     )
     return _snapshot_from_version(snapshot, version_info, remediation)
+
+
+def _image_registry_refusal(name: str) -> str | None:
+    """Explain why a Node tool missing from the lintro image is not fetched.
+
+    Args:
+        name: Canonical tool name.
+
+    Returns:
+        The refusal message for a Node tool under ``LINTRO_TOOLS_IMAGE=1``,
+        otherwise None.
+    """
+    try:
+        tool_name_enum = normalize_tool_name(name)
+    except ValueError:
+        return None
+    return NodeJSBuilder().registry_refusal(tool_name_enum)
 
 
 def _registry_fallback_refusal(
@@ -1154,7 +1185,8 @@ def snapshot_to_unavailable_result(
 
     Args:
         snapshot: Unavailable (or version-failed) tool snapshot.
-        strict: Override for ``strict_missing_tools``; None reads config.
+        strict: Override for ``strict_missing_tools``; None reads config. A
+            Node tool missing from the lintro image is strict regardless.
 
     Returns:
         ToolResult with ``unavailable=True`` and remediation context.
@@ -1163,6 +1195,14 @@ def snapshot_to_unavailable_result(
     from lintro.models.core.tool_result import ToolResult
 
     strict_missing = is_strict_missing_tools() if strict is None else strict
+    # A Node tool missing from the lintro image fails the run whatever the
+    # missing-tool policy says: it is an image regression, and skipping it
+    # would hide the refused registry fetch (#3619).
+    if (
+        snapshot.probe_failure is ProbeFailure.BINARY_MISSING
+        and _image_registry_refusal(snapshot.name) is not None
+    ):
+        strict_missing = True
     error = snapshot.probe_error or "tool unavailable"
     hint = snapshot.remediation_hint or ""
     message = f"{snapshot.name} unavailable: {error}"

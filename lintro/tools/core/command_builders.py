@@ -38,8 +38,11 @@ from loguru import logger
 from lintro.plugins.subprocess_executor import is_compiled_binary
 from lintro.tools.core.install_strategies.node_project import search_chain
 from lintro.tools.core.node_fallback import (
+    notify_registry_fallback_refused,
     notify_registry_fallback_selected,
     npx_runner_options,
+    registry_fallback_disabled,
+    registry_fallback_refusal,
 )
 from lintro.utils.path_utils import normalize_command_path
 
@@ -682,6 +685,11 @@ class NodeJSBuilder(CommandBuilder):
         it is the fragile path: it needs registry access and imposes the pinned
         package's own ``engines`` floor on the consumer's runtime (#1767).
 
+        Inside the lintro image (``LINTRO_TOOLS_IMAGE=1``) that branch is
+        refused (#3619): the bare binary name is returned, so the tool is
+        reported unavailable instead of being downloaded, and an error naming
+        the image regression is logged once.
+
         When the executable name differs from the package name (``tsc`` in
         ``typescript``, ``commitlint`` in ``@commitlint/cli``) the runner is
         given both via ``--package``; bare ``bunx typescript`` would look for a
@@ -712,6 +720,9 @@ class NodeJSBuilder(CommandBuilder):
             return installed
 
         spec = pinned_npm_spec(package_name)
+        if registry_fallback_disabled():
+            notify_registry_fallback_refused(binary_name, spec)
+            return [binary_name]
         for runner in ("bunx", "npx"):
             if shutil.which(runner):
                 if runner == "npx":
@@ -732,6 +743,26 @@ class NodeJSBuilder(CommandBuilder):
                 notify_registry_fallback_selected(command)
                 return command
         return [binary_name]
+
+    def registry_refusal(self, tool_name_enum: ToolName | None) -> str | None:
+        """Explain a refused registry fallback for a tool missing from the image.
+
+        Args:
+            tool_name_enum: Tool to check.
+
+        Returns:
+            The refusal message when this is a Node tool and the registry
+            fallback is refused (``LINTRO_TOOLS_IMAGE=1``), otherwise None.
+        """
+        if (
+            tool_name_enum is None
+            or not registry_fallback_disabled()
+            or not self.can_handle(tool_name_enum)
+        ):
+            return None
+        package_name = self.package_names[tool_name_enum]
+        binary_name = self.binary_names.get(tool_name_enum, package_name)
+        return registry_fallback_refusal(binary_name, pinned_npm_spec(package_name))
 
     def _resolve(
         self,

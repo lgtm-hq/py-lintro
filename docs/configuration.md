@@ -1740,6 +1740,14 @@ Rationale:
    (`bunx --package typescript@<pinned> tsc`). `npx` always uses `--yes --package` so it
    cannot hang waiting for a TTY prompt.
 
+   **Not inside the lintro Docker image.** The image sets `LINTRO_TOOLS_IMAGE=1` and
+   ships every Node tool, so this step is refused there: a Node tool that is neither
+   project-local nor on `PATH` is an image regression, not something to download while
+   linting. Lintro logs an error naming the package it did not fetch and reports the
+   tool unavailable, and that result fails the run even without
+   `--strict-missing-tools`. Adding the tool to the project's devDependencies makes step
+   1 answer instead.
+
    `npx` does not always run its pin. It reuses whatever npm finds installed or cached
    and then runs `<binary>` by name from any `node_modules/.bin` above the checked
    directory. A hoisted older copy, a pnpm store, a stale
