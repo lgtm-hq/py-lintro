@@ -53,6 +53,12 @@ from lintro.parsers.commitlint.commitlint_parser import parse_commitlint_output
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.commitlint.stdin_report import (
+    EMPTY_RULES_EXIT,
+    StdinReport,
+    read_stdin_report,
+    report_channel,
+)
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.command_builders import find_installed_node_command
 from lintro.tools.core.incomplete_run import (
@@ -71,10 +77,12 @@ COMMITLINT_FILE_PATTERNS: list[str] = ["*"]
 COMMITLINT_CONFIG_MISSING_EXIT: int = 9
 # commitlint's own last-resort message when it finds no rules.
 _NO_RULES_MESSAGE: str = "Please add rules"
-# The line a Node.js crash names its error on, e.g. ``Error: Cannot find
-# module ...`` or ``SyntaxError: Unexpected token``. It follows the source
-# location and stack, which say nothing about the cause.
-_NODE_ERROR_LINE: re.Pattern[str] = re.compile(r"^[A-Za-z]*Error: \S")
+# The line a crash names its error on. Node.js prints ``Error: Cannot find
+# module ...`` or ``SyntaxError: Unexpected token`` after the source location;
+# Bun, the runtime in lintro's image, prints a numbered source excerpt and
+# then ``error: Cannot find module ...`` or ``AggregateError: ...``. Only the
+# reason quoted to the user depends on this; the verdict never does.
+_NODE_ERROR_LINE: re.Pattern[str] = re.compile(r"^(?:[A-Za-z]*Error|error): \S")
 
 
 @register_tool
@@ -308,34 +316,87 @@ class CommitlintPlugin(BaseToolPlugin):
             )
 
         timeout = self._get_effective_timeout()
-        logger.debug(f"[CommitlintPlugin] Running: {command[0]} <stdin> (cwd={cwd})")
-        try:
-            result = self._run_subprocess_result(
-                cmd=command,
-                timeout=timeout,
-                cwd=cwd,
-                input_bytes=message,
-            )
-        except subprocess.TimeoutExpired:
-            return batch_timeout_result(plugin=self, timeout=timeout, cmd=command)
+        with report_channel() as channel:
+            cmd = [*command, *channel.args]
+            logger.debug(f"[CommitlintPlugin] Running: {cmd[0]} <stdin> (cwd={cwd})")
+            try:
+                result = self._run_subprocess_result(
+                    cmd=cmd,
+                    timeout=timeout,
+                    cwd=cwd,
+                    env=channel.env,
+                    input_bytes=message,
+                )
+            except subprocess.TimeoutExpired:
+                return batch_timeout_result(plugin=self, timeout=timeout, cmd=cmd)
+        return self._stdin_verdict(
+            result=result,
+            report=read_stdin_report(result.stdout, channel.token),
+            cwd=cwd,
+        )
 
-        report, issues = _parse_report(result)
-        # A passing run is never a missing config, even when the message
-        # itself contains commitlint's "Please add rules" phrase.
-        if not result.success and _config_missing(result, issues):
+    def _stdin_verdict(
+        self,
+        *,
+        result: SubprocessResult,
+        report: StdinReport | None,
+        cwd: str,
+    ) -> ToolResult:
+        """Decide a stdin run from the formatter's report and the exit status.
+
+        commitlint calls the formatter only once it has loaded the config and
+        run every rule, so a missing report line means it never linted the
+        message. With a report, the exit status must agree with it: 0 with no
+        error-level finding, 1 with one, 9 when the config has no rules.
+        Warning-level findings are reported but, as in commitlint, do not
+        fail the run.
+
+        Args:
+            result: The finished commitlint process.
+            report: The report read from its stdout, or None.
+            cwd: Directory commitlint ran in.
+
+        Returns:
+            The verdict, or an execution failure with no verdict.
+        """
+        if report is None:
+            return self._stdin_failure(
+                cwd,
+                "commitlint config failed to load, or commitlint crashed before "
+                f"linting the message: {_node_error_excerpt(result)}",
+            )
+        if report.rules_missing and result.returncode == EMPTY_RULES_EXIT:
             return self._stdin_failure(
                 cwd,
                 "commitlint config missing: add one, e.g. commitlint.config.mjs "
                 "extending @commitlint/config-conventional (none found for "
                 f"{cwd})",
             )
-        if not result.success and not issues:
+        expected_exit = 1 if report.errors else 0
+        if report.rules_missing or result.returncode != expected_exit:
             return self._stdin_failure(
                 cwd,
-                "commitlint config failed to load, or commitlint crashed before "
-                f"linting the message: {_node_error_excerpt(result)}",
+                f"commitlint exited {result.returncode}, which does not match "
+                f"its report ({len(report.errors)} error(s), "
+                f"{len(report.warnings)} warning(s))",
             )
-        return self._verdict(result=result, report=report, issues=issues)
+        issues = [*report.errors, *report.warnings]
+        output = "\n".join(
+            f"{'✖' if issue.level == 'error' else '⚠'}   {issue.message} "
+            f"[{issue.rule}]"
+            for issue in issues
+        )
+        # Only error-level findings fail the run and count as issues; the
+        # warnings ride along as findings at warning severity.
+        return ToolResult.from_outcome(
+            ToolOutcome(
+                execution=Checked(success=not report.errors, inspected_files=True),
+                issues_count=len(report.errors),
+            ),
+            name=self.definition.name,
+            output=output or None,
+            issues=issues,
+        )
 
     def _stdin_failure(self, cwd: str, reason: str) -> ToolResult:
         """Build the execution failure for a stdin run that linted nothing.
@@ -458,9 +519,9 @@ def _project_dir(paths: list[str]) -> str:
 def _node_error_excerpt(result: SubprocessResult) -> str:
     """Quote the error a crashed commitlint printed.
 
-    A Node.js crash prints the failing source line and a caret first, and its
-    error only after them, so the line naming the error is quoted when there
-    is one.
+    Node.js and Bun both print the failing source first (Bun as a numbered
+    excerpt) and the error only after it, so the line naming the error is
+    quoted when there is one.
 
     Args:
         result: The finished commitlint process.

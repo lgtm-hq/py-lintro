@@ -1,0 +1,18 @@
+file:///private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:147
+        throw err;
+        ^
+
+Error: Cannot find module "@commitlint/config-nope" from "/private/tmp/clscen/preset"
+    at resolveId (file:///private/tmp/cl213/node_modules/@commitlint/resolve-extends/lib/index.js:264:17)
+    at resolveConfig (file:///private/tmp/cl213/node_modules/@commitlint/resolve-extends/lib/index.js:236:20)
+    at file:///private/tmp/cl213/node_modules/@commitlint/resolve-extends/lib/index.js:189:26
+    at Array.reduce (<anonymous>)
+    at loadExtends (file:///private/tmp/cl213/node_modules/@commitlint/resolve-extends/lib/index.js:188:22)
+    at resolveExtends (file:///private/tmp/cl213/node_modules/@commitlint/resolve-extends/lib/index.js:172:28)
+    at load (file:///private/tmp/cl213/node_modules/@commitlint/load/lib/load.js:60:28)
+    at async loadConfig (file:///private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:425:20)
+    at async main (file:///private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:250:20) {
+  code: 'MODULE_NOT_FOUND'
+}
+
+Node.js v26.15.0

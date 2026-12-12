@@ -9,16 +9,25 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess  # nosec B404 - runs lintro itself with fixed args
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from assertpy import assert_that
 from click.testing import CliRunner, Result
 
 from lintro.cli import cli
-from tests.unit.tools.commitlint.stub_commitlint import StubCommitlint
+from tests.unit.tools.commitlint.stub_commitlint import (
+    STDIN_ARGS,
+    StubCommitlint,
+    path_with,
+)
+
+#: ``git`` as found before any test narrows ``PATH`` to the stub.
+_GIT = shutil.which("git")
 
 _STDIN_MODE = ["--tool-options", "commitlint:message_from=stdin"]
 
@@ -94,7 +103,7 @@ def test_message_verdict_sets_the_exit_code(
     result = _chk(in_project, message, *flag)
 
     assert_that(result.exit_code).is_equal_to(expected)
-    assert_that(stub.calls).is_equal_to([{"args": [], "stdin": message}])
+    assert_that(stub.calls).is_equal_to([{"args": STDIN_ARGS, "stdin": message}])
 
 
 @pytest.mark.parametrize(
@@ -103,8 +112,17 @@ def test_message_verdict_sets_the_exit_code(
         (None, "commitlint config missing: add one"),
         ("BROKEN", "SyntaxError: Unexpected token"),
         ("MISSING_PRESET", "Cannot find module"),
+        ("THROWING_RULE", "Error: rule exploded"),
+        # Report-like text on stdout and stderr is not a violation (#3649).
+        ("REPORT_LIKE_CRASH", "Error: bad config"),
     ],
-    ids=["missing-config", "broken-config", "missing-preset"],
+    ids=[
+        "missing-config",
+        "broken-config",
+        "missing-preset",
+        "throwing-rule",
+        "report-like-crash",
+    ],
 )
 @pytest.mark.parametrize(("detail", "expected"), [(True, 3), (False, 1)])
 def test_config_problem_is_no_verdict(
@@ -270,4 +288,188 @@ def test_terminal_stdin_fails_instead_of_hanging(
 
     assert_that(completed.returncode).is_equal_to(2)
     assert_that(completed.stdout + completed.stderr).contains("nothing is piped")
+    assert_that(stub.calls).is_empty()
+
+
+def _json_report(result: Result) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return commitlint's row and the summary from a JSON report.
+
+    Args:
+        result: The Click result of a ``--output-format json`` run.
+
+    Returns:
+        The commitlint row and the run summary.
+    """
+    report = json.loads(result.stdout)
+    [tool] = [row for row in report["results"] if row["tool"] == "commitlint"]
+    return tool, report["summary"]
+
+
+def test_plugin_rule_with_a_slash_is_a_violation(
+    in_project: Path,
+    stub: StubCommitlint,
+) -> None:
+    """Rules named ``team/subject`` or ``@scope/x.y_z`` are findings, not a crash.
+
+    Args:
+        in_project: Project to check, also the working directory.
+        stub: The stand-in commitlint.
+    """
+    (in_project / "commitlint.config.mjs").write_text("SLASH_RULES", encoding="utf-8")
+
+    result = _chk(
+        in_project,
+        b"feat: bad thing\n",
+        "--exit-code-detail",
+        "--output-format",
+        "json",
+    )
+
+    tool, summary = _json_report(result)
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that(tool["status"]).is_equal_to("failed")
+    assert_that(tool).does_not_contain_key("incomplete_reason")
+    assert_that([issue["code"] for issue in tool["issues"]]).is_equal_to(
+        ["team/subject", "@scope/x.y_z"],
+    )
+    assert_that(summary["severity_counts"]).contains_entry(
+        {"error": 1},
+        {"warning": 1},
+    )
+
+
+@pytest.mark.parametrize(("detail", "expected"), [(True, 0), (False, 0)])
+def test_warning_only_message_passes_and_shows_the_warning(
+    in_project: Path,
+    stub: StubCommitlint,
+    detail: bool,
+    expected: int,
+) -> None:
+    """Warnings do not fail stdin mode, as they do not fail commitlint.
+
+    Args:
+        in_project: Project to check, also the working directory.
+        stub: The stand-in commitlint.
+        detail: Whether ``--exit-code-detail`` is on.
+        expected: The exit code.
+    """
+    flag = ["--exit-code-detail"] if detail else []
+
+    result = _chk(
+        in_project,
+        b"feat: x\nbody line no blank\n",
+        *flag,
+        "--output-format",
+        "json",
+    )
+
+    tool, summary = _json_report(result)
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(tool["success"]).is_true()
+    assert_that([issue["code"] for issue in tool["issues"]]).is_equal_to(
+        ["body-leading-blank"],
+    )
+    assert_that(summary["total_issues"]).is_zero()
+    assert_that(summary["severity_counts"]).contains_entry(
+        {"error": 0},
+        {"warning": 1},
+    )
+
+
+def test_error_beside_a_warning_still_fails(
+    in_project: Path,
+    stub: StubCommitlint,
+) -> None:
+    """An error-level finding fails the run even with warnings beside it.
+
+    Args:
+        in_project: Project to check, also the working directory.
+        stub: The stand-in commitlint.
+    """
+    result = _chk(
+        in_project,
+        b"updated stuff\nno blank\n",
+        "--exit-code-detail",
+        "--output-format",
+        "json",
+    )
+
+    tool, summary = _json_report(result)
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that([issue["code"] for issue in tool["issues"]]).is_equal_to(
+        ["subject-empty", "type-empty", "body-leading-blank"],
+    )
+    assert_that(summary["total_issues"]).is_equal_to(2)
+
+
+@pytest.mark.skipif(_GIT is None, reason="needs git")
+def test_diff_is_ignored_in_a_git_repository(
+    in_project: Path,
+    stub: StubCommitlint,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--diff`` with a ref that does not exist cannot stop stdin mode.
+
+    Args:
+        in_project: Project to check, also the working directory.
+        stub: The stand-in commitlint.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    git = Path(str(_GIT))
+    monkeypatch.setenv("PATH", path_with(stub.bin_dir, git.parent))
+    subprocess.run(  # nosec B603 - fixed argv, shell=False
+        [str(git), "init", "-q", str(in_project)],
+        check=True,
+    )
+
+    result = _chk(
+        in_project,
+        b"feat: add x\n",
+        "--diff",
+        "not-a-ref",
+        "--exit-code-detail",
+    )
+
+    assert_that(result.exit_code).is_equal_to(0)
+    assert_that(stub.calls).is_equal_to(
+        [{"args": STDIN_ARGS, "stdin": b"feat: add x\n"}],
+    )
+
+
+@pytest.mark.parametrize(("detail", "expected"), [(True, 2), (False, 1)])
+def test_stdin_mode_in_the_config_names_the_cause(
+    in_project: Path,
+    stub: StubCommitlint,
+    detail: bool,
+    expected: int,
+) -> None:
+    """``message_from = "stdin"`` in pyproject breaks a plain ``lintro chk``.
+
+    The usage error says the setting in ``[tool.lintro.commitlint]`` is the
+    cause and that it belongs on the command line.
+
+    Args:
+        in_project: Project to check, also the working directory.
+        stub: The stand-in commitlint.
+        detail: Whether ``--exit-code-detail`` is on.
+        expected: The exit code.
+    """
+    (in_project / "pyproject.toml").write_text(
+        '[tool.lintro.commitlint]\nmessage_from = "stdin"\n',
+        encoding="utf-8",
+    )
+    flag = ["--exit-code-detail"] if detail else []
+
+    result = CliRunner().invoke(
+        cli,
+        ["chk", "--no-art", *flag, str(in_project)],
+        input=b"feat: add x\n",
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains(
+        "message_from is set in [tool.lintro.commitlint]",
+        "meant for the command line",
+    )
     assert_that(stub.calls).is_empty()

@@ -711,20 +711,6 @@ def execute_run(
             color="cyan",
         )
 
-    diff_scope = resolve_diff_scope(
-        diff_base=diff_base,
-        paths=paths,
-        logger=logger,
-    )
-    if diff_scope.failed:
-        return RunArtifact(
-            action=ctx.action,
-            exit_code=failure_exit_code(detail=ctx.exit_code_detail),
-            early_exit=True,
-            exit_code_detail=ctx.exit_code_detail,
-        )
-    resolved_diff_base = diff_scope.base
-
     # Parse tool options once for all tools
     from lintro.utils.tool_options import (
         merge_private_tool_options,
@@ -749,12 +735,10 @@ def execute_run(
     stdin_message = read_stdin_message(
         action=ctx.action,
         tools_to_run=tools_to_run,
-        commitlint_options={
-            **config_manager.get_tool_config(
-                ToolName.COMMITLINT.value,
-            ).lintro_tool_config,
-            **tool_option_dict.get(ToolName.COMMITLINT.value, {}),
-        },
+        config_options=config_manager.get_tool_config(
+            ToolName.COMMITLINT.value,
+        ).lintro_tool_config,
+        cli_options=tool_option_dict.get(ToolName.COMMITLINT.value, {}),
     )
     if stdin_message.error is not None:
         logger.console_output(f"Error: {stdin_message.error}")
@@ -765,7 +749,25 @@ def execute_run(
             exit_code_detail=ctx.exit_code_detail,
         )
     if stdin_message.message is not None:
+        # Stdin mode lints one message, not files: ``--diff`` has nothing to
+        # narrow, so its git preflight is skipped rather than allowed to fail
+        # a run that never needed git.
         with_stdin_message(tool_option_dict, stdin_message.message)
+        resolved_diff_base = None
+    else:
+        diff_scope = resolve_diff_scope(
+            diff_base=diff_base,
+            paths=paths,
+            logger=logger,
+        )
+        if diff_scope.failed:
+            return RunArtifact(
+                action=ctx.action,
+                exit_code=failure_exit_code(detail=ctx.exit_code_detail),
+                early_exit=True,
+                exit_code_detail=ctx.exit_code_detail,
+            )
+        resolved_diff_base = diff_scope.base
 
     lintro_config = ctx.lintro_config
 

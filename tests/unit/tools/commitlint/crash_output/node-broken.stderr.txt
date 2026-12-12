@@ -1,0 +1,19 @@
+file:///private/tmp/clscen/broken/commitlint.config.mjs:1
+export default {extends:["@commitlint/config-conventional"], { };
+                                                             ^
+
+SyntaxError: Unexpected token '{'
+    at compileSourceTextModule (node:internal/modules/esm/utils:356:16)
+    at ModuleLoader.importSyncForRequire (node:internal/modules/esm/loader:349:18)
+    at loadESMFromCJS (node:internal/modules/cjs/loader:1786:24)
+    at Module._compile (node:internal/modules/cjs/loader:1950:5)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.require (node:internal/modules/cjs/loader:1713:12)
+    at module.exports (/private/tmp/cl213/node_modules/import-fresh/index.js:33:91) {
+  filepath: '/private/tmp/clscen/broken/commitlint.config.mjs'
+}
+
+Node.js v26.15.0

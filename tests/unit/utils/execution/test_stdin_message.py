@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 
 import pytest
 from assertpy import assert_that
@@ -58,14 +59,16 @@ def _read(
     tools: list[str] | None = None,
     message_from: object = "stdin",
     action: Action = Action.CHECK,
+    config: dict[str, object] | None = None,
 ) -> StdinMessage:
     """Run the stdin decision for one invocation.
 
     Args:
         stream: The fake stdin.
         tools: Tools the run will execute; commitlint alone by default.
-        message_from: The ``message_from`` value, or None for unset.
+        message_from: The ``--tool-options`` value, or None for unset.
         action: The run's action.
+        config: commitlint's ``[tool.lintro.commitlint]`` options.
 
     Returns:
         The decision.
@@ -74,7 +77,8 @@ def _read(
     return read_stdin_message(
         action=action,
         tools_to_run=["commitlint"] if tools is None else tools,
-        commitlint_options=options,
+        config_options=config or {},
+        cli_options=options,
         stream=stream,
     )
 
@@ -194,3 +198,135 @@ def test_message_reaches_commitlint_as_an_internal_option() -> None:
         {"timeout": 5, STDIN_MESSAGE_OPTION: b"feat: x\n"},
     )
     assert_that(dropped).is_equal_to([f"commitlint:{STDIN_MESSAGE_OPTION}"])
+
+
+def test_stdin_mode_from_the_config_names_the_config_as_the_cause() -> None:
+    """``message_from = "stdin"`` in the config breaks every plain ``chk``.
+
+    The error says where the setting lives so the user can remove it.
+    """
+    stream = _Stream(b"feat: x")
+
+    decision = _read(
+        stream,
+        tools=["commitlint", "ruff"],
+        message_from=None,
+        config={"message_from": "stdin"},
+    )
+
+    assert_that(decision.error).contains(
+        "only tool",
+        "message_from is set in [tool.lintro.commitlint]",
+        "meant for the command line",
+    )
+    assert_that(stream.reads).is_zero()
+
+
+def test_command_line_value_wins_over_the_config() -> None:
+    """``--tool-options commitlint:message_from=last`` turns a config's stdin off."""
+    stream = _Stream(b"feat: x")
+
+    decision = _read(
+        stream,
+        tools=["commitlint", "ruff"],
+        message_from="last",
+        config={"message_from": "stdin"},
+    )
+
+    assert_that(decision).is_equal_to(StdinMessage())
+    assert_that(stream.reads).is_zero()
+
+
+class _Detached(io.BytesIO):
+    """A stdin whose ``isatty`` raises, as a detached stream does."""
+
+    def isatty(self) -> bool:
+        """Fail like a detached buffer.
+
+        Returns:
+            Nothing; it always raises.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError("underlying buffer has been detached")
+
+
+class _Unreadable(io.BytesIO):
+    """A stdin that claims to be a pipe but fails to read."""
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        """Fail like a broken descriptor.
+
+        Args:
+            size: Ignored.
+
+        Returns:
+            Nothing; it always raises.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError(9, "Bad file descriptor")
+
+
+def _closed() -> io.BytesIO:
+    """Return a stdin that has been closed.
+
+    Returns:
+        The closed stream.
+    """
+    stream = io.BytesIO(b"feat: x")
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [_closed(), _Detached(b"feat: x"), _Unreadable(b"feat: x")],
+    ids=["closed", "detached", "read-fails"],
+)
+def test_unusable_stdin_is_a_usage_error(stream: io.BytesIO) -> None:
+    """A stdin that cannot be read means nothing was piped, not a traceback.
+
+    Args:
+        stream: The broken stdin.
+    """
+    decision = read_stdin_message(
+        action=Action.CHECK,
+        tools_to_run=["commitlint"],
+        config_options={},
+        cli_options={"message_from": "stdin"},
+        stream=stream,
+    )
+
+    assert_that(decision.message).is_none()
+    assert_that(decision.error).contains("nothing is piped")
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [None, io.StringIO("feat: x")],
+    ids=["no-stdin", "no-buffer"],
+)
+def test_missing_or_text_only_stdin_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: io.StringIO | None,
+) -> None:
+    """``sys.stdin`` set to None or to an object with no ``buffer``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        replacement: What ``sys.stdin`` is replaced with.
+    """
+    monkeypatch.setattr(sys, "stdin", replacement)
+
+    decision = read_stdin_message(
+        action=Action.CHECK,
+        tools_to_run=["commitlint"],
+        config_options={},
+        cli_options={"message_from": "stdin"},
+    )
+
+    assert_that(decision.message).is_none()
+    assert_that(decision.error).contains("nothing is piped")

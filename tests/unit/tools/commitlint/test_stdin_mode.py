@@ -16,11 +16,13 @@ from assertpy import assert_that
 
 from lintro.enums.commitlint_message_source import STDIN_MESSAGE_OPTION
 from lintro.models.core.tool_result import ToolResult
+from lintro.parsers.commitlint.commitlint_issue import CommitlintIssue
 from lintro.plugins.subprocess_executor import SubprocessResult
 from lintro.tools.commitlint.definition import CommitlintPlugin
 from lintro.utils.execution.exit_codes import has_no_verdict
 from lintro.utils.result_reason import incomplete_reason
 from tests.unit.tools.commitlint.stub_commitlint import (
+    STDIN_ARGS,
     STUB_VERSION,
     StubCommitlint,
     install_stub_commitlint,
@@ -71,7 +73,7 @@ def test_message_reaches_commitlint_unchanged(
     """
     result = _lint(project, message)
 
-    assert_that(stub.calls).is_equal_to([{"args": [], "stdin": message}])
+    assert_that(stub.calls).is_equal_to([{"args": STDIN_ARGS, "stdin": message}])
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_zero()
     assert_that(result.execution_failed).is_false()
@@ -326,3 +328,44 @@ def test_last_mode_is_unchanged(
     assert_that(run.call_args.kwargs).does_not_contain_key("input_bytes")
     assert_that(result.skipped).is_true()
     assert_that(result.success).is_true()
+
+
+def test_warnings_alone_pass_and_are_reported(
+    project: Path,
+    stub: StubCommitlint,
+) -> None:
+    """A warning-level finding is reported but, as in commitlint, passes.
+
+    Args:
+        project: Project with a config.
+        stub: The stand-in commitlint.
+    """
+    result = _lint(project, b"feat: x\nbody line no blank\n")
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_zero()
+    issues = [i for i in result.issues or [] if isinstance(i, CommitlintIssue)]
+    assert_that(
+        [(issue.rule, issue.get_severity().value) for issue in issues],
+    ).is_equal_to([("body-leading-blank", "WARNING")])
+    assert_that(has_no_verdict(result)).is_false()
+
+
+def test_exit_status_that_disagrees_with_the_report_is_no_verdict(
+    project: Path,
+    stub: StubCommitlint,
+) -> None:
+    """A clean report with a failing exit status proves nothing either way.
+
+    Args:
+        project: Project with a config.
+        stub: The stand-in commitlint.
+    """
+    (project / "commitlint.config.mjs").write_text("WRONG_EXIT", encoding="utf-8")
+
+    result = _lint(project, b"feat: add x\n")
+
+    assert_that(_failure_reason(result)).is_equal_to(
+        "commitlint exited 1, which does not match its report "
+        "(0 error(s), 0 warning(s))",
+    )
