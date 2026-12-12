@@ -2201,6 +2201,7 @@ rules:
 | `exclude_rule`           | list          | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                               |
 | `max_target_bytes`       | int or string | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                                    |
 | `metrics`                | string        | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` cannot be combined with `config=auto`, which is also the default; lintro fails the run and names the conflict |
+| `incomplete`             | string        | `fail` (default) or `warn`: what a scan Semgrep could not fully complete does to the result. See [Incomplete Semgrep scans](#incomplete-semgrep-scans)                                                    |
 | `jobs`                   | int           | Number of parallel jobs                                                                                                                                                                                   |
 
 **Example Usage:**
@@ -2219,6 +2220,51 @@ lintro check --tools semgrep --tool-options "semgrep:exclude=tests/*|vendor/*"
 lintro check --tools semgrep \
   --tool-options "semgrep:rule_timeout=10,semgrep:exclude_rule=rule.one|rule.two"
 ```
+
+##### Incomplete Semgrep scans
+
+Semgrep lists every problem it met in its report's `errors`. A `warn`-level entry means
+it ran but did not fully analyse part of the scan: a file only partially parsed
+(`PartialParsing`), did not parse (`Syntax error`, `Lexical error`), or a rule timed
+out, ran out of memory, overflowed the stack or hit the match limit on a file
+(`Timeout`, `Out of memory`, `Stack overflow`, `Too many matches`). Every `warn`-level
+type counts, including ones lintro does not know yet. An `error`-level entry, or one
+without a level, fails the run as before. `info`-level entries are ignored.
+
+With `incomplete: fail`, the default, such a scan fails:
+
+- the summary table shows `FAIL` with `incomplete: Semgrep could not fully analyse …` in
+  its Notes column, and the console lists each file and reason under Semgrep's findings;
+- findings Semgrep did report are kept and listed;
+- the JSON entry has `"incomplete": true`, `incomplete_reason` and one `diagnostics`
+  entry per problem (`path`, `rule_id`, `type`, `message`); the Markdown report lists
+  them under the reason, and SARIF records each as a notification at its file;
+- the run exits 1, or 3 under `--exit-code-detail` (no usable verdict).
+
+With `incomplete: warn`, the findings alone decide pass or fail. The reason still shows:
+as a `coverage warning` in the Notes column, as a note under Semgrep's output and in
+`metadata.notes`, and the `diagnostics` stay in the JSON. A crash, an invalid rule or
+config, an unreadable report and a directory-scoped pack that could not see some files
+stay failures under `warn`.
+
+In neither mode is the scan's verdict complete, so a fingerprint baseline acknowledges
+none of its findings.
+
+**Migration:** this is a breaking change. A repository whose Semgrep run was green can
+now fail when Semgrep could not fully analyse some file, for example TypeScript syntax
+it only partially parses. To see whether a repository is affected, run
+`lintro chk --tools semgrep` and look for `incomplete:` in the Notes column, or for
+`diagnostics` on the `semgrep` entry of `--output-format json`. Fix or exclude the file,
+raise `rule_timeout` for a rule that timed out, or keep the old pass/fail behaviour
+while still seeing the reasons:
+
+```yaml
+tools:
+  semgrep:
+    incomplete: warn
+```
+
+or `--tool-options "semgrep:incomplete=warn"` on the command line.
 
 #### Cppcheck Configuration
 
