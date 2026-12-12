@@ -59,19 +59,48 @@ message).
 ### Stdin Mode
 
 `commitlint:message_from=stdin` lints one message instead of `--last`. `lintro check`
-reads its own stdin once and the plugin pipes those bytes to `commitlint` with no
-arguments; commitlint reads stdin whenever `--edit`, `--env`, `--from` and `--to` are
-omitted. Piping is used rather than writing a temporary file for `--edit`, whose git
-comment stripping could drop lines starting with `#`. Behaviour of the pinned
-`@commitlint/cli` 21.3.0 the plugin relies on, verified against the binary:
+reads its own stdin once and the plugin pipes those bytes to `commitlint`; commitlint
+reads stdin whenever `--edit`, `--env`, `--from` and `--to` are omitted. Piping is used
+rather than writing a temporary file for `--edit`, whose git comment stripping could
+drop lines starting with `#`.
 
-| Input                                        | commitlint exit | Lintro result                            |
-| -------------------------------------------- | --------------- | ---------------------------------------- |
-| Conventional message                         | `0`             | pass                                     |
-| Rule violation                               | `1`, a report   | findings                                 |
-| No config (or a config with no rules)        | `9`             | execution failure: config missing        |
-| Config syntax error, missing `extends` entry | `1`, a stack    | execution failure: config failed to load |
-| Empty stdin                                  | `1`, the help   | refused by Lintro before commitlint runs |
+The verdict does not parse the human report. commitlint's `--format <module>` option
+loads a formatter by path and hands it the lint report object (`results[]` with
+`errors`/`warnings`, each carrying `level`, `name` and `message`), the interface
+`@commitlint/format` implements. For each run Lintro writes a small formatter to a
+private temporary directory and passes it with `--format`; it prints one line on stdout
+holding a fixed marker, a random token Lintro passes in the environment, and the report
+as JSON. commitlint calls the formatter only after the config has loaded and every rule
+has run, and a crash before that leaves through an uncaught exception on stderr. So:
+
+- a report line carrying this run's token is a verdict, and its exit status must agree
+  with it (`0` with no error-level finding, `1` with one, `9` for `empty-rules`);
+- no such line, or an exit status that disagrees, is no verdict.
+
+Rule names are read from JSON, so plugin rules such as `team/subject` or `@scope/rule`
+need no pattern, and a crash whose error text looks like a violation line cannot pass
+for one: it cannot know the token, and stderr is never read for findings. This relies
+only on `--format` and the report object, not on the report's wording or layout, so a
+patch release that rewords or restyles either does not change the verdict.
+
+Behaviour of the pinned `@commitlint/cli` 21.3.0 the plugin relies on, verified against
+the binary under Node.js 26 and under Bun 1.4 (the runtime in Lintro's image), which
+agree on every row; only the wording of the crash on stderr differs:
+
+| Input                                          | commitlint exit, streams  | Lintro result                            |
+| ---------------------------------------------- | ------------------------- | ---------------------------------------- |
+| Conventional message                           | `0`, report on stdout     | pass                                     |
+| Warning-level findings only                    | `0`, report on stdout     | pass, warnings listed                    |
+| Error-level violation (any rule name)          | `1`, report on stdout     | findings                                 |
+| No config (or a config with no rules)          | `9`, report on stdout     | execution failure: config missing        |
+| Config syntax error, missing `extends` entry   | `1`, crash on stderr only | execution failure: config failed to load |
+| A rule that throws                             | `1`, crash on stderr only | execution failure                        |
+| Config error text shaped like a violation line | `1`, crash on stderr only | execution failure                        |
+| Empty stdin                                    | `1`, the help             | refused by Lintro before commitlint runs |
+
+The failure reason quotes the crash's error line: Node.js prints it as `Error: ...` (or
+`SyntaxError: ...`) after the source location, Bun as `error: ...` (or
+`AggregateError: ...`) after a numbered source excerpt.
 
 In this mode only a project-local or `PATH` commitlint runs, never a registry runner,
 and a missing config fails the run instead of skipping it.
