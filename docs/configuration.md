@@ -3403,15 +3403,17 @@ template expressions.
 
 ```bash
 # bun (recommended)
-bun add -D @astrojs/check
+bun add -D @astrojs/check typescript
 
 # npm
-npm install -D @astrojs/check
+npm install -D @astrojs/check typescript
 ```
 
-`astro check` needs `@astrojs/check`, and Lintro runs Astro with `CI=1` so its
-interactive "install @astrojs/check?" prompt cannot complete. Add that package as a
-devDependency; `astro` is already a production dependency in an Astro project, and
+`astro check` needs `@astrojs/check` and `typescript` in the project. Lintro runs Astro
+with `CI=1` and stdin closed, so Astro never shows its interactive "install
+@astrojs/check?" prompt and never installs anything; when the packages are missing,
+astro-check fails as an execution failure that names them, instead of passing. Add them
+as devDependencies; `astro` is already a production dependency in an Astro project, and
 installing it with `-D` would move it out of `dependencies`. A project-local install of
 `@astrojs/check` is strongly preferred here; see
 [Node.js Tool Resolution](#nodejs-tool-resolution).

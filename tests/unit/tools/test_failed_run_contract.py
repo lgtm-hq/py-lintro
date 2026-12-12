@@ -144,6 +144,9 @@ CLEAN_OUTPUTS = {name: reports[1] for name, reports in JSON_REPORTS.items()} | {
     # SQLFluff's clean report holds a record for the linted file; ``[]``
     # means ``.sqlfluffignore`` excluded it, a no-files run (#3388).
     "sqlfluff": '[{"filepath":"a.sql","violations":[]}]',
+    # Every completed astro check prints its result summary; a zero exit
+    # without one checked nothing, a failed run (#3630).
+    "astro-check": "Result (1 file): \n- 0 errors\n- 0 warnings\n- 0 hints\n",
 }
 CLEAN_SUCCESS_EXCLUSIONS: dict[str, str] = {}
 

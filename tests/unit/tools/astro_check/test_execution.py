@@ -11,18 +11,19 @@ from assertpy import assert_that
 
 from lintro.parsers.astro_check.astro_check_issue import AstroCheckIssue
 from lintro.tools.astro_check.definition import AstroCheckPlugin
+from tests.unit.tools.astro_check.captured_output import CLEAN_RUN
 
 
 def _mock_subprocess_success(**kwargs: Any) -> tuple[bool, str]:
-    """Mock subprocess that returns success with no output.
+    """Mock subprocess that returns a real clean run.
 
     Args:
         **kwargs: Ignored keyword arguments.
 
     Returns:
-        Tuple of (success=True, empty string).
+        Tuple of (success=True, astro's clean-run output).
     """
-    return (True, "")
+    return (True, CLEAN_RUN)
 
 
 def _mock_subprocess_with_issues(**kwargs: Any) -> tuple[bool, str]:
