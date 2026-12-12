@@ -11,7 +11,11 @@ pip-installed dependencies.
 from __future__ import annotations
 
 from ..exit_codes import EXIT_DRIFT, EXIT_INPUT_ERROR, EXIT_OK
-from .companions import build_companion_versions, render_companions
+from .companions import (
+    build_companion_versions,
+    count_companion_lists,
+    render_companions,
+)
 from .errors import GenerationError
 from .generate import collect_outputs, diff_text, main
 from .inputs import (
@@ -39,6 +43,7 @@ __all__ = [
     "build_companion_versions",
     "build_target_versions",
     "collect_outputs",
+    "count_companion_lists",
     "diff_text",
     "main",
     "parse_seed",

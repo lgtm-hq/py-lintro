@@ -27,10 +27,12 @@ from typing import Any
 
 from .errors import GenerationError
 
-#: A ``"companions": [...]`` array in the source text. The body holds JSON
-#: strings only, so it contains no brackets; it may span lines when a
-#: formatter wraps a long list.
-_COMPANIONS_ARRAY = re.compile(r'"companions": \[(?P<body>[^\[\]]*)\]')
+#: A ``"companions": [...]`` array in the source text, with any whitespace
+#: around the colon. The body holds JSON strings only, so it contains no
+#: brackets; it may span lines when a formatter wraps a long list. A list
+#: this pattern misses is caught by the count check in
+#: :func:`render_companions`, never left as bare names.
+_COMPANIONS_ARRAY = re.compile(r'"companions"\s*:\s*\[(?P<body>[^\[\]]*)\]')
 
 
 def build_companion_versions(
@@ -86,15 +88,43 @@ def build_companion_versions(
     return versions
 
 
-def render_companions(text: str, companion_versions: dict[str, str]) -> str:
+def count_companion_lists(manifest_data: dict[str, Any]) -> int:
+    """Count the tools whose install block declares ``companions``.
+
+    Args:
+        manifest_data: Parsed ``manifest.src.json`` content.
+
+    Returns:
+        The number of tools with an ``install.companions`` key.
+    """
+    return sum(
+        1
+        for entry in manifest_data.get("tools", [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("install"), dict)
+        and "companions" in entry["install"]
+    )
+
+
+def render_companions(
+    text: str,
+    companion_versions: dict[str, str],
+    *,
+    expected_lists: int,
+) -> str:
     """Replace each source ``companions`` list with pinned objects.
 
     Every other byte of the text is preserved, as in
-    :func:`lintro_build.versions.outputs.render_manifest`.
+    :func:`lintro_build.versions.outputs.render_manifest`. The text is
+    matched, not re-serialised, so a list written in a shape the pattern
+    does not match would otherwise stay as bare names and fail only when
+    lintro loads the manifest; the count check stops the build instead.
 
     Args:
         text: Manifest text whose ``companions`` arrays hold package names.
         companion_versions: Result of :func:`build_companion_versions`.
+        expected_lists: Number of tools that declare companions (see
+            :func:`count_companion_lists`).
 
     Returns:
         The text with every ``companions`` array rendered inline as
@@ -102,11 +132,14 @@ def render_companions(text: str, companion_versions: dict[str, str]) -> str:
 
     Raises:
         GenerationError: If an array in the text cannot be read as a list of
-            package names, or names a package with no resolved version.
+            package names, names a package with no resolved version, or the
+            number of arrays rendered differs from *expected_lists*.
     """
     parts: list[str] = []
     end = 0
+    rendered = 0
     for match in _COMPANIONS_ARRAY.finditer(text):
+        rendered += 1
         try:
             packages = json.loads(f"[{match.group('body')}]")
         except json.JSONDecodeError as exc:
@@ -126,5 +159,46 @@ def render_companions(text: str, companion_versions: dict[str, str]) -> str:
         pinned = [{"package": p, "version": companion_versions[p]} for p in packages]
         parts.extend([text[end : match.start()], f'"companions": {json.dumps(pinned)}'])
         end = match.end()
+    if rendered != expected_lists:
+        raise GenerationError(
+            f"manifest.src.json: rendered {rendered} companions list(s) but "
+            f"{expected_lists} tool(s) declare companions; write each as "
+            f'"companions": ["<package>", ...] on the tool\'s install block.',
+        )
     parts.append(text[end:])
-    return "".join(parts)
+    result = "".join(parts)
+    _check_rendered(result)
+    return result
+
+
+def _check_rendered(text: str) -> None:
+    """Fail unless every rendered companion is a ``{package, version}`` object.
+
+    Args:
+        text: Rendered manifest text.
+
+    Raises:
+        GenerationError: If the text is not JSON, or any tool's
+            ``install.companions`` holds anything but objects with exactly
+            non-empty string ``package`` and ``version`` keys.
+    """
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise GenerationError(f"rendered manifest is not valid JSON: {exc}") from exc
+    for entry in data.get("tools", []) if isinstance(data, dict) else []:
+        install = entry.get("install") if isinstance(entry, dict) else None
+        if not isinstance(install, dict) or "companions" not in install:
+            continue
+        companions = install["companions"]
+        valid = isinstance(companions, list) and all(
+            isinstance(item, dict)
+            and set(item) == {"package", "version"}
+            and all(isinstance(value, str) and value for value in item.values())
+            for item in companions
+        )
+        if not valid:
+            raise GenerationError(
+                f"rendered manifest tool {entry.get('name')!r}: companions "
+                f"{companions!r} are not all {{package, version}} objects.",
+            )

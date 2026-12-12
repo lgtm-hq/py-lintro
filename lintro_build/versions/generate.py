@@ -26,7 +26,11 @@ import sys
 from pathlib import Path
 
 from ..exit_codes import EXIT_DRIFT, EXIT_INPUT_ERROR, EXIT_OK
-from .companions import build_companion_versions, render_companions
+from .companions import (
+    build_companion_versions,
+    count_companion_lists,
+    render_companions,
+)
 from .errors import GenerationError
 from .inputs import (
     read_binary_tool_versions,
@@ -130,6 +134,7 @@ def collect_outputs(seed: Seed, paths: GeneratorPaths) -> tuple[str, str]:
     manifest_text = render_companions(
         render_manifest(manifest_src, target_versions),
         companion_versions,
+        expected_lists=count_companion_lists(manifest_src_data),
     )
     return generated_text, manifest_text
 
