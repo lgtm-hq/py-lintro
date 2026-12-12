@@ -56,6 +56,7 @@ from lintro.ai.review.already_reviewed import (
     force_requested,
     publication_complete,
 )
+from lintro.ai.review.attempt import ReviewAttempt, current_attempt
 from lintro.ai.review.checklist_display import (
     build_prompt_question_map,
     resolve_checklist_display,
@@ -160,6 +161,7 @@ class ReviewCommandOptions:
         strictness: ``--strictness`` value, or None for ``review.strictness``.
         semantic_chunks: Whether ``--semantic-chunks`` was passed.
         show_checklist: ``--show-checklist`` value, or None for config.
+        result_file: Optional JSON attempt record.
         post: Whether ``--post`` was passed.
         output_format: ``--output`` value (``terminal`` or ``json``).
         with_lint: Whether ``--with-lint`` was passed.
@@ -191,6 +193,7 @@ class ReviewCommandOptions:
     strictness: str | None = None
     semantic_chunks: bool = False
     show_checklist: str | None = None
+    result_file: Path | None = None
     post: bool = False
     output_format: str = "terminal"
     with_lint: bool = False
@@ -328,11 +331,14 @@ def _fail_review_command(
         and exc.code == ReviewContextErrorCode.INVALID_REVIEW_MODE
     ):
         raise click.UsageError(str(exc))
+    attempt = current_attempt.get()
+    if attempt:
+        attempt.failure(error=exc, provider=provider_label)
     if post and resolved_pr is not None and effective_repo:
         from lintro.ai.review.github import post_review_error_to_github
 
-        with suppress(Exception):
-            post_review_error_to_github(
+        try:
+            posted = post_review_error_to_github(
                 error=exc,
                 provider=provider_label,
                 pr_number=resolved_pr,
@@ -340,6 +346,13 @@ def _fail_review_command(
                 prior_state=prior_state,
                 metadata=_failure_metadata(exc),
             )
+        except Exception as post_error:
+            if attempt:
+                attempt.post_failed(error=post_error)
+        else:
+            if attempt and not posted and attempt.posting == "not-attempted":
+                attempt.posting = "failed"
+                attempt.posting_error = "Could not publish the failure notice."
     from lintro.ai.review.error_contract import (
         REVIEW_ERROR_EXIT_CODE,
         render_error_contract_json,
@@ -428,16 +441,21 @@ def _finish_converged_review(
             what is still open on the PR, not what the last round chose to
             gate.
     """
+    if attempt := current_attempt.get():
+        attempt.skip(reason="converged")
     if post and resolved_pr is not None and effective_repo:
         from lintro.ai.review.github import post_review_converged_to_github
 
-        with suppress(Exception):
+        try:
             post_review_converged_to_github(
                 decision=decision,
                 pr_number=resolved_pr,
                 repo=effective_repo,
                 prior_state=prior_state,
             )
+        except Exception as post_error:
+            if attempt:
+                attempt.post_failed(error=post_error)
     # A skipped round changes nothing about what is open, so it reports what
     # the open records say: an open P1 record still exits 1 here. A P1 the
     # posting policy demoted to a note keeps its record open on purpose, so
@@ -495,6 +513,12 @@ def _advisory_provider_error(
 
 
 @click.command("review")
+@click.option(
+    "--result-file",
+    type=click.Path(path_type=Path, dir_okay=False),
+    metavar="PATH",
+    help="Atomically record the review outcome and GitHub posting state as JSON.",
+)
 @click.option(
     "--base",
     default=None,
@@ -730,7 +754,56 @@ def review_command(**click_options: Any) -> None:
             ones (#2313 pattern); the decorators above remain the single
             source of truth for names and defaults.
     """
-    _review(options=ReviewCommandOptions(**click_options))
+    options = ReviewCommandOptions(**click_options)
+    if options.result_file is None:
+        _review(options=options)
+        return
+    _record_review(options=options, path=options.result_file)
+
+
+def _record_review(*, options: ReviewCommandOptions, path: Path) -> None:
+    """Commit a final record only for handled exits, leaving crashes detectable.
+
+    Args:
+        options: Parsed review options.
+        path: Result file destination.
+
+    Raises:
+        click.UsageError: If the initial record cannot be written.
+        click.ClickException: If Click exits during review.
+        SystemExit: Original command exit.
+    """
+    attempt = ReviewAttempt(
+        repository=options.repo or os.getenv("GITHUB_REPOSITORY"),
+        pull_request=options.pr,
+        posting="unknown" if options.post else "disabled",
+    )
+    try:
+        attempt.write(path=path)
+    except OSError as exc:
+        raise click.UsageError(f"Cannot write review result: {exc}") from exc
+    if options.post:
+        attempt.posting = "not-attempted"
+        if not os.getenv("GITHUB_TOKEN"):
+            attempt.posting = "failed"
+            attempt.posting_error = "missing_github_token"
+    token = current_attempt.set(attempt)
+    try:
+        _review(options=options)
+    except (SystemExit, click.ClickException) as exc:
+        code = (
+            exc.exit_code
+            if isinstance(exc, click.ClickException)
+            else int(exc.code or 0)
+        )
+        attempt.finish(code=code)
+        try:
+            attempt.write(path=path)
+        except OSError as write_error:
+            logger.warning("Cannot finalize review result: {}", write_error)
+        raise
+    finally:
+        current_attempt.reset(token)
 
 
 def _review(*, options: ReviewCommandOptions) -> None:
@@ -818,6 +891,9 @@ def _review(*, options: ReviewCommandOptions) -> None:
         )
 
     targets = _resolve_targets(options=options)
+    if attempt := current_attempt.get():
+        attempt.pull_request = targets.state_pr
+        attempt.repository = targets.effective_repo
     # Fail on a missing provider before git/gh work so an invalid base or a
     # non-repo cwd cannot hide the required-provider migration error.
     if ai_config.provider is None:
@@ -837,6 +913,8 @@ def _review(*, options: ReviewCommandOptions) -> None:
         workspace_root=workspace_root,
         targets=targets,
     )
+    if attempt := current_attempt.get():
+        attempt.head_sha = prepared.context.head_ref or None
     _finish_review(
         options=options,
         lintro_config=lintro_config,
@@ -987,6 +1065,8 @@ def _finish_context_failure(
     from lintro.ai.review.github_status import post_review_no_changes_to_github
     from lintro.ai.review.no_changes import no_changes_payload
 
+    if attempt := current_attempt.get():
+        attempt.head_sha = getattr(exc, REVIEW_HEAD_ATTR, None)
     prior_state = None
     if options.post and targets.state_pr is not None:
         with suppress(Exception):
@@ -1006,6 +1086,8 @@ def _finish_context_failure(
             effective_repo=targets.effective_repo,
             prior_state=prior_state,
         )
+    if attempt:
+        attempt.skip(reason="no_changes")
     payload = no_changes_payload(exc)
     if options.output_format == "json":
         click.echo(json.dumps(payload, indent=2))
@@ -1014,12 +1096,15 @@ def _finish_context_failure(
         for skipped in exc.skipped_files:
             click.echo(f"  {skipped.path}: {skipped.label}")
     if options.post and targets.resolved_pr is not None:
-        with suppress(Exception):
+        try:
             post_review_no_changes_to_github(
                 pr_number=targets.resolved_pr,
                 repo=targets.effective_repo,
                 prior_state=prior_state,
             )
+        except Exception as post_error:
+            if attempt:
+                attempt.post_failed(error=post_error)
     raise SystemExit(0)
 
 
@@ -1314,6 +1399,8 @@ def _finish_already_reviewed(
         SystemExit: Always. ``0`` for a clean skip; ``1`` when an open P1
             record is left over.
     """
+    if attempt := current_attempt.get():
+        attempt.skip(reason="already_reviewed")
     open_p1 = count_blocking_findings(findings=prior_state.findings)
     if output_format == "json":
         click.echo(
@@ -1627,8 +1714,11 @@ def _render_post_and_exit(
         resolved_profile: The transport profile the run used.
 
     Raises:
-        SystemExit: Always; ``1`` for a blocking outcome, ``0`` otherwise.
+        Exception: Posting error propagated when no result file was requested.
+        SystemExit: Review verdict, 1 for a blocking outcome and 0 otherwise.
     """
+    if attempt := current_attempt.get():
+        attempt.reviewed(result=result)
     result = validate_result_suggested_patches(result=result, context=prepared.context)
     result = replace(
         result,
@@ -1689,6 +1779,10 @@ def _render_post_and_exit(
                         resolved_profile=resolved_profile,
                         render=render,
                     )
+        except Exception as post_error:
+            if attempt is None:
+                raise
+            attempt.post_failed(error=post_error)
         finally:
             _emit_output(
                 options=options,
