@@ -1360,13 +1360,21 @@ reverse:
 3. the tool's own `line-length` (`[tool.black]` for Black, Ruff's own config for Ruff)
 4. the tool's default (88)
 
-Black resolves this value once per run and uses it for formatting and for its E501
-line-length check, which runs `ruff check --select E501` with an explicit
-`--line-length`. `ruff format` and `ruff check` receive the same `--line-length`.
+When `enforce.line_length` or the `line_length` option sets a value, Black resolves it
+once per run and uses it for formatting and for its E501 line-length check, which runs
+`ruff check --select E501` with that explicit `--line-length`. When neither sets one,
+lintro passes no `--line-length`: Black reads its own configuration and the E501 check
+lets Ruff read its own (`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested
+ones). `ruff format` and `ruff check` receive the same `--line-length`.
 
-When `enforce.line_length` differs from the `line-length` in a tool's `pyproject.toml`
-table, the tool's result carries one note naming both values and where each came from.
-It shows in the summary table's Notes column and under `metadata.notes` in JSON output.
+When `enforce.line_length` differs from a tool's own `line-length`, the tool's result
+carries one note naming both values and where each came from. It shows in the summary
+table's Notes column and under `metadata.notes` in JSON output. The native value is read
+next to the `pyproject.toml` lintro loads from the working directory: `[tool.black]` for
+Black, and for Ruff `.ruff.toml`, then `ruff.toml`, then `[tool.ruff]`, in Ruff's own
+precedence. Configs in subdirectories, which Black or Ruff discover from the target
+files (for example a package's own `pyproject.toml` in a monorepo), are not read, so an
+override of a nested value produces no note.
 
 **Tools without CLI support:**
 
