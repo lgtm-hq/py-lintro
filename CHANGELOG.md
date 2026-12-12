@@ -21,6 +21,22 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.190.0] - 2026-12-12
+
+### Added
+
+- **review**: record review outcomes and confirmed GitHub posts in a result file (#3670)
+  (2c91f22)
+
+### Changed
+
+- **actions**: pin the public action runtime after stable CLI releases (#3671) (97a5527)
+- **binary**: build and verify the Linux binaries on pull requests (#3672) (878a284)
+
+### Fixed
+
+- **config**: honor YAML merge precedence across PyYAML versions (#3668) (9a9fa17)
+
 ## [0.189.0] - 2026-12-12
 
 ### Added
