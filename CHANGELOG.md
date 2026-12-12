@@ -21,6 +21,41 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.188.1] - 2026-12-12
+
+### Fixed
+
+- **baseline**: require certified coverage before pruning entries (#3646) (303c316)
+
+## [0.188.0] - 2026-12-12
+
+### Added
+
+- **commitlint**: lint a single message from stdin (#3649) (f91a22c)
+
+## [0.187.0] - 2026-12-12
+
+### Added
+
+- **install**: install pinned companion npm packages with commitlint (#3640) (1b1810a)
+
+## [0.186.2] - 2026-12-12
+
+### Fixed
+
+- **npm**: declare glibc for Linux packages and explain musl errors (#3639) (2c91876)
+
+## [0.186.1] - 2026-12-12
+
+### Changed
+
+- **docker**: run a real semgrep scan as an image smoke test (#3638) (d9bbac7)
+
+### Fixed
+
+- **reporting**: report incomplete results from structured fields in the table and JSON
+  (#3633) (cee294c)
+
 ## [0.186.0] - 2026-12-11
 
 ### Added

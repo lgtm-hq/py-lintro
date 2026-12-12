@@ -5,6 +5,13 @@
   ],
   "packageRules": [
     {
+      "description": "The glibc floor distro must stay at glibc 2.28 (AlmaLinux 8); a new major would silently raise the floor the smoke test proves (#3622)",
+      "matchPackageNames": [
+        "quay.io/almalinuxorg/almalinux"
+      ],
+      "allowedVersions": "<9"
+    },
+    {
       "description": "test_samples are fixed tool-test inputs; never update them",
       "matchFileNames": ["test_samples/**"],
       "enabled": false
@@ -506,6 +513,29 @@
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": "manylinux_2_28 builder images for the Linux release binaries (#3622). Tag and digest sit on two string lines in glibc_floor.py and move together; the manylinux_2_28 part is the glibc floor and is never bumped here",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/build/glibc_floor\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>quay\\.io/pypa/manylinux_2_28_[a-z0-9_]+):(?<currentValue>[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]+)\"\\s*\"@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "loose"
+    },
+    {
+      "description": "glibc floor-distro image the Linux binary smoke test runs on (#3622); held on AlmaLinux 8 by a packageRule, since its glibc is the stated floor",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/build/glibc_floor\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>quay\\.io/almalinuxorg/almalinux):(?<currentValue>[0-9]+\\.[0-9]+)\"\\s*\"@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
     },
     {
       "description": "lgtm-ci tooling checkouts in site-quality.yml and mirror-release.yml (#2834) pin through actions/checkout `with.ref:`, a shape the github-actions manager does not see, so every lgtm-ci bump left these sites behind and failed the single-pin invariant (#1771/#1280)",

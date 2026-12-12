@@ -109,7 +109,8 @@ def test_test_ci_has_no_path_classification_surface() -> None:
         "test-compat": [],
         "test-coverage": [],
         "test-shell": [],
-        "test-gate": ["test-compat", "test-coverage", "test-shell"],
+        "test-npm": [],
+        "test-gate": ["test-compat", "test-coverage", "test-shell", "test-npm"],
         "test-suite-coverage": ["test-gate"],
         "stage-coverage-html": ["test-coverage"],
     }
@@ -231,6 +232,89 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
         encoding="utf-8",
     )
     assert_that(script).contains(': "${SHELL_RESULT:?}"', "test-shell:${SHELL_RESULT}")
+
+
+def test_test_ci_runs_the_npm_launcher_tests_and_gates_on_them() -> None:
+    """CI must run the npm launcher's bun tests and the gate must count them.
+
+    ``npm/lintro/test`` covers the launcher's platform resolution, exec-bit
+    repair and C library check, but no workflow ran ``bun test`` until
+    #3623. The job runs the documented script (no inline shell), installs bun
+    with a SHA-pinned action, and ``test-gate`` passes its result to
+    ``evaluate-test-gate.sh``, which requires it. test-ci has no path filter,
+    so the job runs on every PR, ``npm/**`` changes included.
+    """
+    test_ci = _load_workflow(name="test-ci.yml")
+    job = test_ci["jobs"]["test-npm"]
+    steps = job["steps"]
+
+    run_steps = [str(step["run"]) for step in steps if "run" in step]
+    assert_that(run_steps).is_equal_to(["./scripts/ci/npm/test_launcher.sh"])
+    for step in steps:
+        if "uses" in step:
+            assert_that(str(step["uses"])).matches(r"@[0-9a-f]{40}$")
+    script = (_REPO_ROOT / "scripts" / "ci" / "npm" / "test_launcher.sh").read_text(
+        encoding="utf-8",
+    )
+    assert_that(script).contains("bun test npm/lintro")
+
+    gate = test_ci["jobs"]["test-gate"]
+    assert_that(gate["needs"]).contains("test-npm")
+    evaluate = [step for step in gate["steps"] if step.get("id") == "gate"]
+    assert_that(evaluate[0]["env"]["NPM_RESULT"]).is_equal_to(
+        "${{ needs.test-npm.result }}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("results", "expected_exit"),
+    [
+        (("success", "success", "success", "success"), 0),
+        (("skipped", "skipped", "skipped", "success"), 0),
+        (("success", "success", "success", "skipped"), 1),
+        (("success", "success", "success", "failure"), 1),
+        (("success", "failure", "success", "success"), 1),
+        (("cancelled", "success", "success", "success"), 1),
+    ],
+    ids=[
+        "all-success",
+        "reusable-jobs-skipped",
+        "npm-skipped",
+        "npm-failure",
+        "coverage-failure",
+        "compat-cancelled",
+    ],
+)
+def test_test_gate_requires_the_npm_job_to_succeed(
+    results: tuple[str, str, str, str],
+    expected_exit: int,
+) -> None:
+    """The gate fails on a failed job and on an npm job that did not succeed.
+
+    The reusable test jobs skip on draft pull requests, so a skip passes for
+    them. ``test-npm`` has no skip path of its own: a skipped result means it
+    did not run, which must not pass the required gate.
+
+    Args:
+        results: Results for test-compat, test-coverage, test-shell, test-npm.
+        expected_exit: Exit code the gate script must return.
+    """
+    compat, coverage, shell, npm = results
+    completed = subprocess.run(  # nosec B603 B607 - fixed argv, repo script
+        ["bash", str(_REPO_ROOT / "scripts" / "ci" / "evaluate-test-gate.sh")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "COMPAT_RESULT": compat,
+            "COVERAGE_RESULT": coverage,
+            "SHELL_RESULT": shell,
+            "NPM_RESULT": npm,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert_that(completed.returncode).is_equal_to(expected_exit)
 
 
 def test_test_ci_suite_coverage_gate_mirrors_test_gate() -> None:

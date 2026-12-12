@@ -39,7 +39,27 @@ lands every file as mode 0644, so the published tarball may carry the binary wit
 exec bit; npm restores modes only for a package's own `bin` entries, which the platform
 packages do not declare — and `execFileSync`s the binary, forwarding argv and stdio and
 propagating its exit code. Resolution and the mode repair are pure and unit-tested
-(`npm/lintro/test/resolve.test.js`, run with `bun test`).
+(`npm/lintro/test/resolve.test.js`, run with `bun test npm/lintro`; CI runs it in the
+`test-npm` job of `test-ci.yml` through `scripts/ci/npm/test_launcher.sh`).
+
+### Linux C library (glibc only)
+
+The Linux binaries link against glibc, so both Linux packages declare
+`"libc": ["glibc"]`. npm then refuses to install them on musl systems such as Alpine.
+The field cannot state a minimum version, and older npm clients and bun may ignore it,
+so `resolveBinary()` also checks the C library before it looks for the package. It reads
+`process.report.getReport().header.glibcVersionRuntime` (no process is spawned and no
+tool is assumed) and falls back to the dynamic loader files (`ld-musl-*`, `ld-linux-*`)
+when the runtime gives no report (bun on Alpine).
+
+The launcher refuses only when it is certain the binary cannot run: musl with no glibc
+loader on the system, or a glibc version that parses as `major.minor[.patch…]` and is
+below `MIN_GLIBC_VERSION` in `npm/lintro/lib/resolve.js`. It then exits 1 with a message
+that names the required glibc version and points at `uv tool install lintro` /
+`pip install lintro` or the Docker image. Every uncertain case runs the binary: an
+unreadable report, a glibc version that does not parse, or a musl runtime on a system
+that also has a glibc loader. `MIN_GLIBC_VERSION` is the only place the floor is stated;
+it is the highest glibc symbol version the released binaries require (#3622).
 
 ## Build
 

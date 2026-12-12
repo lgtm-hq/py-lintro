@@ -30,6 +30,8 @@ from tests.unit.workflow_wiring_helpers import (
     _uv_commands,
 )
 
+_MANYLINUX_BUILD_SCRIPT = _REPO_ROOT / "scripts" / "build" / "manylinux_build.sh"
+
 
 def test_build_binary_pins_setup_uv_version() -> None:
     """Binary builds must pin setup-uv to an exact version, not latest.
@@ -154,10 +156,13 @@ def test_binary_jobs_never_install_the_dev_group() -> None:
 
     for job_id in binary_jobs:
         steps = workflow["jobs"][job_id]["steps"]
+        # #3622: the Linux job syncs and compiles inside the builder container,
+        # so its uv commands live in the script the container runs.
+        scripts = [step.get("run") or "" for step in steps]
+        if any("build_linux_in_manylinux.sh" in script for script in scripts):
+            scripts.append(_MANYLINUX_BUILD_SCRIPT.read_text(encoding="utf-8"))
         uv_commands = [
-            command
-            for step in steps
-            for command in _uv_commands(script=step.get("run") or "")
+            command for script in scripts for command in _uv_commands(script=script)
         ]
         assert_that(uv_commands).described_as(f"{job_id} uv commands").is_not_empty()
 

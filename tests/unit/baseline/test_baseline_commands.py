@@ -61,6 +61,7 @@ def test_overrides_preserve_budgets_without_disabling_peer_coverage(
         name=peer_name,
         success=True,
         inspected_files=True,
+        findings_complete=True,
         inspected_paths=frozenset({finding.file}),
     )
     monkeypatch.setattr(

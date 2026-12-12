@@ -232,13 +232,18 @@ version source locally, run `just generate` to refresh them.
   key); the generator renders `lintro/tools/manifest.json` from it at build time.
 - npm-managed tool versions come from `package.json` via `_NPM_PACKAGE_TO_TOOL` in
   `lintro/_tool_versions.py`.
-- If a tool requires companion npm packages (for example, a checker plugin that ships
-  alongside the main tool), add those packages to `package.json` and to
-  `_COMPANION_NPM_PACKAGES` in `lintro/_tool_versions.py`.
-- Use `get_tool_version("<npm-package-name>")` in `scripts/utils/install-tools.sh` to
-  resolve companion package versions.
-- Do not add companion packages to the manifest unless they provide a standalone binary
-  tool.
+- If a tool requires companion npm packages (for example, a shared config or checker
+  plugin that ships alongside the main tool), pin each one in `package.json` and seed it
+  as `None` in `lintro/_tool_packages.py`.
+- In `scripts/utils/install-tools.sh`, take a tool's companions from
+  `get_companion_specs "<tool>"`, which reads `install.companions` from
+  `manifest.src.json` with versions from `_tool_versions.py`. Do not name a companion in
+  the script; a test fails if a command there does.
+- For `lintro install` to add a companion with its tool, list the package name under
+  `install.companions` in the tool's `manifest.src.json` entry
+  (`"companions": ["@commitlint/config-conventional"]`). Write names only: the generator
+  renders each version from `package.json`, which Renovate updates. A companion is not a
+  manifest tool entry of its own unless it provides a standalone binary.
 - Each manifest tool entry has `version` (recommended/tested) and optional `min_version`
   (hard parser compatibility floor). If you change a parser, verify whether
   `min_version` must be bumped. Renovate updates `version` only.

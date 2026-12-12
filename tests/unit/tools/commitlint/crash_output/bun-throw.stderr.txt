@@ -1,0 +1,11 @@
+142 | main(cli.argv).catch((err) => {
+143 |     setTimeout(() => {
+144 |         if (err.type === pkg.name) {
+145 |             process.exit(err.error_code);
+146 |         }
+147 |         throw err;
+                    ^
+error: rule exploded
+      at <anonymous> (/private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:147:15)
+
+Bun v1.4.5 (macOS arm64)

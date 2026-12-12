@@ -22,6 +22,7 @@ from lintro.cli_utils.install_output import (
     render_install_results,
     render_manual_installs,
     render_outcome_summary,
+    render_package_json_additions,
     render_planned_install,
     unresolved_tool_names,
 )
@@ -343,6 +344,7 @@ def _display_plan(console: Console, plan: object) -> None:
                 f"    {tool.name:<20} [yellow]{current}[/yellow] → "
                 f"[green]{tool.version}[/green]  [dim]{cmd}[/dim]",
             )
+            render_package_json_additions(console, plan, tool)
 
     if plan.already_ok:
         console.print(

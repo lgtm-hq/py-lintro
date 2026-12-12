@@ -96,6 +96,12 @@ plugins leave at its default.
   flag when given; otherwise `execution.exit_code_detail` when the config loaded (so a
   configured `true` covers an unloadable baseline); otherwise the default, because a
   config that failed to load cannot turn the detailed contract on.
+- **commitlint's stdin mode.** With `commitlint:message_from=stdin`, a message that
+  breaks an error-level rule exits `1`, and one with only warnings exits `0`. A missing
+  or unloadable commitlint config, a rule that throws, or a commitlint that is not
+  installed exits `3`. Selecting another tool beside commitlint, a terminal or closed
+  stdin and an empty message exit `2`. See
+  [Linting one message from stdin](../configuration.md#linting-one-message-from-stdin).
 - **Chained commands.** `lintro fmt , chk --exit-code-detail` exits with the highest
   code of its commands, so a `3` from any of them wins over `1` and also over a `2` from
   another command in the chain.
