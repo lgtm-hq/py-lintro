@@ -310,6 +310,8 @@ class SqlfluffPlugin(BaseToolPlugin):
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         stdin: int | None = None,
+        *,
+        input_bytes: bytes | None = None,
     ) -> SubprocessResult:
         """Keep lint JSON separate from diagnostics for the per-file runners.
 
@@ -319,6 +321,7 @@ class SqlfluffPlugin(BaseToolPlugin):
             cwd: Working directory for the subprocess.
             env: Environment variables for the subprocess.
             stdin: Optional stdin handle.
+            input_bytes: Optional bytes piped to the subprocess's stdin.
 
         Returns:
             Native status and streams, with lint stdout alone as the parser
@@ -329,7 +332,18 @@ class SqlfluffPlugin(BaseToolPlugin):
                 the per-file runner records an execution error naming
                 SQLFluff's own message instead of parsing it.
         """
-        result = super()._run_subprocess_result(cmd, timeout, cwd, env, stdin)
+        result = (
+            super()._run_subprocess_result(cmd, timeout, cwd, env, stdin)
+            if input_bytes is None
+            else super()._run_subprocess_result(
+                cmd,
+                timeout,
+                cwd,
+                env,
+                stdin,
+                input_bytes=input_bytes,
+            )
+        )
         if cmd[1:2] != ["lint"]:
             return result
         if not result.stdout.strip():

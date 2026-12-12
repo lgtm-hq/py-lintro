@@ -422,6 +422,8 @@ class BaseToolPlugin(ABC):
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         stdin: int | None = None,
+        *,
+        input_bytes: bytes | None = None,
     ) -> SubprocessResult:
         """Run a subprocess command, returning separated output streams.
 
@@ -436,6 +438,9 @@ class BaseToolPlugin(ABC):
             env: Environment variables for the subprocess.
             stdin: Optional stdin handle (e.g. ``subprocess.DEVNULL``) to keep
                 interactive tools from blocking when no TTY is attached.
+            input_bytes: Bytes piped to the tool's stdin unchanged, for a tool
+                that reads its input from stdin (#3620). Cannot be combined
+                with ``stdin``.
 
         Returns:
             SubprocessResult with the return code and separated stdout/stderr.
@@ -450,16 +455,27 @@ class BaseToolPlugin(ABC):
         # Only a plugin that asks for another decoding passes one, so every
         # other call is made exactly as before.
         decode_errors = self._subprocess_decode_errors()
-        decoding = {} if decode_errors is None else {"decode_errors": decode_errors}
         try:
-            return run_subprocess(
-                cmd,
-                effective_timeout,
-                cwd,
-                env,
-                stdin,
-                **decoding,
-            )
+            if input_bytes is not None:
+                return run_subprocess(
+                    cmd,
+                    effective_timeout,
+                    cwd,
+                    env,
+                    stdin,
+                    decode_errors=decode_errors,
+                    input_bytes=input_bytes,
+                )
+            if decode_errors is not None:
+                return run_subprocess(
+                    cmd,
+                    effective_timeout,
+                    cwd,
+                    env,
+                    stdin,
+                    decode_errors=decode_errors,
+                )
+            return run_subprocess(cmd, effective_timeout, cwd, env, stdin)
         except UnsafeCommandError as exc:
             # An npx fallback whose cache fails its integrity check (#3406).
             self._record_command_refusal(exc)

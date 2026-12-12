@@ -6,6 +6,7 @@ This module provides safe subprocess execution with validation and streaming.
 from __future__ import annotations
 
 import contextlib
+import locale
 import os
 import subprocess  # nosec B404 - subprocess used safely with shell=False
 import sys
@@ -280,6 +281,78 @@ def _reject_batch_unsafe_arguments(cmd: list[str]) -> None:
             )
 
 
+def _decode_output(data: bytes | None, errors: str | None) -> str:
+    r"""Decode captured bytes the way ``subprocess.run(text=True)`` does.
+
+    Args:
+        data: Captured stdout or stderr bytes.
+        errors: The ``errors`` handler, or None for strict decoding.
+
+    Returns:
+        The text in the locale's preferred encoding, with ``\r\n`` and
+        ``\r`` translated to ``\n`` as universal newlines would.
+    """
+    if not data:
+        return ""
+    text = data.decode(locale.getpreferredencoding(False), errors or "strict")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _run_captured(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cwd: str | None,
+    env: dict[str, str] | None,
+    stdin: int | None,
+    decode_errors: str | None,
+    input_bytes: bytes | None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``cmd`` capturing text output, feeding ``input_bytes`` when given.
+
+    Text mode would encode ``input`` and translate its newlines, so a run with
+    input bytes uses a binary pipe and decodes the output afterwards, exactly
+    as text mode would have.
+
+    Args:
+        cmd: Command to spawn.
+        timeout: Timeout in seconds.
+        cwd: Working directory.
+        env: Effective environment, or None to inherit.
+        stdin: Stdin handle, used only when ``input_bytes`` is None.
+        decode_errors: The ``errors`` handler for decoding output.
+        input_bytes: Bytes to write to the tool's stdin, or None.
+
+    Returns:
+        The completed process with decoded stdout and stderr.
+    """
+    if input_bytes is None:
+        return subprocess.run(  # nosec B603 - args list, shell=False
+            cmd,
+            capture_output=True,
+            text=True,
+            errors=decode_errors,
+            timeout=timeout,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+        )
+    raw = subprocess.run(  # nosec B603 - args list, shell=False
+        cmd,
+        capture_output=True,
+        input=input_bytes,
+        timeout=timeout,
+        cwd=cwd,
+        env=env,
+    )
+    return subprocess.CompletedProcess(
+        args=raw.args,
+        returncode=raw.returncode,
+        stdout=_decode_output(raw.stdout, decode_errors),
+        stderr=_decode_output(raw.stderr, decode_errors),
+    )
+
+
 def run_subprocess(
     cmd: list[str],
     timeout: float,
@@ -288,8 +361,9 @@ def run_subprocess(
     stdin: int | None = None,
     *,
     decode_errors: str | None = None,
+    input_bytes: bytes | None = None,
 ) -> SubprocessResult:
-    """Run a subprocess command safely.
+    r"""Run a subprocess command safely.
 
     Args:
         cmd: Command and arguments to run.
@@ -303,16 +377,23 @@ def run_subprocess(
         decode_errors: The ``errors`` handler for decoding stdout and
             stderr. None (the default) is Python's strict decoding, which
             raises ``UnicodeDecodeError``; ``"replace"`` substitutes U+FFFD.
+        input_bytes: Bytes written to the subprocess's stdin, exactly as
+            given, before it is closed. The pipe is binary, so newlines,
+            ``\r\n`` and a trailing newline reach the tool unchanged (#3620).
+            Cannot be combined with ``stdin``.
 
     Returns:
         SubprocessResult with the return code and separated stdout/stderr
         streams (plus a combined ``output`` display string for compatibility).
 
     Raises:
+        ValueError: If both ``stdin`` and ``input_bytes`` are given.
         subprocess.TimeoutExpired: If command times out.
         FileNotFoundError: If command executable is not found.
     """
     validate_subprocess_command(cmd)
+    if stdin is not None and input_bytes is not None:
+        raise ValueError("stdin and input_bytes cannot both be given")
 
     cmd_str = " ".join(cmd[:5]) + ("..." if len(cmd) > 5 else "")
     logger.debug(f"Running subprocess: {cmd_str} (timeout={timeout}s, cwd={cwd})")
@@ -337,15 +418,14 @@ def run_subprocess(
             timeout=timeout,
             npx_exit=npx_exit,
         ) as spawn_cmd:
-            result = subprocess.run(  # nosec B603 - args list, shell=False
+            result = _run_captured(
                 spawn_cmd,
-                capture_output=True,
-                text=True,
-                errors=decode_errors,
                 timeout=timeout,
                 cwd=cwd,
                 env=effective_env,
                 stdin=stdin,
+                decode_errors=decode_errors,
+                input_bytes=input_bytes,
             )
             npx_exit.record(result.returncode, result.stderr)
 
