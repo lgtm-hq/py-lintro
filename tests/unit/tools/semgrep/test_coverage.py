@@ -3,7 +3,8 @@
 The reports under ``fixtures/`` are real output of the Semgrep version lintro
 pins (each report's ``version`` field records it), captured with
 ``uvx --from semgrep==<pin> semgrep scan --json --metrics off`` on crafted
-inputs; only the timing (``time``, ``profiling_results``) was dropped:
+inputs; the timing (``time``, ``profiling_results``) was dropped except where
+it carries what the test reads:
 
 - ``partial_parsing.json``: TypeScript Semgrep only partially parses, with a
   finding on a line it did parse (``["PartialParsing", [...]]`` type);
@@ -11,13 +12,25 @@ inputs; only the timing (``time``, ``profiling_results``) was dropped:
   (``"Syntax error"`` type);
 - ``rule_timeout.json``: one rule timing out on a file under ``--timeout 1``
   while another rule still reports a finding (``"Timeout"`` with a rule id);
+- ``too_many_matches.json``: 12,000 ``eval(1)`` lines under a rule matching
+  ``eval(...)``; Semgrep drops that rule's findings for the file and reports
+  ``"Too many matches"``;
+- ``fixpoint_timeout.json``: a taint rule over ``a = source(); sink(a)``,
+  80,000 ``a = step(a)`` lines and a second ``sink(a)``, under ``--timeout 60
+  --max-target-bytes 0``. Only the first sink is reported, ``errors`` is
+  empty, and the timeout is only in ``time.fixpoint_timeouts``, which is
+  kept, with ``profiling_results`` dropped;
 - ``invalid_rule.json``: a rule whose pattern does not parse, an
-  ``error``-level entry that names no file, from a run that exits 2.
+  ``error``-level entry that names no file, from a run that exits 2;
+- ``incompatible_rule.json`` and ``missing_plugin.json``: ``info``-level
+  entries for a rule needing a newer Semgrep and an Apex rule needing a Pro
+  extension. Their ``path`` (the rule file, a temporary file for the second)
+  was shortened.
 
-Types Semgrep does not emit on demand (``Too many matches``, ``Out of
-memory``, ``Stack overflow``) reuse the timeout entry under their wire names
-from ``error_type`` in ``semgrep_output_v1.atd`` at that release's tag. Semgrep
-always sends ``level``; an entry without one is built by removing it.
+Types Semgrep does not emit on demand (``Out of memory``, ``Stack
+overflow``, ``Lexical error``) reuse the timeout entry under their wire names
+from ``error_type`` in ``semgrep_output_v1.atd`` at that release's tag.
+Semgrep always sends ``level``; an entry without one is built by removing it.
 """
 
 from __future__ import annotations
@@ -47,7 +60,11 @@ from lintro.utils.output.file_writer import render_markdown_report
 from lintro.utils.output.sarif import execution_notifications
 from lintro.utils.result_reason import incomplete_note, incomplete_reason
 from lintro.utils.summary_tables import print_summary_table
-from lintro.utils.tool_metadata import tool_diagnostics, tool_notes
+from lintro.utils.tool_metadata import (
+    DIAGNOSTIC_LINE_LIMIT,
+    tool_diagnostics,
+    tool_notes,
+)
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -79,6 +96,29 @@ _COVERAGE = {
             "rule_id": "slow-rule",
             "type": "Timeout",
             "message": "Timeout when running slow-rule on big.py",
+        },
+    ),
+    "too_many_matches": (
+        0,
+        "1 too many matches",
+        {
+            "path": "eval.py",
+            "rule_id": "eval-demo",
+            "type": "Too many matches",
+            "message": "Too many matches when running eval-demo on eval.py: An "
+            "error occurred while invoking the Semgrep engine. Please help us "
+            "fix this by creating an issue at https://github.com/semgrep/semgrep"
+            " 1 rules res\u2026",
+        },
+    ),
+    "fixpoint_timeout": (
+        1,
+        "1 fixpoint timeout",
+        {
+            "path": "big.py",
+            "type": "Fixpoint timeout",
+            "message": "Fixpoint timeout while performing taint analysis at "
+            "big.py:1:4 [rules: 1, first: taint-demo]",
         },
     ),
 }
@@ -332,15 +372,13 @@ def test_entry_without_a_level_fails_in_warn_mode(
 @pytest.mark.parametrize(
     ("wire_type", "label"),
     [
-        ("Too many matches", "too many matches"),
         ("Out of memory", "out of memory"),
         ("Stack overflow", "stack overflow"),
         ("Lexical error", "lexical error"),
         ("A type Semgrep adds later", "a type semgrep adds later"),
-        (["Fixpoint timeout"], "fixpoint timeout"),
         (None, "unknown"),
     ],
-    ids=["matches", "oom", "stack", "lexical", "unknown-type", "list", "missing"],
+    ids=["oom", "stack", "lexical", "unknown-type", "missing"],
 )
 def test_every_warn_type_is_coverage_loss(
     semgrep_plugin: SemgrepPlugin,
@@ -368,25 +406,73 @@ def test_every_warn_type_is_coverage_loss(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "findings"),
+    [("incompatible_rule", 1), ("missing_plugin", 0)],
+)
 def test_info_entries_are_neither_loss_nor_diagnostics(
     semgrep_plugin: SemgrepPlugin,
     tmp_path: Path,
+    name: str,
+    findings: int,
 ) -> None:
-    """An info-level entry says nothing failed, so the scan stays complete.
+    """An info-level notice leaves the scan complete and the verdict to findings.
+
+    Semgrep reports a rule it will not run (it needs a newer Semgrep, or a Pro
+    extension) at level ``info`` and exits 0. That is not coverage loss.
 
     Args:
         semgrep_plugin: Plugin under test.
         tmp_path: Scan root.
+        name: Captured report with one info-level entry.
+        findings: Findings that report keeps.
     """
-    report = _report("syntax_error")
-    report["errors"][0]["level"] = "info"
+    report = _report(name)
+    assert_that([entry["level"] for entry in report["errors"]]).is_equal_to(
+        ["info"],
+    )
+    # lintro targets no ``.cls`` file, so give it one it does target.
+    (tmp_path / "scan.py").write_text("x = 1\n", encoding="utf-8")
 
     result = _scan(semgrep_plugin, tmp_path, report)
 
-    assert_that(result.success).is_true()
+    assert_that(result.success).is_equal_to(findings == 0)
+    assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
     assert_that(result.findings_complete).is_true()
+    assert_that(incomplete_reason(result)).is_none()
     assert_that(result.metadata).is_empty()
+    exit_codes = [
+        determine_exit_code(Action.CHECK, [result], findings, findings, detail=d)
+        for d in (False, True)
+    ]
+    assert_that(exit_codes).is_equal_to([1, 1] if findings else [0, 0])
+
+
+@pytest.mark.parametrize(
+    "time",
+    [[], {"fixpoint_timeouts": {}}, {"fixpoint_timeouts": ["not an entry"]}],
+    ids=["time-not-object", "timeouts-not-list", "entry-not-object"],
+)
+def test_malformed_fixpoint_timeouts_are_parse_failures(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    time: object,
+) -> None:
+    """An unreadable ``time.fixpoint_timeouts`` is never read as complete.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        time: The ``time`` section, malformed.
+    """
+    report = {**_report("fixpoint_timeout"), "time": time}
+
+    result = _scan(semgrep_plugin, tmp_path, report, options={"incomplete": "warn"})
+
+    assert_that(result.success).is_false()
+    assert_that(result.parse_failures_count).is_equal_to(1)
+    assert_that(has_no_verdict(result)).is_true()
 
 
 def test_reason_counts_files_and_unplaced_parts_apart() -> None:
@@ -511,6 +597,38 @@ def test_markdown_lists_each_diagnostic_under_the_reason(
         "- big.py: Timeout [rule slow-rule]: Timeout when running slow-rule on "
         "big.py\n",
     )
+
+
+def test_markdown_caps_the_diagnostics_like_the_console(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """Markdown lists as many diagnostics as the console; JSON keeps all.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _report("rule_timeout")
+    entry = report["errors"][0]
+    report["errors"] = [{**entry, "path": f"f{index}.py"} for index in range(301)]
+
+    result = _scan(semgrep_plugin, tmp_path, report)
+
+    bullets = [
+        line
+        for line in render_markdown_report([result], Action.CHECK).splitlines()
+        if line.startswith("- ")
+    ]
+    assert_that(bullets).is_length(DIAGNOSTIC_LINE_LIMIT + 1)
+    assert_that(bullets[-1]).is_equal_to(
+        f"- ... and {301 - DIAGNOSTIC_LINE_LIMIT} more; the JSON output lists "
+        "every one",
+    )
+    assert_that((result.output or "").splitlines()[1:]).is_equal_to(
+        [f"  {line[2:]}" for line in bullets],
+    )
+    assert_that(tool_diagnostics(result.metadata)).is_length(301)
 
 
 @pytest.mark.parametrize(

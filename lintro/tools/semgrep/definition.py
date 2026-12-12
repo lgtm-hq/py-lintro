@@ -47,6 +47,7 @@ from lintro.tools.semgrep.coverage import (
     SemgrepError,
     apply_coverage,
     parse_semgrep_error,
+    profiling_errors,
 )
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
 
@@ -373,19 +374,26 @@ def _extract_semgrep_json(raw_text: str) -> dict[str, Any]:
 def _extract_semgrep_errors(data: dict[str, Any]) -> tuple[list[SemgrepError], int]:
     """Extract error entries and count malformed containers or entries.
 
+    Reads the ``errors`` list and the fixpoint timeouts Semgrep reports only
+    under ``time.fixpoint_timeouts``.
+
     Args:
         data: Parsed Semgrep report.
 
     Returns:
         The parsed error entries and the number of error parse failures.
     """
+    profiled, profile_failures = profiling_errors(data)
     raw_errors = data.get("errors", [])
     if not isinstance(raw_errors, list):
-        return [], 1
+        return profiled, 1 + profile_failures
     errors = [
         parse_semgrep_error(error) for error in raw_errors if isinstance(error, dict)
     ]
-    return errors, len(raw_errors) - len(errors)
+    return (
+        [*errors, *profiled],
+        len(raw_errors) - len(errors) + profile_failures,
+    )
 
 
 def _validate_incomplete_mode(updates: dict[str, Any]) -> None:

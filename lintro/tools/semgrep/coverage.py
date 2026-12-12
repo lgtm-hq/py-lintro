@@ -1,6 +1,10 @@
 """Read what Semgrep could not analyse, and say so on the result (#3613).
 
-Semgrep reports every problem it met in the report's ``errors`` list. An
+Semgrep reports most problems it met in the report's ``errors`` list. A
+dataflow (taint) fixpoint timeout is the exception: Semgrep reports it only in
+the profiling data, ``time.fixpoint_timeouts``, with ``errors`` empty, and the
+``time`` section is present without ``--time``. Those entries are read here
+too, so a taint analysis Semgrep cut short is not read as complete. An
 ``error``-level entry (or one without a level) already fails the run. A
 ``warn``-level entry means Semgrep ran but did not fully analyse a file or a
 rule: the file only partially parsed, did not parse at all, or a rule timed
@@ -31,7 +35,7 @@ from lintro.utils.quoting import quote_first_line
 from lintro.utils.tool_metadata import (
     ToolDiagnostic,
     ToolNote,
-    diagnostic_text,
+    diagnostic_lines,
     tool_diagnostics,
     with_tool_diagnostics,
     with_tool_notes,
@@ -50,9 +54,6 @@ _TYPE_LABELS: Mapping[str, str] = {"PartialParsing": "partial parse"}
 
 #: Longest message quoted on one per-file line.
 _MESSAGE_LIMIT: int = 200
-
-#: Longest list of per-file lines printed; the JSON keeps every diagnostic.
-_LINE_LIMIT: int = 20
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,57 @@ def parse_semgrep_error(entry: Mapping[str, Any]) -> SemgrepError:
     )
 
 
+def parse_core_error(entry: Mapping[str, Any]) -> SemgrepError:
+    """Read one ``core_error`` entry, the shape of ``time.fixpoint_timeouts``.
+
+    A ``core_error`` names its fields differently from an ``errors`` entry:
+    ``error_type`` for ``type``, ``severity`` for ``level``, and the file
+    under ``location.path``.
+
+    Args:
+        entry: The entry as decoded from the report.
+
+    Returns:
+        The entry, read with the same defaults as :func:`parse_semgrep_error`.
+    """
+    location = entry.get("location")
+    return parse_semgrep_error(
+        {
+            "type": entry.get("error_type"),
+            "level": entry.get("severity"),
+            "message": entry.get("message"),
+            "path": (
+                _text(location, "path") if isinstance(location, Mapping) else None
+            ),
+            "rule_id": entry.get("rule_id"),
+        },
+    )
+
+
+def profiling_errors(data: Mapping[str, Any]) -> tuple[list[SemgrepError], int]:
+    """Read the fixpoint timeouts Semgrep reports only in its profiling data.
+
+    Args:
+        data: The decoded report.
+
+    Returns:
+        The parsed entries and how many parts of ``time.fixpoint_timeouts``
+        were malformed; a report without either field has none of both.
+    """
+    profile = data.get("time")
+    if profile is None:
+        return [], 0
+    if not isinstance(profile, Mapping):
+        return [], 1
+    raw = profile.get("fixpoint_timeouts")
+    if raw is None:
+        return [], 0
+    if not isinstance(raw, list):
+        return [], 1
+    entries = [parse_core_error(entry) for entry in raw if isinstance(entry, Mapping)]
+    return entries, len(raw) - len(entries)
+
+
 def coverage_reason(losses: Sequence[SemgrepError]) -> str:
     """Say in one line how much of the scan Semgrep did not analyse.
 
@@ -181,20 +233,15 @@ def coverage_lines(losses: Sequence[SemgrepError]) -> list[str]:
 
     Returns:
         ``<path>: <type> [rule <id>]: <message>`` per entry, indented and
-        capped at :data:`_LINE_LIMIT` lines plus one saying how many were
-        left out.
+        capped as :func:`diagnostic_lines` caps them.
     """
-    shown = [loss.diagnostic() for loss in losses[:_LINE_LIMIT]]
-    lines = [
-        f"  {diagnostic_text(entry)}"
-        for entry in tool_diagnostics(with_tool_diagnostics({}, shown))
-    ]
-    if len(losses) > _LINE_LIMIT:
-        lines.append(
-            f"  ... and {len(losses) - _LINE_LIMIT} more; "
-            "the JSON output lists every one",
+    entries = [loss.diagnostic() for loss in losses]
+    return [
+        f"  {line}"
+        for line in diagnostic_lines(
+            tool_diagnostics(with_tool_diagnostics({}, entries)),
         )
-    return lines
+    ]
 
 
 def apply_coverage(

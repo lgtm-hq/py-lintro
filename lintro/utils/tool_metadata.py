@@ -36,6 +36,10 @@ VERSION_LAG_KEY: str = "version_lag"
 #: ``diagnostics`` list.
 DIAGNOSTICS_KEY: str = "diagnostics"
 
+#: Most diagnostics a text report lists, one per line, before it says how
+#: many it left out; the JSON and SARIF outputs keep every one (#3613).
+DIAGNOSTIC_LINE_LIMIT: int = 20
+
 
 @dataclass(frozen=True)
 class ToolNote:
@@ -193,6 +197,23 @@ def diagnostic_text(diagnostic: Mapping[str, str]) -> str:
     rule = f" [rule {diagnostic['rule_id']}]" if "rule_id" in diagnostic else ""
     where = f"{diagnostic['path']}: " if "path" in diagnostic else ""
     return f"{where}{diagnostic['type']}{rule}: {diagnostic['message']}"
+
+
+def diagnostic_lines(diagnostics: Sequence[Mapping[str, str]]) -> list[str]:
+    """Word diagnostics one per line, capped for a text report.
+
+    Args:
+        diagnostics: Diagnostics as :func:`tool_diagnostics` returns them.
+
+    Returns:
+        :func:`diagnostic_text` for the first :data:`DIAGNOSTIC_LINE_LIMIT`
+        entries, then one line saying how many were left out, if any.
+    """
+    lines = [diagnostic_text(entry) for entry in diagnostics[:DIAGNOSTIC_LINE_LIMIT]]
+    omitted = len(diagnostics) - DIAGNOSTIC_LINE_LIMIT
+    if omitted > 0:
+        lines.append(f"... and {omitted} more; the JSON output lists every one")
+    return lines
 
 
 def _optional_text(entry: Mapping[str, Any], key: str) -> str | None:

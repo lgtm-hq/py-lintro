@@ -1,0 +1,19 @@
+{
+  "version": "1.189.0",
+  "results": [],
+  "errors": [
+    {
+      "code": 2,
+      "level": "warn",
+      "type": "Too many matches",
+      "rule_id": "eval-demo",
+      "message": "Too many matches when running eval-demo on eval.py:\n An error occurred while invoking the Semgrep engine. Please help us fix this by creating an issue at https://github.com/semgrep/semgrep\n\n1 rules result in too many matches, most offending rule has 12000: eval(...)",
+      "path": "eval.py"
+    }
+  ],
+  "paths": {
+    "scanned": ["eval.py"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}
