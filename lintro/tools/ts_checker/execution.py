@@ -392,7 +392,7 @@ def _check_multi_project(
 
             # Build and run
             cmd = plugin._build_command(
-                # A path starting with ``-`` would be read as an option (#3584).
+                # Guard against option and argument-file parsing (#3584).
                 files=(
                     option_safe_paths(
                         [os.path.relpath(f, project_dir) for f in project_files],

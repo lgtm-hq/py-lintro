@@ -40,7 +40,7 @@ from lintro.tools.core.option_validators import (
     filter_none_options,
     validate_option_types,
 )
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Svelte-check configuration
 SVELTE_CHECK_DEFAULT_TIMEOUT: int = 120
@@ -186,7 +186,7 @@ class SvelteCheckPlugin(BaseToolPlugin):
         # Tsconfig option
         tsconfig = options.get("tsconfig")
         if tsconfig:
-            cmd.extend(["--tsconfig", option_safe_path(str(tsconfig))])
+            cmd.extend(["--tsconfig", option_path_value(str(tsconfig))])
 
         return cmd
 

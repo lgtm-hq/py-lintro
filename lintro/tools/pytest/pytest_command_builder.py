@@ -16,7 +16,7 @@ from lintro.tools.pytest.coverage_source import (
     resolve_coverage_sources,
 )
 from lintro.tools.pytest.markers import check_plugin_installed
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
@@ -92,7 +92,7 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
 
     if junitxml_value:
         # User provided a truthy value, use it
-        cmd.extend(["--junitxml", option_safe_path(junitxml_value)])
+        cmd.extend(["--junitxml", option_path_value(junitxml_value)])
     else:
         # Auto-enable junitxml to capture all test results including skipped tests
         # Only if user didn't explicitly disable it
@@ -106,7 +106,7 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
     # Add pytest-html HTML report if specified
     html_report = options.get("html_report")
     if html_report:
-        cmd.extend(["--html", option_safe_path(html_report)])
+        cmd.extend(["--html", option_path_value(html_report)])
         logger.debug(f"HTML report enabled: {html_report}")
 
     return auto_junitxml_path
@@ -288,7 +288,7 @@ def add_ignore_options(cmd: list[str], tool: "PytestPlugin") -> None:
         if any(char in pattern for char in glob_chars):
             continue
 
-        cmd.extend(["--ignore", option_safe_path(pattern.removesuffix("/"))])
+        cmd.extend(["--ignore", option_path_value(pattern.removesuffix("/"))])
 
 
 def build_check_command(

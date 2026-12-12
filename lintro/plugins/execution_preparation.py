@@ -48,9 +48,9 @@ class PreparedExecution:
 
     Attributes:
         files: Absolute paths to the discovered files.
-        rel_files: File paths relative to the execution directory. A path
-            starting with ``-`` is stored as ``./<path>`` so no tool reads it
-            as an option (#3584).
+        rel_files: File paths relative to the execution directory. Names with
+            potentially special prefixes get ``./`` to prevent option and
+            argument-file parsing (#3584).
         cwd: Working directory for command execution.
         timeout: Resolved subprocess timeout in seconds.
         resolved_commands: Command prefixes the version gate resolved for

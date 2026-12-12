@@ -7,15 +7,16 @@ an option, skipped the finding and the run passed.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
 from assertpy import assert_that
+from click.testing import CliRunner
 
+from lintro.cli import cli
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins import ToolRegistry
-from tests.integration._tools import require_command, require_tool
+from tests.integration._tools import require_tool
 
 # Built at runtime so the repository's own typos pass does not correct it.
 _MISSPELLING = "t" + "eh"
@@ -42,6 +43,7 @@ def _run(
         The plugin's check result.
     """
     for relative, content in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(content, encoding="utf-8")
     monkeypatch.chdir(root)
     plugin = type(ToolRegistry.get(tool_name))()
@@ -206,23 +208,131 @@ def test_mypy_named_at_file_is_checked_not_read_as_arguments(
     assert_that(result.success).is_false()
 
 
-# lintro registers markdownlint-cli2 as ``markdownlint``; the pin applies the
-# right version floor (see test_markdownlint_integration.py).
-@require_command(
-    "markdownlint-cli2",
-    ["markdownlint-cli2"] if shutil.which("markdownlint-cli2") else None,
-    pin="markdownlint",
-)
-def test_markdownlint_hash_file_is_linted_not_negated(
+@require_tool("markdownlint-cli2", pin="markdownlint")
+def test_markdownlint_literal_paths_keep_all_findings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """markdownlint-cli2 reads a leading ``#`` as a negated glob; ``./`` stops it.
+    """A colon, glob or negation must not hide a violation among other files.
 
     Args:
         tmp_path: Project directory.
         monkeypatch: Fixture restoring the working directory.
     """
-    result = _run("markdownlint", {"#x.md": "#Title\n"}, tmp_path, monkeypatch)
-    assert_that({file for file, _ in _reported(result)}).is_equal_to({"#x.md"})
+    names = ["ok.md", "#x.md", ":c.md", "{a,b}.md", "{x,y}/doc.md"]
+    result = _run(
+        "markdownlint",
+        dict.fromkeys(names, "# Title\n\n# Title\n"),
+        tmp_path,
+        monkeypatch,
+    )
+    for code in ("MD024", "MD025"):
+        assert_that({f for f, rule in _reported(result) if rule == code}).is_equal_to(
+            set(names),
+        )
     assert_that(result.success).is_false()
+
+
+@require_tool("ruff")
+def test_hook_separator_preserves_tool_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lintro must parse every trailing hook argument as a path.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path(".lintro-config.yaml").write_text("execution:\n  enabled_tools: [ruff]\n")
+    names = ["ok.py", "-x.py", "--tools=hadolint", ","]
+    for name in names:
+        Path(name).write_text("import os\n" if name.endswith(".py") else "")
+    result = CliRunner().invoke(cli, ["check", "--", *names])
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that(result.output).contains("F401", "ok.py", "-x.py")
+
+
+@require_tool("ruff")
+def test_option_like_directory_is_inspected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory prefix cannot turn the whole relative path into a flag.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    result = _run("ruff", {"a.py": "", "-d/x.py": "import os\n"}, tmp_path, monkeypatch)
+    assert_that([(Path(f).name, code) for f, code in _reported(result)]).contains(
+        ("x.py", "F401"),
+    )
+
+
+@require_tool("taplo")
+def test_taplo_lints_a_literal_character_class(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bracketed TOML file must reach the syntax checker.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    result = _run(
+        "taplo",
+        {"[c].toml": "broken = [\n", "c.toml": ""},
+        tmp_path,
+        monkeypatch,
+    )
+    assert_that(result.success).is_false()
+    assert_that(result.output).contains("[c].toml", "syntax")
+
+
+@require_tool("taplo")
+def test_fmt_writes_only_the_literal_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check and format the chosen path without rewriting its glob match.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    target = Path("[c].toml")
+    other = Path("c.toml")
+    for path in (target, other):
+        path.write_text("x=1\n")
+    checked = _run("taplo", {}, tmp_path, monkeypatch, paths=[str(target)])
+    assert_that([(Path(f).name, code) for f, code in _reported(checked)]).is_equal_to(
+        [("[c].toml", "format")],
+    )
+    result = CliRunner().invoke(cli, ["fmt", "--tools", "taplo", "--", str(target)])
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    assert_that(target.read_text()).is_equal_to("x = 1\n")
+    assert_that(other.read_text()).is_equal_to("x=1\n")
+
+
+@require_tool("bandit")
+def test_bandit_reads_option_like_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use a dash-prefixed config that selects a single known Bandit rule.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path("-rules.yaml").write_text("tests: [B101]\n")
+    Path("sample.py").write_text("assert value\neval(value)\n")
+    plugin = type(ToolRegistry.get("bandit"))()
+    plugin.set_options(configfile="-rules.yaml")
+    result = plugin.check(["sample.py"], {})
+    assert_that([code for _, code in _reported(result)]).is_equal_to(["B101"])

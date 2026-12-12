@@ -32,6 +32,7 @@ from lintro.parsers.pylint.pylint_parser import parse_pylint_output
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
 # pylint walks the full AST of every module and the similarity checker compares
@@ -366,7 +367,7 @@ class PylintPlugin(BaseToolPlugin):
         cmd: list[str] = self._get_executable_command("pylint")
         cmd.append(f"--output-format={PYLINT_OUTPUT_FORMAT}")
         if config_path is not None:
-            cmd.extend(["--rcfile", str(config_path)])
+            cmd.extend(["--rcfile", option_safe_path(str(config_path))])
 
         # The ``--flag=value`` form is required, not cosmetic: pylint's
         # disable/enable actions treat a space-separated value as a usage

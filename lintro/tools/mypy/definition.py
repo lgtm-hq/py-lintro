@@ -32,7 +32,7 @@ from lintro.tools.core.option_validators import (
     validate_option_types,
 )
 from lintro.utils.config import load_mypy_config
-from lintro.utils.option_paths import option_safe_path, option_safe_paths
+from lintro.utils.option_paths import option_path_value, option_safe_paths
 
 # Constants for Mypy configuration
 MYPY_DEFAULT_TIMEOUT: int = 60
@@ -289,11 +289,11 @@ class MypyPlugin(BaseToolPlugin):
             cmd.extend(["--python-version", str(self.options["python_version"])])
         if self.options.get("config_file") and "--config-file" not in config_args:
             cmd.extend(
-                ["--config-file", option_safe_path(str(self.options["config_file"]))],
+                ["--config-file", option_path_value(str(self.options["config_file"]))],
             )
         if self.options.get("cache_dir"):
             cmd.extend(
-                ["--cache-dir", option_safe_path(str(self.options["cache_dir"]))],
+                ["--cache-dir", option_path_value(str(self.options["cache_dir"]))],
             )
 
         # Add raw regex excludes first (from config, preserves fidelity)
@@ -481,7 +481,7 @@ class MypyPlugin(BaseToolPlugin):
                 mypy_targets = target_paths
 
         cmd = self._build_command(
-            # A path starting with ``-`` would be read as an option (#3584).
+            # Guard against option and argument-file parsing (#3584).
             files=option_safe_paths(mypy_targets),
             excludes=mypy_excludes,
             exclude_regexes=mypy_exclude_regexes,

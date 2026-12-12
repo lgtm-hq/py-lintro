@@ -43,7 +43,7 @@ from lintro.tools.core.option_validators import (
 )
 from lintro.tools.core.readable_paths import with_unread_paths
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Semgrep configuration
 SEMGREP_DEFAULT_TIMEOUT: int = 300  # Semgrep needs more time on larger codebases
@@ -565,7 +565,7 @@ class SemgrepPlugin(BaseToolPlugin):
         # Config option (required for semgrep to know what rules to use)
         configs = _rule_configs(self.options, cwd, self._config_explicit)
         for config in configs:
-            cmd.extend(["--config", option_safe_path(config)])
+            cmd.extend(["--config", option_path_value(config)])
 
         # Exclude patterns
         exclude_opt = self.options.get("exclude")

@@ -49,6 +49,7 @@ from lintro.tools.osv_scanner.extraction_log import (
     resolution_note,
 )
 from lintro.tools.osv_scanner.report import ReportCheck, check_report
+from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
 from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
@@ -209,7 +210,7 @@ class OsvScannerPlugin(BaseToolPlugin):
 
         config = self._find_config_file(scan_root)
         if config is not None:
-            cmd.extend(["--config", str(config)])
+            cmd.extend(["--config", option_safe_path(str(config))])
 
         cmd.append(str(scan_root))
         return cmd

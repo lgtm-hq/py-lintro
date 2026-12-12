@@ -400,7 +400,7 @@ lintro check --tools actionlint
 
 ```bash
 # Check Dockerfiles
-lintro check Dockerfile* --tools hadolint
+lintro check --tools hadolint -- Dockerfile*
 ```
 
 **Tools:**
@@ -671,7 +671,7 @@ repos:
     hooks:
       - id: lintro
         name: Lintro Quality Check
-        entry: lintro check --output-format grid
+        entry: lintro check --output-format grid --
         language: system
         pass_filenames: false
 ```

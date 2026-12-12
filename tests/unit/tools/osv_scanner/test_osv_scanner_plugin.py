@@ -929,3 +929,23 @@ def test_options_that_would_undo_the_scan_flags_are_refused(
         osv_scanner_plugin.set_options(**{option: value})
 
     assert_that(osv_scanner_plugin.options).does_not_contain_key(option)
+
+
+def test_relative_scanner_config_is_protected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A config below a specially named directory remains a file argument.
+
+    Args:
+        monkeypatch: Fixture controlling config discovery.
+        tmp_path: Scan root.
+    """
+    scanner = OsvScannerPlugin()
+    monkeypatch.setattr(
+        scanner,
+        "_find_config_file",
+        lambda root: Path("@dir/.osv-scanner.toml"),
+    )
+    cmd = scanner._build_command(tmp_path)
+    assert_that(cmd[cmd.index("--config") + 1]).is_equal_to("./@dir/.osv-scanner.toml")

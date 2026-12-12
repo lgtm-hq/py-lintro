@@ -34,7 +34,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Gitleaks configuration
 GITLEAKS_DEFAULT_TIMEOUT: int = 60
@@ -145,12 +145,12 @@ class GitleaksPlugin(BaseToolPlugin):
         # Config file
         config_opt = self.options.get("config")
         if config_opt is not None:
-            cmd.extend(["--config", option_safe_path(str(config_opt))])
+            cmd.extend(["--config", option_path_value(str(config_opt))])
 
         # Baseline file
         baseline_opt = self.options.get("baseline_path")
         if baseline_opt is not None:
-            cmd.extend(["--baseline-path", option_safe_path(str(baseline_opt))])
+            cmd.extend(["--baseline-path", option_path_value(str(baseline_opt))])
 
         # Redact secrets
         if self.options.get("redact", True):

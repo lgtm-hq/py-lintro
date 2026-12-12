@@ -308,7 +308,7 @@ class PytestPlugin(BaseToolPlugin):
         ):
             # If just "." is provided, also default to "tests" directory
             target_files = ["tests"]
-        # A path starting with ``-`` would be read as an option (#3584).
+        # Guard against option and argument-file parsing (#3584).
         target_files = option_safe_paths(list(target_files))
 
         # Handle special modes first (these don't run tests)

@@ -37,6 +37,7 @@ system install gives you the full tool set.
        rev: v0.69.0 # pin to a released tag
        hooks:
          - id: lintro-check
+           entry: lintro check --
    ```
 
 4. Install the git hook and run it:
@@ -46,17 +47,22 @@ system install gives you the full tool set.
    pre-commit run --all-files
    ```
 
-From now on, `git commit` runs `lintro check` against your staged files and blocks the
-commit if any issues are found.
+From now on, `git commit` runs `lintro check --` against your staged files and blocks
+the commit if any issues are found.
 
 ## Available Hooks
 
-| Hook ID                | Runs            | Environment                                   |
-| ---------------------- | --------------- | --------------------------------------------- |
-| `lintro-check`         | `lintro check`  | System lintro (full tool set) — **default**   |
-| `lintro-format`        | `lintro format` | System lintro (full tool set) — **default**   |
-| `lintro-check-python`  | `lintro check`  | Isolated Python env (Python-based tools only) |
-| `lintro-format-python` | `lintro format` | Isolated Python env (Python-based tools only) |
+| Hook ID                | Runs               | Environment                                   |
+| ---------------------- | ------------------ | --------------------------------------------- |
+| `lintro-check`         | `lintro check --`  | System lintro (full tool set) — **default**   |
+| `lintro-format`        | `lintro format --` | System lintro (full tool set) — **default**   |
+| `lintro-check-python`  | `lintro check --`  | Isolated Python env (Python-based tools only) |
+| `lintro-format-python` | `lintro format --` | Isolated Python env (Python-based tools only) |
+
+The final `--` makes every staged name a path, even `--tools=hadolint`. When customizing
+options, override `entry` (for example, `entry: lintro check --tools ruff --`).
+Pre-commit appends `args` after the entry, where lintro treats them as filenames. For
+older pins and mirror hooks without the separator, override `entry` as shown above.
 
 All hooks pass the staged filenames to lintro, so only the files you are committing are
 inspected. lintro applies each underlying tool only to the file types it supports, so a
@@ -70,6 +76,7 @@ repos:
     rev: v0.69.0
     hooks:
       - id: lintro-check
+        entry: lintro check --
 ```
 
 ### Auto-format then check
@@ -83,7 +90,9 @@ repos:
     rev: v0.69.0
     hooks:
       - id: lintro-format
+        entry: lintro format --
       - id: lintro-check
+        entry: lintro check --
 ```
 
 ### Scoping to specific files
@@ -96,6 +105,7 @@ repos:
     rev: v0.69.0
     hooks:
       - id: lintro-check
+        entry: lintro check --
         files: ^src/
 ```
 
@@ -111,7 +121,9 @@ repos:
     rev: v0.69.0 # matches the pinned lintro version
     hooks:
       - id: lintro-check
+        entry: lintro check --
       # - id: lintro-format  # opt in for auto-formatting
+      #   entry: lintro format --
 ```
 
 The mirror is a tiny repo whose only job is to pin the published `lintro` wheel.
@@ -142,6 +154,7 @@ repos:
     rev: v0.69.0
     hooks:
       - id: lintro-check-python
+        entry: lintro check --
 ```
 
 Both the mirror and the `-python` variants use `language: python`, so they share one

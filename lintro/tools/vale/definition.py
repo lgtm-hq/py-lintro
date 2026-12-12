@@ -42,7 +42,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Vale configuration
 VALE_DEFAULT_TIMEOUT: int = 30
@@ -174,7 +174,7 @@ class ValePlugin(BaseToolPlugin):
 
         config_opt = self.options.get("config")
         if config_opt:
-            cmd.extend(["--config", option_safe_path(str(config_opt))])
+            cmd.extend(["--config", option_path_value(str(config_opt))])
 
         level_opt = self.options.get("min_alert_level")
         if level_opt:

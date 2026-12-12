@@ -24,6 +24,7 @@ from lintro.utils.findings import finding_from_issue
 from lintro.utils.fingerprint_baseline import fingerprint
 from lintro.utils.option_paths import (
     SAFE_FIRST_CHARACTERS,
+    option_path_value,
     option_safe_path,
     option_safe_paths,
 )
@@ -323,3 +324,33 @@ def test_prepare_execution_guards_only_option_like_relative_paths(
     assert_that(
         all(Path(file).is_absolute() for file in prepared.files),
     ).is_true()
+
+
+def test_configured_home_and_discovered_tilde_are_distinct(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only configured paths can refer to the current user's home.
+
+    Args:
+        tmp_path: Home for the test.
+        monkeypatch: Fixture restoring the environment.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert_that(option_path_value("~/x")).is_equal_to(str(tmp_path) + "/x")
+    assert_that(option_safe_path("~/x")).is_equal_to("./~/x")
+    assert_that(option_safe_path("~x")).is_equal_to("./~x")
+    assert_that(option_path_value("/abs")).is_equal_to("/abs")
+    assert_that(option_path_value(os.sep + "root")).is_equal_to(os.sep + "root")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX account database")
+def test_configured_named_home_expands() -> None:
+    """A named account resolves independently of the current HOME."""
+    import pwd
+
+    account = pwd.getpwuid(os.getuid())
+    assert_that(option_path_value(f"~{account.pw_name}/x")).is_equal_to(
+        str(Path(account.pw_dir) / "x"),
+    )

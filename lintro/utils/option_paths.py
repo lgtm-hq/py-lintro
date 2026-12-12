@@ -70,3 +70,19 @@ def option_safe_paths(paths: list[str]) -> list[str]:
         The paths, each in a form no tool can read as an option.
     """
     return [option_safe_path(path) for path in paths]
+
+
+def option_path_value(path: str) -> str:
+    """Expand a configured home directory before protecting the argument.
+
+    Args:
+        path: A path-valued option, never a discovered file name.
+
+    Returns:
+        The expanded path, preserving root-relative Windows paths even on
+        Python versions where a single leading separator is not absolute.
+    """
+    expanded = os.path.expanduser(path)
+    if expanded.startswith(("/", os.sep)):
+        return expanded
+    return option_safe_path(expanded)

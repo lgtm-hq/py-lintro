@@ -389,16 +389,19 @@ def test_no_option_like_path_reaches_a_tool(
 _VERSION_PROBES = frozenset({"--version", "-V", "version"})
 
 
-def _named_path(token: str, cwd: str) -> str | None:
+def _named_path(token: str, cwd: str, tool_name: str) -> str | None:
     """Return the real path a token names, if it can name a planted file.
 
     Args:
         token: One argv token, possibly ``--option=<path>``.
         cwd: Directory the command runs in.
+        tool_name: Tool whose literal-path syntax to recognize.
 
     Returns:
         The resolved path, or None when the token would be read specially.
     """
+    if tool_name == "markdownlint":
+        token = token.removeprefix(":")
     if token.startswith("-") and "=" in token:
         token = token.split("=", 1)[1]
     if not token or token.startswith(_SPECIAL_FIRST):
@@ -426,7 +429,7 @@ def _assert_files_reach_the_tool(
         path
         for argv, cwd in commands
         for token in argv
-        if (path := _named_path(token, cwd)) is not None
+        if (path := _named_path(token, cwd, tool_name)) is not None
     }
     real_root = os.path.realpath(root)
     for relative in planted:
@@ -445,7 +448,8 @@ def _assert_files_reach_the_tool(
     ("tool_name", "target", "keys"),
     [
         ("bandit", "a.py", ("configfile", "baseline")),
-        ("dotenv_linter", ".env", ("exclude",)),
+        ("dotenv_linter", ".env", ("exclude", "schema")),
+        ("taplo", "a.toml", ("schema",)),
         ("gitleaks", "a.py", ("config", "baseline_path")),
         ("mypy", "a.py", ("config_file", "cache_dir")),
         ("oxfmt", "a.js", ("config", "ignore_path")),

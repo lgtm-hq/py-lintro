@@ -38,7 +38,7 @@ from lintro.tools.core.option_validators import (
     validate_list,
     validate_str,
 )
-from lintro.utils.option_paths import option_safe_path
+from lintro.utils.option_paths import option_path_value
 
 # Constants for oxfmt configuration
 OXFMT_DEFAULT_TIMEOUT: int = 30
@@ -227,12 +227,12 @@ class OxfmtPlugin(BaseToolPlugin):
         # Config file override
         config = options.get("config")
         if config:
-            args.extend(["--config", option_safe_path(str(config))])
+            args.extend(["--config", option_path_value(str(config))])
 
         # Ignore file path
         ignore_path = options.get("ignore_path")
         if ignore_path:
-            args.extend(["--ignore-path", option_safe_path(str(ignore_path))])
+            args.extend(["--ignore-path", option_path_value(str(ignore_path))])
 
         return args
 
