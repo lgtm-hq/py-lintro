@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: CI - Binary Build
+
+# #3071 step 1: build and verify both Linux standalone binaries on pull
+# requests through the same shared steps the release runs
+# (.github/actions/binary/, also used by build-binaries.yml), so a change to
+# the build is proven before it merges instead of at the next tag.
+#
+# Read-only by construction, so fork pull requests are safe: `pull_request`
+# (never pull_request_target), `contents: read` and nothing else, no secrets,
+# no OIDC token, no attestation and no artifact upload. Signing, release-asset
+# reuse and the 90-day release artifacts stay in build-binaries.yml.
+#
+# Relevance is decided inside the workflow, like docker-ci.yml: `changes`
+# classifies the diff (scripts/ci/binary-build-pr.py holds the path list),
+# the build runs when a build input changed or the diff cannot be read, and
+# `result` is the one stable check. It passes on an explicit out-of-scope
+# decision or a successful matrix and fails otherwise. Not a ruleset-required
+# check yet (#3071); a failed run already blocks merge through All Checks
+# Passed. macOS, the man page and the nightly main build follow separately.
+
+'on':
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: binary-build-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Exact uv pin (#1487), the same value as build-binaries.yml. Renovate keeps
+# it equal to docker/tools.Dockerfile's ARG UV_VERSION via the customManager
+# on this line; a contract test asserts the pins stay equal.
+env:
+  UV_VERSION: '0.13.14'
+
+jobs:
+  changes:
+    name: 🔎 Detect Binary Build Inputs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.classify.outputs.build }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+
+      # The merge checkout's two parents are all the diff needs.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        run: python3 scripts/ci/binary-build-pr.py classify
+
+  build-linux:
+    name: 🧱 Build Linux Binary (${{ matrix.arch }})
+    needs: [changes]
+    # Fail open: a failed classification leaves the output empty, and only an
+    # explicit 'false' skips the build.
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    runs-on: ${{ matrix.runner }}
+    # Same budget as the release leg: 25 min compile + 20 min smoke + 15 min
+    # floor-distro smoke + 15 min setup/diagnostic headroom.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+
+    steps:
+      - name: Harden Runner
+        # The release Linux leg's list, unchanged (#3071 changes no
+        # allowlist). The sigstore and token hosts serve the release attest
+        # step and are unused here.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            astral.sh:443
+            releases.astral.sh:443
+            nuitka.net:443
+            token.actions.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            timestamp.sigstore.dev:443
+            oauth2.sigstore.dev:443
+            quay.io:443
+            cdn.quay.io:443
+            cdn01.quay.io:443
+            cdn02.quay.io:443
+            cdn03.quay.io:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up build host
+        uses: ./.github/actions/binary/setup
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+
+      # #1707: the release leg's sampler, minus its failure-only artifact
+      # upload (this workflow uploads nothing); Stop replays the log.
+      - name: Start memory sampler
+        run: scripts/ci/memory-sampler.sh start memory-sampler.log memory-sampler.pid
+
+      - name: Build binary
+        timeout-minutes: 25
+        uses: ./.github/actions/binary/compile-linux
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Stop memory sampler
+        if: always()
+        run: scripts/ci/memory-sampler.sh stop memory-sampler.log memory-sampler.pid
+
+      - name: Collect OOM evidence
+        if: failure()
+        run: scripts/ci/collect-oom-evidence.sh oom-evidence.txt
+
+      - name: Verify binary
+        uses: ./.github/actions/binary/verify
+        with:
+          binary: dist/nuitka/lintro
+
+      - name: Smoke-test tool registry
+        timeout-minutes: 20
+        uses: ./.github/actions/binary/registry-smoke
+        with:
+          binary: dist/nuitka/lintro
+
+      - name: Finalize binary
+        id: sha256
+        uses: ./.github/actions/binary/finalize
+        with:
+          source: dist/nuitka/lintro
+          destination: dist/nuitka/lintro-linux-${{ matrix.arch }}
+          label: linux-${{ matrix.arch }}
+
+      - name: Generate builtin tool index
+        uses: ./.github/actions/binary/builtin-index
+
+      - name: Check glibc floor
+        uses: ./.github/actions/binary/glibc-floor
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+      - name: Smoke-test on glibc floor distro
+        timeout-minutes: 15
+        uses: ./.github/actions/binary/floor-smoke
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+  result:
+    name: 🧱 Binary Build Result
+    needs: [changes, build-linux]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/binary-build-pr.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Judge the binary build
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_DECISION: ${{ needs.changes.outputs.build }}
+          BUILD_RESULT: ${{ needs.build-linux.result }}
+        run: python3 scripts/ci/binary-build-pr.py verdict
