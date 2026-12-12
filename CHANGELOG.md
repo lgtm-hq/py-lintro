@@ -13,6 +13,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [0.188.3] - 2026-12-12
+
+### Changed
+
 - Black: with `enforce.line_length` set, Black's check and format now use that one value
   for formatting and for Black's E501 line-length check. Previously the E501 check used
   the native `line-length`, so lines between the native and enforced limits now stop
@@ -21,13 +33,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   overrides their own `line-length`. Without `enforce.line_length`, nothing changes
   (#3068).
 
-### Deprecated
-
-### Removed
-
 ### Fixed
 
-### Security
+- **black**: format and check at one resolved line length (#3659) (e4592a6)
 
 ## [0.188.2] - 2026-12-12
 
