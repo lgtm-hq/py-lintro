@@ -974,11 +974,15 @@ def test_explicit_toml_execution_snapshot(
     target.write_text(
         f"[tool.lintro.{name}]\ntimeout=40\n" if present else "[tool.lintro]\n",
     )
+    template = tool_manager.get_tool(name).copy_for_execution()
+    template.reset_options()
+    default_timeout = template.options["timeout"]
+    template.set_options(timeout=60)
     config = load_config(config_path=target)
     manager = UnifiedConfigManager()
     target.write_text("invalid TOML [")
     configured = configure_tool_for_execution(
-        tool=tool_manager.get_tool(name),
+        tool=template,
         tool_name=name,
         config_manager=manager,
         tool_option_dict={name: {"timeout": cli_timeout}} if cli_timeout else {},
@@ -989,7 +993,7 @@ def test_explicit_toml_execution_snapshot(
         selected_tools={name},
         lintro_config=config,
     )
-    expected = 40 if present else tool_manager.get_tool(name).options["timeout"]
+    expected = 40 if present else default_timeout
     assert configured.options["timeout"] == (cli_timeout or expected)
     assert manager.get_tool_config(name).lintro_tool_config["timeout"] == 70
     config.tools[name] = config.get_tool_config(name)
@@ -1286,11 +1290,15 @@ def test_yaml_execution_uses_resolved_companion(
     selected = project if symlink else target
     if symlink:
         selected.symlink_to(target)
+    template = tool_manager.get_tool("ruff").copy_for_execution()
+    template.reset_options()
+    default_timeout = template.options["timeout"]
+    template.set_options(timeout=60)
     config = load_config(config_path=selected)
     manager = UnifiedConfigManager()
     toml.write_text("[invalid TOML")
     configured = configure_tool_for_execution(
-        tool=tool_manager.get_tool("ruff"),
+        tool=template,
         tool_name="ruff",
         config_manager=manager,
         tool_option_dict={"ruff": {"timeout": cli_timeout}} if cli_timeout else {},
@@ -1301,9 +1309,8 @@ def test_yaml_execution_uses_resolved_companion(
         selected_tools={"ruff"},
         lintro_config=config,
     )
-    default = tool_manager.get_tool("ruff").options["timeout"]
     assert configured.options["timeout"] == (
-        cli_timeout or (40 if companion else default)
+        cli_timeout or (40 if companion else default_timeout)
     )
     config.tools["ruff"]._plugin_options = {"timeout": 30}
     findings = tool_option_diagnostics(config)

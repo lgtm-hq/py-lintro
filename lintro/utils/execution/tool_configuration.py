@@ -377,8 +377,15 @@ def configure_tool_for_execution(
         cli_overrides=cli_overrides if cli_overrides else None,
         yaml_options=tool_cfg.plugin_options,
         global_options=tool_cfg.global_options,
-        toml_options=lintro_config._toml_options,
-        native_line_length=lintro_config._native_line_length,
+        toml_options=(
+            lintro_config._toml_options
+            if lintro_config._toml_options is not None
+            else lintro_config._discovered_toml_options
+        ),
+        native_line_length=(
+            lintro_config._native_line_length
+            or lintro_config._discovered_toml_options is not None
+        ),
     )
 
     # Set common options

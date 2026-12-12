@@ -157,10 +157,17 @@ class UnifiedConfigManager:
                 effective_opts["line_length"] = line_length
 
         if toml_options is None:
-            toml_options = {tool_name: tool_config.lintro_tool_config}
-        effective_opts.update(
-            _explicit_toml_options(toml_options, tool_name, tool_config.is_injectable),
-        )
+            # Preserve plugin validation for callers using the manager's cached
+            # cwd settings rather than a normalized loaded-config snapshot.
+            effective_opts.update(tool_config.lintro_tool_config)
+        else:
+            effective_opts.update(
+                _explicit_toml_options(
+                    toml_options,
+                    tool_name,
+                    tool_config.is_injectable,
+                ),
+            )
 
         if yaml_options or global_options:
             resolve_run_options(
