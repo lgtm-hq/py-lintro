@@ -18,6 +18,7 @@ from lintro.tools.semgrep.definition import SemgrepPlugin
 from lintro.utils.config import clear_pyproject_cache
 from lintro.utils.execution.tool_configuration import (
     configure_tool_for_execution,
+    resolve_run_formatting,
     tool_option_diagnostics,
 )
 from lintro.utils.run_options import resolve_run_options
@@ -939,3 +940,299 @@ def test_alias_conflict_keeps_multiple_repairs(reverse: bool) -> None:
     )
     invalid = [note["location"] for note in notes if note["code"] == "invalid_type"]
     assert_that(invalid).is_equal_to(["tools.semgrep.rule_timeout"])
+
+
+@pytest.mark.parametrize("filename", ["pyproject.toml", "custom.toml"])
+@pytest.mark.parametrize("name", ["ruff", "black"])
+@pytest.mark.parametrize("cli_timeout", [None, 55])
+@pytest.mark.parametrize("present", [False, True])
+def test_explicit_toml_execution_snapshot(
+    project: Path,
+    filename: str,
+    name: str,
+    cli_timeout: int | None,
+    present: bool,
+) -> None:
+    """Keep explicit TOML options isolated from cwd and subsequent file edits.
+
+    Args:
+        project: Isolated project path.
+        filename: Explicit TOML filename.
+        name: Tool to configure.
+        cli_timeout: Optional highest-priority timeout.
+        present: Whether the explicit source includes the selected tool.
+    """
+    project.with_name("pyproject.toml").write_text(
+        f"[tool.lintro.{name}]\ntimeout=70\n",
+    )
+    other = project.parent / "other"
+    other.mkdir()
+    target = other / filename
+    target.write_text(
+        f"[tool.lintro.{name}]\ntimeout=40\n" if present else "[tool.lintro]\n",
+    )
+    config = load_config(config_path=target)
+    manager = UnifiedConfigManager()
+    target.write_text("invalid TOML [")
+    configured = configure_tool_for_execution(
+        tool=tool_manager.get_tool(name),
+        tool_name=name,
+        config_manager=manager,
+        tool_option_dict={name: {"timeout": cli_timeout}} if cli_timeout else {},
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={name},
+        lintro_config=config,
+    )
+    expected = 40 if present else tool_manager.get_tool(name).options["timeout"]
+    assert configured.options["timeout"] == (cli_timeout or expected)
+    assert manager.get_tool_config(name).lintro_tool_config["timeout"] == 70
+    config.tools[name] = config.get_tool_config(name)
+    config.tools[name]._global_options = {"timeout": -1}
+    findings = tool_option_diagnostics(config)
+    assert len(findings) == 1
+    assert findings[0]["location"] == f"tools.{name}.timeout"
+
+
+@pytest.mark.parametrize("global_tier", [False, True])
+@pytest.mark.parametrize("value", [10, -1])
+def test_shadowed_yaml_checks_value_without_cli_conflict(
+    global_tier: bool,
+    value: int,
+) -> None:
+    """Validate shadowed values independently of effective CLI aliases.
+
+    Args:
+        global_tier: Whether the shadowed value belongs to the global tier.
+        value: Valid or invalid source value.
+    """
+    effective: dict[str, object] = {}
+    options = {"rule_timeout": value}
+    findings = resolve_run_options(
+        tool_manager.get_tool("semgrep"),
+        {} if global_tier else options,
+        effective,
+        global_options=options if global_tier else {},
+        cli={"rule_timeout": 5, "timeout_threshold": 5},
+    )
+    assert bool(findings) == (value == -1)
+    assert effective == {}
+    tool = tool_manager.get_tool("semgrep").copy_for_execution()
+    tool.reset_options()
+    tool.set_options(**effective, rule_timeout=5, timeout_threshold=5)
+    assert tool.options["rule_timeout"] == 5
+
+
+@pytest.mark.parametrize("project_value", [None, -1, 5])
+def test_global_alias_conflict_only_skipped_for_valid_project(
+    project_value: int | None,
+) -> None:
+    """Reject a conflicting global fallback when the project value is invalid.
+
+    Args:
+        project_value: Project replacement for the global timeout.
+    """
+    effective: dict[str, object] = {"timeout_threshold": 5}
+    notes = resolve_run_options(
+        tool_manager.get_tool("semgrep"),
+        {"rule_timeout": project_value},
+        effective,
+        global_options={"rule_timeout": 10},
+    )
+    assert effective == (
+        {"timeout_threshold": 5, "rule_timeout": 5}
+        if project_value == 5
+        else {"timeout_threshold": 5}
+    )
+    assert len(notes) == (0 if project_value == 5 else 2)
+
+
+@pytest.mark.parametrize("key", ["line_length", "line-length"])
+@pytest.mark.parametrize("tool_specific", [False, True])
+@pytest.mark.parametrize("value", [100, "bad", True, -1])
+def test_explicit_toml_line_length(
+    project: Path,
+    key: str,
+    value: object,
+    tool_specific: bool,
+) -> None:
+    """Use valid explicit line lengths without cwd fallback.
+
+    Args:
+        project: Isolated project path.
+        key: Supported TOML spelling.
+        value: Candidate line length.
+        tool_specific: Whether the value belongs to the tool section.
+    """
+    project.with_name("pyproject.toml").write_text("[tool.ruff]\nline-length=120\n")
+    manager = UnifiedConfigManager()
+    tool = tool_manager.get_tool("black").copy_for_execution()
+    tool.reset_options()
+    default = tool.options.get("line_length")
+    manager.apply_config_to_tool(
+        tool,
+        toml_options={"black": {key: value}} if tool_specific else {key: value},
+    )
+    assert tool.options.get("line_length") == (
+        100 if type(value) is int and value == 100 else default
+    )
+
+
+@pytest.mark.parametrize("global_length", ["line_length=99\n", ""])
+def test_automatic_toml_keeps_ruff_line_length(
+    project: Path,
+    global_length: str,
+) -> None:
+    """Ordinary discovery keeps native Ruff line length fallback.
+
+    Args:
+        project: Isolated project path.
+        global_length: Optional Lintro global setting.
+    """
+    project.with_name("pyproject.toml").write_text(
+        f"[tool.lintro]\n{global_length}[tool.ruff]\nline-length=120\n",
+    )
+    config = load_config()
+    assert config._toml_options is None
+    tool = tool_manager.get_tool("black").copy_for_execution()
+    tool.reset_options()
+    UnifiedConfigManager().apply_config_to_tool(tool)
+    assert tool.options["line_length"] == (99 if global_length else 120)
+
+
+@pytest.mark.parametrize("ruff", [False, {"format": False}])
+def test_explicit_toml_formatting_ignores_cwd(
+    project: Path,
+    ruff: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve formatting using only mapping-safe explicit options.
+
+    Args:
+        project: Isolated project path.
+        ruff: Explicit Ruff section or disabled flag.
+        monkeypatch: Probe replacement.
+    """
+    from lintro.utils.execution import tool_configuration
+
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.ruff]\nformat=true\n",
+    )
+    target = project.with_name("explicit.toml")
+    target.write_text("[tool.lintro]\n")
+    config = load_config(config_path=target)
+    config._toml_options = {"ruff": ruff}
+    captured = {}
+
+    def resolve(*args: object, **kwargs: object) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(tool_configuration, "resolve_python_formatting", resolve)
+    resolve_run_formatting(
+        {"ruff", "black"},
+        action=Action.CHECK,
+        paths=[str(project.parent)],
+        config_manager=UnifiedConfigManager(),
+        lintro_config=config,
+    )
+    assert captured["ruff_options"] == (ruff if isinstance(ruff, dict) else {})
+
+
+@pytest.mark.parametrize("change_cwd", [False, True])
+def test_automatic_toml_diagnostics_use_snapshot(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change_cwd: bool,
+) -> None:
+    """Keep automatic diagnostics independent of stale caches and cwd.
+
+    Args:
+        project: Isolated project path.
+        monkeypatch: Environment and directory isolation.
+        change_cwd: Whether to leave the loaded project.
+    """
+    from lintro.utils.config import load_lintro_tool_config
+
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools:\n  ruff:\n    timeout: 20\n")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    toml = project.with_name("pyproject.toml")
+    toml.write_text("[tool.lintro.ruff]\nline_length='bad'\n")
+    assert load_lintro_tool_config("ruff")["line_length"] == "bad"
+    toml.write_text("[tool.lintro.ruff]\ntimeout=40\n")
+    config = load_config()
+    toml.write_text("invalid TOML [")
+    if change_cwd:
+        other = project.parent / "other"
+        other.mkdir()
+        monkeypatch.chdir(other)
+    assert tool_option_diagnostics(config) == []
+    config.tools["ruff"]._global_options = {"timeout": -1}
+    notes = tool_option_diagnostics(config)
+    assert len(notes) == 1
+    assert str(toml) in notes[0]["message"]
+
+
+def test_explicit_toml_normalization_matches_validation(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use valid global timeouts despite discarded explicit line lengths.
+
+    Args:
+        project: Isolated project path.
+        monkeypatch: Global configuration isolation.
+    """
+    from lintro.config.config_validator import validate_config_file
+
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools:\n  ruff:\n    timeout: 20\n")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    target = project.with_name("explicit.toml")
+    target.write_text("[tool.lintro.ruff]\nline_length='bad'\n")
+    config = load_config(config_path=target)
+    configured = configure_tool_for_execution(
+        tool=tool_manager.get_tool("ruff"),
+        tool_name="ruff",
+        config_manager=UnifiedConfigManager(),
+        tool_option_dict={},
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={"ruff"},
+        lintro_config=config,
+    )
+    assert configured.options["timeout"] == 20
+    assert tool_option_diagnostics(config) == []
+    result = validate_config_file(target, check_options=tool_option_diagnostics)
+    assert not result.errors
+    assert not any(note.location == "tools.ruff.timeout" for note in result.warnings)
+
+
+@pytest.mark.parametrize("tool_length", [None, 100])
+def test_explicit_prettier_line_length(
+    project: Path,
+    tool_length: int | None,
+) -> None:
+    """Preserve Prettier overrides without injecting global line length.
+
+    Args:
+        project: Isolated project path.
+        tool_length: Optional tool-specific override.
+    """
+    target = project.with_name("explicit.toml")
+    target.write_text(
+        "[tool.lintro]\nline_length=120\n[tool.lintro.prettier]\n"
+        + (f"line_length={tool_length}\n" if tool_length else ""),
+    )
+    config = load_config(config_path=target)
+    tool = tool_manager.get_tool("prettier").copy_for_execution()
+    tool.reset_options()
+    default = tool.options.get("line_length")
+    manager = UnifiedConfigManager()
+    assert not manager.get_tool_config("prettier").is_injectable
+    manager.apply_config_to_tool(tool, toml_options=config._toml_options)
+    assert tool.options.get("line_length") == (tool_length or default)

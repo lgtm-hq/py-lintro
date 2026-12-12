@@ -24,6 +24,34 @@ from lintro.utils.native_parsers import _load_native_tool_config
 from lintro.utils.run_options import resolve_run_options
 
 
+def _explicit_toml_options(
+    toml: Mapping[str, Any],
+    tool_name: str,
+    injectable: bool,
+) -> dict[str, Any]:
+    """Normalize explicit options without consulting working-directory settings.
+
+    Args:
+        toml: Selected TOML Lintro section.
+        tool_name: Selected plugin.
+        injectable: Whether line length can be injected.
+
+    Returns:
+        Tool options with valid normalized line length.
+    """
+    raw = toml.get(tool_name, {})
+    options = raw if isinstance(raw, Mapping) else {}
+    result = {
+        k: v for k, v in options.items() if k not in {"line_length", "line-length"}
+    }
+    for source in ((options, toml) if injectable else (options,)):
+        for key in ("line_length", "line-length"):
+            value = source.get(key)
+            if type(value) is int and value > 0:
+                return {**result, "line_length": value}
+    return result
+
+
 @dataclass
 class UnifiedConfigManager:
     """Central configuration manager for Lintro.
@@ -89,6 +117,7 @@ class UnifiedConfigManager:
         cli_overrides: dict[str, Any] | None = None,
         yaml_options: Mapping[str, object] | None = None,
         global_options: Mapping[str, object] | None = None,
+        toml_options: Mapping[str, Any] | None = None,
     ) -> None:
         """Apply effective configuration to a tool instance.
 
@@ -103,6 +132,7 @@ class UnifiedConfigManager:
             cli_overrides: Optional CLI override options.
             yaml_options: Project YAML candidates.
             global_options: Global YAML candidates below TOML.
+            toml_options: Loaded project TOML snapshot, including absent tools.
 
         Raises:
             TypeError: If tool configuration has type mismatches.
@@ -119,13 +149,22 @@ class UnifiedConfigManager:
         tool_config = self.get_tool_config(tool_name)
 
         # Apply global line_length if tool supports it
-        if tool_config.is_injectable:
+        if tool_config.is_injectable and toml_options is None:
             line_length = self.get_effective_line_length(tool_name)
             if line_length is not None:
                 effective_opts["line_length"] = line_length
 
         # Apply tool-specific lintro config from cache
-        effective_opts.update(tool_config.lintro_tool_config)
+        if toml_options is None:
+            effective_opts.update(tool_config.lintro_tool_config)
+        else:
+            effective_opts.update(
+                _explicit_toml_options(
+                    toml_options,
+                    tool_name,
+                    tool_config.is_injectable,
+                ),
+            )
 
         if yaml_options or global_options:
             resolve_run_options(

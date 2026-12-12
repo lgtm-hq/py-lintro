@@ -2,7 +2,14 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictStr,
+    field_validator,
+)
 
 from lintro.config.deps_config import DepsConfig
 from lintro.config.enforce_config import EnforceConfig
@@ -88,6 +95,9 @@ class LintroConfig(BaseModel):
     watch: WatchConfig = Field(default_factory=WatchConfig)
     deps: DepsConfig = Field(default_factory=DepsConfig)
     baseline: StrictStr | None = Field(default=None, min_length=1)
+    _toml_options: dict[str, Any] | None = PrivateAttr(default=None)
+    _discovered_toml_options: dict[str, Any] | None = PrivateAttr(default=None)
+
     config_path: str | None = None
     global_config_path: str | None = None
     global_contributed_keys: list[str] = Field(default_factory=list)

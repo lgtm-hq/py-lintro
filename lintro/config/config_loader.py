@@ -1324,6 +1324,8 @@ def load_config(
             is not a mapping, or a parsed config value is invalid.
     """
     project_data: dict[str, Any] = {}
+    toml_options: dict[str, Any] | None = None
+    discovered_toml_options: dict[str, Any] | None = None
     resolved_path: str | None = None
 
     try:
@@ -1351,6 +1353,7 @@ def load_config(
                         tool.get("lintro", {}),
                         "tool.lintro",
                     )
+                    toml_options = lintro_section
                     project_data = _structural_pyproject_config(lintro_section)
                 else:
                     project_data = _load_yaml_file(path)
@@ -1387,6 +1390,7 @@ def load_config(
         # Fall back to pyproject.toml
         if not project_data and allow_pyproject_fallback:
             pyproject_data, pyproject_path = _load_pyproject_fallback()
+            discovered_toml_options = pyproject_data
             if pyproject_data:
                 project_data = _structural_pyproject_config(pyproject_data)
                 resolved_path = (
@@ -1436,6 +1440,8 @@ def load_config(
         else:
             tool_enable_paths = []
         config = build_config_from_dict(data, resolved_path=resolved_path)
+        config._toml_options = toml_options
+        config._discovered_toml_options = discovered_toml_options
         # Keep both values even when a project key shadows a global key.
         # Plugin validation can reject the higher tier after discovery.
         if isinstance(global_tools, dict):

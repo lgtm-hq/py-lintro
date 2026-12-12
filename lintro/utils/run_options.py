@@ -228,7 +228,12 @@ def resolve_run_options(
             else:
                 try:
                     _validate_option(tool, key, value, {})
-                    _validate_option(tool, key, value, context)
+                    shadowed = key in cli or (
+                        is_global
+                        and (key in toml_keys or (key in candidates and key in context))
+                    )
+                    if not shadowed:
+                        _validate_option(tool, key, value, context)
                 except (TypeError, ValueError, OverflowError) as exc:
                     code = ValidationCode.INVALID_TYPE
                     fallback = "the retained settings"
@@ -240,10 +245,10 @@ def resolve_run_options(
                         fallback = str(global_path)
                     message = f"invalid value ({exc}), using {fallback}"
                 else:
-                    if is_global and key in toml_keys:
+                    if key in cli or (is_global and key in toml_keys):
                         continue
                     effective[key] = value
-                    if key not in toml_keys or key in (cli or {}):
+                    if key not in toml_keys:
                         continue
                     code = ValidationCode.OVERRIDDEN_OPTION
                     message = (
