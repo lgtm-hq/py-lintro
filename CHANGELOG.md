@@ -21,6 +21,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.186.2] - 2026-12-12
+
+### Fixed
+
+- **npm**: declare glibc for Linux packages and explain musl errors (#3639) (2c91876)
+
 ## [0.186.1] - 2026-12-12
 
 ### Changed
