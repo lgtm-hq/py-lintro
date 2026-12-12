@@ -4,9 +4,33 @@ from __future__ import annotations
 
 import inspect
 import math
+from collections.abc import Mapping
+from difflib import get_close_matches
 from typing import Any
 
 from lintro.enums.validation_code import ValidationCode
+from lintro.utils.config import _find_pyproject
+
+DEPRECATED_KEYS = {
+    "line-length": "line_length",
+    "target-python": "target_python",
+    "global": "enforce",
+}
+MAX_TIMEOUT = 24 * 60 * 60
+
+
+def suggest(name: str, candidates: frozenset[str]) -> str | None:
+    """Find a likely correction for a configuration key.
+
+    Args:
+        name: Misspelled key.
+        candidates: Valid keys.
+
+    Returns:
+        Closest recognized spelling, if any.
+    """
+    matches = get_close_matches(name, sorted(candidates), n=1, cutoff=0.6)
+    return matches[0] if matches else None
 
 
 def _validate_option(tool: Any, key: str, value: object) -> None:
@@ -29,9 +53,10 @@ def _validate_option(tool: Any, key: str, value: object) -> None:
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
-        or value <= 0
+        or value < 1
+        or value > MAX_TIMEOUT
     ):
-        raise ValueError("timeout must be a positive finite number")
+        raise ValueError("timeout must be between 1 and 86400 seconds")
     if key in {"verbose", "quiet"} and not isinstance(value, bool):
         raise ValueError(f"{key} must be a boolean")
     if key == "jobs" and isinstance(value, bool):
@@ -57,50 +82,104 @@ def _known_option(tool: Any, key: str) -> bool:
     }
 
 
-def resolve_run_options(
-    tool: Any,
-    candidates: dict[str, object],
-    effective: dict[str, Any],
-) -> list[dict[str, str]]:
-    """Overlay validated run options, collecting non-blocking diagnostics.
+def _ignored_option(tool: Any, key: str) -> tuple[ValidationCode, str, str | None]:
+    """Explain a key that cannot be applied from YAML.
 
     Args:
-        tool: Plugin template or clean execution copy.
-        candidates: YAML options excluding structural fields.
-        effective: Lower-priority settings to update in place.
+        tool: Registered plugin.
+        key: Undeclared key.
 
     Returns:
-        Findings suitable for both validation and run output.
+        Diagnostic code, explanation and suggested replacement.
+    """
+    if key in DEPRECATED_KEYS:
+        return (
+            ValidationCode.DEPRECATED_OPTION,
+            "deprecated option, no longer applied",
+            DEPRECATED_KEYS[key],
+        )
+    name = tool.definition.name
+    if _known_option(tool, key):
+        return (
+            ValidationCode.IGNORED_OPTION,
+            f"not applied from .lintro-config.yaml. For rules, use {name}'s native "
+            f"config file. For other options, --tool-options {name}:{key}=… "
+            f"or [tool.lintro.{name}] still work for now",
+            None,
+        )
+    known = (
+        frozenset(tool.definition.default_options)
+        | tool.definition.run_options
+        | {
+            "enabled",
+            "config_source",
+            "auto_install",
+            "rule_packs",
+        }
+    )
+    return ValidationCode.UNKNOWN_OPTION, "unknown option", suggest(key, known)
+
+
+def resolve_run_options(
+    tool: Any,
+    candidates: Mapping[str, object],
+    effective: dict[str, Any],
+    *,
+    global_options: Mapping[str, object] | None = None,
+    project_path: str | None = None,
+    global_path: str | None = None,
+    cli: Mapping[str, object] | None = None,
+) -> list[dict[str, str]]:
+    """Apply valid YAML values around the existing TOML tier.
+
+    Args:
+        tool: Registered plugin.
+        candidates: Project YAML options.
+        effective: TOML options to update in place.
+        global_options: User-level YAML options.
+        project_path: Project YAML file.
+        global_path: Global YAML file.
+        cli: Command-line values that supersede configuration notes.
+
+    Returns:
+        Source-qualified diagnostics, independent of exit status.
     """
     findings = []
     name = tool.definition.name
-    source = f"[tool.lintro.{name}]"
-    for key, value in candidates.items():
-        location = f"tools.{name}.{key}"
-        if key not in tool.definition.run_options:
-            if _known_option(tool, key):
-                code = ValidationCode.IGNORED_OPTION
-                message = (
-                    f"not applied from .lintro-config.yaml. Use {name}'s native "
-                    f"config for rules. For other options use {source} "
-                    "or --tool-options"
-                )
+    toml_keys = set(effective)
+    for is_global, options, path in (
+        (True, global_options or {}, global_path),
+        (False, candidates, project_path),
+    ):
+        for key, value in options.items():
+            hint = None
+            if key not in tool.definition.run_options:
+                code, message, hint = _ignored_option(tool, key)
             else:
-                code = ValidationCode.UNKNOWN_OPTION
-                message = "unknown option"
-        else:
-            try:
-                _validate_option(tool, key, value)
-            except (TypeError, ValueError, OverflowError) as exc:
-                effective.pop(key, None)
-                code = ValidationCode.INVALID_TYPE
-                message = f"invalid value ({exc}), using the default"
-            else:
-                conflict = key in effective
-                effective[key] = value
-                if not conflict:
-                    continue
-                code = ValidationCode.OVERRIDDEN_OPTION
-                message = f".lintro-config.yaml overrides {source} in pyproject.toml"
-        findings.append({"code": code, "location": location, "message": message})
+                try:
+                    _validate_option(tool, key, value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    code = ValidationCode.INVALID_TYPE
+                    fallback = "the default"
+                    if key in toml_keys:
+                        fallback = f"[tool.lintro.{name}] in {_find_pyproject()}"
+                    elif key in effective:
+                        fallback = str(global_path)
+                    message = f"invalid value ({exc}), using {fallback}"
+                else:
+                    if is_global and key in toml_keys:
+                        continue
+                    effective[key] = value
+                    if key not in toml_keys or key in (cli or {}):
+                        continue
+                    code = ValidationCode.OVERRIDDEN_OPTION
+                    message = f"overrides [tool.lintro.{name}] in {_find_pyproject()}"
+            item = {
+                "code": str(code),
+                "location": f"tools.{name}.{key}",
+                "message": f"{message} ({path})" if path else message,
+            }
+            if hint:
+                item["suggestion"] = hint
+            findings.append(item)
     return findings

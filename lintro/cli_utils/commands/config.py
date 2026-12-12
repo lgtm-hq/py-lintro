@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -352,13 +353,13 @@ def _output_validation_rich(result: ValidationResult, console: Console) -> None:
     if result.warnings:
         console.print("[bold yellow]Warnings:[/bold yellow]")
         for msg in result.warnings:
-            console.print(f"  [yellow]⚠️[/yellow]  {msg.render()}")
+            console.print(f"  [yellow]⚠️[/yellow]  {escape(msg.render())}")
         console.print()
 
     if result.errors:
         console.print("[bold red]Errors:[/bold red]")
         for msg in result.errors:
-            console.print(f"  [red]✗[/red] {msg.render()}")
+            console.print(f"  [red]✗[/red] {escape(msg.render())}")
         console.print()
 
     n_err = len(result.errors)

@@ -480,7 +480,6 @@ class SemgrepPlugin(BaseToolPlugin):
                 "rule_timeout",
                 "rule_timeout_threshold",
                 "max_target_bytes",
-                "metrics",
                 "verbose",
                 "quiet",
             },

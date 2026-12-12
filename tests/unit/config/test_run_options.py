@@ -1,5 +1,6 @@
 """Exercise YAML run options through the CLI and execution configuration."""
 
+import csv
 import json
 from pathlib import Path
 from typing import cast
@@ -76,7 +77,7 @@ def test_semgrep_yaml_command(project: Path) -> None:
     rule_timeout: 7
     rule_timeout_threshold: 4
     max_target_bytes: 2MB
-    metrics: on
+    metrics: "off"
     verbose: true
 """)
     tool = _semgrep()
@@ -88,14 +89,13 @@ def test_semgrep_yaml_command(project: Path) -> None:
             "--timeout-threshold",
             "4",
             "--max-target-bytes=2MB",
-            "--metrics",
-            "on",
             "--jobs",
             "2",
             "--verbose",
             "example.py",
         ],
     )
+    assert_that(argv).does_not_contain("--metrics")
     assert_that(tool._get_effective_timeout()).is_equal_to(123)
 
 
@@ -111,14 +111,14 @@ def test_semgrep_precedence(project: Path) -> None:
         ["--jobs", "2", "--quiet", "."],
     )
     assert_that(_semgrep(cli_jobs=3).options["jobs"]).is_equal_to(3)
-    note = tool_option_diagnostics("semgrep", {"jobs": 2})
+    note = tool_option_diagnostics(load_config())
     assert_that(note[0]["message"]).contains(
         ".lintro-config.yaml",
         "[tool.lintro.semgrep]",
     )
     project.write_text("tools: {semgrep: {jobs: -1, quiet: true}}")
     argv = _semgrep()._build_check_command(["."])
-    assert_that(argv).contains("--quiet").does_not_contain("--jobs")
+    assert_that(argv[-4:]).is_equal_to(["--jobs", "5", "--quiet", "."])
 
 
 def test_legacy_config_preserves_command(project: Path) -> None:
@@ -132,7 +132,7 @@ def test_legacy_config_preserves_command(project: Path) -> None:
         "tools: {semgrep: {enabled: true, rule_packs: [], auto_install: false}}",
     )
     assert_that(_semgrep()._build_check_command(["."])).is_equal_to(before)
-    assert_that(load_config().get_tool_config("semgrep")._plugin_options).is_empty()
+    assert_that(load_config().get_tool_config("semgrep").plugin_options).is_empty()
 
 
 @pytest.mark.parametrize("command", ["chk", "fmt"])
@@ -164,9 +164,8 @@ def test_run_diagnostics(project: Path, cli_runner: CliRunner, command: str) -> 
         "tools.ruff.select",
         "native config",
         "tools.ruff.typo: unknown option",
-        "tools.semgrep.jobs",
-        "using the default",
-    )
+        "--tool-options ruff:select=",
+    ).does_not_contain("tools.semgrep.jobs")
     machine = cli_runner.invoke(
         cli,
         [*args, "--output-format", "json"],
@@ -180,11 +179,11 @@ def test_run_diagnostics(project: Path, cli_runner: CliRunner, command: str) -> 
         catch_exceptions=False,
     )
     assert_that(validation.exit_code).is_zero()
-    assert_that(diagnostics).is_length(3).is_equal_to(
-        [
-            {k: v for k, v in item.items() if k != "suggestion"}
-            for item in json.loads(validation.stdout)["warnings"]
-        ],
+    all_warnings = json.loads(validation.stdout)["warnings"]
+    assert_that(all_warnings).is_length(3)
+    assert_that(all_warnings[-1]["message"]).contains("using the default")
+    assert_that(diagnostics).is_length(2).is_equal_to(
+        [{k: v for k, v in item.items() if v is not None} for item in all_warnings[:2]],
     )
 
 
@@ -207,9 +206,14 @@ def test_common_timeout_and_legacy_options(project: Path) -> None:
         manager.apply_config_to_tool(legacy)
         manager.apply_config_to_tool(
             tool,
-            yaml_options=config.get_tool_config(name)._plugin_options,
+            yaml_options=config.get_tool_config(name).plugin_options,
         )
         assert_that(tool.options).described_as(name).is_equal_to(legacy.options)
+        if name == "pytest":
+            assert_that(tool.definition.run_options).does_not_contain("timeout")
+            manager.apply_config_to_tool(tool, yaml_options={"timeout": 89})
+            assert_that(tool.options).is_equal_to(legacy.options)
+            continue
         assert_that(tool.definition.run_options).contains("timeout")
         manager.apply_config_to_tool(tool, yaml_options={"timeout": 89})
         assert_that(tool._get_effective_timeout()).described_as(name).is_equal_to(89)
@@ -224,7 +228,187 @@ def test_toml_only_is_not_a_yaml_override(project: Path) -> None:
     project.with_name("pyproject.toml").write_text(
         "[tool.lintro.semgrep]\njobs = 4\nseverity = 'ERROR'\n",
     )
-    assert_that(load_config().get_tool_config("semgrep")._plugin_options).is_empty()
+    assert_that(load_config().get_tool_config("semgrep").plugin_options).is_empty()
     assert_that(_semgrep()._build_check_command(["."])[-5:]).is_equal_to(
         ["--severity", "ERROR", "--jobs", "4", "."],
+    )
+
+
+@pytest.mark.parametrize(
+    ("toml", "yaml", "expected"),
+    [(None, None, 5), (3, None, 3), (None, 2, 2), (3, 2, 2), (None, -1, 5)],
+)
+def test_global_jobs(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    toml: int | None,
+    yaml: int | None,
+    expected: int,
+) -> None:
+    """Global defaults survive only when the project has no usable setting.
+
+    Args:
+        project: Project YAML path.
+        monkeypatch: Environment isolation.
+        toml: Project TOML jobs.
+        yaml: Project YAML jobs.
+        expected: Resolved worker count.
+    """
+    user = project.with_name("user.yaml")
+    user.write_text("tools: {semgrep: {jobs: 5}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    if toml is not None:
+        project.with_name("pyproject.toml").write_text(
+            f"[tool.lintro.semgrep]\njobs = {toml}\n",
+        )
+    if yaml is not None:
+        project.write_text(f"tools:\n  semgrep:\n    jobs: {yaml}\n")
+    assert_that(_semgrep()._build_check_command(["."])[-3:]).is_equal_to(
+        ["--jobs", str(expected), "."],
+    )
+    notes = tool_option_diagnostics(load_config())
+    if yaml == -1:
+        assert_that(notes[0]["message"]).contains(str(user), str(project))
+    elif yaml and toml:
+        assert_that(notes[0]["message"]).contains(
+            str(project),
+            str(project.with_name("pyproject.toml")),
+        )
+    else:
+        assert_that(notes).is_empty()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["-1", "0.1", ".nan", ".inf", "86401", "100000000000000000000"],
+)
+def test_yaml_timeout_fallback(project: Path, value: str) -> None:
+    """Reject unsafe process timeouts without losing a valid TOML value.
+
+    Args:
+        project: Project YAML path.
+        value: Invalid YAML literal.
+    """
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.semgrep]\ntimeout = 66\n",
+    )
+    project.write_text(f"tools:\n  semgrep:\n    timeout: {value}\n")
+    assert_that(_semgrep()._get_effective_timeout()).is_equal_to(66)
+    warning = tool_option_diagnostics(load_config())[0]
+    assert_that(warning["message"]).contains(
+        "invalid value",
+        str(project),
+        "pyproject.toml",
+    )
+
+
+def test_global_typo(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+) -> None:
+    """Show the global source and spelling hint even without a project file.
+
+    Args:
+        project: Project YAML path.
+        monkeypatch: Environment isolation.
+        cli_runner: CLI runner.
+    """
+    user = project.with_name("user.yaml")
+    user.write_text("tools: {ruff: {timeout_s: 50}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(user))
+    project.with_name("clean.py").write_text("x = 1\n")
+    run = cli_runner.invoke(cli, ["chk", "clean.py", "--tools", "ruff"])
+    validation = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    assert_that(run.exit_code).described_as(run.output).is_zero()
+    assert_that(run.stdout).contains(str(user), "did you mean 'timeout'")
+    assert_that(validation.exit_code).described_as(validation.output).is_zero()
+    item = json.loads(validation.stdout)["warnings"][0]
+    assert_that(item["message"]).contains(str(user))
+    assert_that(item["suggestion"]).is_equal_to("timeout")
+
+
+def test_validation_guidance(project: Path, cli_runner: CliRunner) -> None:
+    """Keep literal TOML brackets and compatibility hints in validation.
+
+    Args:
+        project: Project YAML path.
+        cli_runner: CLI runner.
+    """
+    project.write_text("""tools:
+  ruff: {select: [E], line-length: 88}
+  oxlint: {config_file: a}
+  ruf: {enabled: true}
+  semgrep: {metrics: "off"}
+""")
+    human = cli_runner.invoke(cli, ["config", "validate"], env={"COLUMNS": "220"})
+    assert_that(human.stdout).contains(
+        "[tool.lintro.ruff]",
+        "native config file",
+        "--tool-options ruff:select=",
+    )
+    machine = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    warnings = json.loads(machine.stdout)["warnings"]
+    by_key = {item["location"]: item for item in warnings}
+    run = tool_option_diagnostics(load_config(), selected=["ruff"])
+    unknown = next(item for item in run if item["code"] == "unknown_tool")
+    assert_that(unknown).is_equal_to(by_key["tools"])
+    assert_that(by_key["tools.ruff.line-length"]).contains_entry(
+        code="deprecated_option",
+        suggestion="line_length",
+    )
+    assert_that(by_key["tools.oxlint.config_file"]["suggestion"]).is_not_none()
+    assert_that(by_key["tools"]).contains_entry(code="unknown_tool", suggestion="ruff")
+    assert_that(by_key["tools.semgrep.metrics"]["code"]).is_equal_to("ignored_option")
+
+
+@pytest.mark.parametrize("fmt", ["sarif", "csv", "markdown"])
+def test_warning_stderr(project: Path, cli_runner: CliRunner, fmt: str) -> None:
+    """Keep warnings away from structured stdout.
+
+    Args:
+        project: Project YAML path.
+        cli_runner: CLI runner.
+        fmt: Report format.
+    """
+    project.write_text("tools: {ruff: {typo: 1}}")
+    project.with_name("clean.py").write_text("x = 1\n")
+    result = cli_runner.invoke(
+        cli,
+        ["chk", "clean.py", "--tools", "ruff", "--output-format", fmt],
+    )
+    assert_that(result.exit_code).described_as(result.output).is_zero()
+    assert_that(result.stderr).contains("tools.ruff.typo")
+    assert_that(result.stdout).does_not_contain("Configuration warning")
+    if fmt == "sarif":
+        assert_that(json.loads(result.stdout)["version"]).is_equal_to("2.1.0")
+    elif fmt == "csv":
+        header = next(csv.reader(result.stdout.splitlines()))
+        assert_that(len(header)).is_greater_than(1)
+    else:
+        assert_that(result.stdout).starts_with("#")
+
+
+def test_override_visibility(project: Path, cli_runner: CliRunner) -> None:
+    """Show only effective overrides, and only in JSON or validation.
+
+    Args:
+        project: Project YAML path.
+        cli_runner: CLI runner.
+    """
+    project.write_text("tools: {ruff: {timeout: 30}}")
+    project.with_name("pyproject.toml").write_text("[tool.lintro.ruff]\ntimeout=40\n")
+    project.with_name("clean.py").write_text("x = 1\n")
+    args = ["chk", "clean.py", "--tools", "ruff"]
+    human = cli_runner.invoke(cli, args)
+    assert_that(human.output).does_not_contain(
+        "Configuration warning",
+        "overrides [tool.lintro.ruff]",
+    )
+    args.extend(["--output-format", "json"])
+    report = json.loads(cli_runner.invoke(cli, args).stdout)
+    assert_that(report["diagnostics"][0]["code"]).is_equal_to("overridden_option")
+    args.extend(["--tool-options", "ruff:timeout=20"])
+    assert_that(json.loads(cli_runner.invoke(cli, args).stdout)).does_not_contain(
+        "diagnostics",
     )

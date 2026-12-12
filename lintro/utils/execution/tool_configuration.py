@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lintro.config.config_loader import get_config
+from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
@@ -28,7 +28,7 @@ from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
-from lintro.utils.run_options import resolve_run_options
+from lintro.utils.run_options import resolve_run_options, suggest
 from lintro.utils.unified_config import UnifiedConfigManager
 
 if TYPE_CHECKING:
@@ -76,33 +76,61 @@ def _resolve_registered_tool_name(name: str) -> str | None:
 
 
 def tool_option_diagnostics(
-    name: str,
-    candidates: dict[str, object],
+    config: LintroConfig,
+    selected: Collection[str] | None = None,
+    overrides: dict[str, dict[str, object]] | None = None,
+    *,
+    explicit: bool = False,
 ) -> list[dict[str, str]]:
-    """Check a tool block using the registered plugin, even if unselected.
+    """Check all configured tools for validation or a run's selected subset.
 
     Args:
-        name: Configured tool name.
-        candidates: Non-structural keys from the tool block.
+        config: Loaded configuration with both YAML tiers.
+        selected: Registered names selected for execution.
+        overrides: Parsed command-line overrides.
+        explicit: Whether the user named specific tools on the command line.
 
     Returns:
         Structured diagnostics for the run and config validate.
     """
-    registered = _resolve_registered_tool_name(name.lower())
-    if not registered:
-        return [
-            {
-                "code": "unknown_option",
-                "location": f"tools.{name}.{key}",
-                "message": "unknown option",
+    findings: list[dict[str, str]] = []
+    for name, block in config.tools.items():
+        registered = _resolve_registered_tool_name(name)
+        if not registered:
+            if explicit:
+                continue
+            path = config.config_path
+            if block.global_options or any(
+                key == f"tools.{name}" or key.startswith(f"tools.{name}.")
+                for key in config.global_contributed_keys
+            ):
+                path = config.global_config_path
+            item = {
+                "code": "unknown_tool",
+                "location": "tools",
+                "message": f"unknown tool '{name}' ({path})",
             }
-            for key in candidates
-        ]
-    return resolve_run_options(
-        tool=tool_manager.get_tool(registered),
-        candidates=candidates,
-        effective=load_lintro_tool_config(registered).copy(),
-    )
+            hint = suggest(name, known_config_tool_names())
+            if hint:
+                item["suggestion"] = hint
+            findings.append(item)
+            continue
+        if selected is not None and registered not in selected:
+            continue
+        if not block.plugin_options and not block.global_options:
+            continue
+        findings.extend(
+            resolve_run_options(
+                tool=tool_manager.get_tool(registered),
+                candidates=block.plugin_options,
+                global_options=block.global_options,
+                effective=load_lintro_tool_config(registered).copy(),
+                project_path=config.config_path,
+                global_path=config.global_config_path,
+                cli=(overrides or {}).get(registered),
+            ),
+        )
+    return findings
 
 
 def _unknown_tool_error_message(*, name: str, available_names: list[str]) -> str:
@@ -324,7 +352,8 @@ def configure_tool_for_execution(
     config_manager.apply_config_to_tool(
         tool=tool,
         cli_overrides=cli_overrides if cli_overrides else None,
-        yaml_options=tool_cfg._plugin_options,
+        yaml_options=tool_cfg.plugin_options,
+        global_options=tool_cfg.global_options,
     )
 
     # Set common options

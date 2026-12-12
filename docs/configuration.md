@@ -352,18 +352,36 @@ boolean (`ruff: true` / `ruff: false`). A bare `tools.ruff:` is YAML null and is
 rejected by `check`, `format`, and `config show` with exit 1. Use
 `lintro config validate` for a structured report.
 
-Every tool accepts `timeout` in seconds. Semgrep also accepts `jobs`, `rule_timeout`,
-`rule_timeout_threshold`, `max_target_bytes`, `metrics`, `verbose` and `quiet`. For
-example, the block above passes `--jobs 2` to Semgrep and gives the process 120 seconds
-to finish. Use `rule_timeout` for the time limit per rule per file.
+Every tool except pytest accepts a process `timeout` from 1 to 86,400 seconds (24 hours)
+in YAML. pytest is excluded because its timeout also controls individual tests when
+pytest-timeout is installed. These bounds apply only to YAML.
 
-For these options, `--tool-options` takes precedence over YAML, which takes precedence
-over `[tool.lintro.<name>]` in `pyproject.toml`. Lintro reports overlapping settings. An
-invalid YAML value produces a warning and uses the default. Keep other plugin options in
-`[tool.lintro.<name>]` or pass them with `--tool-options` for now. `chk` and `fmt`
-report ignored and unknown keys together on every run. JSON output lists them under
-`diagnostics`. These warnings leave the exit code unchanged. Run
-`lintro config validate` to check the file without running the tools.
+Semgrep also accepts `jobs`, `rule_timeout`, `rule_timeout_threshold`,
+`max_target_bytes`, `verbose` and `quiet`. The example above passes `--jobs 2` and gives
+the process 120 seconds to finish. Use `rule_timeout` for the limit per rule per file.
+Semgrep's `metrics` and `config` options must still be set together outside YAML when
+disabling metrics, because the default `config=auto` requires metrics.
+
+For each run option, Lintro uses the first valid setting in this order.
+
+1. `--tool-options`
+2. The project's `.lintro-config.yaml`
+3. `[tool.lintro.<name>]` in the project's `pyproject.toml`
+4. The user-level global YAML config
+5. The plugin default
+
+An invalid YAML value warns and falls back to the next tier. For example, global
+`tools.semgrep.jobs: 5` supplies a default across projects. A project with `jobs = 3` in
+`[tool.lintro.semgrep]` uses three workers, and adding `jobs: 2` under `tools.semgrep`
+in its project YAML selects two.
+
+Keep rules in the tool's own config file. For other plugin options, use `--tool-options`
+or `[tool.lintro.<name>]` for now. On each run, `chk` and `fmt` group warnings about
+ignored, unknown, deprecated and invalid settings for selected tools into one line. The
+warnings identify the source file and leave the exit code unchanged. JSON output lists
+findings under `diagnostics`. Run `lintro config validate` to check all configured
+tools, including global settings. Validation and JSON also note when project YAML
+overrides TOML, unless a command-line option supersedes both.
 
 ### Configuration Report Command
 

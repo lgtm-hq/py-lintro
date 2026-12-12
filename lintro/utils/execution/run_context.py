@@ -49,7 +49,6 @@ class RunContext:
             detailed contract (3 for no usable verdict, #3611). Only a
             ``lintro check`` run sets it; ``fmt``, ``fmt --dry-run`` and
             ``test`` keep the 0/1 contract.
-        config_diagnostics: YAML run-option findings for JSON output.
     """
 
     action: Action
@@ -63,4 +62,3 @@ class RunContext:
     profile: bool = False
     python_formatting: PythonFormattingDecision | None = None
     exit_code_detail: bool = False
-    config_diagnostics: tuple[dict[str, str], ...] = ()

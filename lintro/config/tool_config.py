@@ -1,5 +1,8 @@
 """Tool configuration model."""
 
+from collections.abc import Mapping
+from types import MappingProxyType
+
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from lintro.rules import validate_rule_packs
@@ -31,6 +34,26 @@ class LintroToolConfig(BaseModel):
     # Keep plugin input outside the schema until discovery. Never forward
     # arbitrary keys to set_options or expose an extra YAML nesting level.
     _plugin_options: dict[str, object] = PrivateAttr(default_factory=dict)
+
+    _global_options: dict[str, object] = PrivateAttr(default_factory=dict)
+
+    @property
+    def plugin_options(self) -> Mapping[str, object]:
+        """Return the project YAML candidates.
+
+        Returns:
+            Read-only project options.
+        """
+        return MappingProxyType(self._plugin_options)
+
+    @property
+    def global_options(self) -> Mapping[str, object]:
+        """Return global candidates, including fallback values.
+
+        Returns:
+            Read-only global options.
+        """
+        return MappingProxyType(self._global_options)
 
     @field_validator("rule_packs", mode="before")
     @classmethod
