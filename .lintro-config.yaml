@@ -122,14 +122,6 @@ tools:
   pytest:
     enabled: true
 
-  # Semgrep - two parallel jobs. This is a determinism setting, not a weakened
-  # gate: Semgrep gives each function's taint analysis a fixed CPU budget, so
-  # on a busy machine many parallel jobs cause load-dependent fixpoint
-  # timeouts. Lintro shows those but does not fail on them (#3613); fewer jobs
-  # keep them rare, so the gate's output stays stable. Every rule still runs.
-  semgrep:
-    jobs: 2
-
 # AI-powered issue intelligence.
 # Requires: uv pip install 'lintro[ai]'
 # `lintro chk` generates an AI summary (1 API call). Add --fix for

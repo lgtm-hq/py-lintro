@@ -505,6 +505,16 @@ duplicate_code_baseline = 0
 
 [tool.lintro.ruff]
 
+# Semgrep runs with two parallel jobs. This is a determinism setting, not a
+# weakened gate: Semgrep gives each function's taint analysis a fixed CPU
+# budget, so on a busy machine many parallel jobs cause load-dependent fixpoint
+# timeouts. Lintro shows those but does not fail on them (#3613); fewer jobs
+# keep them rare, so the gate's output stays stable. Every rule still runs.
+# Tool options are read from here, not from `tools.semgrep` in
+# .lintro-config.yaml, which accepts no option keys.
+[tool.lintro.semgrep]
+jobs = 2
+
 [tool.mypy]
 python_version = "3.11"
 # The offline eval harness (#2147) is repo-only tooling, not a package: its

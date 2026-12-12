@@ -2350,10 +2350,10 @@ non-deterministic, excluding the rule or the file does not stop it (the affected
 change on every run), and fewer jobs (`semgrep:jobs` 1 or 2) make it rare. To keep the
 old pass/fail behaviour while still seeing the reasons:
 
-```yaml
-tools:
-  semgrep:
-    incomplete: warn
+```toml
+# pyproject.toml
+[tool.lintro.semgrep]
+incomplete = "warn"
 ```
 
 or `--tool-options "semgrep:incomplete=warn"` on the command line.
