@@ -21,6 +21,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.188.0] - 2026-12-12
+
+### Added
+
+- **commitlint**: lint a single message from stdin (#3649) (f91a22c)
+
 ## [0.187.0] - 2026-12-12
 
 ### Added
