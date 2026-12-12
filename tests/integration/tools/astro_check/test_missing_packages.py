@@ -77,4 +77,5 @@ def test_project_without_packages_is_an_execution_failure(
     assert_that(result.timed_out).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.output or "").does_not_contain("Continue?")
+    assert_that(result.output or "").contains("astro check did not run")
     assert_that(installed).is_empty()
