@@ -22,6 +22,7 @@ from tests.unit.workflow_wiring_helpers import (
     _REUSE_SKIPPED_STEPS,
     _REUSE_UNGATED_STEPS,
     _SHA_PIN_RE,
+    _expand_steps,
     _job_ancestors,
     _load_workflow,
     _normalize_github_expr,
@@ -51,9 +52,11 @@ def test_build_binary_pins_setup_uv_version() -> None:
         "build-binaries UV_VERSION must match docker/tools.Dockerfile ARG UV_VERSION",
     ).is_equal_to(_tools_dockerfile_uv_version())
 
+    # #3071: the Linux job installs uv through the shared setup action, so
+    # local composite actions are inlined with the caller's inputs first.
     setup_uv_steps: list[dict[str, Any]] = []
     for job in workflow["jobs"].values():
-        for step in job.get("steps") or []:
+        for step in _expand_steps(job.get("steps") or []):
             uses = step.get("uses") or ""
             if "astral-sh/setup-uv@" in uses:
                 setup_uv_steps.append(step)
@@ -128,13 +131,15 @@ def test_build_binary_retries_setup_uv_on_failure() -> None:
         for job_id, job in workflow["jobs"].items()
         if any(
             "astral-sh/setup-uv@" in (step.get("uses") or "")
-            for step in job.get("steps") or []
+            for step in _expand_steps(job.get("steps") or [])
         )
     ]
-    assert_that(jobs_with_setup_uv).is_not_empty()
+    # #3071: build-linux reaches setup-uv through the shared setup action and
+    # must still be covered.
+    assert_that(jobs_with_setup_uv).contains("build-macos", "build-linux")
 
     for job_id in jobs_with_setup_uv:
-        steps = workflow["jobs"][job_id]["steps"]
+        steps = _expand_steps(workflow["jobs"][job_id]["steps"])
         first = next(step for step in steps if step.get("id") == "setup-uv")
         assert_that(first.get("continue-on-error")).is_true()
         retry = next(step for step in steps if step.get("name") == "Install uv (retry)")
@@ -155,7 +160,8 @@ def test_binary_jobs_never_install_the_dev_group() -> None:
     binary_jobs = ("build-macos", "build-linux")
 
     for job_id in binary_jobs:
-        steps = workflow["jobs"][job_id]["steps"]
+        # #3071: the Linux compile runs through a shared composite action.
+        steps = _expand_steps(workflow["jobs"][job_id]["steps"])
         # #3622: the Linux job syncs and compiles inside the builder container,
         # so its uv commands live in the script the container runs.
         scripts = [step.get("run") or "" for step in steps]

@@ -419,30 +419,21 @@ jobs:
         with:
           persist-credentials: false
 
-      # Host Python only: glibc_floor.py and the verify/smoke drivers are
-      # stdlib-only. The binary embeds the builder image's CPython instead.
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # #3071: setup, compile, verify, registry smoke, finalize, builtin
+      # index, glibc floor check and floor-distro smoke run through the
+      # shared actions under .github/actions/binary/, the same ones
+      # binary-build-pr.yml runs on pull requests. Release-asset reuse,
+      # attestation and the uploads stay here, in this job only. Composite
+      # steps cannot carry timeout-minutes, so the bounds stay on these
+      # caller steps.
+      #
+      # Host Python and the pinned uv (with one setup-uv retry, #1513 /
+      # #1487). The uv binary is mounted read-only into the builder
+      # container, so the container syncs with the same uv version.
+      - name: Set up build host
+        uses: ./.github/actions/binary/setup
         with:
-          python-version: '3.15'
-
-      # The pinned uv is installed on the host and mounted read-only into the
-      # builder container, so the container syncs with the same uv version.
-      - name: Install uv
-        id: setup-uv
-        continue-on-error: true
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-
-      # First connections after harden-runner's egress filtering activates
-      # can stall past setup-uv's manifest-fetch timeout;
-      # one retry runs on a warm network path. See #1513 / #1487.
-      - name: Install uv (retry)
-        if: steps.setup-uv.outcome == 'failure'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
+          uv-version: ${{ env.UV_VERSION }}
 
       # #3622: no host `uv sync` here. The dependencies are synced inside the
       # builder container (scripts/build/manylinux_build.sh, with the same
@@ -479,10 +470,9 @@ jobs:
         # #3622: pulls the digest-pinned manylinux_2_28 builder and compiles
         # inside it with `docker run`; every other step of this job stays on
         # the host. The binary lands at dist/nuitka/lintro as before.
-        run: scripts/build/build_linux_in_manylinux.sh "$BUILD_ARCH"
-        env:
-          BUILD_ARCH: ${{ matrix.arch }}
-          PYTHONUNBUFFERED: '1'
+        uses: ./.github/actions/binary/compile-linux
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: Stop memory sampler
         if: always()
@@ -507,7 +497,9 @@ jobs:
         # from a same-run artifact written only after this step and the smoke
         # test passed on an earlier attempt of this same job.
         if: steps.reuse.outputs.reuse != 'true'
-        run: scripts/build/verify_built_binary.sh dist/nuitka/lintro
+        uses: ./.github/actions/binary/verify
+        with:
+          binary: dist/nuitka/lintro
 
       # #2006: --version/--help pass even when the frozen binary ships an empty
       # tool registry. This asserts the registry is actually populated.
@@ -517,21 +509,21 @@ jobs:
         # 9 min of script-internal timeouts (120s + 120s + 300s) plus slack for
         # the cold onefile extraction each of the three invocations may pay.
         timeout-minutes: 20
-        run: python3 scripts/ci/smoke-test-binary.py dist/nuitka/lintro
+        uses: ./.github/actions/binary/registry-smoke
+        with:
+          binary: dist/nuitka/lintro
 
-      # Kept symmetric with the macOS job: both call sites pass the arch
-      # through env so the two never drift apart.
+      # The action takes the arch through inputs and hands it to the script
+      # through env, never template expansion in the shell.
       - name: Finalize binary
         id: sha256
         # See the macOS job.
         if: steps.reuse.outputs.reuse != 'true'
-        env:
-          BUILD_ARCH: ${{ matrix.arch }}
-        run: >-
-          scripts/build/finalize_binary.sh
-          dist/nuitka/lintro
-          "dist/nuitka/lintro-linux-$BUILD_ARCH"
-          "linux-$BUILD_ARCH"
+        uses: ./.github/actions/binary/finalize
+        with:
+          source: dist/nuitka/lintro
+          destination: dist/nuitka/lintro-linux-${{ matrix.arch }}
+          label: linux-${{ matrix.arch }}
 
       # #3622: the floor smoke runs scripts/ci/smoke-test-binary.py, which
       # reads the gitignored lintro/plugins/_builtin_index.py. With no host
@@ -539,29 +531,25 @@ jobs:
       # skipped when a rerun reuses the release asset. The generator is
       # stdlib-only, so it runs on the host on every attempt.
       - name: Generate builtin tool index
-        run: python3 scripts/ci/generate-builtin-tool-index.py
+        uses: ./.github/actions/binary/builtin-index
 
       # #3622: the glibc floor gate. Reads the ELF version requirements of
       # the launcher and of every ELF file the binary unpacks, and fails above
       # the GLIBC / GLIBCXX / CXXABI ceilings in scripts/build/glibc_floor.py.
       # Not gated on reuse: a release asset reused by a rerun is checked too.
       - name: Check glibc floor
-        env:
-          BUILD_ARCH: ${{ matrix.arch }}
-        run: >-
-          python3 scripts/build/glibc_floor.py check
-          "dist/nuitka/lintro-linux-$BUILD_ARCH"
+        uses: ./.github/actions/binary/glibc-floor
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
 
       # #3622: --version, a real `check` and an MCP round trip with the binary
       # running on a distribution whose glibc is exactly the floor. Not gated
       # on reuse, like the floor gate above.
       - name: Smoke-test on glibc floor distro
         timeout-minutes: 15
-        env:
-          BUILD_ARCH: ${{ matrix.arch }}
-        run: >-
-          scripts/build/smoke_floor_distro.sh
-          "dist/nuitka/lintro-linux-$BUILD_ARCH"
+        uses: ./.github/actions/binary/floor-smoke
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
 
       # #2562: see the macOS job — hard-fails, skipped on reuse.
       - name: Attest build provenance

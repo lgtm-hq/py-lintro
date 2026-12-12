@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+# Shared by build-binaries.yml (release) and binary-build-pr.yml (#3071).
+name: Generate the builtin tool index
+description: >-
+  Write the gitignored lintro/plugins/_builtin_index.py on the host. The floor
+  smoke reads it, and the in-container build that also writes it is skipped
+  when a release rerun reuses the asset. The generator is stdlib-only.
+runs:
+  using: composite
+  steps:
+    - name: Generate the builtin tool index
+      shell: bash
+      run: python3 scripts/ci/generate-builtin-tool-index.py
