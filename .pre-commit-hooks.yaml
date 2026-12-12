@@ -7,9 +7,7 @@
 #       rev: v0.69.0  # pin to a released tag
 #       hooks:
 #         - id: lintro-check
-#           entry: lintro check --
 #         # - id: lintro-format  # opt in for auto-formatting
-#         #   entry: lintro format --
 #
 # The default hooks use `language: system` and expect lintro on PATH
 # (uv tool install lintro / brew install lintro / npm i -g lintro).
@@ -24,14 +22,16 @@
 - id: lintro-check
   name: lintro check
   description: Run lintro quality checks on the staged files (system lintro).
-  entry: lintro check --
+  entry: lintro check
+  args: ['--']
   language: system
   types: [file]
   require_serial: true
 - id: lintro-format
   name: lintro format
   description: Run lintro auto-formatting on the staged files (system lintro).
-  entry: lintro format --
+  entry: lintro format
+  args: ['--']
   language: system
   types: [file]
   require_serial: true
@@ -41,7 +41,8 @@
     Run lintro quality checks in a pre-commit-managed Python env
     (Python-based tools only). Installs the ``full`` extra so ruff,
     black, mypy, bandit, pydoclint, and yamllint are present.
-  entry: lintro check --
+  entry: lintro check
+  args: ['--']
   language: python
   types: [file]
   require_serial: true
@@ -52,7 +53,8 @@
     Run lintro auto-formatting in a pre-commit-managed Python env
     (Python-based tools only). Installs the ``full`` extra so the
     Python formatters are present.
-  entry: lintro format --
+  entry: lintro format
+  args: ['--']
   language: python
   types: [file]
   require_serial: true

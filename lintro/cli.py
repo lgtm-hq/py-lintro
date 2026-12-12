@@ -260,6 +260,46 @@ def _maybe_clear_caches() -> None:
     _last_config_fingerprint = fingerprint
 
 
+def _guard_path_arguments(args: list[str]) -> None:
+    """Reject ambiguous raw arguments before Click parses a path command.
+
+    A token longer than one character starting with a dash is ambiguous if
+    it names a filesystem entry, including a broken symlink. Check option
+    values too. Stop at the first ``--`` only if no entry named ``--`` exists
+    or the command contains at least two such tokens. Later paths are literal.
+
+    Args:
+        args: One command including its name, before option parsing.
+
+    Raises:
+        click.UsageError: An option could be a path or a chain follows ``--``.
+    """
+    command = _COMMAND_ALIASES.get(args[0], args[0])
+    if command == "baseline":
+        if len(args) < 2 or args[1] not in {"create", "update", "prune"}:
+            return
+    elif command not in {"check", "format", "test", "watch", "badge"}:
+        return
+
+    for index, argument in enumerate(args):
+        if argument == "--" and (not os.path.lexists("--") or args.count("--") >= 2):
+            # The chainer leaves the entire tail intact. Never execute a
+            # second command supplied by a wrapper's list of filenames.
+            if "," in args[index + 1 :] and not os.path.lexists(","):
+                raise click.UsageError(
+                    "Cannot chain commands with ',' after '--'. "
+                    "Run them separately or write a comma filename as './,'.",
+                )
+            return
+        if len(argument) > 1 and argument.startswith("-") and os.path.lexists(argument):
+            raise click.UsageError(
+                f"A file or directory named {argument!r} exists. "
+                "Lintro cannot tell whether you meant an option or a path. "
+                "Put -- before filenames (in pre-commit, end the hook's args "
+                f'with "--"), or write the path as ./{argument}.',
+            )
+
+
 class LintroGroup(click.Group):
     """Custom Click group with enhanced help rendering and command chaining.
 
@@ -506,12 +546,17 @@ class LintroGroup(click.Group):
         if all_args:
             chainer = CommandChainer(self)
 
-            if chainer.should_chain(all_args):
-                # Normalize arguments and group into command chains
-                normalized = chainer.normalize_args(all_args)
-                groups = chainer.group_commands(normalized)
+            chained = chainer.should_chain(all_args)
+            groups = (
+                chainer.group_commands(chainer.normalize_args(all_args))
+                if chained
+                else [all_args]
+            )
+            # Preflight the entire chain before the first command can write.
+            for group in groups:
+                _guard_path_arguments(group)
 
-                # Execute command chain
+            if chained:
                 final_exit_code = chainer.execute_chain(ctx, groups)
                 if final_exit_code != 0:
                     raise SystemExit(final_exit_code)

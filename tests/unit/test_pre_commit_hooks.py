@@ -127,7 +127,9 @@ def test_hook_entries_resolve_to_real_cli_commands(
         tokens = str(entry).split()
         assert_that(tokens).is_not_empty()
         assert_that(tokens[0]).is_equal_to("lintro")
-        assert_that(tokens[2:]).is_equal_to(["--"])
+        command = "check" if str(hook["id"]).startswith("lintro-check") else "format"
+        assert_that(entry).is_equal_to(f"lintro {command}")
+        assert_that(hook["args"]).is_equal_to(["--"])
         assert_that(known_commands).contains(tokens[1])
 
 

@@ -5310,14 +5310,14 @@ repos:
     hooks:
       - id: lintro-check
         name: Lintro Quality Check
-        entry: lintro check --output-format grid --
+        entry: lintro check --output-format grid
         language: system
         pass_filenames: false
         stages: [commit]
 
       - id: lintro-fix
         name: Lintro Auto-fix
-        entry: lintro format --output-format grid --
+        entry: lintro format --output-format grid
         language: system
         pass_filenames: false
         stages: [commit]

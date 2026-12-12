@@ -7,9 +7,11 @@ an option, skipped the finding and the run passed.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
+import yaml
 from assertpy import assert_that
 from click.testing import CliRunner
 
@@ -231,6 +233,84 @@ def test_markdownlint_literal_paths_keep_all_findings(
             set(names),
         )
     assert_that(result.success).is_false()
+
+
+@require_tool("markdownlint-cli2", pin="markdownlint")
+@pytest.mark.parametrize("filename", ["first\nsecond.md", "x:1 MD041 fake.md"])
+def test_markdownlint_finding_count_survives_ambiguous_names(
+    filename: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The line-oriented report must retain both duplicate heading findings.
+
+    Args:
+        filename: A name that breaks a line or looks like a diagnostic.
+        tmp_path: Project directory.
+        monkeypatch: Restores the working directory.
+    """
+    result = _run("markdownlint", {filename: "# A\n\n# A\n"}, tmp_path, monkeypatch)
+    assert_that(result.success).is_false()
+    assert_that(result.issues_count).is_equal_to(2)
+    assert_that(result.issues).is_length(2)
+
+
+@require_tool("ruff")
+@pytest.mark.parametrize(
+    ("override", "hostile", "exit_code"),
+    [
+        (None, True, 1),
+        (["--tools", "ruff"], False, 1),
+        (["--tools", "ruff"], True, 2),
+    ],
+    ids=["default", "custom", "custom-collision"],
+)
+def test_pre_commit_hook_arguments(
+    override: list[str] | None,
+    hostile: bool,
+    exit_code: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the manifest entry, effective hook arguments and staged files in order.
+
+    Args:
+        override: Replacement args, or None for the hook default.
+        hostile: Whether the staged names include a Lintro option.
+        exit_code: Expected finding or usage exit code.
+        tmp_path: Project directory.
+        monkeypatch: Restores the working directory and pipeline.
+    """
+    manifest = Path(__file__).resolve().parents[2] / ".pre-commit-hooks.yaml"
+    hooks = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    hook = next(item for item in hooks if item["id"] == "lintro-check")
+    args = hook["args"] if override is None else override
+    monkeypatch.chdir(tmp_path)
+    default_tool = "ruff" if override is None else "black"
+    Path(".lintro-config.yaml").write_text(
+        f"execution:\n  enabled_tools: [{default_tool}]\n",
+    )
+    Path("ok.py").write_text("import os\n")
+    names = ["ok.py"]
+    if hostile:
+        names.append("--tools=hadolint")
+        Path(names[-1]).touch()
+    if exit_code == 2:
+        monkeypatch.setattr(
+            "lintro.cli_utils.commands.check.run_lint_with_ai",
+            pytest.fail,
+        )
+    argv = [*shlex.split(hook["entry"]), *args, *names]
+    result = CliRunner().invoke(cli, argv[1:])
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(exit_code)
+    if exit_code == 2:
+        assert_that(result.output).contains(
+            "--tools=hadolint",
+            "option or a path",
+            "pre-commit",
+        )
+    else:
+        assert_that(result.output).contains("F401", "ok.py")
 
 
 @require_tool("ruff")
