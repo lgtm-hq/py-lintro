@@ -15,6 +15,7 @@ from typing import Protocol
 
 from loguru import logger
 
+from lintro.ai.review.attempt import current_attempt
 from lintro.ai.review.enums.comment_action import CommentAction
 from lintro.ai.review.enums.comment_kind import CommentKind
 from lintro.ai.review.github_constants import (
@@ -148,11 +149,13 @@ class UpsertOutcome:
         comment_id: The comment a later refresh must PATCH: the original id
             after an in-place edit, the replacement id after a supersede, or
             ``None`` after a first-time create (the caller re-locates it by
-            marker) and after a failure.
+            marker) unless tracking an attempt, and after a failure.
+        status: HTTP status for a rejected write, when known.
     """
 
     ok: bool
     comment_id: int | None
+    status: int | None = None
 
 
 def locate_comment(
@@ -244,8 +247,27 @@ def upsert_comment(
         UpsertOutcome: Whether the write landed, and the id later refreshes
         must PATCH.
     """
+    attempt = None if kind is CommentKind.ARCHIVE else current_attempt.get()
+
+    def record(outcome: UpsertOutcome) -> UpsertOutcome:
+        if attempt is not None:
+            attempt.publication(
+                kind=kind.value,
+                comment_id=outcome.comment_id if outcome.ok else None,
+                status=outcome.status,
+            )
+        return outcome
+
     plan = decide(kind=kind, existing=existing, new=body)
     if plan.action is CommentAction.CREATE:
+        if attempt is not None:
+            created = _create(reporter=reporter, body=plan.body, marker=_MARKERS[kind])
+            receipt = UpsertOutcome(
+                ok=created is not None,
+                comment_id=created,
+                status=getattr(reporter, "last_create_status", None),
+            )
+            return record(receipt)
         return UpsertOutcome(ok=reporter.post_issue_comment(plan.body), comment_id=None)
     if plan.action is CommentAction.UPDATE and plan.comment_id is not None:
         outcome = _apply_update(
@@ -254,19 +276,21 @@ def upsert_comment(
             comment_id=plan.comment_id,
         )
         if outcome is not None:
-            return outcome
+            return record(outcome)
         if kind is CommentKind.FAILURE_NOTICE:
             logger.warning(
                 "Could not edit failure notice {}; leaving it in place",
                 plan.comment_id,
             )
-            return UpsertOutcome(ok=False, comment_id=plan.comment_id)
+            return record(
+                UpsertOutcome(ok=False, comment_id=plan.comment_id, status=403),
+            )
         plan = decide(
             kind=kind,
             existing=replace(existing, editable=False),
             new=body,
         )
-    return _apply_supersede(reporter=reporter, plan=plan)
+    return record(_apply_supersede(reporter=reporter, plan=plan))
 
 
 def upsert_archive(*, reporter: CommentClient, body: str | None) -> UpsertOutcome:
@@ -326,7 +350,7 @@ def _apply_update(
             comment_id,
             status,
         )
-        return UpsertOutcome(ok=False, comment_id=None)
+        return UpsertOutcome(ok=False, comment_id=None, status=status)
     return None
 
 
@@ -357,7 +381,11 @@ def _apply_supersede(
         marker=_MARKERS[plan.kind],
     )
     if live_id is None:
-        return UpsertOutcome(ok=False, comment_id=None)
+        return UpsertOutcome(
+            ok=False,
+            comment_id=None,
+            status=getattr(reporter, "last_create_status", None),
+        )
     if plan.comment_id is not None and not reporter.delete_issue_comment(
         comment_id=plan.comment_id,
     ):

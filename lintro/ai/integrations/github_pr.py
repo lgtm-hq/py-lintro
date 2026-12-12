@@ -100,6 +100,7 @@ class GitHubPRReporter:
         )
         self.pr_number = pr_number if pr_number is not None else _detect_pr_number()
         self.api_base = api_base.rstrip("/")
+        self.last_create_status: int | None = None
 
         self.workspace_root: Path | None
         if workspace_root is not None:
@@ -439,6 +440,7 @@ class GitHubPRReporter:
         *,
         markers: tuple[str, ...],
         anchored: tuple[str, ...] = (),
+        author: str | None = None,
         strict: bool = True,
         all_matches: list[tuple[int, str]] | None = None,
     ) -> dict[str, tuple[int, str]] | None:
@@ -447,6 +449,7 @@ class GitHubPRReporter:
         Args:
             markers: Comment markers to find.
             anchored: Markers that must lead the comment body.
+            author: Require this GitHub login when matching an attempt.
             strict: Treat malformed entries as an unknown listing.
             all_matches: Collect every anchored match when provided.
 
@@ -483,6 +486,7 @@ class GitHubPRReporter:
                 return found
             if not _collect_comment_matches(
                 comments=comments_page,
+                author=author,
                 markers=markers,
                 anchored=anchored,
                 strict=strict,
@@ -755,6 +759,7 @@ class GitHubPRReporter:
             The created comment id, or ``None`` when the request failed or
             the response did not include a numeric id.
         """
+        self.last_create_status = None
         url = f"{self.api_base}/repos/{self.repo}/issues/{self.pr_number}/comments"
         data = json.dumps({"body": body}).encode()
         req = self._authorized_request(
@@ -774,6 +779,7 @@ class GitHubPRReporter:
                 req,
                 timeout=30,
             ) as resp:
+                self.last_create_status = int(resp.status)
                 if not (200 <= int(resp.status) < 300):
                     return None
                 payload = json.loads(resp.read().decode())
@@ -782,6 +788,8 @@ class GitHubPRReporter:
             json.JSONDecodeError,
             OSError,
         ) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                self.last_create_status = exc.code
             logger.warning("Failed to create issue comment: {}", exc)
             return None
         if not isinstance(payload, dict):
@@ -959,6 +967,7 @@ class GitHubPRReporter:
 def _collect_comment_matches(
     *,
     comments: list[object],
+    author: str | None = None,
     markers: tuple[str, ...],
     anchored: tuple[str, ...],
     strict: bool,
@@ -969,6 +978,7 @@ def _collect_comment_matches(
 
     Args:
         comments: Raw API page entries.
+        author: Optional required login.
         markers: Markers to locate.
         anchored: Markers required at the start of a body.
         strict: Fail the lookup on malformed entries.
@@ -985,6 +995,10 @@ def _collect_comment_matches(
             if strict:
                 return False
             continue
+        if author is not None:
+            user = comment.get("user") if isinstance(comment, dict) else None
+            if not isinstance(user, dict) or user.get("login") != author:
+                continue
         for marker in markers:
             matches = body.startswith(marker) if marker in anchored else marker in body
             if matches:

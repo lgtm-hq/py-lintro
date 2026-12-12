@@ -221,6 +221,48 @@ Exit `2` disambiguates a provider or context error from the P1-findings exit `1`
 consumers never have to guess whether stdout holds a review or an error — check for the
 top-level `error` key.
 
+#### Review result file (schema 1)
+
+Use `lintro review --pr 7 --post --result-file result.json` to capture the outcome
+independently of stdout and stderr. The parent directory must exist. After argument
+parsing and before loading review configuration, the CLI atomically replaces the file
+with a `started` record. A handled exit replaces it again. A crash or kill can leave
+`started` even after GitHub accepted a comment.
+
+The JSON object always has these fields. Unknown or inapplicable values are `null`.
+
+| Field                                    | Meaning                                                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`, `lintro_version`               | Integer `1` and the CLI version string.                                                                                                                                                                          |
+| `attempt_id`                             | `GITHUB_RUN_ID:GITHUB_RUN_ATTEMPT` in Actions, otherwise a generated UUID in hex.                                                                                                                                |
+| `repository`, `pull_request`, `head_sha` | Repository slug, integer PR number and reviewed head when known.                                                                                                                                                 |
+| `started_at`, `finished_at`              | ISO 8601 UTC strings. The finish time is null until exit.                                                                                                                                                        |
+| `status`                                 | `started`, then `reviewed`, `skipped` or `no-review`.                                                                                                                                                            |
+| `reason`, `reason_text`                  | Stable code and safe description without raw provider or command output.                                                                                                                                         |
+| `exit_code`                              | Null until exit, then the original integer exit code (0, 1 or 2).                                                                                                                                                |
+| `posting`                                | `disabled` without `--post`, `not-attempted` when no write was tried, `confirmed` for an acknowledged write by this invocation, `failed` for rejection or publication failure, `unknown` for uncertain delivery. |
+| `comment_kind`                           | `sticky` for a board or skip banner, `failure_notice` for an error notice.                                                                                                                                       |
+| `comment_id`, `comment_url`              | Numeric GitHub issue comment ID and browser URL after confirmation.                                                                                                                                              |
+| `posting_error`                          | Safe failure description, including HTTP status when available.                                                                                                                                                  |
+
+A round is `completed` or `partial`. Skips include `diff-too-large`,
+`gh-diff-size-refused`, `budget` before any work, `no_changes`, `already_reviewed` and
+`converged`. A size refusal still exits 2. Failures use the JSON error code or kind
+above, such as `auth_failed`. Other reasons are `started`, `nothing_reviewed`,
+`command_error` and `no_review_requested`. A rejected post leaves the exit code
+unchanged. Confirmation covers the primary comment only, excluding inline findings and
+archives. Finding an old board never confirms delivery.
+
+With the flag, a failure leaves the board intact and posts a separate notice. A fallback
+must use the same GitHub account and match its login and both opening lines exactly,
+substituting the recorded attempt ID below. Edit the matching comment, creating one only
+after a successful listing confirms absence.
+
+```html
+<!-- lintro-ai-review-failure-notice -->
+<!-- attempt_id: 314:2 -->
+```
+
 #### Requesting a review from a pull-request comment
 
 A user with write access (`admin`, `maintain` or `write`) can ask for a review round by
