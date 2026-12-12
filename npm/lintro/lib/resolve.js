@@ -42,6 +42,201 @@ const UNSUPPORTED_PLATFORM_HINTS = Object.freeze({
 });
 
 /**
+ * Minimum glibc the prebuilt Linux binaries need. This is the ONLY place the
+ * floor is stated. 2.38 is the highest glibc symbol version the released
+ * binaries require (measured in #3622; the build runners themselves ship
+ * 2.39), and lowering the floor there is a one-line edit here. The `libc`
+ * field in the Linux package manifests cannot carry a version, so the
+ * launcher enforces it.
+ */
+const MIN_GLIBC_VERSION = '2.38';
+
+/**
+ * A glibc version the launcher can compare: `major.minor` with optional
+ * further numeric components. Anything else (`"unknown"`, `"glibc 2.41"`,
+ * `"2.x"`) is treated as an unknown C library, so the binary runs.
+ */
+const NUMERIC_VERSION = /^\d+\.\d+(?:\.\d+)*$/;
+
+/**
+ * Whether a version string is dotted numeric (see {@link NUMERIC_VERSION}).
+ *
+ * @param {unknown} version - Candidate version.
+ * @returns {boolean} `true` when the version can be compared.
+ */
+function isNumericVersion(version) {
+  return typeof version === 'string' && NUMERIC_VERSION.test(version);
+}
+
+/**
+ * Compare two dotted numeric versions (`"2.35"` vs `"2.38"`). Both must pass
+ * {@link isNumericVersion}; callers check first.
+ *
+ * @param {string} a - Left version.
+ * @param {string} b - Right version.
+ * @returns {number} Negative when `a < b`, positive when `a > b`, else `0`.
+ */
+function compareVersions(a, b) {
+  const left = String(a).split('.').map(Number);
+  const right = String(b).split('.').map(Number);
+  const len = Math.max(left.length, right.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (left[i] || 0) - (right[i] || 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Identify the C library of the running Linux system.
+ *
+ * Reads Node's diagnostic report header, which exposes the glibc version the
+ * process runs against (`glibcVersionRuntime`) without spawning anything or
+ * assuming `ldd` exists. On musl that field is absent and the loaded shared
+ * objects include an `ld-musl-*` loader. Network enumeration is switched off
+ * for the duration of the call because it is the slow part of a report.
+ *
+ * The result is a refusal only when it is certain: a musl-linked runtime on
+ * a system that also has a glibc loader (a glibc compat layer, or a musl
+ * Node on a glibc host) is unknown, because the separate glibc binary may
+ * still run there.
+ *
+ * @param {{report?: {getReport?: Function, excludeNetwork?: boolean}}} [proc] -
+ *   Injectable `process` (testing).
+ * @param {typeof import('fs')} [fsModule] - Injectable `fs` for the loader
+ *   scan (testing).
+ * @returns {{family: 'glibc', version: string} | {family: 'musl'} | null}
+ *   `null` when the C library cannot be determined; callers must then let the
+ *   binary run rather than block a system that may be fine.
+ */
+function detectLibc(proc, fsModule) {
+  const fromReport = detectFromReport(proc || process);
+  if (fromReport && fromReport.family === 'glibc') {
+    // The runtime itself is glibc-linked. An unparseable version is unknown,
+    // not old, and the loader scan cannot tell more than the runtime does.
+    return isNumericVersion(fromReport.version) ? fromReport : null;
+  }
+  const loaders = scanLoaders(fsModule);
+  if (loaders.glibc) {
+    return null;
+  }
+  if ((fromReport && fromReport.family === 'musl') || loaders.musl) {
+    return { family: 'musl' };
+  }
+  return null;
+}
+
+/**
+ * Look for the dynamic loader files in the loader directories. Alpine ships
+ * `ld-musl-*` and no `ld-linux-*`; a glibc system ships `ld-linux-*`. This is
+ * the fallback for runtimes with no usable diagnostic report (bun reports
+ * nothing on Alpine), and it confirms a musl report: a glibc loader on the
+ * system means the glibc binary may run, so musl is not certain then.
+ *
+ * @param {typeof import('fs')} [fsModule] - Injectable `fs` (testing).
+ * @returns {{musl: boolean, glibc: boolean}} Which loaders were found.
+ */
+function scanLoaders(fsModule) {
+  const fs = fsModule || require('fs');
+  let names = [];
+  for (const dir of ['/lib', '/lib64', '/usr/lib']) {
+    try {
+      names = names.concat(fs.readdirSync(dir));
+    } catch {
+      // Directory absent or unreadable: nothing to learn from it.
+    }
+  }
+  return {
+    musl: names.some((n) => n.startsWith('ld-musl-')),
+    glibc: names.some((n) => n.startsWith('ld-linux')),
+  };
+}
+
+/**
+ * Read the C library from Node's diagnostic report.
+ *
+ * @param {object} p - A `process`-shaped object.
+ * @returns {{family: 'glibc', version: string} | {family: 'musl'} | null}
+ *   The runtime's C library as the report states it (the glibc version is
+ *   not validated here), or `null` when the report says nothing.
+ */
+function detectFromReport(p) {
+  const report = p.report;
+  if (!report || typeof report.getReport !== 'function') {
+    return null;
+  }
+  const hadExcludeNetwork = report.excludeNetwork;
+  let data;
+  try {
+    report.excludeNetwork = true;
+    data = report.getReport();
+  } catch {
+    return null;
+  } finally {
+    try {
+      report.excludeNetwork = hadExcludeNetwork;
+    } catch {
+      // Best effort: the setting only trims report cost.
+    }
+  }
+  // Older Node versions return a JSON string.
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  const header = data && data.header;
+  if (header && typeof header.glibcVersionRuntime === 'string' && header.glibcVersionRuntime) {
+    return { family: 'glibc', version: header.glibcVersionRuntime };
+  }
+  const objects = data && Array.isArray(data.sharedObjects) ? data.sharedObjects : [];
+  if (objects.some((o) => typeof o === 'string' && /(?:^|\/)ld-musl-/.test(o))) {
+    return { family: 'musl' };
+  }
+  return null;
+}
+
+/**
+ * Explain why the prebuilt Linux binary cannot run on this C library.
+ *
+ * @param {string} platform - Value of `process.platform`.
+ * @param {{family: string, version?: string} | null} libc - Result of
+ *   {@link detectLibc}.
+ * @returns {string | null} An actionable message, or `null` when the binary
+ *   can run or the C library (or its version) is unknown.
+ */
+function libcProblem(platform, libc) {
+  if (platform !== 'linux' || !libc) {
+    return null;
+  }
+  const alternatives =
+    'Install lintro from PyPI instead (`uv tool install lintro` or ' +
+    '`pip install lintro`), or run the Docker image ' +
+    '(`docker run --rm -v $(pwd):/code ghcr.io/lgtm-hq/py-lintro:latest check`).';
+  if (libc.family === 'musl') {
+    return (
+      `lintro: the prebuilt Linux binary needs glibc ${MIN_GLIBC_VERSION} or newer, ` +
+      `but this system uses musl libc (for example Alpine). ${alternatives}`
+    );
+  }
+  if (
+    libc.family === 'glibc' &&
+    isNumericVersion(libc.version) &&
+    compareVersions(libc.version, MIN_GLIBC_VERSION) < 0
+  ) {
+    return (
+      `lintro: the prebuilt Linux binary needs glibc ${MIN_GLIBC_VERSION} or newer, ` +
+      `but this system has glibc ${libc.version}. ${alternatives}`
+    );
+  }
+  return null;
+}
+
+/**
  * Resolve the scoped package name for a platform/arch pair.
  *
  * @param {string} platform - Value of `process.platform` (e.g. `"darwin"`).
@@ -87,11 +282,14 @@ function supportedPlatforms() {
  *   the platform package (defaults to this module's `require`).
  * @param {string} [platform] - Override for `process.platform` (testing).
  * @param {string} [arch] - Override for `process.arch` (testing).
+ * @param {{family: string, version?: string} | null} [libc] - Override for
+ *   the detected C library (testing); `null` means unknown.
  * @returns {string} Absolute path to the binary.
- * @throws {Error} When the platform is unsupported or the platform package
+ * @throws {Error} When the platform is unsupported, the C library is musl or
+ *   an older glibc than {@link MIN_GLIBC_VERSION}, or the platform package
  *   is not installed.
  */
-function resolveBinary(requireFn, platform, arch) {
+function resolveBinary(requireFn, platform, arch, libc) {
   const req = requireFn || require;
   const plat = platform || process.platform;
   const cpu = arch || process.arch;
@@ -104,6 +302,16 @@ function resolveBinary(requireFn, platform, arch) {
         (hint ? `${hint} ` : '') +
         `Supported platforms: ${supportedPlatforms().join(', ')}.`
     );
+  }
+
+  // Check the C library before requiring the package: npm skips the glibc
+  // package on musl (its `libc` field), so the require below would only say
+  // "not installed" and hide the real reason.
+  if (plat === 'linux') {
+    const problem = libcProblem(plat, libc === undefined ? detectLibc() : libc);
+    if (problem) {
+      throw new Error(problem);
+    }
   }
 
   let mod;
@@ -199,6 +407,10 @@ function ensureExecutable(binaryPath, fsModule) {
 module.exports = {
   PLATFORM_PACKAGES,
   UNSUPPORTED_PLATFORM_HINTS,
+  MIN_GLIBC_VERSION,
+  compareVersions,
+  detectLibc,
+  libcProblem,
   packageForPlatform,
   unsupportedPlatformHint,
   supportedPlatforms,
