@@ -1,0 +1,92 @@
+# Public GitHub Actions
+
+This directory holds Lintro's public composite actions. The actions under
+`.github/actions/` are internal. Pin each public action to the full commit SHA of its
+release and keep the tag in the comment.
+
+```yaml
+- uses: lgtm-hq/py-lintro/actions/<name>@<sha> # actions-v2.x.y
+```
+
+## Releasing an action
+
+Each stable CLI publication proposes [runtime.json](runtime.json) after PyPI upload and
+image promotion. The rolling `chore/action-runtime` PR tracks the newest proposal.
+Review the pins before merging. The generator reads uv and Bun from `UV_VERSION` and
+`BUN_VERSION` in `docker/tools.Dockerfile`, provider versions from
+`docker/ai-tools.Dockerfile` and both commitlint packages from `package.json`.
+
+A failed proposal does not fail the release and notifies nobody: it shows only as a red
+"Propose public action runtime" job, with an "Action runtime PR failed" annotation, on
+the release tag's run page. Check that job after each release and before tagging an
+action release, and rerun it independently of CLI release recovery. Only one proposal
+job runs at a time; if an older release's job is rerun while a newer one is waiting, the
+newer one can be cancelled and must be rerun by hand.
+
+A maintainer or authorized agent runs the following from a trusted checkout with Git,
+Python 3, jq, curl, Docker Buildx and lgtm-ai installed. Start at `2.0.0` once the first
+action has landed. For a manifest-only update increment the patch number. For a new
+action input or output increment the minor number and reset patch to zero. Never bump
+the major without a migration note. This script accepts only v2.
+
+1. Choose the reviewed merge commit on main. Replace `<sha>` with its full SHA and
+   `2.0.0` with the intended version in both commands.
+2. Run `./scripts/ci/tag-action-release.sh 2.0.0 <sha>` to preview. The script fetches
+   main, verifies ancestry (on main, and not older than the newest action tag) and the
+   next unused tag, validates the selected manifest, checks the PyPI wheel, and requires
+   each pinned digest to be the Linux amd64 and arm64 index published under the pinned
+   lintro version.
+3. Confirm the printed commit and tag. Run
+   `./scripts/ci/tag-action-release.sh 2.0.0 <sha> --push` to repeat validation, create
+   the tag locally and push it through lgtm-ai. Action tags skip CLI publication.
+
+Run
+`LINTRO_CONTRACT_NETWORK=1 uv run pytest tests/contract/test_action_runtime_network.py`
+to check the published wheel's CLI options against the checked-out manifest.
+
+Action scripts read one pin at a time, for example
+`python3 -I "$GITHUB_ACTION_PATH/../_lib/runtime.py" lintro`. The reader validates the
+whole manifest and exits with status 2 on invalid input.
+
+## Renovate
+
+Merge these entries into the consumer's Renovate configuration. The custom manager owns
+the three paths because the native manager can interpret the prefixed tag as a branch.
+Each update replaces the full SHA and its tag together. Use unquoted `uses:` values in
+`.github/workflows/`. Quoted references and pins inside a composite `action.yml` are
+outside this custom manager. Check those manually. The native manager reports the
+repository as the package name, so the first rule checks the path in the original
+reference as well.
+
+```json
+{
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"],
+      "matchStrings": [
+        "uses: +lgtm-hq/py-lintro/actions/(?<depName>commit-message|review|check)@(?<currentDigest>[a-f0-9]{40}) +# +(?<currentValue>actions-v2\\.[0-9]+\\.[0-9]+)(?:\\s|$)"
+      ],
+      "packageNameTemplate": "lgtm-hq/py-lintro",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "regex:^actions-v(?<major>2)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["lgtm-hq/py-lintro"],
+      "matchJsonata": [
+        "$substringBefore(replaceString, '@') in ['lgtm-hq/py-lintro/actions/commit-message', 'lgtm-hq/py-lintro/actions/review', 'lgtm-hq/py-lintro/actions/check']"
+      ],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["lgtm-hq/py-lintro"],
+      "matchDepNames": ["commit-message", "review", "check"],
+      "groupName": "Lintro actions"
+    }
+  ]
+}
+```

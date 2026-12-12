@@ -549,6 +549,17 @@
       "datasourceTemplate": "docker"
     },
     {
+      "description": "Action release tooling checkouts use the same release pins as direct action calls",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/publish-pypi-on-tag\\.yml$/"
+      ],
+      "matchStrings": [
+        "ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+) (?<depName>lgtm-hq/lgtm-ci)"
+      ],
+      "datasourceTemplate": "github-tags"
+    },
+    {
       "description": "lgtm-ci tooling checkouts in site-quality.yml and mirror-release.yml (#2834) pin through actions/checkout `with.ref:`, a shape the github-actions manager does not see, so every lgtm-ci bump left these sites behind and failed the single-pin invariant (#1771/#1280)",
       "customType": "regex",
       "managerFilePatterns": [

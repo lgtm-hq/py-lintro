@@ -769,7 +769,9 @@ def test_release_failure_notifier_sees_every_channel_result() -> None:
     publish = _load_workflow(name="publish-pypi-on-tag.yml")
     needs = set(publish["jobs"]["notify-failure"]["needs"])
     every_other_job = {
-        job_id for job_id in publish["jobs"] if job_id != "notify-failure"
+        job_id
+        for job_id in publish["jobs"]
+        if job_id not in {"notify-failure", "action-runtime"}
     }
     channel_jobs = {
         job_id

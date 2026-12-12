@@ -3,6 +3,16 @@
 This guide explains how to set up Lintro with GitHub Actions for automated code quality
 checks, coverage reporting, and CI/CD integration.
 
+## Pinning public actions
+
+For each published action, resolve its `actions-v2.x.y` tag to a full commit SHA. That
+commit pins the CLI, image digests and companion packages. Keep the tag comment in sync
+with the SHA using the [Renovate rule](../actions/README.md#renovate).
+
+```yaml
+- uses: lgtm-hq/py-lintro/actions/<name>@<sha> # actions-v2.x.y
+```
+
 ## Quick Setup
 
 The repository includes pre-configured GitHub Actions workflows. To activate them:

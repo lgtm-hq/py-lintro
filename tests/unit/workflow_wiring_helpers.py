@@ -308,6 +308,7 @@ _PIPELINE_RELEVANT_TOP_LEVEL: frozenset[str] = frozenset(
         ".typos.toml",
         ".vale.ini",
         ".yamllint",
+        "actions",
         "apps",
         "benchmarks",
         "bun.lock",
