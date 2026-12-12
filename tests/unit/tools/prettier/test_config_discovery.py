@@ -44,7 +44,7 @@ def test_find_prettier_config_found_prettierrc(
 
     result = prettier_plugin._find_prettier_config(search_dir=str(tmp_path))
     assert_that(result).is_not_none()
-    assert_that(result).contains(".prettierrc")
+    assert_that(result).is_not_none().contains(".prettierrc")
 
 
 def test_find_prettier_config_found_in_parent(
@@ -63,7 +63,7 @@ def test_find_prettier_config_found_in_parent(
 
     result = prettier_plugin._find_prettier_config(search_dir=str(nested))
     assert_that(result).is_not_none()
-    assert_that(result).contains(".prettierrc")
+    assert_that(result).is_not_none().contains(".prettierrc")
 
 
 def test_find_prettier_config_skips_package_json_without_prettier(
@@ -83,7 +83,7 @@ def test_find_prettier_config_skips_package_json_without_prettier(
 
     result = prettier_plugin._find_prettier_config(search_dir=str(nested))
     assert_that(result).is_not_none()
-    assert_that(result).contains(".prettierrc")
+    assert_that(result).is_not_none().contains(".prettierrc")
 
 
 def test_find_prettier_config_uses_package_json_with_prettier(
@@ -100,7 +100,7 @@ def test_find_prettier_config_uses_package_json_with_prettier(
 
     result = prettier_plugin._find_prettier_config(search_dir=str(tmp_path))
     assert_that(result).is_not_none()
-    assert_that(result).contains("package.json")
+    assert_that(result).is_not_none().contains("package.json")
 
 
 # Tests for _find_prettierignore method
@@ -134,7 +134,7 @@ def test_find_prettierignore_found(
 
     result = prettier_plugin._find_prettierignore(search_dir=str(tmp_path))
     assert_that(result).is_not_none()
-    assert_that(result).contains(".prettierignore")
+    assert_that(result).is_not_none().contains(".prettierignore")
 
 
 # Tests for _build_config_args with builtin defaults

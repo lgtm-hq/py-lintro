@@ -46,6 +46,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import filter_existing_paths
 
 # Constants for TruffleHog configuration
@@ -203,7 +204,7 @@ class TrufflehogPlugin(BaseToolPlugin):
         if isinstance(config_opt, str) and config_opt:
             config_path = _existing_option_path(config_opt)
             if config_path is not None:
-                cmd.extend(["--config", config_path])
+                cmd.extend(["--config", option_safe_path(config_path)])
             else:
                 raise ValueError(
                     "TruffleHog config file does not exist: "
@@ -216,7 +217,7 @@ class TrufflehogPlugin(BaseToolPlugin):
         if isinstance(exclude_opt, str) and exclude_opt:
             exclude_path = _existing_option_path(exclude_opt)
             if exclude_path is not None:
-                cmd.extend(["--exclude-paths", exclude_path])
+                cmd.extend(["--exclude-paths", option_safe_path(exclude_path)])
             else:
                 logger.warning(
                     f"[trufflehog] Skipping absent --exclude-paths file: {exclude_opt}",

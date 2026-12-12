@@ -27,7 +27,7 @@ def test_execute_ruff_fix_timeout_on_initial_check(
     result = execute_ruff_fix(mock_ruff_tool, ["test.py"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
     # A timeout is an execution failure, not a lint finding: it never inflates
     # the issue counts; ``timed_out`` carries the signal (#1768).
     assert_that(result.issues_count).is_equal_to(0)
@@ -65,7 +65,7 @@ def test_execute_ruff_fix_timeout_on_fix_command(
     result = execute_ruff_fix(mock_ruff_tool, ["test.py"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
     assert_that(result.outcome).is_equal_to(
         ToolOutcome(TimedOut(result.output), FixMeasured(1, 0, 1), issues_count=1),
@@ -102,7 +102,7 @@ def test_execute_ruff_fix_timeout_on_format_check(
     result = execute_ruff_fix(mock_ruff_tool, ["test.py"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_execute_ruff_fix_timeout_on_format_command(
@@ -130,7 +130,7 @@ def test_execute_ruff_fix_timeout_on_format_command(
     result = execute_ruff_fix(mock_ruff_tool, ["test.py"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_execute_ruff_fix_timeout_on_unsafe_check_continues(

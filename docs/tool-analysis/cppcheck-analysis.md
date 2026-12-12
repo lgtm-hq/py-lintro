@@ -123,7 +123,7 @@ materially more fragile than consuming SARIF here.
 - Cppcheck ships no portable single binary, so the tools image and `install-tools.sh`
   install the distro package (apt on Debian, Homebrew on macOS). The version recorded in
   `lintro/_tool_versions.py` — and propagated to `lintro/tools/manifest.json` by the
-  tool-version generator — therefore tracks the Debian release the `python:3.14-slim`
+  tool-version generator — therefore tracks the Debian release the `python:3.15-slim`
   base ships, currently trixie's **2.17.1**. It is deliberately not Renovate-managed:
   the manifest-vs-image gate requires the installed version to _equal_ the manifest
   version, so bumping the pin to an upstream tag apt cannot supply would fail CI

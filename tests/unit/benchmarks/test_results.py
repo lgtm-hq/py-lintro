@@ -120,7 +120,10 @@ def test_scenario_result_to_dict_has_expected_keys() -> None:
         "exit_codes",
         "command",
     )
-    assert_that(payload["stats"]).contains_key("median_s", "samples")
+    assert_that(payload["stats"]).is_instance_of(dict).contains_key(
+        "median_s",
+        "samples",
+    )
 
 
 def test_render_markdown_table_marks_baseline_relative() -> None:

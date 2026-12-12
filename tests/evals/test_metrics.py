@@ -190,7 +190,10 @@ def test_config_stability_measures_verdict_flips() -> None:
 
     stability = config_stability(config_id="a", runs=runs)
 
-    assert_that(stability.verdict_flip_rate).is_close_to(2 / 3, tolerance=1e-9)
+    assert_that(stability.verdict_flip_rate).is_not_none().is_close_to(
+        2 / 3,
+        tolerance=1e-9,
+    )
     assert_that(stability.verdicts).contains(
         ReviewVerdict.BLOCKED,
         ReviewVerdict.NITS_ONLY,

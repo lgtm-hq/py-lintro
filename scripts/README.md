@@ -55,17 +55,22 @@ scripts/
 
 Scripts for building standalone binaries and distribution packages.
 
-| Script                        | Purpose                                                                                                                                                            | Usage                                                                    |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `build_macos.py`              | Build macOS binary using Nuitka compiler                                                                                                                           | `uv run python scripts/build/build_macos.py`                             |
-| `build_linux.py`              | Build Linux binary using Nuitka compiler                                                                                                                           | `uv run python scripts/build/build_linux.py`                             |
-| `generate-man-page.py`        | Generate the lintro(1) man page from Click help                                                                                                                    | `uv run python scripts/generate-man-page.py`                             |
-| `verify_built_binary.sh`      | Verify a built binary: `--version`, every exported command run once, the pty AI review, an MCP `initialize` + `tools/list` round trip over stdio (#2577), `--help` | `./scripts/build/verify_built_binary.sh dist/nuitka/lintro`              |
-| `drive_mcp_round_trip.py`     | Start the built binary's `lintro mcp` over stdio and complete one JSON-RPC `initialize` + `tools/list` round trip (#2577)                                          | `python3 scripts/build/drive_mcp_round_trip.py dist/nuitka/lintro`       |
-| `drive_interactive_review.py` | Drive the built binary's interactive AI review under a pty and assert the pygments diff rendered (#2514)                                                           | `python3 scripts/build/drive_interactive_review.py dist/nuitka/lintro`   |
-| `finalize_binary.sh`          | Rename binary, ensure executable, compute SHA256, write the `sha256` step output                                                                                   | `./scripts/build/finalize_binary.sh <source> <target> [label]`           |
-| `reuse_release_asset.sh`      | Reuse a release asset whose SHA256 matches this run's checksum artifact instead of rebuilding (#2435)                                                              | `./scripts/build/reuse_release_asset.sh <tag> <asset> <artifact> <dest>` |
-| `upload_release_asset.sh`     | Attach a binary to a release by upload-then-swap, never deleting the live asset first (#2435)                                                                      | `./scripts/build/upload_release_asset.sh <tag> <file> [asset-name]`      |
+| Script                        | Purpose                                                                                                                                                            | Usage                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `build_macos.py`              | Build macOS binary using Nuitka compiler                                                                                                                           | `uv run python scripts/build/build_macos.py`                              |
+| `build_linux.py`              | Build Linux binary using Nuitka compiler                                                                                                                           | `uv run python scripts/build/build_linux.py`                              |
+| `generate-man-page.py`        | Generate the lintro(1) man page from Click help                                                                                                                    | `uv run python scripts/generate-man-page.py`                              |
+| `verify_built_binary.sh`      | Verify a built binary: `--version`, every exported command run once, the pty AI review, an MCP `initialize` + `tools/list` round trip over stdio (#2577), `--help` | `./scripts/build/verify_built_binary.sh dist/nuitka/lintro`               |
+| `drive_mcp_round_trip.py`     | Start the built binary's `lintro mcp` over stdio and complete one JSON-RPC `initialize` + `tools/list` round trip (#2577)                                          | `python3 scripts/build/drive_mcp_round_trip.py dist/nuitka/lintro`        |
+| `drive_interactive_review.py` | Drive the built binary's interactive AI review under a pty and assert the pygments diff rendered (#2514)                                                           | `python3 scripts/build/drive_interactive_review.py dist/nuitka/lintro`    |
+| `finalize_binary.sh`          | Rename binary, ensure executable, compute SHA256, write the `sha256` step output                                                                                   | `./scripts/build/finalize_binary.sh <source> <target> [label]`            |
+| `reuse_release_asset.sh`      | Reuse a release asset whose SHA256 matches this run's checksum artifact instead of rebuilding (#2435)                                                              | `./scripts/build/reuse_release_asset.sh <tag> <asset> <artifact> <dest>`  |
+| `upload_release_asset.sh`     | Attach a binary to a release by upload-then-swap, never deleting the live asset first (#2435)                                                                      | `./scripts/build/upload_release_asset.sh <tag> <file> [asset-name]`       |
+| `build_linux_in_manylinux.sh` | Build the Linux binary inside the digest-pinned manylinux_2_28 builder image with `docker run`, from the release runner (#3622)                                    | `./scripts/build/build_linux_in_manylinux.sh <x64\|arm64>`                |
+| `manylinux_build.sh`          | In-container half of the Linux build: unpack the static libpython, sync outside the mount, compile with `build_linux.py` (#3622)                                   | run by `build_linux_in_manylinux.sh`                                      |
+| `glibc_floor.py`              | The one statement of the Linux glibc floor (2.28), its GLIBC/GLIBCXX/CXXABI ceilings and the images; gates a binary's launcher and unpacked payload (#3622)        | `python3 scripts/build/glibc_floor.py check dist/nuitka/lintro-linux-x64` |
+| `smoke_floor_distro.sh`       | Run `--version`, a real `check` and an MCP round trip with the binary on the floor distro (AlmaLinux 8) (#3622)                                                    | `./scripts/build/smoke_floor_distro.sh dist/nuitka/lintro-linux-x64`      |
+| `floor_distro_lintro.sh`      | Stand-in for the binary that runs each invocation in the floor container; used by `smoke_floor_distro.sh` (#3622)                                                  | set up by `smoke_floor_distro.sh`                                         |
 
 ### 📦 npm Distribution Scripts (`ci/npm/`)
 
@@ -82,6 +87,7 @@ after) is lgtm-ci's `reusable-publish-npm-set.yml` (#2632). See the
 | `verify_release_binaries.sh`   | Check each downloaded binary's digest and attestation before staging | `BINARIES_DIR=<dir> ATTESTATION_REPO=... ./scripts/ci/npm/verify_release_binaries.sh` |
 | `smoke_test.sh`                | Pack + install the meta-package and run `lintro --version`           | `./scripts/ci/npm/smoke_test.sh`                                                      |
 | `write_package_checksums.py`   | Write `SHA256SUMS` over every file npm would pack (reusable input)   | `python scripts/ci/npm/write_package_checksums.py --packages-dir npm --output <file>` |
+| `test_launcher.sh`             | Run the npm launcher's unit tests (`bun test npm/lintro`)            | `./scripts/ci/npm/test_launcher.sh`                                                   |
 
 ### 🍺 Homebrew Formulas (`ci/homebrew/`)
 
@@ -124,12 +130,14 @@ Scripts for GitHub Actions workflows and continuous integration.
 | `resolve-image-digest.sh`                      | Resolve the nightly dogfood image and the manifest ref to verify it against (#2602)                                                                                            | `COMMIT_SHA=<sha> ./scripts/ci/resolve-image-digest.sh --help`                                                             |
 | `github_api.py`                                | Shared JSON helper for authenticated GitHub API calls                                                                                                                          | Imported by scripts under `scripts/ci/`                                                                                    |
 | `smoke-test-ai-tools.sh`                       | Run every baked agent CLI in the ai-tools staging image                                                                                                                        | `IMAGE=<ref> PLATFORM=linux/arm64 ./scripts/ci/smoke-test-ai-tools.sh`                                                     |
+| `smoke-test-semgrep-scan.sh`                   | Run the image's version check, then a real semgrep scan under an unlimited hard stack limit (`#3618`)                                                                          | `IMAGE=<ref> PLATFORM=linux/arm64 ./scripts/ci/smoke-test-semgrep-scan.sh`                                                 |
 | `cosign-sign-images.sh`                        | Sign promoted image digests with Cosign keyless OIDC                                                                                                                           | `./scripts/ci/cosign-sign-images.sh --help`                                                                                |
 | `verify-image-attestations.sh`                 | Verify the GitHub build-provenance attestation of each staged image digest before promotion (#2562)                                                                            | `IMAGES=$'<image@digest>\n<image@digest>' ./scripts/ci/verify-image-attestations.sh` (one ref per line)                    |
 | `write-release-manifest.py`                    | Write the release-manifest artifact (image digests per release image) for the tag pipeline (#2562)                                                                             | `OUTPUT=<path> RUN_ID=<id> BASE_DIGEST=… FULL_DIGEST=… AI_DIGEST=… uv run python scripts/ci/write-release-manifest.py`     |
 | `coverage-badge-update.sh`                     | Generate and update coverage badge                                                                                                                                             | `./scripts/ci/coverage-badge-update.sh --help`                                                                             |
 | `egress-audit-lite.sh`                         | Audit reachability of allowed endpoints                                                                                                                                        | `./scripts/ci/egress-audit-lite.sh --help`                                                                                 |
 | `detect-fork-pr.sh`                            | Detect fork PRs and set `is-fork` output for conditional steps                                                                                                                 | `EVENT_NAME=pull_request ./scripts/ci/detect-fork-pr.sh`                                                                   |
+| `binary-build-pr.py`                           | Classify a PR for the Linux binary build and judge the result (`#3071`)                                                                                                        | `python3 scripts/ci/binary-build-pr.py classify`                                                                           |
 | `resolve-pipeline-relevance.sh`                | Resolve heavy-pipeline path relevance and set `pipeline` output                                                                                                                | `./scripts/ci/resolve-pipeline-relevance.sh --help`                                                                        |
 | `release-bump-only.sh`                         | Classify automated version-bump PRs via diff allowlist (#1362)                                                                                                                 | `./scripts/ci/release-bump-only.sh --help`                                                                                 |
 | `dogfood-changed-files.sh`                     | Lint only PR-changed files via lintro Docker (full-repo fallback)                                                                                                              | `./scripts/ci/dogfood-changed-files.sh --help`                                                                             |
@@ -138,7 +146,7 @@ Scripts for GitHub Actions workflows and continuous integration.
 | `import_matrix.py`                             | Report lintro's package import matrix and two-way cycles (#2290)                                                                                                               | `uv run python scripts/ci/import_matrix.py`                                                                                |
 | `classify-lint-timeout.py`                     | Classify a lintro JSON report as a tool-execution-timeout flake (#1653)                                                                                                        | `python3 scripts/ci/classify-lint-timeout.py --help`                                                                       |
 | `classify-nightly-dogfood-failure.py`          | Decide whether a nightly dogfood failure pings the tracker (#2246)                                                                                                             | `python3 scripts/ci/classify-nightly-dogfood-failure.py`                                                                   |
-| `evaluate-test-gate.sh`                        | Evaluate upstream compat/coverage results for required-check gate                                                                                                              | `COMPAT_RESULT=success COVERAGE_RESULT=success ./scripts/ci/evaluate-test-gate.sh`                                         |
+| `evaluate-test-gate.sh`                        | Evaluate upstream compat/coverage/shell/npm results for required-check gate                                                                                                    | `COMPAT_RESULT=success COVERAGE_RESULT=success ./scripts/ci/evaluate-test-gate.sh`                                         |
 | `evaluate-code-quality-gate.sh`                | Select effective dogfooding lint attempt for code-quality gate                                                                                                                 | `./scripts/ci/evaluate-code-quality-gate.sh --help`                                                                        |
 | `run-code-quality-gate.sh`                     | Evaluate + assert docker-ci code-quality gate for required rollup                                                                                                              | `./scripts/ci/run-code-quality-gate.sh --help`                                                                             |
 | `assert-required-check.sh`                     | Fail required check unless upstream reported a passing lint verdict                                                                                                            | `./scripts/ci/assert-required-check.sh --help`                                                                             |
@@ -221,18 +229,24 @@ Scripts for GitHub Actions workflows and continuous integration.
 Scripts for building, testing, and deploying the Astro documentation site at
 `apps/site/`.
 
-| Script                          | Purpose                                                    | Usage                                                    |
-| ------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------- |
-| `build.sh`                      | Build the docs site for GitHub Pages                       | `./scripts/ci/site/build.sh --help`                      |
-| `dev.sh`                        | Run the docs site Astro dev server                         | `./scripts/ci/site/dev.sh --help`                        |
-| `check.sh`                      | Run Astro type-check (`astro check`)                       | `./scripts/ci/site/check.sh --help`                      |
-| `test.sh`                       | Run Vitest with coverage in `apps/site`                    | `./scripts/ci/site/test.sh --help`                       |
-| `test-python.sh`                | Run pytest for site maintenance scripts                    | `./scripts/ci/site/test-python.sh --help`                |
-| `test-all.sh`                   | Run Vitest and site script pytest                          | `./scripts/ci/site/test-all.sh --help`                   |
-| `preview-serve.sh`              | Serve built `dist/` with production `ASTRO_BASE`           | `./scripts/ci/site/preview-serve.sh --help`              |
-| `preview-pages-local.sh`        | Build Pages-like dist with optional local coverage bundles | `./scripts/ci/site/preview-pages-local.sh --help`        |
-| `prepare-lychee-action-args.sh` | Prepare lychee-action args for post-build link checking    | `./scripts/ci/site/prepare-lychee-action-args.sh --help` |
-| `migrate-docs-content.py`       | Copy `docs/` into `apps/site/src/content/docs/`            | `uv run python scripts/ci/site/migrate-docs-content.py`  |
+| Script                          | Purpose                                                       | Usage                                                    |
+| ------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
+| `build.sh`                      | Build the docs site for GitHub Pages                          | `./scripts/ci/site/build.sh --help`                      |
+| `build-pages.sh`                | Prepare isolated Python/uv dependencies and build Pages       | `./scripts/ci/site/build-pages.sh --help`                |
+| `dev.sh`                        | Run the docs site Astro dev server                            | `./scripts/ci/site/dev.sh --help`                        |
+| `check.sh`                      | Run Astro type-check (`astro check`)                          | `./scripts/ci/site/check.sh --help`                      |
+| `test.sh`                       | Run Vitest with coverage in `apps/site`                       | `./scripts/ci/site/test.sh --help`                       |
+| `test-python.sh`                | Run pytest for site maintenance scripts                       | `./scripts/ci/site/test-python.sh --help`                |
+| `test-a11y.sh`                  | Build and test rendered WCAG AA accessibility and Pages paths | `./scripts/ci/site/test-a11y.sh --help`                  |
+| `test-all.sh`                   | Run Vitest and site script pytest                             | `./scripts/ci/site/test-all.sh --help`                   |
+| `preview-serve.sh`              | Serve built `dist/` with production `ASTRO_BASE`              | `./scripts/ci/site/preview-serve.sh --help`              |
+| `preview-pages-local.sh`        | Build Pages-like dist with optional local coverage bundles    | `./scripts/ci/site/preview-pages-local.sh --help`        |
+| `prepare-lychee-action-args.sh` | Prepare lychee-action args for post-build link checking       | `./scripts/ci/site/prepare-lychee-action-args.sh --help` |
+| `migrate-docs-content.py`       | Copy `docs/` into `apps/site/src/content/docs/`               | `uv run python scripts/ci/site/migrate-docs-content.py`  |
+
+The reference pipeline also uses `product-snapshot.py` (tool, command and AI schema
+metadata), `public_cli_reference.py` (isolated help inspection) and
+`configuration_pages.py` (configuration topic and bookmark generation).
 
 #### Homebrew Scripts (`ci/homebrew/`)
 
@@ -507,7 +521,7 @@ Updates the coverage badge based on current coverage.xml file.
 
 #### `install-semgrep.sh`
 
-Installs the lockfile-pinned semgrep into an isolated venv and symlinks `semgrep`,
+Installs the lockfile-pinned semgrep into an isolated venv and puts `semgrep`,
 `pysemgrep`, and `semgrep-core` onto PATH. Semgrep is not part of `lintro[tools]`
 (#2104); this script is the supported install path for the committed
 `requirements-semgrep.txt` pin. Also called by `install-tools.sh`.

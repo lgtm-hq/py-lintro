@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # =============================================================================
 # Lintro Docker Image (multi-stage)
 # =============================================================================
@@ -15,7 +15,7 @@
 # Built from docker/tools.Dockerfile and published by docker-tools-publish.yml
 # (cosign-signed, SBOM + provenance). Renovate manages the digest bump (#1360).
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:7c7b62a393ac9f7dd806b20e0d9f269966a0a3360969217b8d2b1cf7e60e1ff7 AS tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:3641543d1046a7e05b808404ecb7732c801eb63a9fcb4b8263ced8b138031504 AS tools
 
 # -----------------------------------------------------------------------------
 # Stage: full — lintro application (default target)
@@ -72,9 +72,12 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # cppcheck and checkov here so dogfood and the manifest-vs-image gate run
 # them instead of failing with binary_missing. Also refresh markdownlint from
 # this build's version source: uv sync does not replace the older global Bun
-# package inherited from the pinned tools image (#3100).
+# package inherited from the pinned tools image (#3100). commitlint is bridged
+# for the launcher install-tools.sh now puts in front of it, which keeps bun
+# from auto-installing an unpinned preset at lint time; the pinned tools image
+# predates it.
 RUN chmod +x /app/scripts/utils/install-tools.sh && \
-    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint && \
+    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint,commitlint && \
     rm -rf /var/lib/apt/lists/*
 
 # Refresh the decoder even while FROM still pins an older tools image.
@@ -128,6 +131,7 @@ RUN echo "Smoke-testing tools as non-root user..." && \
     gosu lintro cargo clippy --version && \
     gosu lintro semgrep --version && \
     gosu lintro checkov --version && \
+    gosu lintro commitlint --version && \
     echo "Non-root tool smoke check passed."
 
 # No USER directive: the container starts as root so entrypoint.sh can detect
@@ -140,7 +144,7 @@ CMD ["--help"]
 # -----------------------------------------------------------------------------
 # Stage: base — minimal runtime without external toolchains
 # -----------------------------------------------------------------------------
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS base
+FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS base
 
 LABEL org.opencontainers.image.description="Lintro base image (no external tools); GHCR package py-lintro-base"
 
@@ -208,7 +212,7 @@ CMD ["--help"]
 # manages the digest bump. Only the `ai` target below depends on this stage, so
 # `--target base` / `--target full` builds never pull it.
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:af5fc6e568dd7e93d6fd902fcb53b5d5c8620df22f54952b29042e46bfd2ce30 AS aitools
+FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:cabc0d3e81102a69efda7966bd9ffcaa455dac89dcb904e122f9225e58e175bb AS aitools
 
 # -----------------------------------------------------------------------------
 # Stage: ai — full image plus the agent CLIs `--transport cli` drives

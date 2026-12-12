@@ -18,6 +18,7 @@ from lintro.config.config_loader import get_config
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
+from lintro.exceptions.errors import ToolSelectionError
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
@@ -756,13 +757,15 @@ def get_tools_to_run(
         ToolsToRunResult with tools to run and skipped tools with reasons.
 
     Raises:
-        ValueError: If unknown tool names are provided.
+        ToolSelectionError: If the selection itself is invalid: an unknown,
+            advisory or wrong-verb tool name (a ``ValueError`` subclass).
+        ValueError: If pytest is not registered for the test action.
     """
     action = normalize_action(action)
     if action == Action.TEST:
         # Test action only supports pytest
         if tools and tools.lower() != "pytest":
-            raise ValueError(
+            raise ToolSelectionError(
                 (
                     "Only 'pytest' is supported for the test action; "
                     "run 'lintro test' without --tools or "
@@ -877,7 +880,7 @@ def get_tools_to_run(
     for raw_name in tool_names:
         # Reject pytest for check/fmt actions (either spelling)
         if raw_name.replace("-", "_") == ToolName.PYTEST.value.lower():
-            raise ValueError(
+            raise ToolSelectionError(
                 "pytest tool is not available for check/fmt actions. "
                 "Use 'lintro test' instead.",
             )
@@ -887,7 +890,7 @@ def get_tools_to_run(
             available_names = [
                 n for n in tool_manager.get_tool_names() if n.lower() != "pytest"
             ]
-            raise ValueError(
+            raise ToolSelectionError(
                 _unknown_tool_error_message(
                     name=raw_name,
                     available_names=available_names,
@@ -897,7 +900,7 @@ def get_tools_to_run(
         # explicitly: point the user at 'lintro review' instead of silently
         # dropping the tool they asked for (#1308).
         if _is_advisory_tool(name=resolved_name):
-            raise ValueError(_advisory_tool_error_message(name=resolved_name))
+            raise ToolSelectionError(_advisory_tool_error_message(name=resolved_name))
         # Explicit --tools bypasses execution.enabled_tools (that allowlist
         # scopes default / --tools all runs only). Still honor per-tool
         # tools.<name>.enabled: false.
@@ -911,7 +914,7 @@ def get_tools_to_run(
         if action == Action.FIX:
             tool_instance = tool_manager.get_tool(resolved_name)
             if not tool_instance.definition.can_fix:
-                raise ValueError(
+                raise ToolSelectionError(
                     f"Tool '{resolved_name}' does not support formatting",
                 )
         to_run.append(resolved_name)

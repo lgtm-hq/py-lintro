@@ -86,7 +86,7 @@ def test_permission_denied_then_clean_retry_stays_unmeasured(tmp_path: Path) -> 
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).is_not_empty()
-    assert_that(result.output).contains("permission denied")
+    assert_that(result.output).is_not_none().contains("permission denied")
     assert_that(script.read_text()).is_equal_to(_DIRTY)
 
 

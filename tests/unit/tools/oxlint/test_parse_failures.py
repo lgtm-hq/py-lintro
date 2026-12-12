@@ -112,7 +112,7 @@ def test_check_invalid_report_is_counted_and_fails(
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues_count).is_zero()
     assert_that(list(result.issues or [])).is_empty()
-    assert_that(result.output).contains("parse")
+    assert_that(result.output).is_not_none().contains("parse")
     serialized = serialize_tool_result(result, action=Action.CHECK)
     assert_that(serialized["parse_failures_count"]).is_equal_to(1)
     assert_that(serialized["success"]).is_false()
@@ -139,7 +139,7 @@ def test_parse_failure_preserves_the_execution_failure_reason(
 
     result = replace(prepared_oxlint.fix(["test.js"], {}))
 
-    assert_that(result.residual_unknown_reason).contains(
+    assert_that(result.residual_unknown_reason).is_not_none().contains(
         "Batch execution failed after writes may have begun",
         "Failed to parse 1 Oxlint report(s) or diagnostic(s).",
     )
@@ -147,7 +147,10 @@ def test_parse_failure_preserves_the_execution_failure_reason(
     assert_that(result.success).is_false()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.output).contains("Failed to parse 1", "write crashed")
+    assert_that(result.output).is_not_none().contains(
+        "Failed to parse 1",
+        "write crashed",
+    )
     assert_that([issue.message for issue in result.issues or []]).is_equal_to(
         ["Use const"],
     )
@@ -249,11 +252,13 @@ def test_fix_parse_failures_cannot_claim_a_clean_or_fixed_result(
         2 if failed_stage == "both" else 1,
     )
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("parse").does_not_contain(
+    assert_that(result.output).is_not_none().contains("parse").does_not_contain(
         "All issues were successfully auto-fixed",
     )
     assert_that(result.residual_unknown).is_true()
-    assert_that(result.residual_unknown_reason).contains("Failed to parse")
+    assert_that(result.residual_unknown_reason).is_not_none().contains(
+        "Failed to parse",
+    )
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues_count).is_equal_to(
         1 if failed_stage in {"fix", "verify"} else 0,
@@ -484,7 +489,7 @@ def test_incomplete_fix_preserves_findings_summary_and_verbose_output(
     result = prepared_oxlint.fix(["test.js"], {"verbose_fix_output": True})
 
     assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "Failed to parse 1",
         "Found 1 issue(s) that cannot be auto-fixed",
         "test.js - Use const",
@@ -608,7 +613,7 @@ def test_executor_fold_preserves_unknown_fix_accounting(
         expected_failures += 1
     assert_that(result.parse_failures_count).is_equal_to(expected_failures)
     assert_that(result.residual_unknown).is_true()
-    assert_that(result.residual_unknown_reason).is_not_empty()
+    assert_that(result.residual_unknown_reason).is_not_none().is_not_empty()
     assert_that(result.duration_seconds).is_not_none()
     assert_that(result.success).is_false()
     assert_that(result.fixed_issues_count).is_none()

@@ -21,6 +21,141 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.189.0] - 2026-12-12
+
+### Added
+
+- **docker**: run Node tools on real Node in the tools image (#3657) (7d9a899)
+
+### Changed
+
+- Black: with `enforce.line_length` set, Black's check and format now use that one value
+  for formatting and for Black's E501 line-length check. Previously the E501 check used
+  the native `line-length`, so lines between the native and enforced limits now stop
+  failing Black's check when the enforced limit is higher, and start failing when it is
+  lower. Black and Ruff each add one note naming both values when `enforce.line_length`
+  overrides their own `line-length`. Without `enforce.line_length`, nothing changes
+  (#3068).
+
+### Fixed
+
+- **black**: format and check at one resolved line length (#3659) (e4592a6)
+
+## [0.188.2] - 2026-12-12
+
+### Changed
+
+- **binary**: build Linux binaries in a `manylinux_2_28` container on ubuntu-26.04
+  runners (#3643) (9669db9)
+
+### Fixed
+
+- **astro-check**: never report a pass for a check that did not run (#3656) (66355d4)
+
+## [0.188.1] - 2026-12-12
+
+### Fixed
+
+- **baseline**: require certified coverage before pruning entries (#3646) (303c316)
+
+## [0.188.0] - 2026-12-12
+
+### Added
+
+- **commitlint**: lint a single message from stdin (#3649) (f91a22c)
+
+## [0.187.0] - 2026-12-12
+
+### Added
+
+- **install**: install pinned companion npm packages with commitlint (#3640) (1b1810a)
+
+## [0.186.2] - 2026-12-12
+
+### Fixed
+
+- **npm**: declare glibc for Linux packages and explain musl errors (#3639) (2c91876)
+
+## [0.186.1] - 2026-12-12
+
+### Changed
+
+- **docker**: run a real semgrep scan as an image smoke test (#3638) (d9bbac7)
+
+### Fixed
+
+- **reporting**: report incomplete results from structured fields in the table and JSON
+  (#3633) (cee294c)
+
+## [0.186.0] - 2026-12-11
+
+### Added
+
+- **cli**: add opt-in detailed exit codes that separate no verdict from findings (#3632)
+  (f0e5382)
+
+## [0.185.0] - 2026-12-11
+
+### Added
+
+- **semgrep**: name the timeout options correctly and expose missing native flags
+  (#3634) (94ef914)
+
+## [0.184.3] - 2026-12-11
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3608) (ae16100)
+- allow Docker Hub's S3 blob host in Docker allowlists (#3605) (ae8ee4d)
+- **deps**: catch up on all Renovate updates (#3606) (1d6ab8f)
+
+### Fixed
+
+- **svelte-check**: stop printing the registry-fallback notice on every run (#3631)
+  (bb26059)
+
+## [0.184.2] - 2026-12-09
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3600) (39404aa)
+
+### Fixed
+
+- **docker**: run bundled commitlint with bun auto-install off (#3602) (adccc72)
+
+## [0.184.1] - 2026-12-09
+
+### Changed
+
+- **deps**: catch up on all Renovate updates (#3597) (eb6dd1d)
+
+### Fixed
+
+- **ci**: drop the unresolvable actions.githubusercontent.com egress host (#3598)
+  (872d9dd)
+
+## [0.184.0] - 2026-12-03
+
+### Added
+
+- **site**: redesign the site with the Workbench theme and task-based docs (#1914)
+  (a2cae70)
+
+### Changed
+
+- **security**: extend Semgrep-lock exceptions to 2027-01-05 (#3588) (303baf4)
+
+### Fixed
+
+- **ci**: prepare Python for Pages builds (#3594) (7481aef)
+
+## [0.183.4] - 2026-11-30
+
+### Fixed
+
+- **incremental**: record files as checked only after the tool has run (#3583) (884a149)
+
 ## [0.183.3] - 2026-11-20
 
 ### Fixed

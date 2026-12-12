@@ -363,7 +363,7 @@ main() {
 			# Copy htmlcov directory
 			echo -e "${YELLOW}Copying htmlcov to ${dest_dir}...${NC}"
 			if [ -d "htmlcov" ]; then
-				cp -rv htmlcov/ "$dest_dir/" 2>&1 && echo -e "${GREEN}✓ htmlcov copied successfully${NC}" || echo -e "${RED}✗ Could not copy htmlcov${NC}"
+				cp -Rv htmlcov/ "$dest_dir/" 2>&1 && echo -e "${GREEN}✓ htmlcov copied successfully${NC}" || echo -e "${RED}✗ Could not copy htmlcov${NC}"
 			else
 				echo -e "${RED}✗ htmlcov directory not found${NC}"
 			fi

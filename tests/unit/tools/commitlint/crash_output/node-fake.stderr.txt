@@ -1,0 +1,14 @@
+file:///private/tmp/clscen/fake/commitlint.config.mjs:1
+throw new Error("bad config\n✖   config invalid [type-empty]");
+      ^
+
+Error: bad config
+✖   config invalid [type-empty]
+    at file:///private/tmp/clscen/fake/commitlint.config.mjs:1:7
+    at #evaluateSync (node:internal/modules/esm/module_job:702:24)
+    at ModuleJobSync.run (node:internal/modules/esm/module_job:687:25)
+    at node:internal/modules/esm/loader:698:42 {
+  filepath: '/private/tmp/clscen/fake/commitlint.config.mjs'
+}
+
+Node.js v26.15.0

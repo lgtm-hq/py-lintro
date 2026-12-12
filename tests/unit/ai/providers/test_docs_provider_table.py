@@ -47,14 +47,19 @@ def _marked_block(*, name: str) -> str:
         The text between the markers.
 
     Raises:
-        AssertionError: If the markers are missing, so a silently dropped
-            marker fails loudly instead of asserting on nothing.
+        AssertionError: If the markers are missing, duplicated or malformed.
     """
     pattern = re.compile(
         rf"<!-- BEGIN SNAPSHOT: {re.escape(name)} -->(.*?)<!-- END SNAPSHOT: {re.escape(name)} -->",
         re.DOTALL,
     )
-    match = pattern.search(_DOC.read_text(encoding="utf-8"))
+    text = _DOC.read_text(encoding="utf-8")
+    for marker in ("BEGIN", "END"):
+        if text.count(f"<!-- {marker} SNAPSHOT: {name} -->") != 1:
+            raise AssertionError(
+                f"docs/ai-features.md needs exactly one '{name}' block",
+            )
+    match = pattern.search(text)
     if match is None:
         raise AssertionError(f"docs/ai-features.md has no '{name}' generated block")
     return match.group(1)

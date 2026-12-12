@@ -1,8 +1,9 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # =============================================================================
 # Lintro Tools Base Image
 # =============================================================================
-# Pre-built external linting toolchains (Rust, Node/bun, ~40 linter binaries).
+# Pre-built external linting toolchains (Rust, Node.js, bun, ~40 linter
+# binaries).
 # Published as ghcr.io/lgtm-hq/lintro-tools by
 # .github/workflows/docker-tools-publish.yml (weekly maintenance rebuilds) and
 # .github/workflows/docker-tools-candidate.yml (Renovate tool-version bumps).
@@ -20,12 +21,14 @@
 # root Dockerfile until the FROM flip lands (see issue #1360).
 # =============================================================================
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS tools
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS node-runtime
 
-ARG BUN_VERSION=1.4.4
-ARG UV_VERSION=0.13.7
+FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS tools
+
+ARG BUN_VERSION=1.4.5
+ARG UV_VERSION=0.13.14
 ARG PIP_VERSION=26.2.2
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.5
 
 LABEL maintainer="lgtm-hq"
 LABEL org.opencontainers.image.source="https://github.com/lgtm-hq/py-lintro"
@@ -59,6 +62,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
+    libatomic1 \
+    libstdc++6 \
     libbrotli1 \
     build-essential \
     cppcheck \
@@ -70,6 +75,16 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libbrotli1)" ge '1.1.0-2+deb13u1' && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+# Bun installs the linters, but real Node runs them without fetching missing
+# modules (#3619). Read the expected version from Renovate's single FROM pin.
+COPY --from=node-runtime /usr/local/bin/node /opt/node/bin/node
+RUN --mount=type=bind,source=docker/tools.Dockerfile,target=/tmp/tools.Dockerfile \
+    ln -s /opt/node/bin/node /usr/local/bin/node && \
+    expected=$(awk -F '[:-]' '/^FROM node:/ {print $2}' /tmp/tools.Dockerfile) && \
+    test "$(node --version)" = "v${expected}" && \
+    node -e 'if (process.versions.bun) process.exit(1)' && \
+    ldd /opt/node/bin/node | awk '/not found/ {print; missing=1} END {exit missing}'
 
 # Release downloads retry transient transport errors (e.g. curl 92, an HTTP/2
 # stream reset): one dropped connection on a single platform otherwise fails the
@@ -91,7 +106,6 @@ RUN --mount=type=cache,target=/root/.cache/bun,sharing=locked \
     mv "bun-linux-${BUN_ARCH}/bun" /usr/local/bin/bun && \
     chmod +x /usr/local/bin/bun && \
     ln -sf /usr/local/bin/bun /usr/local/bin/bunx && \
-    ln -sf /usr/local/bin/bun /usr/local/bin/node && \
     rm -rf /tmp/bun* /tmp/SHASUMS256.txt
 
 # hadolint ignore=DL3003,SC2086
@@ -204,6 +218,7 @@ RUN chgrp -R tools /opt/cargo /opt/rustup /opt/bun /opt/semgrep-venv /opt/uv-too
 
 RUN echo "=== Verifying all tools ===" && \
     bun --version && uv --version && go version && \
+    test "$(command -v node)" -ef /opt/node/bin/node && \
     cargo --version && rustc --version && \
     rustfmt --version && cargo clippy --version && cargo audit --version && \
     cargo deny --version && actionlint --version && bandit --version && \

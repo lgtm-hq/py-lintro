@@ -386,7 +386,7 @@ def test_mcp_fallback_errors_are_context_execution_failures(
     with pytest.raises(McpError) as raised:
         _raise_context_error(exc=error)
     assert_that(str(raised.value)).contains("GitHub refused", "local fetch failed")
-    assert_that(raised.value.envelope.detail).contains_entry(
+    assert_that(raised.value.envelope.detail).is_not_none().contains_entry(
         context_error=code.value,
         kind="context_unavailable",
     )

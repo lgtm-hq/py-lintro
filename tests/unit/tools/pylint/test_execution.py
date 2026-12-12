@@ -141,9 +141,12 @@ def test_check_nonzero_empty_report_is_visible_failure(
     assert_that(result.issues_count).is_zero()
     assert_that(result.issues).is_empty()
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).contains(f"status {returncode}", "fail-under")
+    assert_that(result.output).is_not_none().contains(
+        f"status {returncode}",
+        "fail-under",
+    )
     if stderr:
-        assert_that(result.output).contains(stderr)
+        assert_that(result.output).is_not_none().contains(stderr)
     rendered = format_tool_output(
         tool_name=result.name,
         output=result.output or "",
@@ -271,7 +274,7 @@ def test_check_usage_error_is_a_failure_not_a_pass(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("doesn't exist")
+    assert_that(result.output).is_not_none().contains("doesn't exist")
 
 
 @pytest.mark.parametrize(
@@ -405,7 +408,7 @@ def test_check_unparseable_output_is_a_parse_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(result.output).contains("R0801")
+    assert_that(result.output).is_not_none().contains("R0801")
 
 
 def test_check_timeout_is_reported(
@@ -430,7 +433,7 @@ def test_check_timeout_is_reported(
 
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("pylint:timeout=")
+    assert_that(result.output).is_not_none().contains("pylint:timeout=")
 
 
 def test_check_no_python_files_skips_early(

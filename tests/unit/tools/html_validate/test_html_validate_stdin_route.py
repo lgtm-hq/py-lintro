@@ -319,7 +319,7 @@ def test_a_stdin_timeout_stops_the_run_and_keeps_counted_findings(
     assert_that(result.success).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues_count).is_equal_to(len(result.issues)).is_equal_to(1)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{tmp_path / '[a].html'}: ",
         "timed out",
         "not run on 2 file(s) because an earlier html-validate call timed out: "
@@ -352,7 +352,7 @@ def test_a_launch_failure_keeps_earlier_findings_and_names_the_file(
     assert_that({str(issue.file) for issue in result.issues}).is_equal_to(
         {"page.html", str(tmp_path / "[a].html")},
     )
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         f"{tmp_path / '[b].html'}: html-validate could not be started",
     )
 
@@ -387,12 +387,15 @@ def test_a_file_under_an_ignore_file_is_held_back(tmp_path: Path) -> None:
 
     assert_that(fake.calls).is_empty()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"'[slug].html': {IGNORE_NOT_INAPPLICABLE}: ",
         ".htmlvalidateignore",
         "not inspected",
     )
-    assert_that(result.output).does_not_contain("transform", "cannot be read")
+    assert_that(result.output).is_not_none().does_not_contain(
+        "transform",
+        "cannot be read",
+    )
 
 
 def _reason(tmp_path: Path, path: str, *, cwd: Path | None = None) -> str | None:
@@ -510,7 +513,7 @@ def test_a_symlink_anywhere_holds_the_file_back(tmp_path: Path, linked: str) -> 
 
     reason = _reason(tmp_path, path, cwd=cwd)
 
-    assert_that(reason).starts_with(f"{SYMLINKED_PATH}: ")
+    assert_that(reason).is_not_none().starts_with(f"{SYMLINKED_PATH}: ")
 
 
 _JSON = ".htmlvalidate.json"
@@ -710,7 +713,7 @@ def test_npx_is_checked_again_from_each_stdin_directory(tmp_path: Path) -> None:
 
     reason = route.hold_back_reason("nested[slug]/page.html")
 
-    assert_that(reason).starts_with(
+    assert_that(reason).is_not_none().starts_with(
         f"{PIN_NOT_VERIFIABLE} from {route_dir}: only npx is available and a "
         f"node_modules tree exists at {(route_dir / 'node_modules').as_posix()}",
     )
@@ -793,7 +796,7 @@ def test_a_nested_bin_under_npx_holds_the_file_back_and_keeps_siblings(
     assert_that([str(issue.file) for issue in result.issues]).is_equal_to(
         ["index.html"],
     )
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"'nested[slug]/page.html': {PIN_NOT_VERIFIABLE} from {route_dir}",
         "not inspected",
     )
@@ -867,7 +870,7 @@ def test_merge_keeps_every_finding_and_sums_parse_failures() -> None:
     )
     assert_that(merged.issues_count).is_equal_to(2)
     assert_that(merged.parse_failures_count).is_equal_to(3)
-    assert_that(merged.output).contains("a.html", "[b].html")
+    assert_that(merged.output).is_not_none().contains("a.html", "[b].html")
     assert_that(merged.cwd).is_equal_to("/r")
 
 
@@ -908,7 +911,7 @@ def test_merge_of_a_failed_part_is_an_incomplete_run() -> None:
 
     assert_that(merged.execution_failed).is_true()
     assert_that(merged.inspected_files).is_none()
-    assert_that(merged.output).contains("printed no report")
+    assert_that(merged.output).is_not_none().contains("printed no report")
     assert_that([issue.file for issue in merged.issues]).is_equal_to(["a.html"])
 
 
@@ -936,7 +939,7 @@ def test_merge_keeps_counts_and_every_reason_beside_a_timeout() -> None:
     assert_that(merged.findings_complete).is_false()
     assert_that(merged.inspected_files).is_none()
     assert_that(merged.issues_count).is_equal_to(len(merged.issues)).is_equal_to(2)
-    assert_that(merged.output).contains(
+    assert_that(merged.output).is_not_none().contains(
         "/r/[c].html: html-validate could not be started",
         "/r/[t].html: timed out",
     )

@@ -109,6 +109,8 @@ def _load_rule_pack(path: Path) -> RulePackInfo:
     Returns:
         The pack's rule IDs and the flags Lintro acts on.
     """
+    # Only packaged data without merge keys. The layer contract forbids
+    # importing lintro.utils from lintro.rules.
     rules = yaml.safe_load(path.read_text(encoding="utf-8"))["rules"]
     includes = [
         glob for rule in rules for glob in rule.get("paths", {}).get("include", [])

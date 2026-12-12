@@ -295,7 +295,7 @@ def test_check_no_cargo_toml(
     result = rustfmt_plugin.check([str(test_file)], {})
 
     assert_that(result).is_not_none()
-    assert_that(result.output).contains("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("No Cargo.toml found")
 
 
 # --- Integration tests for rustfmt fix command ---

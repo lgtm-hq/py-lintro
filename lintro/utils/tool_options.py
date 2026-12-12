@@ -6,6 +6,7 @@ Handles parsing of CLI tool options and coercing string values to typed Python v
 from collections.abc import Mapping
 
 from lintro.enums.boolean_string import BooleanString
+from lintro.enums.commitlint_message_source import STDIN_MESSAGE_OPTION
 
 
 def _coerce_value(raw: str) -> object:
@@ -94,7 +95,7 @@ def parse_tool_options(tool_options: str | None) -> dict[str, dict[str, object]]
 
 
 #: Option names lintro sets internally. ``--tool-options`` may not supply them.
-RESERVED_TOOL_OPTIONS = frozenset({"_baseline_coverage"})
+RESERVED_TOOL_OPTIONS = frozenset({"_baseline_coverage", STDIN_MESSAGE_OPTION})
 
 
 def merge_private_tool_options(

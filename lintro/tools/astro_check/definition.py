@@ -14,6 +14,7 @@ Example:
 
 from __future__ import annotations
 
+import re
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -56,6 +57,60 @@ _ASTRO_CONFIG_NAMES: tuple[str, ...] = (
 ASTRO_CHECK_OPTION_TYPES: OptionSchema = {
     "root": (str, "string path"),
 }
+
+# The summary every completed ``astro check`` run prints, findings or not:
+# ``Result (3 files):``. A zero exit without it checked nothing (#3630).
+_RESULT_SUMMARY: re.Pattern[str] = re.compile(r"^Result \(\d+ files?\):", re.MULTILINE)
+
+# Astro's own error when the project lacks the packages ``astro check`` loads.
+# It is printed only after astro has declined to install them, which with
+# ``CI`` set it always does, exiting 1 (#3630).
+_MISSING_PACKAGES: re.Pattern[str] = re.compile(
+    r"`@astrojs/check` and `typescript` packages are required",
+)
+
+_MISSING_PACKAGES_HINT: str = (
+    "astro check did not run: the project does not have @astrojs/check and "
+    "typescript installed\n"
+    "Add them to the project and run lintro again, for example:\n"
+    "  bun add -d @astrojs/check typescript\n"
+    "  npm install -D @astrojs/check typescript\n"
+    "lintro never installs them for you."
+)
+
+_CANNOT_FIND_MODULE_HINT: str = (
+    "astro check configuration error: a module or type definition is missing\n"
+    "This usually means dependencies aren't installed.\n"
+    "Suggestions:\n"
+    "  - Run 'bun install' or 'npm install' in your project\n"
+    "  - Use '--auto-install' flag to auto-install dependencies"
+)
+
+
+def _failure_output(*, success: bool, output: str) -> str:
+    """Word an ``astro check`` run that produced no verdict.
+
+    The first line is what the summary table's Notes column quotes, so it
+    states the cause; astro's own output follows it.
+
+    Args:
+        success: Whether astro exited 0.
+        output: Astro's combined output, terminal codes removed.
+
+    Returns:
+        The result output, leading with the reason.
+    """
+    if _MISSING_PACKAGES.search(output):
+        lead = _MISSING_PACKAGES_HINT
+    elif "Cannot find module" in output or "Cannot find type definition" in output:
+        lead = _CANNOT_FIND_MODULE_HINT
+    elif success:
+        lead = "astro check exited 0 without reporting a result, so nothing was checked"
+    elif output:
+        return output
+    else:
+        return "astro check execution failed."
+    return f"{lead}\n\n{output}" if output else lead
 
 
 @register_tool
@@ -330,6 +385,7 @@ class AstroCheckPlugin(BaseToolPlugin):
                 "Please ensure astro is installed:\n"
                 "  - Run 'bun add astro' or 'npm install astro'\n"
                 "  - Or install globally: 'bun add -g astro'",
+                execution_failed=True,
             )
         except OSError as e:
             logger.error("[astro-check] Failed to run astro check: {}", e)
@@ -337,56 +393,51 @@ class AstroCheckPlugin(BaseToolPlugin):
                 ToolOutcome(execution=Checked(success=False)),
                 name=self.definition.name,
                 output="astro check execution failed: " + str(e),
+                execution_failed=True,
             )
 
-        # Parse output
-        all_issues = parse_astro_check_output(output=output or "")
-        issues_count = len(all_issues)
+        return self._result_from_run(success=success, output=output or "")
 
-        # Normalize output for fallback analysis
-        normalized_output = strip_ansi_codes(output) if output else ""
+    def _result_from_run(self, *, success: bool, output: str) -> ToolResult:
+        """Turn one finished ``astro check`` run into a result.
 
-        # Handle dependency errors
-        if not success and issues_count == 0 and normalized_output:
-            if (
-                "Cannot find module" in normalized_output
-                or "Cannot find type definition" in normalized_output
-            ):
-                helpful_output = (
-                    f"Astro check configuration error:\n{normalized_output}\n\n"
-                    "This usually means dependencies aren't installed.\n"
-                    "Suggestions:\n"
-                    "  - Run 'bun install' or 'npm install' in your project\n"
-                    "  - Use '--auto-install' flag to auto-install dependencies"
-                )
-                return ToolResult.from_outcome(
-                    ToolOutcome(execution=Checked(success=False)),
-                    name=self.definition.name,
-                    output=helpful_output,
-                )
+        The exit status decides whether the check ran: with ``CI`` set astro
+        exits 1 instead of prompting, so a non-zero exit without findings is
+        an execution failure. A zero exit counts as a verdict only when astro
+        printed its ``Result (N files):`` summary, which every completed run
+        prints; without it nothing was checked, and a pass would be false
+        (#3630).
 
-            # Generic failure
+        Args:
+            success: Whether astro exited 0.
+            output: Combined stdout and stderr.
+
+        Returns:
+            The check verdict, or an execution failure that says why.
+        """
+        issues = parse_astro_check_output(output=output)
+        normalized_output = strip_ansi_codes(output).strip()
+        if issues:
             return ToolResult.from_outcome(
-                ToolOutcome(execution=Checked(success=False)),
+                ToolOutcome(
+                    execution=Checked(success=False, inspected_files=True),
+                    issues_count=len(issues),
+                ),
                 name=self.definition.name,
-                output=normalized_output or "astro check execution failed.",
+                output=None,
+                issues=issues,
             )
-
-        if not success and issues_count == 0:
+        if success and _RESULT_SUMMARY.search(normalized_output):
             return ToolResult.from_outcome(
-                ToolOutcome(execution=Checked(success=False)),
+                ToolOutcome(execution=Checked(success=True, inspected_files=True)),
                 name=self.definition.name,
-                output="astro check execution failed.",
+                output=None,
             )
-
         return ToolResult.from_outcome(
-            ToolOutcome(
-                execution=Checked(success=issues_count == 0, inspected_files=True),
-                issues_count=issues_count,
-            ),
+            ToolOutcome(execution=Checked(success=False)),
             name=self.definition.name,
-            output=None,
-            issues=all_issues,
+            output=_failure_output(success=success, output=normalized_output),
+            execution_failed=True,
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> NoReturn:

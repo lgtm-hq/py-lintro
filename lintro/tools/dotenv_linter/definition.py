@@ -35,6 +35,7 @@ from lintro.tools.core.option_validators import (
     normalize_str_or_list,
     validate_bool,
 )
+from lintro.utils.option_paths import option_safe_path
 
 if TYPE_CHECKING:
     pass
@@ -152,7 +153,7 @@ class DotenvLinterPlugin(BaseToolPlugin):
         exclude_opt = self.options.get("exclude")
         if isinstance(exclude_opt, list):
             for path in exclude_opt:
-                args.extend(["--exclude", str(path)])
+                args.extend(["--exclude", option_safe_path(str(path))])
 
         skip_checks_opt = self.options.get("skip_checks")
         if isinstance(skip_checks_opt, list):

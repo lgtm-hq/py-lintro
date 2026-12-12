@@ -204,7 +204,7 @@ def test_resolve_tsgolint_prefers_node_modules(
     (bin_dir / "oxlint-tsgolint").write_text("#!/bin/sh\n")
 
     resolved = oxlint_doctor._resolve_tsgolint()
-    assert_that(resolved).contains("oxlint-tsgolint")
+    assert_that(resolved).is_not_none().contains("oxlint-tsgolint")
 
 
 def test_resolve_tsgolint_bunx_fallback(

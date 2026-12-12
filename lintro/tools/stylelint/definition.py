@@ -54,6 +54,7 @@ from lintro.tools.core.readable_paths import (
     run_on_readable_paths,
     unread_paths_reason,
 )
+from lintro.utils.option_paths import option_safe_path
 
 # Constants for Stylelint configuration
 STYLELINT_DEFAULT_TIMEOUT: int = 30
@@ -393,7 +394,7 @@ class StylelintPlugin(BaseToolPlugin):
         opts = merged_options if merged_options is not None else self.options
         explicit = opts.get("config")
         if explicit:
-            cmd.extend(["--config", str(explicit)])
+            cmd.extend(["--config", option_safe_path(str(explicit))])
         return cmd
 
     @staticmethod

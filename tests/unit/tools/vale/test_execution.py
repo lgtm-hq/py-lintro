@@ -124,7 +124,7 @@ def test_check_skips_when_no_config(vale_plugin: ValePlugin, tmp_path: Path) -> 
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("Skipping vale")
+    assert_that(result.output).is_not_none().contains("Skipping vale")
 
 
 def test_check_returns_early_when_skipping(
@@ -187,4 +187,4 @@ def test_check_runtime_error_is_not_clean(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("E201")
+    assert_that(result.output).is_not_none().contains("E201")

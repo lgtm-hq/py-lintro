@@ -271,7 +271,7 @@ def test_check_with_no_shell_files(
     result = shellcheck_plugin.check([str(non_shell_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")
 
 
 # Tests for ShellcheckPlugin.fix method

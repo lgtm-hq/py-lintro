@@ -26,15 +26,18 @@ concurrency:
 jobs:
   dependency-review:
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-dependency-review.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-dependency-review.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       fail-on-severity: high
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: scorecard
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the scorecard preset baseline.
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
+      # The reusable accepts only github-tooling (lgtm-ci v0.120.0 rejects any
+      # other preset name).
+      egress-preset: github-tooling
+      # Full list (replace semantics): the reusable passes allowed-endpoints
+      # verbatim to step-security/harden-runner, so a non-empty value must
+      # include the github-tooling preset baseline plus the OSV, deps.dev and
+      # scorecard hosts below (carried over from the former scorecard preset).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443

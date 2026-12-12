@@ -127,10 +127,10 @@ def test_doc_url_routes_known_builtins_to_official_rule_files(
         rules_page: Expected rule-reference Markdown filename.
     """
     url = spectral_plugin.doc_url(code)
-    assert_that(url).starts_with(
+    assert_that(url).is_not_none().starts_with(
         "https://github.com/stoplightio/spectral/blob/develop/docs/reference/",
     )
-    assert_that(url).contains(f"{rules_page}#{code.lower()}")
+    assert_that(url).is_not_none().contains(f"{rules_page}#{code.lower()}")
 
 
 @pytest.mark.parametrize(

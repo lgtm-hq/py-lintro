@@ -439,3 +439,76 @@ def _assert_files_reach_the_tool(
         assert_that(reached).described_as(
             f"{tool_name} {scope}: {relative!r} never reached the tool: {commands}",
         ).is_true()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "target", "keys"),
+    [
+        ("bandit", "a.py", ("configfile", "baseline")),
+        ("dotenv_linter", ".env", ("exclude",)),
+        ("gitleaks", "a.py", ("config", "baseline_path")),
+        ("mypy", "a.py", ("config_file", "cache_dir")),
+        ("oxfmt", "a.js", ("config", "ignore_path")),
+        ("oxlint", "a.js", ("config", "tsconfig")),
+        ("pytest", "test_a.py", ("junitxml", "html_report")),
+        ("semgrep", "a.py", ("config",)),
+        ("stylelint", "a.css", ("config",)),
+        ("svelte-check", "a.svelte", ("tsconfig",)),
+        ("trufflehog", "a.py", ("config", "exclude_paths")),
+        ("tsc", "a.ts", ("project",)),
+        ("vale", "a.md", ("config",)),
+        ("vue-tsc", "a.vue", ("project",)),
+    ],
+)
+def test_file_options_are_passed_as_paths(
+    tool_name: str,
+    target: str,
+    keys: tuple[str, ...],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep path-valued options out of option and response-file parsing.
+
+    Args:
+        tool_name: Registered plugin to run.
+        target: Source file accepted by the plugin.
+        keys: Options whose values are filesystem paths.
+        tmp_path: Directory for source and configuration files.
+        monkeypatch: Fixture for the working directory and process recorder.
+    """
+    monkeypatch.chdir(tmp_path)
+    commands = _stub_processes(monkeypatch)
+    plugin = type(ToolRegistry.get(tool_name))()
+    _write(tmp_path, target, "")
+    options = {key: f"@{key}.json" for key in keys}
+    for path in options.values():
+        _write(tmp_path, path, "{}")
+    plugin.set_options(**options)
+    plugin.check([target], {})
+    tokens = [token for argv, _ in commands for token in argv]
+    for path in options.values():
+        assert_that(tokens).contains(f"./{path}").does_not_contain(path)
+
+
+def test_pytest_ignore_paths_are_literal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pass exact exclusions as paths while leaving globs out of pytest argv.
+
+    Args:
+        tmp_path: Directory for the sample test file.
+        monkeypatch: Fixture for the working directory and process recorder.
+    """
+    monkeypatch.chdir(tmp_path)
+    commands = _stub_processes(monkeypatch)
+    plugin = type(ToolRegistry.get("pytest"))()
+    _write(tmp_path, "test_a.py", "")
+    plugin.exclude_patterns = ["@skip/", "-skip", "*.tmp"]
+    plugin.check(["test_a.py"], {})
+    tokens = [token for argv, _ in commands for token in argv]
+    assert_that(tokens).contains("./@skip", "./-skip").does_not_contain(
+        "@skip",
+        "-skip",
+        "*.tmp",
+    )

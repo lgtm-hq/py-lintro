@@ -165,13 +165,13 @@ def test_scanner_with_unreadable_version_fails_the_run(
         "output of `osv-scanner --version`, which printed "
         f"{_QUOTED}.",
     )
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "security scanner did not run, so nothing was scanned",
         _QUOTED,
         "LINTRO_ALLOW_VERSION_LAG does not apply",
         f"Install {pinned}, the version lintro tests.",
     )
-    assert_that(result.output).does_not_contain("\n")
+    assert_that(result.output).is_not_none().does_not_contain("\n")
 
 
 def test_other_tool_with_unreadable_version_still_runs(
@@ -213,8 +213,8 @@ def test_missing_scanner_keeps_the_missing_tool_result(
 
     result = _refusal(tmp_path)
 
-    assert_that(result.unavailable_reason).contains("not found")
-    assert_that(result.unavailable_reason).does_not_contain(
+    assert_that(result.unavailable_reason).is_not_none().contains("not found")
+    assert_that(result.unavailable_reason).is_not_none().does_not_contain(
         "security scanner did not run",
         "Could not read a version",
     )
@@ -279,4 +279,4 @@ def test_cached_unreadable_version_is_refused_again(
 
     assert_that(_runs(binary)).is_equal_to(probes + 1 if old_format else probes)
     assert_that(result.success).is_false()
-    assert_that(result.unavailable_reason).contains(_QUOTED)
+    assert_that(result.unavailable_reason).is_not_none().contains(_QUOTED)

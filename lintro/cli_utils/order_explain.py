@@ -418,6 +418,7 @@ def emit_order_explanation(
     paths: Sequence[str],
     tool_option_dict: dict[str, dict[str, object]] | None = None,
     ignore_conflicts: bool = False,
+    error_exit_code: int = 1,
     **scope: Unpack[OrderScanOptions],
 ) -> NoReturn:
     """Print the ``--explain-order`` output and exit without running any tool.
@@ -428,11 +429,12 @@ def emit_order_explanation(
         paths: Paths the run would have scanned.
         tool_option_dict: Parsed CLI tool options, overriding file configuration.
         ignore_conflicts: Mirror of the run's conflict-selection flag.
+        error_exit_code: Exit code for an invalid tool selection.
         **scope: Scan settings: dry_run, exclude, include_venv and diff_base.
 
     Raises:
-        SystemExit: Always. ``0`` once the order is printed, ``1`` when the
-            tool selection itself is invalid.
+        SystemExit: Always. ``0`` once the order is printed,
+            ``error_exit_code`` when the tool selection itself is invalid.
     """
     try:
         lines = explain_order_lines(
@@ -445,7 +447,7 @@ def emit_order_explanation(
         )
     except ValueError as exc:
         click.echo(str(exc), err=True)
-        raise SystemExit(1) from exc
+        raise SystemExit(error_exit_code) from exc
     for line in lines:
         click.echo(line)
     raise SystemExit(0)

@@ -52,7 +52,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           # The gate script itself talks to api.github.com only; the remaining
@@ -95,7 +95,7 @@ jobs:
        (github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-version-pr.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-version-pr.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       ecosystems: python
       # Never armed: a version PR is merged deliberately after its generated
@@ -113,11 +113,13 @@ jobs:
       # .github/SECURITY.md keeps a version-agnostic table. Logic lives in
       # dedicated scripts, not inline runs.
       version-update-script: scripts/ci/finalize-version-pr.py
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       # Paired with release-auto-tag.yml (egress-preset: github-tooling).
       # Guarded by test_release_workflows_use_paired_egress_presets.
-      egress-preset: pypi
+      # lgtm-ci v0.120.0 accepts only github-minimal or release-version-pr
+      # here; release-version-pr is its default (github-tooling plus PyPI).
+      egress-preset: release-version-pr
       # Since lgtm-ci v0.50.0 the enforcing harden-runner step runs before
       # preset resolution, so the preset's extra hosts never reach it and
       # pip is blocked from PyPI (#1287, lgtm-hq/lgtm-ci#512). Pass the

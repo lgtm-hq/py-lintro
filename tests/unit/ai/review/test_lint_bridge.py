@@ -559,4 +559,6 @@ def test_review_digest_keeps_other_tools_when_black_config_is_bad(
     assert_that(digest).contains("F401")
     black = next(result for result in results if result.name == "black")
     assert_that(black.unavailable).is_true()
-    assert_that(black.output).contains("Tool execution failed: ValueError")
+    assert_that(black.output).is_not_none().contains(
+        "Tool execution failed: ValueError",
+    )

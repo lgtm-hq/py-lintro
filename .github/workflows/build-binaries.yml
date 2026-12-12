@@ -25,7 +25,7 @@ permissions: {}
 # two stay equal. Artifact URL lookup may still consult the manifest, so the
 # continue-on-error retry below remains as belt-and-suspenders (#1487, #1513).
 env:
-  UV_VERSION: '0.13.7'
+  UV_VERSION: '0.13.14'
 
 jobs:
   generate-man-page:
@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -62,18 +62,18 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Install uv
         id: setup-uv
         continue-on-error: true
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
       - name: Install uv (retry)
         if: steps.setup-uv.outcome == 'failure'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -133,7 +133,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           # The sigstore hosts and token.actions.githubusercontent.com serve
@@ -167,12 +167,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Install uv
         id: setup-uv
         continue-on-error: true
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -181,7 +181,7 @@ jobs:
       # one retry runs on a warm network path. See #1513 / #1487.
       - name: Install uv (retry)
         if: steps.setup-uv.outcome == 'failure'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -336,11 +336,11 @@ jobs:
   build-linux:
     name: Build Linux Binary
     runs-on: ${{ matrix.runner }}
-    # 25 min compile + 20 min smoke + 15 min setup/diagnostic headroom.
-    # The smoke step's 20-minute budget used to sit inside a 35-minute job
-    # that already spent 25 minutes on compile, so the parent could cancel a
-    # valid smoke test.
-    timeout-minutes: 60
+    # 25 min compile + 20 min smoke + 15 min floor-distro smoke + 15 min
+    # setup/diagnostic headroom. The smoke step's 20-minute budget used to sit
+    # inside a 35-minute job that already spent 25 minutes on compile, so the
+    # parent could cancel a valid smoke test.
+    timeout-minutes: 75
     permissions:
       # See the macOS job: read-only on the repository and the release.
       contents: read
@@ -355,12 +355,16 @@ jobs:
       attestations: write
     strategy:
       fail-fast: false
+      # #3622: the runner image no longer decides the glibc floor. The
+      # compile runs in the manylinux_2_28 builder image that
+      # scripts/build/glibc_floor.py names, so the runners can track the
+      # newest Ubuntu while the binary keeps running on glibc 2.28.
       matrix:
         include:
           - arch: x64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
 
     steps:
       - name: Harden Runner
@@ -375,8 +379,13 @@ jobs:
         # the harden-runner version before touching this list.
         # The sigstore hosts and token.actions.githubusercontent.com serve
         # the attest step (OIDC token, Fulcio certificate, Rekor entry).
+        # #3622: quay.io and its CDN hosts serve both container images, the
+        # manylinux builder and the AlmaLinux floor distro the smoke test
+        # runs in (blob pulls redirect to cdn01.quay.io as of 2026-12; the
+        # other CDN names are its siblings). No Docker Hub host is needed.
+        # The container's own pypi/nuitka traffic uses the hosts above.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -399,38 +408,37 @@ jobs:
             tuf-repo-cdn.sigstore.dev:443
             timestamp.sigstore.dev:443
             oauth2.sigstore.dev:443
+            quay.io:443
+            cdn.quay.io:443
+            cdn01.quay.io:443
+            cdn02.quay.io:443
+            cdn03.quay.io:443
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # #3071: setup, compile, verify, registry smoke, finalize, builtin
+      # index, glibc floor check and floor-distro smoke run through the
+      # shared actions under .github/actions/binary/, the same ones
+      # binary-build-pr.yml runs on pull requests. Release-asset reuse,
+      # attestation and the uploads stay here, in this job only. Composite
+      # steps cannot carry timeout-minutes, so the bounds stay on these
+      # caller steps.
+      #
+      # Host Python and the pinned uv (with one setup-uv retry, #1513 /
+      # #1487). The uv binary is mounted read-only into the builder
+      # container, so the container syncs with the same uv version.
+      - name: Set up build host
+        uses: ./.github/actions/binary/setup
         with:
-          python-version: '3.14'
+          uv-version: ${{ env.UV_VERSION }}
 
-      - name: Install uv
-        id: setup-uv
-        continue-on-error: true
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-
-      # First connections after harden-runner's egress filtering activates
-      # can stall past setup-uv's manifest-fetch timeout;
-      # one retry runs on a warm network path. See #1513 / #1487.
-      - name: Install uv (retry)
-        if: steps.setup-uv.outcome == 'failure'
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-
-      # #1897/#2577: kept in lockstep with the macOS job above - binary builds
-      # never install the dev test stack, and always the `mcp` extra.
-      - name: Install dependencies
-        run: |
-          uv sync --group build --extra mcp --no-default-groups
+      # #3622: no host `uv sync` here. The dependencies are synced inside the
+      # builder container (scripts/build/manylinux_build.sh, with the same
+      # #1897/#2577 flags as the macOS job), into an environment outside the
+      # mounted checkout, so a host-built .venv can never reach the compile.
 
       # #2435: see the macOS job — the reuse check and the `if:` guards it
       # feeds are kept identical across the two jobs.
@@ -459,13 +467,12 @@ jobs:
         # binary.
         if: steps.reuse.outputs.reuse != 'true'
         timeout-minutes: 25
-        run: |
-          HOST_ARCH="${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
-          uv run --no-default-groups --extra mcp python scripts/build/build_linux.py \
-            --arch "$HOST_ARCH" \
-            --skip-verify
-        env:
-          PYTHONUNBUFFERED: '1'
+        # #3622: pulls the digest-pinned manylinux_2_28 builder and compiles
+        # inside it with `docker run`; every other step of this job stays on
+        # the host. The binary lands at dist/nuitka/lintro as before.
+        uses: ./.github/actions/binary/compile-linux
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: Stop memory sampler
         if: always()
@@ -490,7 +497,9 @@ jobs:
         # from a same-run artifact written only after this step and the smoke
         # test passed on an earlier attempt of this same job.
         if: steps.reuse.outputs.reuse != 'true'
-        run: scripts/build/verify_built_binary.sh dist/nuitka/lintro
+        uses: ./.github/actions/binary/verify
+        with:
+          binary: dist/nuitka/lintro
 
       # #2006: --version/--help pass even when the frozen binary ships an empty
       # tool registry. This asserts the registry is actually populated.
@@ -500,21 +509,47 @@ jobs:
         # 9 min of script-internal timeouts (120s + 120s + 300s) plus slack for
         # the cold onefile extraction each of the three invocations may pay.
         timeout-minutes: 20
-        run: python3 scripts/ci/smoke-test-binary.py dist/nuitka/lintro
+        uses: ./.github/actions/binary/registry-smoke
+        with:
+          binary: dist/nuitka/lintro
 
-      # Kept symmetric with the macOS job: both call sites pass the arch
-      # through env so the two never drift apart.
+      # The action takes the arch through inputs and hands it to the script
+      # through env, never template expansion in the shell.
       - name: Finalize binary
         id: sha256
         # See the macOS job.
         if: steps.reuse.outputs.reuse != 'true'
-        env:
-          BUILD_ARCH: ${{ matrix.arch }}
-        run: >-
-          scripts/build/finalize_binary.sh
-          dist/nuitka/lintro
-          "dist/nuitka/lintro-linux-$BUILD_ARCH"
-          "linux-$BUILD_ARCH"
+        uses: ./.github/actions/binary/finalize
+        with:
+          source: dist/nuitka/lintro
+          destination: dist/nuitka/lintro-linux-${{ matrix.arch }}
+          label: linux-${{ matrix.arch }}
+
+      # #3622: the floor smoke runs scripts/ci/smoke-test-binary.py, which
+      # reads the gitignored lintro/plugins/_builtin_index.py. With no host
+      # `uv sync`, only the in-container build writes it, and that step is
+      # skipped when a rerun reuses the release asset. The generator is
+      # stdlib-only, so it runs on the host on every attempt.
+      - name: Generate builtin tool index
+        uses: ./.github/actions/binary/builtin-index
+
+      # #3622: the glibc floor gate. Reads the ELF version requirements of
+      # the launcher and of every ELF file the binary unpacks, and fails above
+      # the GLIBC / GLIBCXX / CXXABI ceilings in scripts/build/glibc_floor.py.
+      # Not gated on reuse: a release asset reused by a rerun is checked too.
+      - name: Check glibc floor
+        uses: ./.github/actions/binary/glibc-floor
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+      # #3622: --version, a real `check` and an MCP round trip with the binary
+      # running on a distribution whose glibc is exactly the floor. Not gated
+      # on reuse, like the floor gate above.
+      - name: Smoke-test on glibc floor distro
+        timeout-minutes: 15
+        uses: ./.github/actions/binary/floor-smoke
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
 
       # #2562: see the macOS job — hard-fails, skipped on reuse.
       - name: Attest build provenance

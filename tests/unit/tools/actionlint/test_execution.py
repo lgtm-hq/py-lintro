@@ -30,7 +30,7 @@ def test_check_restricts_to_workflow_files(
     result = actionlint_plugin.check([str(other_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No GitHub workflow files")
+    assert_that(result.output).is_not_none().contains("No GitHub workflow files")
 
 
 def test_check_with_clean_workflow(

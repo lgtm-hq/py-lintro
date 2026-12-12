@@ -410,6 +410,98 @@ def _tools_dockerfile_uv_version() -> str:
 
 _BINARY_WORKFLOWS = (_BUILD_BINARY_WORKFLOW, _PUBLISH_BINARIES_WORKFLOW)
 
+# #3071: the pull-request build of the Linux binaries. It runs the same shared
+# composite actions as build-binaries.yml's build-linux job.
+_BINARY_PR_WORKFLOW = "binary-build-pr.yml"
+
+_LOCAL_ACTION_PREFIX = "./.github/actions/"
+
+_ACTION_INPUT_RE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
+
+
+def _load_local_action(*, uses: str) -> dict[str, Any]:
+    """Load a local composite action by its ``uses:`` reference.
+
+    Args:
+        uses: A ``./.github/actions/<name>`` reference.
+
+    Returns:
+        The parsed ``action.yml``.
+    """
+    path = _REPO_ROOT / uses.removeprefix("./") / "action.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert_that(data).described_as(uses).is_instance_of(dict)
+    return cast(dict[str, Any], data)
+
+
+def _render_action_inputs(value: Any, *, inputs: dict[str, str]) -> Any:
+    """Replace ``${{ inputs.X }}`` in a composite step with the caller's value.
+
+    Args:
+        value: A composite step, or any value inside one.
+        inputs: Input name to the value the caller passes (or the default).
+
+    Returns:
+        The value with every known input expression substituted.
+    """
+    if isinstance(value, str):
+        return _ACTION_INPUT_RE.sub(
+            lambda match: inputs.get(match.group(1), match.group(0)),
+            value,
+        )
+    if isinstance(value, dict):
+        return {
+            key: _render_action_inputs(item, inputs=inputs)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_render_action_inputs(item, inputs=inputs) for item in value]
+    return value
+
+
+def _expand_step(step: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the steps one workflow step runs, inlining local composites.
+
+    A step that calls a local composite action is replaced by the action's
+    own steps, with the caller's ``with:`` values (or the input defaults)
+    substituted for ``${{ inputs.X }}``. Any other step is returned as is.
+
+    Args:
+        step: One workflow step.
+
+    Returns:
+        The effective steps, in order.
+    """
+    uses = str(step.get("uses") or "")
+    if not uses.startswith(_LOCAL_ACTION_PREFIX):
+        return [step]
+    action = _load_local_action(uses=uses)
+    runs = action["runs"]
+    if runs.get("using") != "composite":
+        return [step]
+    declared = action.get("inputs") or {}
+    given = step.get("with") or {}
+    inputs = {
+        name: str(given.get(name, spec.get("default", "")))
+        for name, spec in declared.items()
+    }
+    expanded: list[dict[str, Any]] = []
+    for inner in runs["steps"]:
+        expanded.extend(_expand_step(_render_action_inputs(inner, inputs=inputs)))
+    return expanded
+
+
+def _expand_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Inline every local composite action in a job's steps.
+
+    Args:
+        steps: A job's steps.
+
+    Returns:
+        The steps the job effectively runs, in order.
+    """
+    return [inner for step in steps for inner in _expand_step(step)]
+
 
 def _uv_commands(script: str) -> list[list[str]]:
     """Extract the ``uv`` invocations from a workflow ``run:`` script.

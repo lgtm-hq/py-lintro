@@ -188,6 +188,7 @@ def test_concurrent_writer_cannot_change_file_during_management_scan(
             name="ruff",
             success=True,
             inspected_files=True,
+            findings_complete=True,
             inspected_paths=frozenset({finding.file}),
         )
         return RunArtifact(tool_results=[fixed], workspace_root=workspace)

@@ -30,7 +30,8 @@ from lintro.models.core.tool_outcome import (
 )
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
-from lintro.utils.tool_metadata import normalize_tool_metadata
+from lintro.utils.result_reason import incomplete_reason
+from lintro.utils.tool_metadata import normalize_tool_metadata, tool_diagnostics
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
@@ -139,6 +140,31 @@ def _unavailable_fields(execution: Unavailable) -> dict[str, Any]:
     return data
 
 
+def _incomplete_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize why a result is no complete verdict, from its structured fields.
+
+    ``status`` stays ``failed`` for such a result; these fields say why, so a
+    consumer need not read it off ``output`` (#3612).
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``incomplete: true`` and ``incomplete_reason`` for an incomplete
+        result, and ``diagnostics`` when the tool reported any. Like the
+        other collections, an empty ``diagnostics`` list is left out.
+    """
+    data: dict[str, Any] = {}
+    reason = incomplete_reason(result)
+    if reason is not None:
+        data["incomplete"] = True
+        data["incomplete_reason"] = reason
+    diagnostics = tool_diagnostics(result.metadata)
+    if diagnostics:
+        data["diagnostics"] = diagnostics
+    return data
+
+
 def serialize_tool_result(
     result: ToolResult,
     *,
@@ -172,9 +198,11 @@ def serialize_tool_result(
         ``issues_count``, ``skipped``, ``skip_reason``, ``timed_out`` and
         ``output``; plus ``parse_failures_count`` when set, ``execution_failed``
         and ``residual_unknown`` (with its reason) when set,
-        ``fixed``/``remaining`` in FIX mode, normalized ``metadata`` when
-        present, and ``issues`` when any exist. ``status`` names the execution
-        verdict; unavailable results also carry ``unavailable: true`` and
+        ``fixed``/``remaining`` in FIX mode, ``incomplete`` and
+        ``incomplete_reason`` for an incomplete result, ``diagnostics`` when
+        the tool reported any, normalized ``metadata`` when present, and
+        ``issues`` when any exist. ``status`` names the execution verdict;
+        unavailable results also carry ``unavailable: true`` and
         ``unavailable_reason`` separately from deliberate skip evidence, plus
         ``probe_failure`` (``binary_missing`` or ``probe_timeout``) when the
         probe knows its cause and ``probe_seconds`` when it timed out.
@@ -233,6 +261,7 @@ def serialize_tool_result(
                 data["remaining"] = remaining if remaining is not None else 0
     if action == Action.FIX and isinstance(execution, Unavailable):
         data.update(net_resolved=None, fixed=None, remaining=None)
+    data.update(_incomplete_fields(result))
     metadata = result.metadata
     if metadata:
         normalized_metadata = normalize_tool_metadata(metadata)

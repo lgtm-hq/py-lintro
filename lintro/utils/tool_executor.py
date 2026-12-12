@@ -11,7 +11,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from lintro.enums.action import Action, normalize_action
-from lintro.exceptions.errors import UnsafeCommandError
+from lintro.enums.tool_name import ToolName
+from lintro.exceptions.errors import ToolSelectionError, UnsafeCommandError
 from lintro.models.core.run_artifact import RunArtifact
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager, verify_pass
@@ -24,6 +25,8 @@ from lintro.utils.execution.exit_codes import (
     DEFAULT_EXIT_CODE_SUCCESS,
     DEFAULT_REMAINING_COUNT,
     aggregate_tool_results,
+    failure_exit_code,
+    usage_error_exit_code,
 )
 
 # Aliased to its historical private name: external callers and tests have
@@ -55,6 +58,10 @@ from lintro.utils.execution.run_preflight import (
     resolve_diff_scope,
 )
 from lintro.utils.execution.run_renderer import _write_artifacts, render_run
+from lintro.utils.execution.stdin_message import (
+    read_stdin_message,
+    with_stdin_message,
+)
 from lintro.utils.execution.tool_configuration import (
     SkippedTool,
     configure_tool_for_execution,
@@ -63,6 +70,7 @@ from lintro.utils.execution.tool_configuration import (
     resolve_run_formatting,
 )
 from lintro.utils.gates import execute_gates
+from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
 from lintro.utils.output import OutputManager
 from lintro.utils.refused_command import command_refusal, mark_refused_command
@@ -173,6 +181,12 @@ def build_run_context(
         clean_stdout_output=clean_stdout_output,
         group_by=group_by,
         profile=profile,
+        # Only ``lintro check`` honours the detailed contract; a dry-run
+        # preview selects with FIX, so it keeps fmt's 0/1 contract.
+        exit_code_detail=(
+            selection_action == Action.CHECK
+            and lintro_config.execution.exit_code_detail is True
+        ),
     )
 
 
@@ -354,6 +368,13 @@ def _execute_tools_sequential(
             result = classify_runner_failure(
                 result,
                 command=executed_command(tool, result),
+            )
+            # Only now, with the whole result known, are files recorded as
+            # checked (#3578); a run that raises never gets here.
+            result = finish_incremental_run(
+                tool,
+                result,
+                record=ctx.action == Action.CHECK,
             )
             result = replace(result, duration_seconds=time.monotonic() - started)
 
@@ -614,10 +635,18 @@ def execute_run(
         )
     except ValueError as e:
         logger.console_output(f"Error: {e}")
+        # A bad ``--tools`` value is the user's argument (2 when detailed); any
+        # other ValueError is an operational failure with no verdict (3).
+        exit_code = (
+            usage_error_exit_code(detail=ctx.exit_code_detail)
+            if isinstance(e, ToolSelectionError)
+            else failure_exit_code(detail=ctx.exit_code_detail)
+        )
         return RunArtifact(
             action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
+            exit_code=exit_code,
             early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
         )
 
     tools_to_run = tools_result.to_run
@@ -682,19 +711,6 @@ def execute_run(
             color="cyan",
         )
 
-    diff_scope = resolve_diff_scope(
-        diff_base=diff_base,
-        paths=paths,
-        logger=logger,
-    )
-    if diff_scope.failed:
-        return RunArtifact(
-            action=ctx.action,
-            exit_code=DEFAULT_EXIT_CODE_FAILURE,
-            early_exit=True,
-        )
-    resolved_diff_base = diff_scope.base
-
     # Parse tool options once for all tools
     from lintro.utils.tool_options import (
         merge_private_tool_options,
@@ -713,6 +729,45 @@ def execute_run(
 
     # Create UnifiedConfigManager once before the loop
     config_manager = UnifiedConfigManager()
+
+    # commitlint:message_from=stdin reads lintro's stdin once, here, before
+    # any prompt or tool can touch it; a wrong invocation is a usage error.
+    stdin_message = read_stdin_message(
+        action=ctx.action,
+        tools_to_run=tools_to_run,
+        config_options=config_manager.get_tool_config(
+            ToolName.COMMITLINT.value,
+        ).lintro_tool_config,
+        cli_options=tool_option_dict.get(ToolName.COMMITLINT.value, {}),
+    )
+    if stdin_message.error is not None:
+        logger.console_output(f"Error: {stdin_message.error}")
+        return RunArtifact(
+            action=ctx.action,
+            exit_code=usage_error_exit_code(detail=ctx.exit_code_detail),
+            early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
+        )
+    if stdin_message.message is not None:
+        # Stdin mode lints one message, not files: ``--diff`` has nothing to
+        # narrow, so its git preflight is skipped rather than allowed to fail
+        # a run that never needed git.
+        with_stdin_message(tool_option_dict, stdin_message.message)
+        resolved_diff_base = None
+    else:
+        diff_scope = resolve_diff_scope(
+            diff_base=diff_base,
+            paths=paths,
+            logger=logger,
+        )
+        if diff_scope.failed:
+            return RunArtifact(
+                action=ctx.action,
+                exit_code=failure_exit_code(detail=ctx.exit_code_detail),
+                early_exit=True,
+                exit_code_detail=ctx.exit_code_detail,
+            )
+        resolved_diff_base = diff_scope.base
 
     lintro_config = ctx.lintro_config
 

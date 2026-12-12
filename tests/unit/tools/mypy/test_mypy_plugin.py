@@ -338,8 +338,10 @@ def test_check_runs_from_project_root_for_single_file(
     assert_that(result.success).is_true()
     assert_that(captured["cwd"]).is_equal_to(str(project_root))
     # The target path is relative to the project root, not the file's basename.
-    assert_that(captured["cmd"]).contains(os.path.join("pkg", "sub", "mod.py"))
-    assert_that(captured["cmd"]).does_not_contain("mod.py")
+    assert_that(captured["cmd"]).is_instance_of(list).contains(
+        os.path.join("pkg", "sub", "mod.py"),
+    )
+    assert_that(captured["cmd"]).is_instance_of(list).does_not_contain("mod.py")
 
 
 def test_check_target_is_relative_to_root_not_basename(

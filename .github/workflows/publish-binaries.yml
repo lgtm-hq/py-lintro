@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           # Sparse checkout plus the gh CLI's API endpoint (unreached on the
@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           # pipelines/results-receiver: actions/download-artifact reaches the
@@ -96,7 +96,6 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
-            actions.githubusercontent.com:443
             pipelines.actions.githubusercontent.com:443
             results-receiver.actions.githubusercontent.com:443
             pypi.org:443
@@ -139,7 +138,7 @@ jobs:
 
       - name: Dispatch formula update
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/trigger-homebrew-update@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/trigger-homebrew-update@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
         with:
           formula: lintro
           version: ${{ steps.version.outputs.version }}

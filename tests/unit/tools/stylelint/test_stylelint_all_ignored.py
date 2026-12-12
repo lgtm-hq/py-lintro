@@ -87,8 +87,8 @@ def test_fix_all_ignored_stops_before_fixing(
     assert_that(result.success).is_true()
     assert_that(result.no_files).is_true()
     assert_that(result.inspected_files).is_false()
-    assert_that(result.fixed_issues_count).is_zero()
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(result.output).is_equal_to(STYLELINT_ALL_IGNORED_MESSAGE)
 
 
@@ -284,7 +284,10 @@ def test_backslash_only_run_never_invokes_stylelint(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains("'dir\\\\file.css'", "not inspected")
+    assert_that(result.output).is_not_none().contains(
+        "'dir\\\\file.css'",
+        "not inspected",
+    )
 
 
 def test_mixed_run_lints_only_readable_paths_and_stays_incomplete(
@@ -311,4 +314,6 @@ def test_mixed_run_lints_only_readable_paths_and_stays_incomplete(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues).extracting("code").is_equal_to(["color-hex-length"])
-    assert_that(result.output).starts_with("Stylelint was not run on 1 file(s)")
+    assert_that(result.output).is_not_none().starts_with(
+        "Stylelint was not run on 1 file(s)",
+    )

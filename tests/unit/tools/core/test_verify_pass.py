@@ -451,7 +451,7 @@ def test_fold_replaces_the_tools_own_residual_without_double_counting() -> None:
     assert_that(folded.remaining_issues_count).is_equal_to(1)
     assert_that(folded.issues_count).is_equal_to(1)
     assert_that(folded.fixed_issues_count).is_equal_to(9)
-    assert_that(folded.output).contains(
+    assert_that(folded.output).is_not_none().contains(
         VERIFY_NOTE_TEMPLATE.format(residual=1, previous=2),
     )
 
@@ -488,7 +488,7 @@ def test_fold_keeps_a_failed_mutation_failed_even_with_no_residual() -> None:
     folded = results[0]
     assert_that(folded.success).is_false()
     assert_that(folded.remaining_issues_count).is_equal_to(0)
-    assert_that(folded.output).contains("could not parse config")
+    assert_that(folded.output).is_not_none().contains("could not parse config")
 
 
 def test_fold_keeps_pre_fix_issues_when_the_check_timed_out() -> None:
@@ -1559,13 +1559,13 @@ def test_the_verify_baseline_reads_the_incremental_cache_without_writing_it(
     cache_file.write_text(
         json.dumps(
             {
+                "format_version": file_cache.CACHE_FORMAT_VERSION,
                 "tool_name": "black",
                 "fingerprints": {
-                    str(unchanged): {
-                        "path": str(unchanged),
-                        "mtime": stat.st_mtime,
-                        "size": stat.st_size,
-                    },
+                    str(unchanged): file_cache.FileFingerprint.of(
+                        str(unchanged),
+                        stat,
+                    ).to_dict(),
                 },
             },
         ),
@@ -1922,7 +1922,7 @@ def test_a_failed_verification_reports_the_residual_as_unknown(
     assert_that(folded.fixed_issues_count).is_none()
     assert_that(folded.remaining_issues_count).is_none()
     assert_that(folded.success).is_false()
-    assert_that(folded.output).contains("residual unknown")
+    assert_that(folded.output).is_not_none().contains("residual unknown")
 
 
 @pytest.mark.parametrize("has_findings", [False, True])
@@ -1971,7 +1971,7 @@ def test_answered_verify_measures_residual_after_execution_failure(
     assert_that(result.residual_unknown_reason).is_none()
     assert_that(result.duration_seconds).is_equal_to(2.0)
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Batch execution failed")
+    assert_that(result.output).is_not_none().contains("Batch execution failed")
 
 
 def test_an_unresolvable_tool_is_a_third_unknown_cause(
@@ -2093,11 +2093,13 @@ def test_non_oxlint_parse_failures_keep_accounting_unknown_and_retain_reasons(
         "/repo/c.py",
     )
     if parse_source == "mutation":
-        assert_that(result.residual_unknown_reason).contains(
+        assert_that(result.residual_unknown_reason).is_not_none().contains(
             "initial ruff report incomplete",
         )
     if verify_timeout:
-        assert_that(result.residual_unknown_reason).contains(TIMED_OUT_REASON)
+        assert_that(result.residual_unknown_reason).is_not_none().contains(
+            TIMED_OUT_REASON,
+        )
 
 
 @pytest.mark.parametrize(

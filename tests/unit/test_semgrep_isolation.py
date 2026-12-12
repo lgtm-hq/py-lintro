@@ -220,3 +220,78 @@ def test_install_semgrep_script_help_and_dry_run() -> None:
     assert_that(dry_run.returncode).is_equal_to(0)
     assert_that(dry_run.stdout).contains("[DRY-RUN]")
     assert_that(dry_run.stdout).contains("uv pip sync")
+
+
+_STUB_UV = """#!/bin/sh
+# Stand-in for uv: `venv DIR` fabricates a venv with the semgrep entry points;
+# `pip sync|check` are no-ops.
+if [ "$1" = venv ]; then
+	mkdir -p "$2/bin"
+	for n in python semgrep pysemgrep semgrep-core; do
+		printf '#!/bin/sh\\necho "$0"\\n' > "$2/bin/$n"
+		chmod 0755 "$2/bin/$n"
+	done
+fi
+"""
+
+
+def _install_with_stub_uv(tmp_path: Path) -> tuple[Path, Path]:
+    """Run the installer against a stub uv and return its venv and bin dirs.
+
+    Args:
+        tmp_path: Scratch directory holding the stub, venv and bin dir.
+
+    Returns:
+        The fabricated venv directory and the directory that received symlinks.
+    """
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    stub = stub_dir / "uv"
+    stub.write_text(_STUB_UV, encoding="utf-8")
+    stub.chmod(0o755)
+    venv, bin_dir = tmp_path / "venv", tmp_path / "bin"
+    # Prime bin_dir with what older installs left behind: a symlink into the
+    # venv and a launcher script. The installer must replace both, not write
+    # through them into the venv.
+    (venv / "bin").mkdir(parents=True)
+    bin_dir.mkdir()
+    for name in ("python", "semgrep", "pysemgrep", "semgrep-core"):
+        (venv / "bin" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (venv / "bin" / name).chmod(0o755)
+    (bin_dir / "semgrep").symlink_to(venv / "bin" / "semgrep")
+    (bin_dir / "pysemgrep").write_text(
+        "#!/bin/sh\n# launcher from semgrep/semgrep#11979\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # nosec B603 - fixed argv, shell=False, stub uv
+        [str(_INSTALL_SCRIPT), "--venv", str(venv), "--bin-dir", str(bin_dir)],
+        cwd=_REPO_ROOT,
+        env={"PATH": f"{stub_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    return venv, bin_dir
+
+
+def test_install_semgrep_symlinks_the_venv_entry_points(tmp_path: Path) -> None:
+    """semgrep, pysemgrep and semgrep-core are symlinks into the venv.
+
+    Semgrep 1.189.0 fixes the CPython 3.15 stack-limit crash (#11979), so the
+    stack-capping launchers earlier releases needed are gone. A launcher or
+    symlink an older install left behind is replaced, never written through.
+
+    Args:
+        tmp_path: Scratch directory for the stubbed install.
+    """
+    venv, bin_dir = _install_with_stub_uv(tmp_path)
+
+    for name in ("semgrep", "pysemgrep", "semgrep-core"):
+        link = bin_dir / name
+        assert_that(link.is_symlink()).described_as(name).is_true()
+        assert_that(link.resolve()).is_equal_to((venv / "bin" / name).resolve())
+        text = (venv / "bin" / name).read_text(encoding="utf-8")
+        assert_that(text).described_as(f"{name} venv script").is_equal_to(
+            "#!/bin/sh\n",
+        )

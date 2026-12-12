@@ -16,6 +16,7 @@ from lintro.utils.console import (
     get_summary_value,
     get_tool_emoji,
 )
+from lintro.utils.result_reason import incomplete_note, residual_unknown_detail
 from lintro.utils.tool_metadata import get_ai_count, tool_notes
 
 # Constants
@@ -137,6 +138,57 @@ def _non_run_status_label(result: ToolResult) -> str:
     if isinstance(result.outcome.execution, Unavailable):
         return f"{_YELLOW}⚠️  UNAVAIL{_RESET}"
     return f"{_YELLOW}⏭️  SKIP{_RESET}"
+
+
+def _notes_cell(parts: Sequence[str]) -> str:
+    """Join Notes column parts, each highlighted, in order.
+
+    Args:
+        parts: Plain-text notes; empty ones are left out.
+
+    Returns:
+        The parts joined by ``"; "``, or an empty string.
+    """
+    return "; ".join(f"{_YELLOW}{part}{_RESET}" for part in parts if part)
+
+
+def _annotation_notes(result: ToolResult) -> list[str]:
+    """List the notes a result carries beside its verdict.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        The suppression count note followed by the tool's own notes, without
+        repeats; empty entries are left for :func:`_notes_cell` to drop.
+    """
+    metadata = result.metadata
+    return [
+        _suppression_note(metadata),
+        *dict.fromkeys(note["summary"] for note in tool_notes(metadata)),
+    ]
+
+
+def _suppression_note(metadata: dict[str, Any]) -> str:
+    """Count a security tool's expired and stale suppressions.
+
+    Args:
+        metadata: The result's metadata.
+
+    Returns:
+        ``"<n> expired, <n> stale suppression(s)"`` naming the non-zero
+        counts, or an empty string.
+    """
+    suppressions = metadata.get("suppressions", [])
+    if not isinstance(suppressions, list):
+        return ""
+    statuses = [s.get("status") for s in suppressions if isinstance(s, dict)]
+    parts: list[str] = []
+    if expired := statuses.count("expired"):
+        parts.append(f"{expired} expired")
+    if stale := statuses.count("stale"):
+        parts.append(f"{stale} stale")
+    return f"{', '.join(parts)} suppression(s)" if parts else ""
 
 
 def count_affected_files(tool_results: Sequence[ToolResult]) -> int:
@@ -386,14 +438,35 @@ def print_summary_table(
                 ai_verified_value = _get_ai_verified_count(result)
                 ai_verified_display: str = f"{_GREEN}{ai_verified_value}{_RESET}"
                 ai_unverified_value = _get_ai_unverified_count(result)
-                if ai_unverified_value > 0:
-                    notes_display = f"{_YELLOW}{ai_unverified_value} unresolved{_RESET}"
-                elif residual_unknown:
-                    notes_display = f"{_YELLOW}{UNKNOWN_RESIDUAL_NOTE}{_RESET}"
-                elif _is_no_files_result(result):
-                    notes_display = f"{_YELLOW}{NO_FILES_NOTE}{_RESET}"
+                # Every note shows together (#3612): unresolved AI fixes, why
+                # the result is incomplete, suppression counts and the tool's
+                # own notes. An unmeasured residual keeps its own note and
+                # carries the reason, so the reason is not stated twice.
+                if residual_unknown:
+                    residual_detail = residual_unknown_detail(result)
+                    residual_note = (
+                        f"{UNKNOWN_RESIDUAL_NOTE} ({residual_detail})"
+                        if residual_detail
+                        else UNKNOWN_RESIDUAL_NOTE
+                    )
                 else:
-                    notes_display = ""
+                    residual_note = incomplete_note(result) or ""
+                notes_display = _notes_cell(
+                    [
+                        (
+                            f"{ai_unverified_value} unresolved"
+                            if ai_unverified_value > 0
+                            else ""
+                        ),
+                        (
+                            NO_FILES_NOTE
+                            if not residual_note and _is_no_files_result(result)
+                            else ""
+                        ),
+                        *_annotation_notes(result),
+                        residual_note,
+                    ],
+                )
 
                 # Remaining issues display
                 if isinstance(remaining_count, str):
@@ -428,20 +501,14 @@ def print_summary_table(
                     )
                     continue
 
-                # Check if this is an execution failure (timeout/error)
                 result_output = result.output or ""
 
-                has_execution_failure = result_output and (
-                    "timeout" in result_output.lower()
-                    or "error processing" in result_output.lower()
-                    or "tool execution failed" in result_output.lower()
-                )
+                # Read the failure from the producer's structured fields. The
+                # words in its output are not evidence: a clean run may print
+                # "timeout" (#3612).
+                has_execution_failure = result.execution_failed or result.timed_out
 
-                notes_display = (
-                    f"{_YELLOW}{NO_FILES_NOTE}{_RESET}"
-                    if _is_no_files_result(result)
-                    else ""
-                )
+                base_note = NO_FILES_NOTE if _is_no_files_result(result) else ""
 
                 # Check for framework deferral pattern in output
                 if (
@@ -449,42 +516,17 @@ def print_summary_table(
                     and result_output.startswith("SKIPPED:")
                     and "detected" in result_output
                 ):
-                    notes_display = f"{_YELLOW}deferred to framework checker{_RESET}"
+                    base_note = "deferred to framework checker"
 
-                # Surface stale/expired suppression counts for security tools
-                tool_meta = result.metadata
-                suppressions = tool_meta.get("suppressions", [])
-                if suppressions:
-                    stale = sum(
-                        1
-                        for s in suppressions
-                        if isinstance(s, dict) and s.get("status") == "stale"
-                    )
-                    expired = sum(
-                        1
-                        for s in suppressions
-                        if isinstance(s, dict) and s.get("status") == "expired"
-                    )
-                    parts: list[str] = []
-                    if expired:
-                        parts.append(f"{expired} expired")
-                    if stale:
-                        parts.append(f"{stale} stale")
-                    if parts:
-                        notes_display = (
-                            f"{_YELLOW}{', '.join(parts)} suppression(s){_RESET}"
-                        )
-                # Notes the tool attached to a complete result (#3352).
-                note_summaries = list(
-                    dict.fromkeys(note["summary"] for note in tool_notes(tool_meta)),
+                # Suppression counts, the tool's own notes (#3352) and the
+                # reason an incomplete result is incomplete all show together.
+                notes_display = _notes_cell(
+                    [
+                        base_note,
+                        *_annotation_notes(result),
+                        incomplete_note(result) or "",
+                    ],
                 )
-                if note_summaries:
-                    shown_notes = f"{_YELLOW}{'; '.join(note_summaries)}{_RESET}"
-                    notes_display = (
-                        f"{notes_display}; {shown_notes}"
-                        if notes_display
-                        else shown_notes
-                    )
 
                 if (has_execution_failure and issues_count == 0) or (
                     not success and issues_count == 0

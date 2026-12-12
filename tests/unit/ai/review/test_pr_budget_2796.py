@@ -277,7 +277,7 @@ def test_an_enforced_budget_leaves_parallelism_as_configured() -> None:
 
     assert_that(plan.max_parallel_calls).is_equal_to(4)
     # The budget is still the ceiling: parallel, but bounded.
-    assert_that(plan.budget.max_cost_usd).is_close_to(1.0, 1e-9)
+    assert_that(plan.budget.max_cost_usd).is_not_none().is_close_to(1.0, 1e-9)
 
 
 @pytest.mark.parametrize(

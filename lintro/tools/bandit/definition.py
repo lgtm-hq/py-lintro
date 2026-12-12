@@ -34,6 +34,7 @@ from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.utils.config import load_bandit_config
+from lintro.utils.option_paths import option_safe_path
 
 # Constants for Bandit configuration
 # Full-repo scans with B404/B603/B607 enabled routinely exceed 30s in CI.
@@ -418,11 +419,11 @@ class BanditPlugin(BaseToolPlugin):
 
         configfile_opt = self.options.get("configfile")
         if configfile_opt is not None:
-            cmd.extend(["-c", str(configfile_opt)])
+            cmd.extend(["-c", option_safe_path(str(configfile_opt))])
 
         baseline_opt = self.options.get("baseline")
         if baseline_opt is not None:
-            cmd.extend(["-b", str(baseline_opt)])
+            cmd.extend(["-b", option_safe_path(str(baseline_opt))])
 
         if self.options.get("ignore_nosec"):
             cmd.append("--ignore-nosec")
@@ -602,13 +603,16 @@ class BanditPlugin(BaseToolPlugin):
             # A clean report whose metrics name none of the requested files
             # scanned nothing: Bandit's own configuration excluded them all,
             # so the run is "no files", never an inspection (#3388).
-            if not issues and _scanned_files(bandit_data, ctx.files) == []:
+            scanned = _scanned_files(bandit_data, ctx.files)
+            if not issues and scanned == []:
                 logger.debug("[bandit] Bandit's configuration excluded every file")
                 return ToolResult.from_outcome(
                     ToolOutcome(execution=NoFiles()),
                     name=self.definition.name,
                     output=BANDIT_ALL_EXCLUDED_MESSAGE,
                 )
+            # Bandit's own metrics name the files it scanned (#3578).
+            self._record_checked(scanned or ())
 
             # Every record parsed and every file was scanned: the findings
             # are complete and can be baselined.

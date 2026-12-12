@@ -125,7 +125,7 @@ def test_real_check_and_diff_string_context_keep_only_actual_file(
     # The preview and final check both describe this one still-unformatted file.
     assert_that(result.issues).is_equal_to([expected, expected])
     assert_that(result.initial_issues_count).is_equal_to(1)
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(1)
     assert_that(result.parse_failures_count).is_none()
     assert_that(result.residual_unknown).is_false()
@@ -146,7 +146,7 @@ def test_real_string_mutation_and_clean_preview_keep_measured_counts(
     assert_that(result.success).is_true()
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.fixed_issues_count).is_equal_to(1)
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(result.initial_issues).extracting("file").is_equal_to(
         [string_file.name],
     )
@@ -163,9 +163,9 @@ def test_real_string_mutation_and_clean_preview_keep_measured_counts(
     assert_that(clean.success).is_true()
     assert_that(clean.issues).is_empty()
     assert_that(clean.issues_count).is_zero()
-    assert_that(clean.initial_issues_count).is_zero()
-    assert_that(clean.fixed_issues_count).is_zero()
-    assert_that(clean.remaining_issues_count).is_zero()
+    assert_that(clean.initial_issues_count).is_not_none().is_zero()
+    assert_that(clean.fixed_issues_count).is_not_none().is_zero()
+    assert_that(clean.remaining_issues_count).is_not_none().is_zero()
     assert_that(string_file.read_bytes()).is_equal_to(formatted)
 
 
@@ -216,7 +216,7 @@ def test_real_string_and_syntax_error_preserve_failure_and_baseline(
     )
     apply_baseline(artifact, baseline)
     assert_that(artifact.exit_code).is_equal_to(1)
-    assert_that(artifact.tool_results[0].baselined_count).is_zero()
+    assert_that(artifact.tool_results[0].baselined_count).is_not_none().is_zero()
     assert_that(artifact.tool_results[0].output).is_equal_to(result.output)
     assert_that(string_file.read_bytes()).is_equal_to(before)
     assert_that(broken.read_text(encoding="utf-8")).is_equal_to("def f(:\n")

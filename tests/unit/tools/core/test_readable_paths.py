@@ -95,7 +95,7 @@ def test_unreadable_paths_are_dropped_and_the_run_is_incomplete(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.output).starts_with("withheld [").contains(
+    assert_that(result.output).is_not_none().starts_with("withheld [").contains(
         "successfully auto-fixed",
     )
 
@@ -113,7 +113,7 @@ def test_fix_accounting_for_the_readable_paths_is_kept() -> None:
 
     assert_that(result.success).is_false()
     assert_that(result.fixed_issues_count).is_equal_to(1)
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
 
 
 def test_no_readable_path_never_runs_the_tool() -> None:
@@ -136,7 +136,7 @@ def test_readable_rest_ignored_by_the_tool_is_still_a_failure() -> None:
     assert_that(seen).is_length(1)
     assert_that(result.no_files).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).starts_with("unrun: ")
+    assert_that(result.output).is_not_none().starts_with("unrun: ")
 
 
 def test_all_readable_runs_unchanged_and_skip_passes_through() -> None:

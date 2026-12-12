@@ -29,6 +29,7 @@ from lintro.tools.core.batch_runner import (
     BatchCommands,
     BatchFixPolicy,
     BatchSuccess,
+    record_handed,
     run_batch_check,
     run_batch_fix,
 )
@@ -41,6 +42,7 @@ from lintro.tools.core.option_validators import (
     validate_str,
 )
 from lintro.tools.oxlint.parsing import OxlintOutputParser
+from lintro.utils.option_paths import option_safe_path
 
 # Constants for Oxlint configuration
 OXLINT_DEFAULT_TIMEOUT: int = 30
@@ -259,12 +261,12 @@ class OxlintPlugin(BaseToolPlugin):
         # Config file override
         config = options.get("config")
         if config:
-            args.extend(["--config", str(config)])
+            args.extend(["--config", option_safe_path(str(config))])
 
         # TypeScript config
         tsconfig = options.get("tsconfig")
         if tsconfig:
-            args.extend(["--tsconfig", str(tsconfig)])
+            args.extend(["--tsconfig", option_safe_path(str(tsconfig))])
 
         # Type-aware linting (requires oxlint-tsgolint + TypeScript >= 7.0)
         if options.get("type_aware"):
@@ -367,23 +369,27 @@ class OxlintPlugin(BaseToolPlugin):
         logger.debug(f"[OxlintPlugin] Running: {' '.join(cmd)} (cwd={ctx.cwd})")
 
         parser = OxlintOutputParser()
-        result = run_batch_check(
-            ctx,
-            plugin=self,
-            cmd=cmd,
-            parse=parser.parse,
-            policy=BatchCheckPolicy(
-                success=BatchSuccess.ISSUES_ONLY,
-                findings_exit_codes=OXLINT_FINDINGS_EXIT_CODES,
-                parse_stdout=True,
-                no_files=_is_no_files_result,
-                report_cwd=True,
-            ),
-            cwd=ctx.cwd,
-            on_timeout=lambda: self._create_timeout_result(
-                timeout_val=ctx.timeout,
+        result = record_handed(
+            self,
+            run_batch_check(
+                ctx,
+                plugin=self,
+                cmd=cmd,
+                parse=parser.parse,
+                policy=BatchCheckPolicy(
+                    success=BatchSuccess.ISSUES_ONLY,
+                    findings_exit_codes=OXLINT_FINDINGS_EXIT_CODES,
+                    parse_stdout=True,
+                    no_files=_is_no_files_result,
+                    report_cwd=True,
+                ),
                 cwd=ctx.cwd,
+                on_timeout=lambda: self._create_timeout_result(
+                    timeout_val=ctx.timeout,
+                    cwd=ctx.cwd,
+                ),
             ),
+            ctx.files,
         )
         return parser.finish(result)
 

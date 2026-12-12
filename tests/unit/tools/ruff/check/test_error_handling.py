@@ -28,7 +28,7 @@ def test_execute_ruff_check_handles_timeout(
         result = execute_ruff_check(mock_ruff_tool, ["/test/project"])
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
         # A timeout is an execution failure, not a lint finding: it never
         # inflates the issue counts; ``timed_out`` carries the signal (#1768).
         assert_that(result.issues_count).is_equal_to(0)
@@ -66,7 +66,7 @@ def test_execute_ruff_check_handles_format_timeout(
         result = execute_ruff_check(mock_ruff_tool, ["/test/project"])
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
         # The timeout contributes nothing; only the genuine lint finding
         # detected before it is counted, and ``timed_out`` carries the
         # execution-failure signal (#1768).

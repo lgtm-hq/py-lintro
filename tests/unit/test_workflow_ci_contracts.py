@@ -74,7 +74,7 @@ def test_version_hook_can_reach_artifact_results_service() -> None:
     options = release["jobs"]["version-pr"]["with"]
     allowed = set(str(options["allowed-endpoints"]).split())
 
-    assert_that(options["egress-policy"]).is_equal_to("audit")
+    assert_that(options["egress-policy"]).is_equal_to("block")
     assert_that(allowed).contains(
         "pipelines.actions.githubusercontent.com:443",
         "results-receiver.actions.githubusercontent.com:443",
@@ -109,7 +109,8 @@ def test_test_ci_has_no_path_classification_surface() -> None:
         "test-compat": [],
         "test-coverage": [],
         "test-shell": [],
-        "test-gate": ["test-compat", "test-coverage", "test-shell"],
+        "test-npm": [],
+        "test-gate": ["test-compat", "test-coverage", "test-shell", "test-npm"],
         "test-suite-coverage": ["test-gate"],
         "stage-coverage-html": ["test-coverage"],
     }
@@ -208,7 +209,7 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
     with_block = job["with"]
     assert_that(with_block["test-path"]).is_equal_to("tests/bats")
     assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     assert_that(set(str(with_block["allowed-endpoints"]).split())).contains(
         "github.com:443",
@@ -231,6 +232,89 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
         encoding="utf-8",
     )
     assert_that(script).contains(': "${SHELL_RESULT:?}"', "test-shell:${SHELL_RESULT}")
+
+
+def test_test_ci_runs_the_npm_launcher_tests_and_gates_on_them() -> None:
+    """CI must run the npm launcher's bun tests and the gate must count them.
+
+    ``npm/lintro/test`` covers the launcher's platform resolution, exec-bit
+    repair and C library check, but no workflow ran ``bun test`` until
+    #3623. The job runs the documented script (no inline shell), installs bun
+    with a SHA-pinned action, and ``test-gate`` passes its result to
+    ``evaluate-test-gate.sh``, which requires it. test-ci has no path filter,
+    so the job runs on every PR, ``npm/**`` changes included.
+    """
+    test_ci = _load_workflow(name="test-ci.yml")
+    job = test_ci["jobs"]["test-npm"]
+    steps = job["steps"]
+
+    run_steps = [str(step["run"]) for step in steps if "run" in step]
+    assert_that(run_steps).is_equal_to(["./scripts/ci/npm/test_launcher.sh"])
+    for step in steps:
+        if "uses" in step:
+            assert_that(str(step["uses"])).matches(r"@[0-9a-f]{40}$")
+    script = (_REPO_ROOT / "scripts" / "ci" / "npm" / "test_launcher.sh").read_text(
+        encoding="utf-8",
+    )
+    assert_that(script).contains("bun test npm/lintro")
+
+    gate = test_ci["jobs"]["test-gate"]
+    assert_that(gate["needs"]).contains("test-npm")
+    evaluate = [step for step in gate["steps"] if step.get("id") == "gate"]
+    assert_that(evaluate[0]["env"]["NPM_RESULT"]).is_equal_to(
+        "${{ needs.test-npm.result }}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("results", "expected_exit"),
+    [
+        (("success", "success", "success", "success"), 0),
+        (("skipped", "skipped", "skipped", "success"), 0),
+        (("success", "success", "success", "skipped"), 1),
+        (("success", "success", "success", "failure"), 1),
+        (("success", "failure", "success", "success"), 1),
+        (("cancelled", "success", "success", "success"), 1),
+    ],
+    ids=[
+        "all-success",
+        "reusable-jobs-skipped",
+        "npm-skipped",
+        "npm-failure",
+        "coverage-failure",
+        "compat-cancelled",
+    ],
+)
+def test_test_gate_requires_the_npm_job_to_succeed(
+    results: tuple[str, str, str, str],
+    expected_exit: int,
+) -> None:
+    """The gate fails on a failed job and on an npm job that did not succeed.
+
+    The reusable test jobs skip on draft pull requests, so a skip passes for
+    them. ``test-npm`` has no skip path of its own: a skipped result means it
+    did not run, which must not pass the required gate.
+
+    Args:
+        results: Results for test-compat, test-coverage, test-shell, test-npm.
+        expected_exit: Exit code the gate script must return.
+    """
+    compat, coverage, shell, npm = results
+    completed = subprocess.run(  # nosec B603 B607 - fixed argv, repo script
+        ["bash", str(_REPO_ROOT / "scripts" / "ci" / "evaluate-test-gate.sh")],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "COMPAT_RESULT": compat,
+            "COVERAGE_RESULT": coverage,
+            "SHELL_RESULT": shell,
+            "NPM_RESULT": npm,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert_that(completed.returncode).is_equal_to(expected_exit)
 
 
 def test_test_ci_suite_coverage_gate_mirrors_test_gate() -> None:
@@ -1402,7 +1486,7 @@ def test_dependency_vuln_gate_scopes_to_dependency_paths() -> None:
     so all four families must be watched, at any depth.
     """
     detect_step = _vuln_gate_step(uses_prefix=_VULN_DETECT_ACTION)
-    filters = yaml.safe_load(detect_step["with"]["filters"])
+    filters: dict[Any, Any] = yaml.safe_load(detect_step["with"]["filters"])
     deps = filters["deps"]
 
     assert_that(filters).contains_key("deps")
@@ -1597,7 +1681,7 @@ def test_renovate_does_not_track_cppcheck() -> None:
     manifest-vs-image gate requires the installed version to *equal* the
     manifest version, so a Renovate-driven bump to an upstream tag apt cannot
     supply would fail CI permanently rather than merely lag. The pin moves
-    only when the ``python:3.14-slim`` base image changes Debian release.
+    only when the ``python:3.15-slim`` base image changes Debian release.
     """
     config = json.loads(
         (_REPO_ROOT / "renovate.json").read_text(encoding="utf-8"),
@@ -1921,4 +2005,25 @@ def test_number_typed_reusable_inputs_are_never_block_scalars() -> None:
                 )
     assert_that(offenders).described_as(
         "number-typed lgtm-ci inputs passed as block scalars",
+    ).is_empty()
+
+
+def test_no_lgtm_ci_reusable_caller_audits_egress() -> None:
+    """No job calling an lgtm-ci reusable workflow may pass ``egress-policy: audit``.
+
+    lgtm-ci rejects every egress policy but ``block`` at job start (v0.119.1
+    fails with "egress-policy audit is not accepted"), so an audit caller turns
+    its whole job red. Each caller names a ``block`` policy or leaves the
+    reusable's own default, which is ``block``.
+    """
+    audited = sorted(
+        f"{path.name}:{job_id}"
+        for path in _workflow_paths()
+        for job_id, job in (_load_workflow(name=path.name).get("jobs") or {}).items()
+        if str(job.get("uses", "")).startswith("lgtm-hq/lgtm-ci/")
+        and str((job.get("with") or {}).get("egress-policy", "block")) != "block"
+    )
+
+    assert_that(audited).described_as(
+        "lgtm-ci reusable callers with an egress-policy other than block",
     ).is_empty()

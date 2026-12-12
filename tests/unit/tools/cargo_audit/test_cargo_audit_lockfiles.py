@@ -290,7 +290,10 @@ def test_every_lockfile_is_audited_and_each_finding_names_its_own(
     assert_that([e.file for e in entries if e]).is_equal_to(
         ["tools/second/Cargo.lock", "zeta/Cargo.lock"],
     )
-    assert_that(result.output).contains("tools/second/Cargo.lock", "zeta/Cargo.lock")
+    assert_that(result.output).is_not_none().contains(
+        "tools/second/Cargo.lock",
+        "zeta/Cargo.lock",
+    )
 
 
 def test_later_lockfiles_reuse_the_fetched_advisory_database(
@@ -349,7 +352,9 @@ def test_vendored_and_build_tree_copies_are_skipped_unless_included(
         "audit them, set the cargo_audit option include_vendored=True."
     )
     if include:
-        assert_that(result.output).does_not_contain("Not audited, lockfiles under")
+        assert_that(result.output).is_not_none().does_not_contain(
+            "Not audited, lockfiles under",
+        )
     else:
         assert_that(result.output).is_equal_to(note)
 
@@ -416,8 +421,10 @@ def test_excluded_lockfile_gets_the_same_answer_for_every_caller(
 
     assert_that(fake.audited()).is_equal_to([root / "app" / "Cargo.lock"])
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("excluded by lintro's exclude patterns (1): ")
-    assert_that(result.output).contains("vendor/dep/Cargo.lock.")
+    assert_that(result.output).is_not_none().contains(
+        "excluded by lintro's exclude patterns (1): ",
+    )
+    assert_that(result.output).is_not_none().contains("vendor/dep/Cargo.lock.")
 
 
 @pytest.mark.parametrize("kind", LAYOUTS)
@@ -450,10 +457,14 @@ def test_default_skip_reads_only_components_below_the_requested_root(
     )
     assert_that(result.issues_count).is_equal_to(2 if named else 1)
     if named:
-        assert_that(result.output).does_not_contain("Not audited, lockfiles under")
+        assert_that(result.output).is_not_none().does_not_contain(
+            "Not audited, lockfiles under",
+        )
     else:
-        assert_that(result.output).contains("lockfiles under a vendor/ or target/ ")
-        assert_that(result.output).contains("vendor/dep/Cargo.lock;")
+        assert_that(result.output).is_not_none().contains(
+            "lockfiles under a vendor/ or target/ ",
+        )
+        assert_that(result.output).is_not_none().contains("vendor/dep/Cargo.lock;")
 
 
 @pytest.mark.parametrize(
@@ -599,7 +610,7 @@ def test_a_failed_lockfile_fails_the_check_beside_clean_ones(
     assert_that(result.parse_failures_count).is_equal_to(
         1 if failure == "no-report" else 0,
     )
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "did not produce a complete report, not audited (1): b/Cargo.lock (",
     )
 
@@ -627,7 +638,7 @@ def test_one_timeout_budget_covers_every_lockfile(
     assert_that(fake.timeouts).is_equal_to([120.0, 70.0, 20.0])
     assert_that(result.timed_out).is_true()
     assert_that(result.success).is_false()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "timed out after 120s; not audited (1): d/Cargo.lock.",
     )
 
@@ -650,8 +661,10 @@ def test_timeout_next_to_a_failed_lockfile_names_both(
 
     assert_that(result.timed_out).is_true()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.failure_besides_timeout).contains("a/Cargo.lock")
-    assert_that(result.output).contains("not audited (2): b/Cargo.lock, c/Cargo.lock.")
+    assert_that(result.failure_besides_timeout).is_not_none().contains("a/Cargo.lock")
+    assert_that(result.output).is_not_none().contains(
+        "not audited (2): b/Cargo.lock, c/Cargo.lock.",
+    )
 
 
 def test_lockfile_path_starting_with_dash_is_not_an_option(
@@ -748,7 +761,7 @@ def test_incomplete_report_fails_and_keeps_its_valid_findings(
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues_count).is_equal_to(kept)
     assert_that([i.file for i in result.issues or []]).is_equal_to([str(bad)] * kept)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"did not produce a complete report, not audited (1): bad/Cargo.lock ({problem})",
     )
 
@@ -770,7 +783,7 @@ def test_exit_one_with_a_valid_report_is_a_complete_audit(
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.output).does_not_contain("not audited")
+    assert_that(result.output).is_not_none().does_not_contain("not audited")
 
 
 def test_empty_lockfile_is_not_audited(repo: Path, fake: _FakeCargoAudit) -> None:
@@ -787,7 +800,7 @@ def test_empty_lockfile_is_not_audited(repo: Path, fake: _FakeCargoAudit) -> Non
 
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "not audited (1): app/Cargo.lock (lockfile lists no packages)",
     )
 
@@ -832,7 +845,7 @@ def test_unreadable_lockfile_entries_fail_the_check_and_are_named(
     assert_that(result.no_files).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"named Cargo.lock but not a readable file (3): {', '.join(names)}.",
     )
 
@@ -858,7 +871,7 @@ def test_symlink_outside_the_project_is_audited_under_its_own_name(
 
     assert_that(fake.audited()).is_equal_to([link])
     assert_that([i.file for i in result.issues or []]).is_equal_to([str(link)])
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"linked/Cargo.lock is a symlink to {target}, outside the project; "
         "audited and reported as linked/Cargo.lock.",
     )
@@ -878,10 +891,10 @@ def test_long_lists_of_lockfiles_are_capped(repo: Path, fake: _FakeCargoAudit) -
     result = _check(fake, ["."], exclude=["vendor/"])
 
     shown = ", ".join(f"vendor/dep{index:02d}/Cargo.lock" for index in range(10))
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"exclude patterns (25): {shown} and 15 more.",
     )
-    assert_that(result.output).does_not_contain("vendor/dep10/Cargo.lock")
+    assert_that(result.output).is_not_none().does_not_contain("vendor/dep10/Cargo.lock")
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -949,7 +962,7 @@ def test_scope_without_changed_lockfiles_is_not_blamed_on_exclusion(
 
     assert_that(fake.commands).is_empty()
     assert_that(result.no_files).is_true()
-    assert_that(result.output).does_not_contain("excluded")
+    assert_that(result.output).is_not_none().does_not_contain("excluded")
 
 
 def test_diff_with_only_an_excluded_lockfile_changed_names_it(
@@ -968,7 +981,7 @@ def test_diff_with_only_an_excluded_lockfile_changed_names_it(
 
     assert_that(fake.commands).is_empty()
     assert_that(result.no_files).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "excluded by lintro's exclude patterns (1): vendor/dep/Cargo.lock.",
     )
 
@@ -1009,7 +1022,7 @@ def test_pyproject_exclude_patterns_leave_a_lockfile_out(
 
     assert_that(fake.audited()).is_equal_to([repo / "app" / "Cargo.lock"])
     assert_that(result.success).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "excluded by lintro's exclude patterns (1): vendor/dep/Cargo.lock.",
     )
 
@@ -1062,11 +1075,13 @@ def test_denied_warnings_fail_a_complete_audit(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "cargo-audit denied warnings, audited but failing (1): app/Cargo.lock "
         "(unmaintained ansi_term (RUSTSEC-2021-0139)).",
     )
-    assert_that(result.output).does_not_contain("did not produce a complete report")
+    assert_that(result.output).is_not_none().does_not_contain(
+        "did not produce a complete report",
+    )
 
 
 @pytest.mark.parametrize("requested", ["app/Cargo.lock/", "app"])
@@ -1089,7 +1104,7 @@ def test_requested_directory_named_cargo_lock_fails(
     assert_that(fake.commands).is_empty()
     assert_that(result.success).is_false()
     assert_that(result.no_files).is_false()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "named Cargo.lock but not a readable file (1): app/Cargo.lock.",
     )
 
@@ -1139,7 +1154,7 @@ def test_diff_run_names_a_changed_unreadable_lockfile(
     assert_that(fake.commands).is_empty()
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "named Cargo.lock but not a readable file (1): locked/Cargo.lock.",
     )
 
@@ -1193,7 +1208,7 @@ def test_unmarked_warnings_count_as_denied_only_at_exit_one(
     assert_that(result.inspected_files).is_true()
     assert_that(result.success).is_equal_to(returncode == 0)
     if returncode:
-        assert_that(result.output).contains(
+        assert_that(result.output).is_not_none().contains(
             "cargo-audit denied warnings, audited but failing (1): app/Cargo.lock "
             "(unmaintained ansi_term (RUSTSEC-2021-0139)).",
         )
@@ -1249,7 +1264,9 @@ def test_diff_run_names_only_copies_in_the_diff(
     assert_that(fake.audited()).is_equal_to(audited)
     assert_that(result.no_files).is_equal_to(changed != "app")
     if changed == "vendor/dep":
-        assert_that(result.output).contains("directory (1): vendor/dep/Cargo.lock;")
+        assert_that(result.output).is_not_none().contains(
+            "directory (1): vendor/dep/Cargo.lock;",
+        )
     else:
         assert_that(result.output or "").does_not_contain("vendor/dep")
 
@@ -1270,10 +1287,10 @@ def test_incremental_rerun_still_names_unchanged_copies(
     second = _check(fake, ["."], options={"incremental": True})
 
     note = "directory (1): vendor/dep/Cargo.lock;"
-    assert_that(first.output).contains(note)
+    assert_that(first.output).is_not_none().contains(note)
     assert_that(fake.audited()).is_equal_to([git_repo / "app" / "Cargo.lock"])
     assert_that(second.no_files).is_false()
-    assert_that(second.output).contains(note)
+    assert_that(second.output).is_not_none().contains(note)
 
 
 @pytest.mark.parametrize(
@@ -1450,7 +1467,7 @@ def test_an_interrupted_run_is_audited_in_full_by_the_next_run(
     assert_that(fake.audited()).is_equal_to(list(three_crates))
 
 
-# cargo-audit 0.23.0's --json report for the same ansi_term lockfile under
+# The pinned cargo-audit's --json report for the same ansi_term lockfile under
 # ``-D warnings``, recorded locally: exit 1, the warning marked denied, and
 # nothing on stderr.
 REPORT_MARKED_DENIED = (
@@ -1631,34 +1648,6 @@ def test_a_verdict_change_without_a_lockfile_change_is_reported(
     assert_that(again.issues_count).is_equal_to(1)
 
 
-@pytest.mark.parametrize("incremental", [False, True], ids=["full", "incremental"])
-def test_the_incremental_note_appears_only_in_incremental_runs(
-    repo: Path,
-    fake: _FakeCargoAudit,
-    cache: Path,
-    incremental: bool,
-) -> None:
-    """An --incremental run says why every lockfile was audited.
-
-    Args:
-        repo: Repository root.
-        fake: The fake cargo-audit.
-        cache: Temporary incremental cache.
-        incremental: Whether the run asks for --incremental.
-    """
-    _crate(repo, "app")
-
-    result = _check(fake, ["."], options={"incremental": incremental})
-
-    note = (
-        "--incremental does not apply to cargo-audit: it checks every Cargo.lock "
-        "in scope on each run, because advisories change independently of the "
-        "lockfile."
-    )
-    assert_that(result.success).is_true()
-    assert_that(result.output).is_equal_to(note if incremental else None)
-
-
 @pytest.mark.parametrize("app", [False, True], ids=["only-copies", "with-app"])
 def test_nothing_in_scope_wins_over_a_refused_cargo_audit(
     repo: Path,
@@ -1690,4 +1679,6 @@ def test_nothing_in_scope_wins_over_a_refused_cargo_audit(
     if app:
         assert_that(result.unavailable_reason).is_equal_to(refusal.reason)
     else:
-        assert_that(result.output).contains("directory (1): vendor/dep/Cargo.lock;")
+        assert_that(result.output).is_not_none().contains(
+            "directory (1): vendor/dep/Cargo.lock;",
+        )

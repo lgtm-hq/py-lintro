@@ -173,7 +173,7 @@ def test_native_lint_verdicts_allow_fixes(
     assert_that(checked.inspected_files).is_true()
     assert_that(checked.issues_count).is_equal_to(len(findings))
     if status != 0 and "unused_variables" in source:
-        assert_that(checked.output).contains("unused_variables")
+        assert_that(checked.output).is_not_none().contains("unused_variables")
     else:
         assert_that(checked.output).is_none()
 
@@ -183,7 +183,7 @@ def test_native_lint_verdicts_allow_fixes(
     assert_that(fixed.residual_unknown).is_false()
     assert_that(fixed.initial_issues_count).is_equal_to(len(findings))
     assert_that(fixed.fixed_issues_count).is_equal_to(len(findings))
-    assert_that(fixed.remaining_issues_count).is_zero()
+    assert_that(fixed.remaining_issues_count).is_not_none().is_zero()
     assert_that(fixed.output).is_none()
     assert_that(target.read_text()).does_not_contain("return 7", "let unused")
 

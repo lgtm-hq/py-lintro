@@ -415,7 +415,9 @@ def test_check_tool_version_failure(mock_run: MagicMock) -> None:
     assert_that(result.current_version).is_equal_to("0.0.0")
     assert_that(result.min_version).is_equal_to(min_hadolint)
     assert_that(result.version_check_passed).is_false()
-    assert_that(result.error_message).contains("below minimum requirement")
+    assert_that(result.error_message).is_not_none().contains(
+        "below minimum requirement",
+    )
 
 
 @patch("subprocess.run")
@@ -434,7 +436,9 @@ def test_check_tool_version_command_failure(mock_run: MagicMock) -> None:
     # For tools not in requirements, version check passes (no enforcement)
     assert_that(result.version_check_passed).is_true()
     assert_that(result.error_message).is_not_none()
-    assert_that(result.error_message).contains("Failed to run version check")
+    assert_that(result.error_message).is_not_none().contains(
+        "Failed to run version check",
+    )
 
 
 def test_tool_version_info_creation() -> None:

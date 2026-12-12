@@ -33,6 +33,11 @@ from lintro.tools.core.install_strategies.node_project import (
     NODE_MANAGERS,
     add_dependency_command,
 )
+from lintro.tools.core.install_strategies.npm_companions import (
+    companion_spec,
+    installed_companion_version,
+    undeclared_companions,
+)
 from lintro.tools.core.install_strategies.package_names import (
     BREW_FORMULA_NAMES,
     ecosystem_package_name,
@@ -40,7 +45,7 @@ from lintro.tools.core.install_strategies.package_names import (
 from lintro.tools.core.install_strategies.registry import register_strategy
 
 if TYPE_CHECKING:
-    from lintro.tools.core.manifest_models import ManifestTool
+    from lintro.tools.core.manifest_models import CompanionPackage, ManifestTool
 
 
 class NpmStrategy(InstallStrategy):
@@ -103,6 +108,7 @@ class NpmStrategy(InstallStrategy):
             tool.install_package,
             tool.install_component,
             min_version=tool.min_version,
+            companions=tool.companions,
         )
 
     def install_hint(
@@ -114,6 +120,7 @@ class NpmStrategy(InstallStrategy):
         _install_component: str | None,
         *,
         min_version: str | None = None,
+        companions: tuple[CompanionPackage, ...] = (),
     ) -> str:
         """Generate npm install hint.
 
@@ -124,6 +131,10 @@ class NpmStrategy(InstallStrategy):
         rewrite the project's pin — the precise failure #2005 exists to prevent,
         arrived at through the install path rather than the upgrade path.
 
+        A restore installs only what the project declares, so when the
+        project declares the tool but not a companion, the companion is added
+        at lintro's pin instead, as the upgrade path does (#3621).
+
         Args:
             env: The current install environment.
             tool_name: Canonical tool name.
@@ -132,12 +143,14 @@ class NpmStrategy(InstallStrategy):
             _install_component: Unused for npm.
             min_version: Lowest version lintro accepts; a declared range
                 must be able to reach it. Defaults to *tool_version*.
+            companions: Packages added in the same command, at their pins.
 
         Returns:
             Shell command string, the manager's install-all command when a
-            matching declaration should be restored from the lockfile, or a
-            manual-action message when the project declares a different
-            version.
+            matching declaration should be restored from the lockfile (a
+            dev-dependency add of the undeclared companions when there are
+            any), or a manual-action message when the project declares a
+            different version.
         """
         pkg = ecosystem_package_name(tool_name, install_package)
         brew_hint = _brew_hint(env, tool_name, verb="install")
@@ -151,8 +164,13 @@ class NpmStrategy(InstallStrategy):
             upgrading=False,
         )
         if conflict is not None:
-            return conflict
-        return _node_add_command(env, pkg, tool_version, upgrading=False)
+            return _restore_with_companions(env, conflict, companions)
+        return _node_add_command(
+            env,
+            pkg,
+            [f"{pkg}@{tool_version}", *_owned_specs(env, companions)],
+            upgrading=False,
+        )
 
     def upgrade_hint(
         self,
@@ -163,6 +181,7 @@ class NpmStrategy(InstallStrategy):
         _install_component: str | None,
         *,
         min_version: str | None = None,
+        companions: tuple[CompanionPackage, ...] = (),
     ) -> str:
         """Generate npm upgrade hint (npm replaces on install).
 
@@ -181,6 +200,7 @@ class NpmStrategy(InstallStrategy):
             _install_component: Unused for npm.
             min_version: Lowest version lintro accepts; a declared range
                 must be able to reach it. Defaults to *tool_version*.
+            companions: Packages added in the same command, at their pins.
 
         Returns:
             Shell command string, or a manual-action message when the project
@@ -199,13 +219,144 @@ class NpmStrategy(InstallStrategy):
         )
         if conflict is not None:
             return conflict
-        return _node_add_command(env, pkg, tool_version, upgrading=True)
+        project = env.node_project
+        if (
+            companions
+            and project is not None
+            and not env.installs_globally()
+            and project.declared_spec(pkg) is not None
+        ):
+            # The project declares the tool at lintro's version. A versioned
+            # add would rewrite that declaration (``^1.2.3`` becomes
+            # ``1.2.3``), so the declared packages are restored from the
+            # project's own declaration and only the undeclared companions
+            # are added at their pins (#3621).
+            manager, _source = env.node_manager()
+            return _restore_with_companions(
+                env,
+                NODE_MANAGER_COMMANDS[manager].install_all,
+                companions,
+            )
+        return _node_add_command(
+            env,
+            pkg,
+            [f"{pkg}@{tool_version}", *_owned_specs(env, companions)],
+            upgrading=True,
+        )
+
+    def companion_hint(
+        self,
+        env: InstallEnvironment,
+        tool: ManifestTool,
+        *,
+        root: Path | None,
+    ) -> tuple[str, bool] | None:
+        """Plan the command that brings an installed tool's companions to pin.
+
+        The tool itself is already at lintro's version. Each companion lintro
+        owns in this target (see
+        :func:`~lintro.tools.core.install_strategies.npm_companions.undeclared_companions`)
+        must be installed at its pin; a companion the project declares only
+        has to be installed, at whatever version the project pins (#3621).
+        Companion state is read only from *root*, the requested target's
+        ``node_modules``. When that is not known every companion lintro owns
+        is planned at its pin, which is safe because the add is idempotent.
+
+        Args:
+            env: The current install environment.
+            tool: Manifest entry of the installed tool.
+            root: The requested target's ``node_modules`` directory, or None
+                when it could not be determined.
+
+        Returns:
+            None when every companion is in place. Otherwise the command and
+            whether any companion is present at another version (an upgrade
+            rather than a first install). The command adds the companions
+            lintro owns, or restores the project's dependencies when only a
+            declared companion is missing; it may be a manual-action message.
+        """
+        if not tool.companions:
+            return None
+        owned = {c.package for c in undeclared_companions(env, tool.companions)}
+        to_add: list[str] = []
+        restore = False
+        upgrading = False
+        for companion in tool.companions:
+            found = (
+                installed_companion_version(companion.package, root)
+                if root is not None
+                else None
+            )
+            if companion.package not in owned:
+                restore = restore or found is None
+                continue
+            if found == companion.version:
+                continue
+            upgrading = upgrading or found is not None
+            to_add.append(companion_spec(companion))
+        if to_add:
+            pkg = ecosystem_package_name(tool.name, tool.install_package)
+            command = _node_add_command(env, pkg, to_add, upgrading=upgrading)
+            return command, upgrading
+        if restore:
+            manager, _source = env.node_manager()
+            return NODE_MANAGER_COMMANDS[manager].install_all, False
+        return None
+
+
+def _owned_specs(
+    env: InstallEnvironment,
+    companions: tuple[CompanionPackage, ...],
+) -> list[str]:
+    """Return ``package@version`` specs for the companions lintro adds here.
+
+    Args:
+        env: The current install environment.
+        companions: The tool's companion packages.
+
+    Returns:
+        Specs to append to the add command, in manifest order.
+    """
+    return [companion_spec(c) for c in undeclared_companions(env, companions)]
+
+
+def _restore_with_companions(
+    env: InstallEnvironment,
+    hint: str,
+    companions: tuple[CompanionPackage, ...],
+) -> str:
+    """Add undeclared companions to a planned restore of the project.
+
+    A project that declares the tool gets the manager's install-all command,
+    which never rewrites a pin. When the project does not declare a companion,
+    that restore would leave it out, so the companion is added at lintro's pin
+    as a dev dependency instead (``npm install -D <companion>@<pin>``), which
+    installs the project's declared dependencies in the same run. Any other
+    hint is returned unchanged.
+
+    Args:
+        env: The current install environment.
+        hint: The hint :func:`_pin_conflict` returned.
+        companions: The tool's companion packages.
+
+    Returns:
+        The hint, or the dev-dependency add of the undeclared companions.
+    """
+    manager, _source = env.node_manager()
+    specs = _owned_specs(env, companions)
+    if hint != NODE_MANAGER_COMMANDS[manager].install_all or not specs:
+        return hint
+    return add_dependency_command(
+        manager=manager,
+        spec=" ".join(specs),
+        global_install=False,
+    )
 
 
 def _node_add_command(
     env: InstallEnvironment,
     package: str,
-    version: str,
+    specs: list[str],
     *,
     upgrading: bool,
 ) -> str:
@@ -223,8 +374,9 @@ def _node_add_command(
 
     Args:
         env: The current install environment.
-        package: npm package name.
-        version: Version lintro recommends.
+        package: npm package name of the tool, for manual hints.
+        specs: ``package@version`` specs to add in one command: the tool
+            and its companions, or companions alone.
         upgrading: Whether the caller is planning an upgrade rather than a
             first install. Only changes the wording of a manual hint.
 
@@ -232,16 +384,25 @@ def _node_add_command(
         Shell command string, or a manual-action message.
     """
     manager, _source = env.node_manager()
-    spec = f"{package}@{version}"
+    spec = " ".join(specs)
     global_install = env.installs_globally()
     project = env.node_project
     if global_install and manager is PackageManager.YARN and project is not None:
         verb = "Upgrade" if upgrading else "Install"
         if project.yarn_berry:
-            local = add_dependency_command(
-                manager=manager,
-                spec=spec,
-                global_install=False,
+            # The suggested command is project-local, so a package the
+            # project declares keeps its own pin (#3621).
+            undeclared = [
+                s for s in specs if project.declared_spec(_spec_name(s)) is None
+            ]
+            local = (
+                add_dependency_command(
+                    manager=manager,
+                    spec=" ".join(undeclared),
+                    global_install=False,
+                )
+                if undeclared
+                else NODE_MANAGER_COMMANDS[manager].install_all
             )
             return (
                 f"{verb} {package} manually: this project uses Yarn Berry (2 "
@@ -262,6 +423,18 @@ def _node_add_command(
         spec=spec,
         global_install=global_install,
     )
+
+
+def _spec_name(spec: str) -> str:
+    """Return the package name of a ``package@version`` spec.
+
+    Args:
+        spec: Spec such as ``@scope/name@1.2.3`` or ``name@1.2.3``.
+
+    Returns:
+        The package name.
+    """
+    return spec.rpartition("@")[0] or spec
 
 
 def _pin_conflict(

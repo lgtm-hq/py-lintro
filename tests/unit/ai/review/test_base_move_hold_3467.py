@@ -513,7 +513,9 @@ def test_a_revert_to_the_base_resolves_while_the_base_stays_put(
     legacy = {k: v for k, v in payload.items() if k != "placement_merge_base"}
     restored = FindingRecord.from_dict(legacy)
     assert_that(restored).is_not_none()
-    assert_that(restored.placement_merge_base if restored else None).is_empty()
+    assert_that(
+        restored.placement_merge_base if restored else None,
+    ).is_not_none().is_empty()
 
     after = harness._round(
         repo=repo,

@@ -43,7 +43,7 @@ def test_failed_lint_then_clean_retry_stays_unmeasured(
     assert_that(result.residual_unknown_reason).is_equal_to("SQLFluff could not run.")
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    assert_that(result.output).contains("sqlfluff lint failed before fix")
+    assert_that(result.output).is_not_none().contains("sqlfluff lint failed before fix")
 
 
 _VIOLATION = (
@@ -105,7 +105,7 @@ def test_unfixable_violations_exit_stays_measured(
 
     assert_that(result.execution_failed).is_false()
     assert_that(result.residual_unknown).is_false()
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(1)
 
 

@@ -366,10 +366,10 @@ def test_runner_without_an_acceptable_pin_is_refused(
 
     assert_that(snapshot.available).is_false()
     assert_that(snapshot.version).is_none()
-    assert_that(snapshot.probe_error).contains(reason)
+    assert_that(snapshot.probe_error).is_not_none().contains(reason)
     assert_that(verdict).is_not_none()
     assert verdict is not None
-    assert_that(verdict.unavailable_reason).contains(reason)
+    assert_that(verdict.unavailable_reason).is_not_none().contains(reason)
 
 
 @pytest.mark.parametrize(
@@ -422,7 +422,9 @@ def test_runner_pin_must_be_an_exact_semver_with_or_without_a_minimum(
     assert_that(snapshot.version).is_equal_to(expected_version)
     assert_that(snapshot.available).is_equal_to(expected_version is not None)
     if expected_version is None:
-        assert_that(snapshot.probe_error).contains("is not an exact version")
+        assert_that(snapshot.probe_error).is_not_none().contains(
+            "is not an exact version",
+        )
     else:
         assert_that(snapshot.probe_error).is_none()
         assert_that(snapshot.version_check_passed).is_true()

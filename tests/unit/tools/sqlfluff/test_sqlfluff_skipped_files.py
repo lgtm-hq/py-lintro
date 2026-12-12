@@ -120,10 +120,12 @@ def test_check_with_every_file_skipped_is_a_no_files_run(
     assert_that(result.no_files).is_true()
     assert_that(result.inspected_files).is_false()
     assert_that(result.execution_failed).is_false()
-    assert_that(result.output).contains(SKIPPED_EVERY_FILE).contains(quoted)
-    assert_that(result.output).does_not_contain("WARNING")
+    assert_that(result.output).is_not_none().contains(SKIPPED_EVERY_FILE).contains(
+        quoted,
+    )
+    assert_that(result.output).is_not_none().does_not_contain("WARNING")
     if not_quoted:
-        assert_that(result.output).does_not_contain(not_quoted)
+        assert_that(result.output).is_not_none().does_not_contain(not_quoted)
 
 
 def test_skip_without_a_warning_keeps_the_generic_reason(
@@ -140,7 +142,7 @@ def test_skip_without_a_warning_keeps_the_generic_reason(
     )
 
     assert_that(result.no_files).is_true()
-    assert_that(result.output).contains(SKIPPED_EVERY_FILE).contains(
+    assert_that(result.output).is_not_none().contains(SKIPPED_EVERY_FILE).contains(
         "large_file_skip_byte_limit",
     ).ends_with("none was inspected.")
 
@@ -163,7 +165,7 @@ def test_fix_with_every_file_skipped_records_zero_counters(
     assert_that(
         (result.fixed_issues_count, result.remaining_issues_count),
     ).is_equal_to((0, 0))
-    assert_that(result.output).contains(SKIPPED_EVERY_FILE)
+    assert_that(result.output).is_not_none().contains(SKIPPED_EVERY_FILE)
 
 
 def test_a_linted_file_keeps_the_inspection_claim(
