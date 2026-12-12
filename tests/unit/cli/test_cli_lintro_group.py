@@ -133,6 +133,7 @@ def test_invoke_with_comma_separated_commands() -> None:
             auto_install=False,
             yes=False,
             dry_run=False,
+            format_exit_code_detail=False,
             no_art=False,
             profile=False,
             baseline=None,
