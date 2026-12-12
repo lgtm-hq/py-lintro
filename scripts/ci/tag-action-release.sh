@@ -38,9 +38,12 @@ if git show-ref --verify --quiet "refs/tags/$tag"; then
 fi
 
 manifest=$(git show "$commit:actions/runtime.json")
-pins=$(uv run --no-project python -c 'import json, sys
+# The reader is stdlib-only, so the system interpreter is enough; -I keeps the
+# current directory and user site off the import path.
+pins=$(python3 -I -c 'import json, sys
+sys.path.insert(0, sys.argv[1])
 from actions._lib.runtime import validate
-print(json.dumps(validate(json.load(sys.stdin))))' <<<"$manifest")
+print(json.dumps(validate(json.load(sys.stdin))))' "$root" <<<"$manifest")
 bash scripts/ci/mirror/wait-for-pypi-wheel.sh lintro "$(jq -r .lintro <<<"$pins")" 1
 check_index() {
 	local image="ghcr.io/lgtm-hq/$1@$2"
@@ -58,5 +61,8 @@ echo "lgtm-ai git push origin refs/tags/$tag"
 if [[ ${1:-} == --push ]]; then
 	lgtm-ai doctor --quiet
 	git tag "$tag" "$commit"
-	lgtm-ai git push origin "refs/tags/$tag"
+	if ! lgtm-ai git push origin "refs/tags/$tag"; then
+		git tag -d "$tag" >/dev/null
+		fail "Pushing $tag failed; the local tag was removed"
+	fi
 fi
