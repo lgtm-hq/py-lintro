@@ -22,6 +22,9 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.core.line_length_resolution import (
+    with_line_length_conflict_note,
+)
 from lintro.tools.core.option_validators import (
     filter_none_options,
     normalize_str_or_list,
@@ -270,7 +273,7 @@ class RuffPlugin(BaseToolPlugin):
 
         from lintro.tools.ruff.check import execute_ruff_check
 
-        return execute_ruff_check(self, paths)
+        return with_line_length_conflict_note(self, execute_ruff_check(self, paths))
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Fix issues in files with Ruff.
@@ -288,4 +291,4 @@ class RuffPlugin(BaseToolPlugin):
 
         from lintro.tools.ruff.fix import execute_ruff_fix
 
-        return execute_ruff_fix(self, paths)
+        return with_line_length_conflict_note(self, execute_ruff_fix(self, paths))
