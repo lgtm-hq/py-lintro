@@ -142,7 +142,12 @@ def test_prune_requires_exact_coverage_and_retains_other_tools(
     other = replace(dirty_result, name="mypy")
     unvisited = replace(dirty_result, issues=[replace(finding, file="unseen.py")])
     previous = snapshot([dirty_result, other, unvisited], root=tmp_path)
-    clean = ToolResult(name="ruff", success=True, inspected_files=True)
+    clean = ToolResult(
+        name="ruff",
+        success=True,
+        inspected_files=True,
+        findings_complete=True,
+    )
     unknown = maintain_baseline(
         previous,
         snapshot([clean], root=tmp_path),
