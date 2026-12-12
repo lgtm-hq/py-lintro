@@ -1,6 +1,6 @@
 """Tool configuration model."""
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from lintro.rules import validate_rule_packs
 
@@ -9,8 +9,7 @@ class LintroToolConfig(BaseModel):
     """Configuration for a single tool.
 
     In the tiered model, tools use their native configs by default.
-    Lintro only controls whether tools run and optionally specifies
-    an explicit config source path.
+    Lintro controls whether and how tools run.
 
     Attributes:
         model_config: Pydantic model configuration (class-level).
@@ -28,6 +27,10 @@ class LintroToolConfig(BaseModel):
     config_source: str | None = None
     auto_install: bool | None = None
     rule_packs: list[str] = Field(default_factory=list)
+
+    # Keep plugin input outside the schema until discovery. Never forward
+    # arbitrary keys to set_options or expose an extra YAML nesting level.
+    _plugin_options: dict[str, object] = PrivateAttr(default_factory=dict)
 
     @field_validator("rule_packs", mode="before")
     @classmethod

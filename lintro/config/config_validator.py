@@ -14,6 +14,7 @@ directly.
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
@@ -225,10 +226,14 @@ def _tool_value_type_error(
     )
 
 
+OptionChecker = Callable[[str, dict[str, object]], list[dict[str, str]]]
+
+
 def _check_tool_names(
     data: dict[object, Any],
     warnings: list[ValidationMessage],
     errors: list[ValidationMessage],
+    check_options: OptionChecker | None = None,
 ) -> None:
     """Warn about unknown tool names and reject non-mapping/non-bool entries.
 
@@ -239,6 +244,7 @@ def _check_tool_names(
         data: The ``tools`` mapping.
         warnings: List to append unknown-tool findings to.
         errors: List to append type findings to.
+        check_options: Plugin-aware checker supplied by the CLI.
     """
     known = known_tool_names()
     for name, tool_data in data.items():
@@ -262,12 +268,20 @@ def _check_tool_names(
             )
             continue
         if isinstance(tool_data, dict):
-            _check_unknown_keys(
-                tool_data,
-                KNOWN_TOOL_KEYS,
-                f"tools.{name}",
-                warnings,
-            )
+            extras = {
+                str(k): v for k, v in tool_data.items() if k not in KNOWN_TOOL_KEYS
+            }
+            if check_options and extras:
+                warnings.extend(
+                    ValidationMessage(
+                        code=ValidationCode(item["code"]),
+                        location=item["location"],
+                        message=item["message"],
+                    )
+                    for item in check_options(name, extras)
+                )
+            else:
+                _check_unknown_keys(extras, KNOWN_TOOL_KEYS, f"tools.{name}", warnings)
             continue
         if isinstance(tool_data, bool):
             continue
@@ -618,6 +632,7 @@ def _schema_check_normalized(
     result: ValidationResult,
     *,
     skip_unknown_keys: bool,
+    check_options: OptionChecker | None = None,
 ) -> None:
     """Apply schema warnings and typed-parser checks to a normalized mapping.
 
@@ -626,6 +641,7 @@ def _schema_check_normalized(
         result: Result to append findings to.
         skip_unknown_keys: When True, skip unknown-key/tool walks that were
             already performed on the raw pyproject table.
+        check_options: Plugin-aware checker supplied by the CLI.
     """
     if not skip_unknown_keys:
         _check_unknown_keys(parsed, KNOWN_TOP_LEVEL_KEYS, "", result.warnings)
@@ -679,7 +695,7 @@ def _schema_check_normalized(
 
         tools = parsed.get("tools")
         if isinstance(tools, dict):
-            _check_tool_names(tools, result.warnings, result.errors)
+            _check_tool_names(tools, result.warnings, result.errors, check_options)
 
     _check_section_types(parsed, result.errors)
     if result.errors:
@@ -703,7 +719,11 @@ def _schema_check_normalized(
         )
 
 
-def validate_config_file(path: Path | str | None = None) -> ValidationResult:
+def validate_config_file(
+    path: Path | str | None = None,
+    *,
+    check_options: OptionChecker | None = None,
+) -> ValidationResult:
     """Validate a Lintro configuration file.
 
     Loads the config (or locates one by searching upward), checks it against
@@ -719,6 +739,7 @@ def validate_config_file(path: Path | str | None = None) -> ValidationResult:
             ``.lintro-config.yaml`` is located by searching upward, then
             ``[tool.lintro]`` in ``pyproject.toml``, mirroring
             :func:`lintro.config.config_loader.load_config`.
+        check_options: Plugin-aware checker supplied by the CLI.
 
     Returns:
         ValidationResult: Structured validation outcome.
@@ -821,5 +842,10 @@ def validate_config_file(path: Path | str | None = None) -> ValidationResult:
         _schema_check_normalized(parsed, result, skip_unknown_keys=True)
         return result
 
-    _schema_check_normalized(parsed, result, skip_unknown_keys=False)
+    _schema_check_normalized(
+        parsed,
+        result,
+        skip_unknown_keys=False,
+        check_options=check_options,
+    )
     return result

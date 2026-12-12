@@ -773,12 +773,18 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
             f"tools.{tool_name}.auto_install must be a boolean, got {type_name}",
         )
 
-    return LintroToolConfig(
+    config = LintroToolConfig(
         enabled=enabled,
         config_source=config_source,
         auto_install=auto_install,
         rule_packs=data.get("rule_packs", []),
     )
+    config._plugin_options = {
+        str(key): value
+        for key, value in data.items()
+        if key not in LintroToolConfig.model_fields
+    }
+    return config
 
 
 def _parse_tools_config(data: dict[str, Any]) -> dict[str, LintroToolConfig]:
@@ -1333,6 +1339,15 @@ def load_config(
             pyproject_data, pyproject_path = _load_pyproject_fallback()
             if pyproject_data:
                 project_data = _convert_pyproject_to_config(pyproject_data)
+                # The unified manager reads TOML plugin options separately.
+                # Keep only structural fields here, before merging global YAML.
+                for name, block in project_data["tools"].items():
+                    if isinstance(block, dict):
+                        project_data["tools"][name] = {
+                            k: v
+                            for k, v in block.items()
+                            if k in LintroToolConfig.model_fields
+                        }
                 resolved_path = (
                     str(pyproject_path.resolve()) if pyproject_path else None
                 )

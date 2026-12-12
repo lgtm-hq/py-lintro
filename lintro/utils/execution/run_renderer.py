@@ -422,6 +422,8 @@ def _render_stdout_document(
             severity_counts=artifact.severity_counts,
             severity_delta=artifact.severity_delta,
         )
+        if ctx.config_diagnostics:
+            json_data["diagnostics"] = list(ctx.config_diagnostics)
         if ctx.profile:
             from lintro.profiling.report import build_profile_data
 

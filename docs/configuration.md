@@ -1,5 +1,8 @@
 # Configuration Guide
 
+What a tool checks goes in its own config. Whether and how Lintro runs it goes in
+`.lintro-config.yaml` under `tools.<name>`.
+
 This guide covers all configuration options for Lintro and the underlying tools it
 integrates. Learn how to customize behavior, set tool-specific options, and optimize
 Lintro for your project.
@@ -330,8 +333,11 @@ defaults:
   yamllint:
     extends: default
 
-# Tier 4: TOOLS - Per-tool enable/disable, config metadata, and auto-install
+# Tier 4: TOOLS - Per-tool settings and run options
 tools:
+  semgrep:
+    jobs: 2
+    timeout: 120
   ruff:
     enabled: true
   prettier:
@@ -345,6 +351,19 @@ Each `tools.<name>` value must be a mapping (`ruff: {}` or `ruff: {enabled: true
 boolean (`ruff: true` / `ruff: false`). A bare `tools.ruff:` is YAML null and is
 rejected by `check`, `format`, and `config show` with exit 1. Use
 `lintro config validate` for a structured report.
+
+Every tool accepts `timeout` in seconds. Semgrep also accepts `jobs`, `rule_timeout`,
+`rule_timeout_threshold`, `max_target_bytes`, `metrics`, `verbose` and `quiet`. For
+example, the block above passes `--jobs 2` to Semgrep and gives the process 120 seconds
+to finish. Use `rule_timeout` for the time limit per rule per file.
+
+For these options, `--tool-options` takes precedence over YAML, which takes precedence
+over `[tool.lintro.<name>]` in `pyproject.toml`. Lintro reports overlapping settings. An
+invalid YAML value produces a warning and uses the default. Keep other plugin options in
+`[tool.lintro.<name>]` or pass them with `--tool-options` for now. `chk` and `fmt`
+report ignored and unknown keys together on every run. JSON output lists them under
+`diagnostics`. These warnings leave the exit code unchanged. Run
+`lintro config validate` to check the file without running the tools.
 
 ### Configuration Report Command
 
@@ -1098,8 +1117,9 @@ enabled = false
 the YAML `execution:` / `enforce:` sections. Flat keys such as `fail_fast` under
 `[tool.lintro]` also work.
 
-`pyproject.toml` is a _fallback_: when a `.lintro-config.yaml` exists, it is the only
-configuration source and these tables are not consulted.
+`pyproject.toml` is a _fallback_: when a `.lintro-config.yaml` exists, use it for tool
+enablement. The separate plugin options in `[tool.lintro.<name>]` still apply unless
+overridden by YAML run options or the command line.
 
 ### Project Setup with `lintro init`
 

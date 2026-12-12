@@ -22,6 +22,7 @@ from lintro.config import LintroConfig, get_config
 from lintro.config.config_validator import ValidationResult, validate_config_file
 from lintro.exceptions.errors import ConfigurationError
 from lintro.tools.core.scheduler import derive_execution_order
+from lintro.utils.execution.tool_configuration import tool_option_diagnostics
 from lintro.utils.unified_config import (
     _load_native_tool_config,
     is_tool_injectable,
@@ -293,7 +294,7 @@ def config_validate_command(
     Raises:
         SystemExit: With code 1 when the configuration is invalid.
     """
-    result = validate_config_file(config_path)
+    result = validate_config_file(config_path, check_options=tool_option_diagnostics)
 
     if json_output:
         _output_validation_json(result)

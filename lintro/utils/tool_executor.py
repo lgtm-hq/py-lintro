@@ -68,6 +68,7 @@ from lintro.utils.execution.tool_configuration import (
     get_tool_display_name,
     get_tools_to_run,
     resolve_run_formatting,
+    tool_option_diagnostics,
 )
 from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
@@ -171,7 +172,20 @@ def build_run_context(
         art_enabled=art_enabled,
     )
 
+    diagnostics = tuple(
+        finding
+        for name, block in lintro_config.tools.items()
+        if block._plugin_options
+        for finding in tool_option_diagnostics(name, block._plugin_options)
+    )
+    if diagnostics and output_format.lower() != "json":
+        details = "; ".join(
+            f"{item['location']}: {item['message']}" for item in diagnostics
+        )
+        logger.console_output(text=f"Configuration warning: {details}", color="yellow")
+
     return RunContext(
+        config_diagnostics=diagnostics,
         action=resolved_action,
         selection_action=selection_action,
         dry_run_preview=dry_run_preview,
