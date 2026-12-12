@@ -510,6 +510,40 @@ def find_local_node_binary(
     return None
 
 
+def find_installed_node_command(
+    binary_name: str,
+    *,
+    start: Path | None = None,
+) -> list[str] | None:
+    """Resolve a Node.js tool that is installed, never a registry runner.
+
+    The first two links of :class:`NodeJSBuilder`'s chain: the project's
+    ``node_modules/.bin`` (see :func:`find_local_node_binary`), then ``PATH``.
+    A caller that must not fetch a package, such as commitlint's stdin mode
+    (#3620), uses this alone and treats None as "not installed".
+
+    Args:
+        binary_name: Executable name.
+        start: Directory to resolve ``node_modules/.bin`` from. Defaults to
+            the process working directory.
+
+    Returns:
+        The command prefix, or None when the tool is neither in the project's
+        ``node_modules/.bin`` nor on ``PATH``.
+    """
+    local = find_local_node_binary(binary_name, start=start)
+    if local is not None:
+        logger.debug(f"Using project-local {binary_name}: {local}")
+        return [local]
+
+    tool_path = shutil.which(binary_name)
+    if tool_path:
+        posix_path = normalize_command_path(tool_path)
+        logger.debug(f"Using {binary_name} from PATH: {posix_path}")
+        return [posix_path]
+    return None
+
+
 def pinned_npm_spec(package_name: str) -> str:
     """Build a version-pinned ``package@version`` npm spec.
 
@@ -673,16 +707,9 @@ class NodeJSBuilder(CommandBuilder):
         Returns:
             Command list executing the tool at a known, pinned version.
         """
-        local = find_local_node_binary(binary_name, start=start)
-        if local is not None:
-            logger.debug(f"Using project-local {binary_name}: {local}")
-            return [local]
-
-        tool_path = shutil.which(binary_name)
-        if tool_path:
-            posix_path = normalize_command_path(tool_path)
-            logger.debug(f"Using {binary_name} from PATH: {posix_path}")
-            return [posix_path]
+        installed = find_installed_node_command(binary_name, start=start)
+        if installed is not None:
+            return installed
 
         spec = pinned_npm_spec(package_name)
         for runner in ("bunx", "npx"):

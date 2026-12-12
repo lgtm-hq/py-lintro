@@ -16,9 +16,12 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
+from lintro.enums.commitlint_message_source import STDIN_MESSAGE_OPTION
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.commitlint.commitlint_issue import CommitlintIssue
 from lintro.plugins import ToolRegistry
+from lintro.utils.execution.exit_codes import has_no_verdict
+from lintro.utils.result_reason import incomplete_reason
 from tests.integration._tools import in_tools_image, require_tool
 from tests.test_samples_helpers import sample_path
 
@@ -300,4 +303,144 @@ def test_repo_node_modules_preset_wins_over_the_bundled_one(
     issues = [i for i in (result.issues or []) if isinstance(i, CommitlintIssue)]
     assert_that(result.success).is_false()
     assert_that([i.rule for i in issues]).contains("type-enum")
+    assert_that(registry_requests).is_empty()
+
+
+# --- stdin mode (#3620) ------------------------------------------------------
+#
+# These lint one message piped to commitlint in a directory that is not a git
+# repository, exactly as ``lintro chk`` hands it over.
+
+
+def _lint_stdin(project: Path, message: bytes) -> ToolResult:
+    """Lint ``message`` in stdin mode inside ``project``.
+
+    Args:
+        project: Directory holding the commitlint config, not a git repo.
+        message: The bytes lintro read from its stdin.
+
+    Returns:
+        The plugin's result.
+    """
+    # A private copy, as a run uses: options set on the registry's shared
+    # instance would put every later test in stdin mode.
+    tool = ToolRegistry.get("commitlint").copy_for_execution()
+    tool.set_options(message_from="stdin")
+    tool.options[STDIN_MESSAGE_OPTION] = message
+    return tool.check([str(project)], {})
+
+
+def _stdin_project(tmp_path: Path, config: str | None) -> Path:
+    """Create a project directory outside any git repository.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        config: commitlint config source, or None for no config.
+
+    Returns:
+        The project directory.
+    """
+    project = tmp_path / "message-only"
+    project.mkdir()
+    if config is not None:
+        (project / "commitlint.config.js").write_text(config, encoding="utf-8")
+    return project
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        b"feat: add x\n\nfirst body line\nsecond body line\n",
+        b"feat: add x\r\n\r\nbody\r\n",
+        b"feat: add x\n\n# a line starting with a hash\n",
+        # The self-contained config has no conventional parser preset, so
+        # the footer form is used rather than the ``feat!:`` marker.
+        b"feat: drop y\n\nBREAKING CHANGE: y is gone\n",
+    ],
+    ids=["multiline", "crlf", "hash-line", "breaking-footer"],
+)
+def test_stdin_message_passes_outside_a_git_repository(
+    tmp_path: Path,
+    message: bytes,
+) -> None:
+    """A conventional message passes with no repository around it.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        message: The piped message.
+    """
+    project = _stdin_project(tmp_path, _SELF_CONTAINED_CONFIG)
+
+    result = _lint_stdin(project, message)
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_zero()
+
+
+def test_stdin_message_violation_is_reported(tmp_path: Path) -> None:
+    """A non-conventional message fails with commitlint's findings.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    project = _stdin_project(tmp_path, _SELF_CONTAINED_CONFIG)
+
+    result = _lint_stdin(project, b"updated stuff\n")
+
+    issues = [i for i in (result.issues or []) if isinstance(i, CommitlintIssue)]
+    assert_that(result.success).is_false()
+    assert_that([i.rule for i in issues]).contains("subject-empty", "type-empty")
+    assert_that(has_no_verdict(result)).is_false()
+
+
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        (None, "commitlint config missing: "),
+        ("module.exports = {{{ ;\n", "commitlint config failed to load"),
+    ],
+    ids=["missing-config", "broken-config"],
+)
+def test_stdin_config_problem_has_no_verdict(
+    tmp_path: Path,
+    config: str | None,
+    reason: str,
+) -> None:
+    """A missing or unloadable config is an execution failure, not a skip.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        config: Config source, or None for none.
+        reason: How the incomplete reason starts.
+    """
+    project = _stdin_project(tmp_path, config)
+
+    result = _lint_stdin(project, b"feat: add x\n")
+
+    assert_that(result.skipped).is_false()
+    assert_that(has_no_verdict(result)).is_true()
+    assert_that(incomplete_reason(result)).starts_with(reason)
+
+
+def test_stdin_missing_preset_fails_without_a_registry_request(
+    tmp_path: Path,
+    registry_requests: list[str],
+) -> None:
+    """A preset that is not installed fails the run and is never fetched.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        registry_requests: Paths requested from the recording registry.
+    """
+    project = _stdin_project(
+        tmp_path,
+        "module.exports = { extends: ['@commitlint/lintro-missing-preset'] };\n",
+    )
+
+    result = _lint_stdin(project, b"feat: add x\n")
+
+    assert_that(has_no_verdict(result)).is_true()
+    assert_that(incomplete_reason(result)).contains(
+        "@commitlint/lintro-missing-preset",
+    )
     assert_that(registry_requests).is_empty()

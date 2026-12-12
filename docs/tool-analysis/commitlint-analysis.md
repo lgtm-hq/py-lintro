@@ -56,6 +56,26 @@ When no commitlint config is present, the plugin skips the tool as a non-error r
 than failing the run (it detects commitlint's exit code `9` and the "Please add rules"
 message).
 
+### Stdin Mode
+
+`commitlint:message_from=stdin` lints one message instead of `--last`. `lintro check`
+reads its own stdin once and the plugin pipes those bytes to `commitlint` with no
+arguments; commitlint reads stdin whenever `--edit`, `--env`, `--from` and `--to` are
+omitted. Piping is used rather than writing a temporary file for `--edit`, whose git
+comment stripping could drop lines starting with `#`. Behaviour of the pinned
+`@commitlint/cli` 21.3.0 the plugin relies on, verified against the binary:
+
+| Input                                        | commitlint exit | Lintro result                            |
+| -------------------------------------------- | --------------- | ---------------------------------------- |
+| Conventional message                         | `0`             | pass                                     |
+| Rule violation                               | `1`, a report   | findings                                 |
+| No config (or a config with no rules)        | `9`             | execution failure: config missing        |
+| Config syntax error, missing `extends` entry | `1`, a stack    | execution failure: config failed to load |
+| Empty stdin                                  | `1`, the help   | refused by Lintro before commitlint runs |
+
+In this mode only a project-local or `PATH` commitlint runs, never a registry runner,
+and a missing config fails the run instead of skipping it.
+
 ## Output Format and Parsing
 
 commitlint does **not** emit SARIF, and it has **no** built-in JSON formatter — its

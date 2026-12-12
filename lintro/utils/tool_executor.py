@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from lintro.enums.action import Action, normalize_action
+from lintro.enums.tool_name import ToolName
 from lintro.exceptions.errors import ToolSelectionError, UnsafeCommandError
 from lintro.models.core.run_artifact import RunArtifact
 from lintro.models.core.tool_result import ToolResult
@@ -57,6 +58,10 @@ from lintro.utils.execution.run_preflight import (
     resolve_diff_scope,
 )
 from lintro.utils.execution.run_renderer import _write_artifacts, render_run
+from lintro.utils.execution.stdin_message import (
+    read_stdin_message,
+    with_stdin_message,
+)
 from lintro.utils.execution.tool_configuration import (
     SkippedTool,
     configure_tool_for_execution,
@@ -738,6 +743,29 @@ def execute_run(
 
     # Create UnifiedConfigManager once before the loop
     config_manager = UnifiedConfigManager()
+
+    # commitlint:message_from=stdin reads lintro's stdin once, here, before
+    # any prompt or tool can touch it; a wrong invocation is a usage error.
+    stdin_message = read_stdin_message(
+        action=ctx.action,
+        tools_to_run=tools_to_run,
+        commitlint_options={
+            **config_manager.get_tool_config(
+                ToolName.COMMITLINT.value,
+            ).lintro_tool_config,
+            **tool_option_dict.get(ToolName.COMMITLINT.value, {}),
+        },
+    )
+    if stdin_message.error is not None:
+        logger.console_output(f"Error: {stdin_message.error}")
+        return RunArtifact(
+            action=ctx.action,
+            exit_code=usage_error_exit_code(detail=ctx.exit_code_detail),
+            early_exit=True,
+            exit_code_detail=ctx.exit_code_detail,
+        )
+    if stdin_message.message is not None:
+        with_stdin_message(tool_option_dict, stdin_message.message)
 
     lintro_config = ctx.lintro_config
 

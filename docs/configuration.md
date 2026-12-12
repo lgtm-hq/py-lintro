@@ -4793,9 +4793,10 @@ module.exports = { extends: ['@commitlint/config-conventional'] };
 
 **Available `--tool-options`:**
 
-| Option    | Type | Default | Description                        |
-| --------- | ---- | ------- | ---------------------------------- |
-| `timeout` | int  | `30`    | Max seconds to wait for commitlint |
+| Option         | Type | Default | Description                                                          |
+| -------------- | ---- | ------- | -------------------------------------------------------------------- |
+| `timeout`      | int  | `30`    | Max seconds to wait for commitlint                                   |
+| `message_from` | str  | `last`  | `last` lints the latest commit; `stdin` lints one message from stdin |
 
 ```bash
 # Validate the latest commit message
@@ -4804,6 +4805,36 @@ lintro check --tools commitlint
 # Increase the timeout
 lintro check --tools commitlint --tool-options "commitlint:timeout=60"
 ```
+
+##### Linting one message from stdin
+
+`commitlint:message_from=stdin` lints a single message piped to `lintro check`, such as
+a pull request title or a squash-merge message, with the repository's commitlint config:
+
+```bash
+printf '%s' "$TITLE" | lintro check --tools commitlint \
+  --tool-options commitlint:message_from=stdin --exit-code-detail
+```
+
+- Lintro reads its stdin once and pipes the bytes to `commitlint` unchanged: multiline
+  messages, CRLF line endings, a trailing newline and lines starting with `#` all reach
+  commitlint as given. No `--last`, no file discovery, no `--diff` filter and no git
+  repository are involved; commitlint runs in the directory the scan path names, so it
+  finds that project's config.
+- commitlint must be the only selected tool. Selecting another tool, a terminal on stdin
+  (nothing piped) and an empty message are usage errors: `2` with `--exit-code-detail`,
+  `1` without it.
+- Only an installed commitlint runs: the project's `node_modules/.bin`, then `PATH`. The
+  `bunx`/`npx` registry fallback is never used, for the version check or the run, so a
+  missing binary fails with an install hint rather than fetching a package.
+- Unlike the default mode, a missing config is not a skip. A missing config, a config
+  that fails to load (a syntax error, an `extends` preset that is not installed) or a
+  commitlint that cannot run is a tool with no verdict: `3` with `--exit-code-detail`,
+  `1` without it. A rule violation is `1`, a clean message `0`. See
+  [Exit Codes](guides/exit-codes.md).
+- On a bare CI runner, install lintro and commitlint with its config preset beside it,
+  for example with `lintro install commitlint --global`; pinning the companion preset
+  there is tracked in lgtm-hq/py-lintro#3640.
 
 ## Project-Specific Configuration
 
