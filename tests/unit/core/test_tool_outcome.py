@@ -418,6 +418,8 @@ def test_unmeasured_adapter_preserves_null_json_and_failure_exit() -> None:
         '"skip_reason": null, "timed_out": false, "output": null, "status": "failed", '
         '"net_resolved": null, "fixed": null, "remaining": null, '
         '"residual_unknown": true, "residual_unknown_reason": "verify failed", '
+        '"incomplete": true, '
+        '"incomplete_reason": "remaining issues unknown (verify failed)", '
         '"issues": [{"file": "a.py", "line": 1, "code": "", "message": "finding"}]}',
     )
     assert_that(result.initial_issues_count).is_none()

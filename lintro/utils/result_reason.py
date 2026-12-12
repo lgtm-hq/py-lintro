@@ -29,7 +29,13 @@ from __future__ import annotations
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
 
-__all__ = ["incomplete_reason", "unavailable_reason", "verdict_gap"]
+__all__ = [
+    "INCOMPLETE_NOTE_PREFIX",
+    "incomplete_note",
+    "incomplete_reason",
+    "unavailable_reason",
+    "verdict_gap",
+]
 
 #: Longest piece of tool output quoted in a reason.
 _QUOTE_LIMIT: int = 160
@@ -75,6 +81,41 @@ def incomplete_reason(result: ToolResult) -> str | None:
         line = quote_first_line(result.output, limit=_QUOTE_LIMIT)
         return _with_detail("failed with no findings", line)
     return None
+
+
+#: Leads the summary table's note for an incomplete result (#3612).
+INCOMPLETE_NOTE_PREFIX: str = "incomplete"
+
+
+def incomplete_note(result: ToolResult) -> str | None:
+    """Word :func:`incomplete_reason` as a summary table note.
+
+    The summary table's Notes column shows this beside a tool's own notes and
+    its suppression counts, so an incomplete result says why on the same row
+    instead of being guessed from words in its output (#3612).
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        ``"incomplete: <reason>"``, or None for a complete, skipped or
+        unavailable result.
+    """
+    reason = incomplete_reason(result)
+    return None if reason is None else f"{INCOMPLETE_NOTE_PREFIX}: {reason}"
+
+
+def residual_unknown_detail(result: ToolResult) -> str:
+    """Quote why a fix run's residual is unknown, safe for one table cell.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        The reason's first line with terminal controls removed and its length
+        capped, or an empty string when the producer gave none.
+    """
+    return quote_first_line(result.residual_unknown_reason, limit=_QUOTE_LIMIT)
 
 
 def _with_detail(reason: str, detail: str) -> str:

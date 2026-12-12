@@ -11,7 +11,13 @@ from assertpy import assert_that
 
 import lintro.ai.metadata as ai_metadata_module
 from lintro.models.core.tool_result import ToolResult
-from lintro.utils.tool_metadata import get_ai_count, normalize_tool_metadata
+from lintro.utils.tool_metadata import (
+    ToolDiagnostic,
+    get_ai_count,
+    normalize_tool_metadata,
+    tool_diagnostics,
+    with_tool_diagnostics,
+)
 
 
 def test_ai_package_no_longer_re_exports_the_core_function() -> None:
@@ -81,3 +87,29 @@ def test_get_ai_count_falls_back_to_fixed_count() -> None:
 def test_get_ai_count_without_metadata_is_zero() -> None:
     """A result with no metadata yields zero."""
     assert_that(get_ai_count(ToolResult(name="ruff"), "applied_count")).is_zero()
+
+
+def test_diagnostics_accumulate_and_drop_malformed_entries() -> None:
+    """Added diagnostics follow existing ones; malformed entries are dropped."""
+    existing = {
+        "diagnostics": [
+            {"type": "Syntax error", "message": "bad token", "path": "a.ts"},
+            {"type": "Timeout"},
+            "not a diagnostic",
+            {"type": "Lexical error", "message": "x", "path": 3, "rule_id": ""},
+        ],
+    }
+
+    merged = with_tool_diagnostics(
+        existing,
+        [ToolDiagnostic(type="Out of memory", message="oom", rule_id="r9")],
+    )
+
+    assert_that(tool_diagnostics(merged)).is_equal_to(
+        [
+            {"path": "a.ts", "type": "Syntax error", "message": "bad token"},
+            {"type": "Lexical error", "message": "x"},
+            {"rule_id": "r9", "type": "Out of memory", "message": "oom"},
+        ],
+    )
+    assert_that(with_tool_diagnostics(existing, [])).is_equal_to(existing)

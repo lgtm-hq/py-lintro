@@ -29,6 +29,13 @@ NOTES_KEY: str = "notes"
 #: ``allowed_by``, so a JSON reader need not parse the note text.
 VERSION_LAG_KEY: str = "version_lag"
 
+#: ``ToolResult.metadata`` key for what a tool reported about the parts it
+#: could not fully analyse (#3612): each entry has ``type`` and ``message``,
+#: plus ``path`` and ``rule_id`` when the tool names them. A rule or config
+#: error has no path. The JSON output lifts them to a per-tool
+#: ``diagnostics`` list.
+DIAGNOSTICS_KEY: str = "diagnostics"
+
 
 @dataclass(frozen=True)
 class ToolNote:
@@ -41,6 +48,23 @@ class ToolNote:
 
     summary: str
     message: str
+
+
+@dataclass(frozen=True)
+class ToolDiagnostic:
+    """One thing a tool reported about a part it could not fully analyse.
+
+    Attributes:
+        type: The tool's name for the problem, such as ``Timeout``.
+        message: The tool's message.
+        path: The file it concerns, when it concerns one.
+        rule_id: The rule it concerns, when it concerns one.
+    """
+
+    type: str
+    message: str
+    path: str | None = None
+    rule_id: str | None = None
 
 
 def with_tool_notes(
@@ -85,6 +109,90 @@ def tool_notes(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]:
         and isinstance(note.get("message"), str)
         and note["message"].strip()
     ]
+
+
+def with_tool_diagnostics(
+    metadata: Mapping[str, Any],
+    diagnostics: Sequence[ToolDiagnostic],
+) -> dict[str, Any]:
+    """Return metadata with diagnostics added under :data:`DIAGNOSTICS_KEY`.
+
+    Args:
+        metadata: The result's metadata.
+        diagnostics: Diagnostics to add; none leaves the metadata unchanged.
+
+    Returns:
+        A new metadata dict.
+    """
+    merged = dict(metadata)
+    if diagnostics:
+        merged[DIAGNOSTICS_KEY] = [
+            *tool_diagnostics(metadata),
+            *(_diagnostic_dict(diagnostic) for diagnostic in diagnostics),
+        ]
+    return merged
+
+
+def _diagnostic_dict(diagnostic: ToolDiagnostic) -> dict[str, str]:
+    """Serialize a diagnostic, leaving out the fields it does not have.
+
+    Args:
+        diagnostic: The diagnostic.
+
+    Returns:
+        ``type`` and ``message``, plus ``path`` and ``rule_id`` when set.
+    """
+    data: dict[str, str] = {}
+    if diagnostic.path:
+        data["path"] = diagnostic.path
+    if diagnostic.rule_id:
+        data["rule_id"] = diagnostic.rule_id
+    data["type"] = diagnostic.type
+    data["message"] = diagnostic.message
+    return data
+
+
+def tool_diagnostics(metadata: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """Return the well-formed diagnostics in a result's metadata.
+
+    Args:
+        metadata: The result's metadata, if any.
+
+    Returns:
+        Each diagnostic with string ``type`` and ``message``, plus ``path``
+        and ``rule_id`` when they are non-empty strings, in order.
+    """
+    raw = metadata.get(DIAGNOSTICS_KEY) if isinstance(metadata, Mapping) else None
+    if not isinstance(raw, list):
+        return []
+    return [
+        _diagnostic_dict(
+            ToolDiagnostic(
+                type=entry["type"],
+                message=entry["message"],
+                path=_optional_text(entry, "path"),
+                rule_id=_optional_text(entry, "rule_id"),
+            ),
+        )
+        for entry in raw
+        if isinstance(entry, Mapping)
+        and isinstance(entry.get("type"), str)
+        and isinstance(entry.get("message"), str)
+    ]
+
+
+def _optional_text(entry: Mapping[str, Any], key: str) -> str | None:
+    """Read an optional string field of a metadata entry.
+
+    Args:
+        entry: The metadata entry.
+        key: The field to read.
+
+    Returns:
+        The field when it is a string, else None.
+    """
+    value = entry.get(key)
+    return value if isinstance(value, str) else None
 
 
 def get_ai_count(result: ToolResult, key: str) -> int:
