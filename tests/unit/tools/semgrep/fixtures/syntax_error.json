@@ -1,0 +1,18 @@
+{
+  "version": "1.189.0",
+  "results": [],
+  "errors": [
+    {
+      "code": 3,
+      "level": "warn",
+      "type": "Syntax error",
+      "message": "Syntax error at line d.ts:1:\n `eval(`${\n` was unexpected",
+      "path": "d.ts"
+    }
+  ],
+  "paths": {
+    "scanned": ["d.ts"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}

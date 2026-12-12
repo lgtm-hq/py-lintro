@@ -1,0 +1,555 @@
+"""A scan Semgrep could not fully complete is not a clean pass (#3613).
+
+The reports under ``fixtures/`` are real output of the Semgrep version lintro
+pins (each report's ``version`` field records it), captured with
+``uvx --from semgrep==<pin> semgrep scan --json --metrics off`` on crafted
+inputs; only the timing (``time``, ``profiling_results``) was dropped:
+
+- ``partial_parsing.json``: TypeScript Semgrep only partially parses, with a
+  finding on a line it did parse (``["PartialParsing", [...]]`` type);
+- ``syntax_error.json``: TypeScript Semgrep could not parse at all
+  (``"Syntax error"`` type);
+- ``rule_timeout.json``: one rule timing out on a file under ``--timeout 1``
+  while another rule still reports a finding (``"Timeout"`` with a rule id);
+- ``invalid_rule.json``: a rule whose pattern does not parse, an
+  ``error``-level entry that names no file, from a run that exits 2.
+
+Types Semgrep does not emit on demand (``Too many matches``, ``Out of
+memory``, ``Stack overflow``) reuse the timeout entry under their wire names
+from ``error_type`` in ``semgrep_output_v1.atd`` at that release's tag. Semgrep
+always sends ``level``; an entry without one is built by removing it.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from assertpy import assert_that
+
+from lintro.enums.action import Action
+from lintro.models.core.tool_result import ToolResult
+from lintro.plugins.subprocess_executor import SubprocessResult
+from lintro.tools.semgrep.coverage import (
+    coverage_lines,
+    coverage_reason,
+    parse_semgrep_error,
+)
+from lintro.tools.semgrep.definition import SemgrepPlugin
+from lintro.utils.execution.exit_codes import determine_exit_code, has_no_verdict
+from lintro.utils.fingerprint_baseline import baseline_incomplete_reason, snapshot
+from lintro.utils.json_output import serialize_tool_result
+from lintro.utils.output.file_writer import render_markdown_report
+from lintro.utils.output.sarif import execution_notifications
+from lintro.utils.result_reason import incomplete_note, incomplete_reason
+from lintro.utils.summary_tables import print_summary_table
+from lintro.utils.tool_metadata import tool_diagnostics, tool_notes
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+#: Each coverage fixture: findings it keeps, and its one diagnostic.
+_COVERAGE = {
+    "partial_parsing": (
+        1,
+        "1 partial parse",
+        {
+            "path": "partial.ts",
+            "type": "PartialParsing",
+            "message": "Syntax error at line partial.ts:4: `z` was unexpected",
+        },
+    ),
+    "syntax_error": (
+        0,
+        "1 syntax error",
+        {
+            "path": "d.ts",
+            "type": "Syntax error",
+            "message": "Syntax error at line d.ts:1: `eval(`${ ` was unexpected",
+        },
+    ),
+    "rule_timeout": (
+        1,
+        "1 timeout",
+        {
+            "path": "big.py",
+            "rule_id": "slow-rule",
+            "type": "Timeout",
+            "message": "Timeout when running slow-rule on big.py",
+        },
+    ),
+}
+
+
+def _report(name: str) -> dict[str, Any]:
+    """Load a captured Semgrep report.
+
+    Args:
+        name: Fixture name without extension.
+
+    Returns:
+        The decoded report.
+    """
+    data: dict[str, Any] = json.loads((_FIXTURES / f"{name}.json").read_text())
+    return data
+
+
+def _scan(
+    plugin: SemgrepPlugin,
+    tmp_path: Path,
+    report: dict[str, Any],
+    *,
+    options: dict[str, object] | None = None,
+    returncode: int = 0,
+) -> ToolResult:
+    """Run the real plugin over files named by a report, doubling Semgrep.
+
+    Args:
+        plugin: Plugin with the version check bypassed.
+        tmp_path: Scan root; the report's scanned paths are created in it.
+        report: What Semgrep prints.
+        options: Runtime options, such as ``incomplete``.
+        returncode: Semgrep's exit status.
+
+    Returns:
+        The plugin's result.
+    """
+    for name in report.get("paths", {}).get("scanned", []) or ["scan.py"]:
+        (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    raw = json.dumps(report)
+    with patch.object(
+        plugin,
+        "_run_subprocess_result",
+        return_value=SubprocessResult(returncode, raw, "", raw),
+    ):
+        return plugin.check([str(tmp_path)], options or {})
+
+
+@pytest.mark.parametrize("name", sorted(_COVERAGE))
+def test_coverage_loss_fails_the_scan_and_keeps_findings(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    """By default a scan with coverage loss is an incomplete failure.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        name: Captured report.
+    """
+    findings, kinds, diagnostic = _COVERAGE[name]
+
+    result = _scan(semgrep_plugin, tmp_path, _report(name))
+
+    reason = f"Semgrep could not fully analyse 1 file(s): {kinds}"
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.inspected_files).is_none()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.issues_count).is_equal_to(findings)
+    assert_that(result.issues).is_length(findings)
+    assert_that(incomplete_note(result)).is_equal_to(f"incomplete: {reason}")
+    assert_that(tool_diagnostics(result.metadata)).is_equal_to([diagnostic])
+    rule = f" [rule {diagnostic['rule_id']}]" if "rule_id" in diagnostic else ""
+    assert_that(result.output).is_equal_to(
+        f"{reason}\n  {diagnostic['path']}: {diagnostic['type']}{rule}: "
+        f"{diagnostic['message']}",
+    )
+    assert_that(baseline_incomplete_reason(result)).is_not_none()
+    assert_that(has_no_verdict(result)).is_true()
+    exit_codes = [
+        determine_exit_code(Action.CHECK, [result], findings, findings, detail=d)
+        for d in (False, True)
+    ]
+    assert_that(exit_codes).is_equal_to([1, 3])
+
+
+@pytest.mark.parametrize("name", sorted(_COVERAGE))
+def test_warn_leaves_the_verdict_to_findings(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    """``incomplete=warn`` keeps pass or fail, notes the loss, and blocks baselining.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        name: Captured report.
+    """
+    findings, kinds, diagnostic = _COVERAGE[name]
+
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _report(name),
+        options={"incomplete": "warn"},
+    )
+
+    assert_that(result.success).is_equal_to(findings == 0)
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.inspected_files).is_none()
+    assert_that(result.issues_count).is_equal_to(findings)
+    assert_that(incomplete_reason(result)).is_none()
+    assert_that(tool_diagnostics(result.metadata)).is_equal_to([diagnostic])
+    [note] = tool_notes(result.metadata)
+    assert_that(note["summary"]).is_equal_to(
+        "coverage warning: 1 part(s) not fully analysed (semgrep:incomplete=warn)",
+    )
+    assert_that(note["message"]).starts_with(
+        f"Semgrep could not fully analyse 1 file(s): {kinds}\n"
+        f"  {diagnostic['path']}: {diagnostic['type']}",
+    )
+    assert_that(baseline_incomplete_reason(result)).is_equal_to(
+        "file inspection was not confirmed",
+    )
+    assert_that(has_no_verdict(result)).is_false()
+    exit_codes = [
+        determine_exit_code(Action.CHECK, [result], findings, findings, detail=d)
+        for d in (False, True)
+    ]
+    assert_that(exit_codes).is_equal_to([1, 1] if findings else [0, 0])
+
+
+@pytest.mark.parametrize("mode", ["fail", "warn"])
+def test_neither_mode_lets_findings_into_the_baseline(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    """A baseline snapshot acknowledges no finding of an incomplete scan.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        mode: The ``incomplete`` option.
+    """
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _report("rule_timeout"),
+        options={"incomplete": mode},
+    )
+
+    assert_that(result.issues).is_length(1)
+    assert_that(snapshot([result], root=tmp_path).entries).is_empty()
+
+
+@pytest.mark.parametrize("mode", ["fail", "warn"])
+def test_invalid_rule_without_a_path_stays_a_failure(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    """An error-level entry naming no file fails the run in either mode.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        mode: The ``incomplete`` option.
+    """
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _report("invalid_rule"),
+        options={"incomplete": mode},
+        returncode=2,
+    )
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(tool_notes(result.metadata)).is_empty()
+    assert_that(tool_diagnostics(result.metadata)).is_equal_to(
+        [
+            {
+                "rule_id": "broken-pattern",
+                "type": "Rule parse error",
+                "message": "Rule parse error in rule broken-pattern: Invalid "
+                "pattern for Python: Stdlib.Parsing.Parse_error ----- pattern "
+                "----- os.system( ----- end pattern -----",
+            },
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "raw"),
+    [(2, "semgrep: command crashed"), (0, "{not json")],
+    ids=["launch-failure", "malformed-report"],
+)
+def test_warn_never_downgrades_a_hard_failure(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    returncode: int,
+    raw: str,
+) -> None:
+    """A crashed run or an unreadable report is still red under ``warn``.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        returncode: Semgrep's exit status.
+        raw: What Semgrep printed.
+    """
+    (tmp_path / "scan.py").write_text("x = 1\n", encoding="utf-8")
+    with patch.object(
+        semgrep_plugin,
+        "_run_subprocess_result",
+        return_value=SubprocessResult(returncode, raw, "", raw),
+    ):
+        result = semgrep_plugin.check([str(tmp_path)], {"incomplete": "warn"})
+
+    assert_that(result.success).is_false()
+    assert_that(incomplete_reason(result)).is_not_none()
+    assert_that(has_no_verdict(result)).is_true()
+
+
+def test_entry_without_a_level_fails_in_warn_mode(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """An entry without a level reads as an error, which ``warn`` keeps red.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _report("syntax_error")
+    del report["errors"][0]["level"]
+
+    result = _scan(semgrep_plugin, tmp_path, report, options={"incomplete": "warn"})
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(tool_notes(result.metadata)).is_empty()
+    assert_that(tool_diagnostics(result.metadata)).is_length(1)
+
+
+@pytest.mark.parametrize(
+    ("wire_type", "label"),
+    [
+        ("Too many matches", "too many matches"),
+        ("Out of memory", "out of memory"),
+        ("Stack overflow", "stack overflow"),
+        ("Lexical error", "lexical error"),
+        ("A type Semgrep adds later", "a type semgrep adds later"),
+        (["Fixpoint timeout"], "fixpoint timeout"),
+        (None, "unknown"),
+    ],
+    ids=["matches", "oom", "stack", "lexical", "unknown-type", "list", "missing"],
+)
+def test_every_warn_type_is_coverage_loss(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    wire_type: object,
+    label: str,
+) -> None:
+    """Rule-level limits and types lintro does not know all fail the scan.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        wire_type: The entry's ``type`` as Semgrep would send it.
+        label: How the summary line counts it.
+    """
+    report = _report("rule_timeout")
+    report["errors"][0]["type"] = wire_type
+
+    result = _scan(semgrep_plugin, tmp_path, report)
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues).is_length(1)
+    assert_that(incomplete_reason(result)).is_equal_to(
+        f"Semgrep could not fully analyse 1 file(s): 1 {label}",
+    )
+
+
+def test_info_entries_are_neither_loss_nor_diagnostics(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """An info-level entry says nothing failed, so the scan stays complete.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _report("syntax_error")
+    report["errors"][0]["level"] = "info"
+
+    result = _scan(semgrep_plugin, tmp_path, report)
+
+    assert_that(result.success).is_true()
+    assert_that(result.inspected_files).is_true()
+    assert_that(result.findings_complete).is_true()
+    assert_that(result.metadata).is_empty()
+
+
+def test_reason_counts_files_and_unplaced_parts_apart() -> None:
+    """Entries naming no file are counted beside the files."""
+    timeout = _report("rule_timeout")["errors"][0]
+    partial = _report("partial_parsing")["errors"][0]
+    unplaced = {key: value for key, value in timeout.items() if key != "path"}
+    entries = [timeout, copy.deepcopy(timeout), partial, unplaced]
+
+    reason = coverage_reason([parse_semgrep_error(entry) for entry in entries])
+
+    assert_that(reason).is_equal_to(
+        "Semgrep could not fully analyse 2 file(s) and 1 other part(s): "
+        "3 timeout, 1 partial parse",
+    )
+
+
+def test_per_file_lines_are_capped() -> None:
+    """A long list of losses is cut, pointing at the JSON for the rest."""
+    entry = _report("rule_timeout")["errors"][0]
+    losses = [
+        parse_semgrep_error({**entry, "path": f"f{index}.py"}) for index in range(25)
+    ]
+
+    lines = coverage_lines(losses)
+
+    assert_that(lines).is_length(21)
+    assert_that(lines[0]).starts_with("  f0.py: Timeout [rule slow-rule]")
+    assert_that(lines[-1]).is_equal_to(
+        "  ... and 5 more; the JSON output lists every one",
+    )
+
+
+def test_summary_table_and_json_carry_the_reason(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """The Notes column and the JSON fields say why the scan is incomplete.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    result = _scan(semgrep_plugin, tmp_path, _report("partial_parsing"))
+    rows: list[str] = []
+
+    print_summary_table(lambda text: rows.append(text), Action.CHECK, [result])
+    data = serialize_tool_result(result, action=Action.CHECK)
+
+    table = "\n".join(rows)
+    assert_that(table).contains("FAIL")
+    assert_that(table).contains(
+        "incomplete: Semgrep could not fully analyse 1 file(s): 1 partial parse",
+    )
+    assert_that(data).contains_entry(
+        {"incomplete": True},
+        {
+            "incomplete_reason": "Semgrep could not fully analyse 1 file(s): "
+            "1 partial parse",
+        },
+    )
+    assert_that(data["diagnostics"]).is_equal_to(
+        [_COVERAGE["partial_parsing"][2]],
+    )
+    assert_that(data["issues"]).is_length(1)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("warn", "warn"), ("FAIL", "fail"), (" Warn ", "warn")],
+)
+def test_incomplete_option_is_normalized(
+    semgrep_plugin: SemgrepPlugin,
+    value: str,
+    expected: str,
+) -> None:
+    """The option accepts fail or warn in any case.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        value: What the user set.
+        expected: The stored value.
+    """
+    semgrep_plugin.set_options(incomplete=value)
+
+    assert_that(semgrep_plugin.options["incomplete"]).is_equal_to(expected)
+
+
+@pytest.mark.parametrize("value", ["ignore", "", 1, True])
+def test_incomplete_option_rejects_other_values(
+    semgrep_plugin: SemgrepPlugin,
+    value: object,
+) -> None:
+    """Only fail and warn are accepted.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        value: An invalid setting.
+    """
+    assert_that(semgrep_plugin.set_options).raises(ValueError).when_called_with(
+        incomplete=value,
+    ).is_equal_to("semgrep option incomplete must be one of: fail, warn")
+
+
+def test_markdown_lists_each_diagnostic_under_the_reason(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """The Markdown report names each part Semgrep could not analyse.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    result = _scan(semgrep_plugin, tmp_path, _report("rule_timeout"))
+
+    report = render_markdown_report([result], Action.CHECK)
+
+    assert_that(report).contains(
+        "**semgrep could not complete its check; findings are incomplete.** "
+        "Reason: Semgrep could not fully analyse 1 file(s): 1 timeout\n\n"
+        "- big.py: Timeout [rule slow-rule]: Timeout when running slow-rule on "
+        "big.py\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "level"),
+    [("fail", "error"), ("warn", "warning")],
+)
+def test_sarif_locates_each_diagnostic(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    mode: str,
+    level: str,
+) -> None:
+    """SARIF records each diagnostic on the invocation, at its file.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        mode: The ``incomplete`` option.
+        level: The notification level that mode gives.
+    """
+    result = _scan(
+        semgrep_plugin,
+        tmp_path,
+        _report("rule_timeout"),
+        options={"incomplete": mode},
+    )
+
+    notifications = execution_notifications([result])
+
+    assert_that(notifications[-1]).is_equal_to(
+        {
+            "level": level,
+            "message": {
+                "text": "Timeout: Timeout when running slow-rule on big.py",
+            },
+            "properties": {"tool": "semgrep", "rule_id": "slow-rule"},
+            "locations": [
+                {"physicalLocation": {"artifactLocation": {"uri": "big.py"}}},
+            ],
+        },
+    )
+    assert_that(notifications).is_length(2 if mode == "fail" else 1)
