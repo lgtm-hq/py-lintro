@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import mock_open, patch
+from unittest.mock import patch
 
+import pytest
 from assertpy import assert_that
 
 from lintro.utils.native_parsers import _load_json_config, _load_native_tool_config
@@ -83,35 +84,43 @@ def test_load_json_config_non_dict_returns_empty(tmp_path: Path) -> None:
 # =============================================================================
 
 
-def test_load_yamllint_config_yaml_error_logs_warning() -> None:
-    """Verify YAML parse error for yamllint config logs warning."""
-    with (
-        patch("lintro.utils.native_parsers.Path.exists", return_value=True),
-        patch(
-            "lintro.utils.native_parsers.Path.open",
-            mock_open(read_data="invalid: yaml: content: ["),
-        ),
-        patch("lintro.utils.native_parsers.logger") as mock_logger,
-    ):
+def test_load_yamllint_config_yaml_error_logs_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify YAML parse error for yamllint config logs warning.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+        monkeypatch: Pytest fixture used to run from the temporary directory.
+    """
+    (tmp_path / ".yamllint").write_text("invalid: yaml: content: [", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    with patch("lintro.utils.native_parsers.logger") as mock_logger:
         result = _load_native_tool_config("yamllint")
 
         assert_that(result).is_equal_to({})
         mock_logger.warning.assert_called()
 
 
-def test_load_yamllint_config_os_error_returns_empty() -> None:
-    """Verify OS error reading yamllint config returns empty dict."""
-    with (
-        patch("lintro.utils.native_parsers.Path.exists", return_value=True),
-        patch(
-            "lintro.utils.native_parsers.Path.open",
-            side_effect=OSError("Permission denied"),
-        ),
-    ):
-        result = _load_native_tool_config("yamllint")
+def test_load_yamllint_config_os_error_returns_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OS error reading yamllint config returns empty dict.
 
-        # OS errors should return empty dict gracefully
-        assert_that(result).is_equal_to({})
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+        monkeypatch: Pytest fixture used to run from the temporary directory.
+    """
+    # A directory where the config file should be: opening it raises OSError.
+    (tmp_path / ".yamllint").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    result = _load_native_tool_config("yamllint")
+
+    assert_that(result).is_equal_to({})
 
 
 # =============================================================================
