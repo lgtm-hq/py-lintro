@@ -1319,3 +1319,187 @@ def test_yaml_execution_uses_resolved_companion(
     )
     assert decision is not None
     assert decision.ruff_format is False
+
+
+@pytest.mark.parametrize("native_toml", [False, True])
+@pytest.mark.parametrize("allow_fallback", [False, True])
+def test_ancestor_yaml_preserves_invocation_settings(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_toml: bool,
+    allow_fallback: bool,
+) -> None:
+    """Keep nested native and Lintro settings when YAML comes from an ancestor.
+
+    Args:
+        project: Root YAML path.
+        monkeypatch: Invocation directory isolation.
+        native_toml: Use native TOML or a standalone yamllint configuration.
+        allow_fallback: Structural TOML fallback does not disable plugin options.
+    """
+    project.write_text("tools: {black: {enabled: true}, semgrep: {enabled: true}}")
+    nested = project.parent / "services" / "api"
+    nested.mkdir(parents=True)
+    if native_toml:
+        (nested / "pyproject.toml").write_text(
+            "[tool.ruff]\nline-length=115\n"
+            "[tool.lintro.semgrep]\njobs=4\n"
+            "[tool.lintro.black]\ntimeout=77\n",
+        )
+    else:
+        (nested / ".yamllint").write_text("rules: {line-length: {max: 111}}")
+    monkeypatch.chdir(nested)
+    clear_pyproject_cache()
+    config = load_config(allow_pyproject_fallback=allow_fallback)
+    assert config._toml_path == (
+        str(nested / "pyproject.toml") if native_toml else None
+    )
+    assert Path.cwd() == nested
+    assert config.config_path == str(project)
+    for name in (("black", "semgrep") if native_toml else ("yamllint",)):
+        configured = configure_tool_for_execution(
+            tool=tool_manager.get_tool(name),
+            tool_name=name,
+            config_manager=UnifiedConfigManager(),
+            tool_option_dict={},
+            exclude=None,
+            include_venv=False,
+            incremental=False,
+            action=Action.CHECK,
+            selected_tools={name},
+            lintro_config=config,
+        )
+        if name == "black":
+            assert configured.options["line_length"] == 115
+            assert configured.options["timeout"] == 77
+        elif name == "yamllint":
+            assert configured.options["line_length"] == 111
+        else:
+            assert configured.options["jobs"] == 4
+    assert tool_option_diagnostics(config) == []
+
+
+@pytest.mark.parametrize("project_unknown", [None, False, True])
+def test_unknown_tool_sources_include_empty_mappings(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    project_unknown: bool | None,
+) -> None:
+    """Attribute misspellings to every declaring tier, even empty mappings.
+
+    Args:
+        project: Optional project YAML.
+        monkeypatch: Global source isolation.
+        project_unknown: Whether a project exists and also declares the typo.
+    """
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools: {ruf: {}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    if project_unknown is not None:
+        project.write_text("tools: {ruf: {}}" if project_unknown else "output: {}")
+    findings = tool_option_diagnostics(load_config())
+    paths = [global_file, project] if project_unknown else [global_file]
+    assert [item["message"] for item in findings] == [
+        f"unknown tool 'ruf' ({path})" for path in paths
+    ]
+
+
+def test_explicit_global_is_loaded_once(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+) -> None:
+    """An explicit global path retains its tier and ignores project fallback.
+
+    Args:
+        project: Unrelated project YAML.
+        monkeypatch: Global source isolation.
+        cli_runner: CLI validation runner.
+    """
+    home = project.parent / "home"
+    home.mkdir()
+    global_file = home / "global.yaml"
+    global_file.write_text("tools: {ruf: {}, ruff: {timeot: 20, timeout: 30}}")
+    (home / "pyproject.toml").write_text("tool=false")
+    project.write_text("tools: {ruff: {timeout: 99}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    config = load_config(global_file)
+    assert config.config_path is None
+    assert config._toml_path is None
+    assert config._toml_options == {}
+    assert config.tools["ruff"].global_options["timeout"] == 30
+    assert config.tools["ruff"].plugin_options == {}
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", "--path", str(global_file), "--json"],
+        catch_exceptions=False,
+    )
+    report = json.loads(result.stdout)
+    assert report["errors"] == []
+    assert len(report["warnings"]) == 2
+    assert all(str(global_file) in item["message"] for item in report["warnings"])
+
+
+def test_invalid_auto_toml_does_not_blame_global(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+) -> None:
+    """Retain the TOML error when the global tier contains valid run options.
+
+    Args:
+        project: Project directory without YAML.
+        monkeypatch: Global source isolation.
+        cli_runner: CLI validation runner.
+    """
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools: {ruff: {timeout: 20}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    toml = project.with_name("pyproject.toml")
+    toml.write_text("[tool.lintro]\nline_length='bad'\n")
+    result = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    report = json.loads(result.stdout)
+    assert result.exit_code == 1
+    assert any("line_length" in item["message"] for item in report["errors"])
+    assert all(str(global_file) not in item["message"] for item in report["errors"])
+
+
+def test_invalid_auto_tool_line_length_keeps_global_timeout(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+) -> None:
+    """Normalize malformed automatic per-tool lengths like explicit TOML.
+
+    Args:
+        project: Isolated project path.
+        monkeypatch: Global configuration isolation.
+        cli_runner: CLI validation runner.
+    """
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools: {ruff: {timeout: 20}}")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    toml = project.with_name("pyproject.toml")
+    toml.write_text(
+        "[tool.lintro.ruff]\nline_length='bad'\n[tool.ruff]\nline-length=120\n",
+    )
+    result = cli_runner.invoke(cli, ["config", "validate", "--json"])
+    report = json.loads(result.stdout)
+    assert result.exit_code == 0
+    assert report["valid"] is True
+    assert report["errors"] == []
+    assert report["warnings"] == []
+    configured = configure_tool_for_execution(
+        tool=tool_manager.get_tool("ruff"),
+        tool_name="ruff",
+        config_manager=UnifiedConfigManager(),
+        tool_option_dict={},
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={"ruff"},
+        lintro_config=load_config(),
+    )
+    assert configured.options["timeout"] == 20
+    assert configured.options["line_length"] == 120

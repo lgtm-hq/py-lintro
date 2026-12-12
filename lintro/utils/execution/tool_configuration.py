@@ -23,7 +23,7 @@ from lintro.models.core.python_formatting_decision import PythonFormattingDecisi
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
-from lintro.utils.config import _find_pyproject, load_lintro_tool_config
+from lintro.utils.config import load_lintro_tool_config
 from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
@@ -111,43 +111,42 @@ def tool_option_diagnostics(
         if not registered:
             if explicit:
                 continue
-            path = config.config_path
-            if block.global_options or any(
-                key == f"tools.{name}" or key.startswith(f"tools.{name}.")
-                for key in config.global_contributed_keys
-            ):
-                path = config.global_config_path
-            item = {
-                "code": "unknown_tool",
-                "location": "tools",
-                "message": f"unknown tool '{name}' ({path})",
-            }
-            hint = suggest(name, known_config_tool_names())
-            if hint:
-                item["suggestion"] = hint
-            findings.append(item)
+            paths = config._tool_sources.get(name, [])
+            if not paths:
+                paths = [config.config_path] if config.config_path else []
+            for path in paths or [""]:
+                item = {
+                    "code": "unknown_tool",
+                    "location": "tools",
+                    "message": (
+                        f"unknown tool '{name}'" + (f" ({path})" if path else "")
+                    ),
+                }
+                hint = suggest(name, known_config_tool_names())
+                if hint:
+                    item["suggestion"] = hint
+                findings.append(item)
             continue
         if selected is not None and registered not in selected:
             continue
         if not block.plugin_options and not block.global_options:
             continue
-        raw_options = (
-            toml_options.get(registered, {})
+        source = (
+            toml_options
             if toml_options is not None
-            else load_lintro_tool_config(registered)
+            else {registered: load_lintro_tool_config(registered)}
         )
-        if config._toml_options is not None:
-            raw_options = _explicit_toml_options(
-                config._toml_options,
-                registered,
-                is_tool_injectable(registered),
-            )
+        raw_options = _explicit_toml_options(
+            source,
+            registered,
+            is_tool_injectable(registered),
+        )
         findings.extend(
             resolve_run_options(
                 tool=tool_manager.get_tool(registered),
                 candidates=block.plugin_options,
                 global_options=block.global_options,
-                effective=raw_options.copy() if isinstance(raw_options, dict) else {},
+                effective=raw_options,
                 project_path=config.config_path,
                 global_path=config.global_config_path,
                 cli=(overrides or {}).get(registered),
@@ -379,17 +378,7 @@ def configure_tool_for_execution(
         yaml_options=tool_cfg.plugin_options,
         global_options=tool_cfg.global_options,
         toml_options=lintro_config._toml_options,
-        native_line_length=(
-            lintro_config.config_path is not None
-            and Path(lintro_config.config_path).suffix != ".toml"
-            and (
-                Path(lintro_config.config_path).parent == Path.cwd().resolve()
-                or (
-                    lintro_config._toml_path is not None
-                    and Path(lintro_config._toml_path) == _find_pyproject()
-                )
-            )
-        ),
+        native_line_length=lintro_config._native_line_length,
     )
 
     # Set common options

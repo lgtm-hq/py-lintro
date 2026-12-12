@@ -1340,8 +1340,17 @@ def load_config(
             global_config_path = str(global_file.resolve())
             logger.debug(f"Loaded global config from: {global_config_path}")
 
+        global_only = bool(
+            config_path
+            and global_file
+            and Path(config_path).resolve() == global_file.resolve(),
+        )
+
+        if global_only:
+            toml_options = {}
+
         # Try explicit path first
-        if config_path:
+        if config_path and not global_only:
             path = Path(config_path)
             if path.exists():
                 if path.suffix == ".toml":
@@ -1364,7 +1373,7 @@ def load_config(
                 logger.warning(f"Config file not found: {config_path}")
 
         # Try searching for .lintro-config.yaml
-        if not project_data:
+        if not project_data and not global_only:
             found_path = _find_config_file()
             if found_path is not None and _is_global_tier_only(
                 candidate=found_path,
@@ -1389,7 +1398,7 @@ def load_config(
                 logger.debug(f"Loaded config from: {resolved_path}")
 
         # Fall back to pyproject.toml
-        if not project_data and allow_pyproject_fallback:
+        if not project_data and allow_pyproject_fallback and not global_only:
             pyproject_data, pyproject_path = _load_pyproject_fallback()
             discovered_toml_options = pyproject_data
             if pyproject_data:
@@ -1443,7 +1452,26 @@ def load_config(
         config = build_config_from_dict(data, resolved_path=resolved_path)
         config._toml_options = toml_options
         config._discovered_toml_options = discovered_toml_options
-        _load_companion_options(config, validate_source_tools)
+        for source, source_path in (
+            (global_data, global_config_path),
+            (project_data, resolved_path),
+        ):
+            if source_path:
+                for name in source.get("tools", {}):
+                    paths = config._tool_sources.setdefault(name, [])
+                    if source_path not in paths:
+                        paths.append(source_path)
+        anchor = Path.cwd() if config_path is None else None
+        _load_companion_options(config, validate_source_tools, anchor)
+        config._native_line_length = bool(
+            resolved_path
+            and Path(resolved_path).suffix != ".toml"
+            and (
+                anchor is not None
+                or Path(resolved_path).parent == Path.cwd().resolve()
+                or (config._toml_path and Path(config._toml_path) == _find_pyproject())
+            ),
+        )
         # Keep both values even when a project key shadows a global key.
         # Plugin validation can reject the higher tier after discovery.
         if isinstance(global_tools, dict):
@@ -1469,12 +1497,17 @@ def load_config(
         raise ConfigurationError(str(exc)) from exc
 
 
-def _load_companion_options(config: LintroConfig, strict: bool) -> None:
+def _load_companion_options(
+    config: LintroConfig,
+    strict: bool,
+    anchor: Path | None = None,
+) -> None:
     """Snapshot the resolved YAML project's companion for every consumer.
 
     Args:
         config: Loaded project configuration.
         strict: Raise source errors during execution; validation reports them.
+        anchor: Invocation directory for automatically discovered YAML.
 
     Raises:
         ConfigurationError: If a companion cannot be read or has invalid tables.
@@ -1485,7 +1518,7 @@ def _load_companion_options(config: LintroConfig, strict: bool) -> None:
     if project.suffix == ".toml":
         config._toml_path = str(project)
         return
-    companion = _find_pyproject(project.parent)
+    companion = _find_pyproject(anchor if anchor is not None else project.parent)
     config._toml_options = {}
     if companion is None:
         return

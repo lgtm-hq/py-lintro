@@ -156,17 +156,11 @@ class UnifiedConfigManager:
             if line_length is not None:
                 effective_opts["line_length"] = line_length
 
-        # Apply tool-specific lintro config from cache
         if toml_options is None:
-            effective_opts.update(tool_config.lintro_tool_config)
-        else:
-            effective_opts.update(
-                _explicit_toml_options(
-                    toml_options,
-                    tool_name,
-                    tool_config.is_injectable,
-                ),
-            )
+            toml_options = {tool_name: tool_config.lintro_tool_config}
+        effective_opts.update(
+            _explicit_toml_options(toml_options, tool_name, tool_config.is_injectable),
+        )
 
         if yaml_options or global_options:
             resolve_run_options(
