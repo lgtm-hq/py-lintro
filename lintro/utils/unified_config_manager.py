@@ -6,12 +6,17 @@ loading, merging, and applying configurations from multiple sources.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
 
-from lintro.utils.config import load_lintro_global_config, load_lintro_tool_config
+from lintro.utils.config import (
+    _tool_table,
+    load_lintro_global_config,
+    load_lintro_tool_config,
+)
 from lintro.utils.config_constants import ToolConfigInfo
 from lintro.utils.config_priority import get_effective_line_length
 from lintro.utils.config_validation import (
@@ -20,6 +25,34 @@ from lintro.utils.config_validation import (
     validate_config_consistency,
 )
 from lintro.utils.native_parsers import _load_native_tool_config
+from lintro.utils.run_options import resolve_run_options
+
+
+def _explicit_toml_options(
+    toml: Mapping[str, Any],
+    tool_name: str,
+    injectable: bool,
+) -> dict[str, Any]:
+    """Normalize explicit options without consulting working-directory settings.
+
+    Args:
+        toml: Selected TOML Lintro section.
+        tool_name: Selected plugin.
+        injectable: Whether line length can be injected.
+
+    Returns:
+        Tool options with valid normalized line length.
+    """
+    options = _tool_table(toml, tool_name)
+    result = {
+        k: v for k, v in options.items() if k not in {"line_length", "line-length"}
+    }
+    for source in (options, toml) if injectable else (options,):
+        for key in ("line_length", "line-length"):
+            value = source.get(key)
+            if type(value) is int and value > 0:
+                return {**result, "line_length": value}
+    return result
 
 
 @dataclass
@@ -85,17 +118,26 @@ class UnifiedConfigManager:
         self,
         tool: Any,
         cli_overrides: dict[str, Any] | None = None,
+        yaml_options: Mapping[str, object] | None = None,
+        global_options: Mapping[str, object] | None = None,
+        toml_options: Mapping[str, Any] | None = None,
+        native_line_length: bool = False,
     ) -> None:
         """Apply effective configuration to a tool instance.
 
         Priority order:
         1. CLI overrides (if provided).
-        2. [tool.lintro.<tool>] config.
-        3. Global [tool.lintro] settings.
+        2. Declared YAML run options.
+        3. [tool.lintro.<tool>] config.
+        4. Global [tool.lintro] settings.
 
         Args:
             tool: Tool instance with set_options method.
             cli_overrides: Optional CLI override options.
+            yaml_options: Project YAML candidates.
+            global_options: Global YAML candidates below TOML.
+            toml_options: Loaded project TOML snapshot, including absent tools.
+            native_line_length: Preserve native fallback for the current project.
 
         Raises:
             TypeError: If tool configuration has type mismatches.
@@ -112,17 +154,47 @@ class UnifiedConfigManager:
         tool_config = self.get_tool_config(tool_name)
 
         # Apply global line_length if tool supports it
-        if tool_config.is_injectable:
+        if tool_config.is_injectable and (toml_options is None or native_line_length):
             line_length = self.get_effective_line_length(tool_name)
             if line_length is not None:
                 effective_opts["line_length"] = line_length
 
-        # Apply tool-specific lintro config from cache
-        effective_opts.update(tool_config.lintro_tool_config)
+        source = (
+            toml_options
+            if toml_options is not None
+            else {
+                **self.global_config,
+                tool_name: tool_config.lintro_tool_config,
+            }
+        )
+        normalized = _explicit_toml_options(
+            source,
+            tool_name,
+            tool_config.is_injectable,
+        )
+        raw = _tool_table(source, tool_name)
+        width_requested = "line_length" in raw or "line-length" in raw
+        effective_opts.update(normalized)
+
+        if yaml_options or global_options:
+            resolve_run_options(
+                tool,
+                yaml_options or {},
+                effective_opts,
+                global_options=global_options,
+                cli=cli_overrides,
+            )
 
         # Apply CLI overrides last (highest priority)
         if cli_overrides:
             effective_opts.update(cli_overrides)
+
+        if width_requested and "line_length" not in effective_opts:
+            raise ValueError(f"{tool_name}.line_length must be a positive integer")
+        if "line_length" in effective_opts:
+            width = effective_opts["line_length"]
+            if type(width) is not int or width <= 0:
+                raise ValueError(f"{tool_name}.line_length must be a positive integer")
 
         # Apply to tool
         if effective_opts:

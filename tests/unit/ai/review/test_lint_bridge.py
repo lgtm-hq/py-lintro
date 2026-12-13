@@ -528,15 +528,18 @@ def test_review_digest_names_strict_black_only_when_it_had_files(
     assert_that(notes).is_equal_to([black_note] if black_note else [])
 
 
+@pytest.mark.parametrize("loaded", [False, True])
 def test_review_digest_keeps_other_tools_when_black_config_is_bad(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    loaded: bool,
 ) -> None:
     """A Black configuration error while scoping Black drops only Black's entry.
 
     Args:
         tmp_path: Isolated project root.
         monkeypatch: Working-directory and probe control.
+        loaded: Whether to use the real configuration loader.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LINTRO_ALLOW_VERSION_LAG", raising=False)
@@ -545,7 +548,9 @@ def test_review_digest_keeps_other_tools_when_black_config_is_bad(
     )
     (tmp_path / "app.py").write_text("import os\n")
     monkeypatch.setattr(tool_snapshots, "get_tool_snapshot", _strict_probe)
-    config = LintroConfig()
+    from lintro.config import load_config
+
+    config = load_config() if loaded else LintroConfig()
     config.execution.strict_missing_tools = True
 
     with patch.object(lint_bridge, "get_tools_to_run") as selection:

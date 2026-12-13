@@ -362,6 +362,7 @@ class JsonReportExtras:
     (``PLR0913``) as the JSON summary grows.
 
     Attributes:
+        diagnostics: Source-qualified configuration warnings.
         profile_data: ``--profile`` payload, attached under ``profile`` so the
             file matches the stdout document.
         severity_counts: Issue tallies by normalized severity, added under
@@ -370,6 +371,7 @@ class JsonReportExtras:
             run, added under ``summary.severity_delta``.
     """
 
+    diagnostics: list[dict[str, str]] | None = None
     profile_data: ProfileData | None = None
     severity_counts: SeverityCounts | None = None
     severity_delta: SeverityDelta | None = None
@@ -427,6 +429,8 @@ def write_output_file(
         # Additive, and mirrors the stdout JSON document so a consumer reading
         # the file sees the same severity evidence (issue #1739).
         extras = json_extras or JsonReportExtras()
+        if extras.diagnostics:
+            json_data["diagnostics"] = extras.diagnostics
         if any(result.baselined_count is not None for result in all_results):
             json_data["summary"]["total_baselined"] = sum(
                 result.baselined_count or 0 for result in all_results

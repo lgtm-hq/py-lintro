@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -22,6 +23,7 @@ from lintro.config import LintroConfig, get_config
 from lintro.config.config_validator import ValidationResult, validate_config_file
 from lintro.exceptions.errors import ConfigurationError
 from lintro.tools.core.scheduler import derive_execution_order
+from lintro.utils.execution.tool_configuration import tool_option_diagnostics
 from lintro.utils.unified_config import (
     _load_native_tool_config,
     is_tool_injectable,
@@ -293,7 +295,7 @@ def config_validate_command(
     Raises:
         SystemExit: With code 1 when the configuration is invalid.
     """
-    result = validate_config_file(config_path)
+    result = validate_config_file(config_path, check_options=tool_option_diagnostics)
 
     if json_output:
         _output_validation_json(result)
@@ -351,13 +353,13 @@ def _output_validation_rich(result: ValidationResult, console: Console) -> None:
     if result.warnings:
         console.print("[bold yellow]Warnings:[/bold yellow]")
         for msg in result.warnings:
-            console.print(f"  [yellow]⚠️[/yellow]  {msg.render()}")
+            console.print(f"  [yellow]⚠️[/yellow]  {escape(msg.render())}")
         console.print()
 
     if result.errors:
         console.print("[bold red]Errors:[/bold red]")
         for msg in result.errors:
-            console.print(f"  [red]✗[/red] {msg.render()}")
+            console.print(f"  [red]✗[/red] {escape(msg.render())}")
         console.print()
 
     n_err = len(result.errors)

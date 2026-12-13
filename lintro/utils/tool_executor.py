@@ -68,6 +68,7 @@ from lintro.utils.execution.tool_configuration import (
     get_tool_display_name,
     get_tools_to_run,
     resolve_run_formatting,
+    tool_option_diagnostics,
 )
 from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
@@ -553,6 +554,28 @@ def _run_verify_phase(
     )
 
 
+def _warn_config_options(ctx: RunContext, diagnostics: list[dict[str, str]]) -> None:
+    """Emit actionable findings once through the format-aware logger.
+
+    Args:
+        ctx: Current run.
+        diagnostics: Findings including informational overrides.
+    """
+    warnings = []
+    for item in diagnostics:
+        if item["code"] == "overridden_option":
+            continue
+        detail = f"{item['location']}: {item['message']}"
+        if hint := item.get("suggestion"):
+            detail += f" (did you mean '{hint}'?)"
+        warnings.append(detail)
+    if warnings:
+        ctx.logger.console_output(
+            text="Configuration warning: " + "; ".join(warnings),
+            color="yellow",
+        )
+
+
 def execute_run(
     *,
     ctx: RunContext,
@@ -667,6 +690,31 @@ def execute_run(
             color="cyan",
         )
 
+    # Parse tool options once for all tools
+    from lintro.utils.tool_options import (
+        merge_private_tool_options,
+        parse_tool_options,
+    )
+
+    tool_option_dict, dropped_options = merge_private_tool_options(
+        parse_tool_options(tool_options),
+        private_tool_options,
+    )
+    for dropped in dropped_options:
+        logger.console_output(
+            text=f"Ignoring reserved internal tool option: {dropped}",
+            color="yellow",
+        )
+
+    diagnostics = tool_option_diagnostics(
+        ctx.lintro_config,
+        tools_to_run,
+        tool_option_dict,
+        explicit=bool(tools and tools.lower() != "all"),
+    )
+    if output_format.lower() != "json":
+        _warn_config_options(ctx, diagnostics)
+
     if not tools_to_run and not skipped_tools:
         if not_in_allowlist:
             logger.console_output(
@@ -677,7 +725,7 @@ def execute_run(
             )
         else:
             logger.console_output("No tools to run.")
-        return finalize_artifact(
+        artifact = finalize_artifact(
             ctx=ctx,
             all_results=[],
             total_issues=0,
@@ -686,6 +734,8 @@ def execute_run(
             paths=paths,
             partial_scan=incremental or diff_base is not None,
         )
+        artifact.config_diagnostics = diagnostics
+        return artifact
 
     if not tools_to_run and skipped_tools:
         report_skipped_tools(
@@ -709,22 +759,6 @@ def execute_run(
         logger.console_output(
             text="Incremental mode: only checking files changed since last run",
             color="cyan",
-        )
-
-    # Parse tool options once for all tools
-    from lintro.utils.tool_options import (
-        merge_private_tool_options,
-        parse_tool_options,
-    )
-
-    tool_option_dict, dropped_options = merge_private_tool_options(
-        parse_tool_options(tool_options),
-        private_tool_options,
-    )
-    for dropped in dropped_options:
-        logger.console_output(
-            text=f"Ignoring reserved internal tool option: {dropped}",
-            color="yellow",
         )
 
     # Create UnifiedConfigManager once before the loop
@@ -965,6 +999,7 @@ def execute_run(
         partial_scan=incremental or diff_base is not None,
     )
 
+    artifact.config_diagnostics = diagnostics
     artifact.python_formatting = decision
     return artifact
 

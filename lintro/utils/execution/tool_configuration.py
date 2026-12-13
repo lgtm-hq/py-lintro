@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lintro.config.config_loader import get_config
+from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
@@ -23,11 +23,14 @@ from lintro.models.core.python_formatting_decision import PythonFormattingDecisi
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
+from lintro.utils.config import load_lintro_tool_config
 from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
-from lintro.utils.unified_config import UnifiedConfigManager
+from lintro.utils.run_options import resolve_run_options, suggest
+from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
+from lintro.utils.unified_config_manager import _explicit_toml_options
 
 if TYPE_CHECKING:
     from lintro.config.lintro_config import LintroConfig
@@ -67,10 +70,98 @@ def _resolve_registered_tool_name(name: str) -> str | None:
     Returns:
         The registered tool name if found, otherwise ``None``.
     """
-    for candidate in _tool_name_lookup_candidates(name=name):
+    candidates = _tool_name_lookup_candidates(name=name)
+    for candidate in candidates:
         if tool_manager.is_tool_registered(candidate):
-            return candidate
+            registered = tool_manager.get_tool_names()
+            return next((key for key in candidates if key in registered), candidate)
     return None
+
+
+def tool_option_diagnostics(
+    config: LintroConfig,
+    selected: Collection[str] | None = None,
+    overrides: dict[str, dict[str, object]] | None = None,
+    *,
+    explicit: bool = False,
+    toml_options: dict[str, Any] | None = None,
+    toml_path: Path | None = None,
+) -> list[dict[str, str]]:
+    """Check all configured tools for validation or a run's selected subset.
+
+    Args:
+        config: Loaded configuration with both YAML tiers.
+        selected: Registered names selected for execution.
+        overrides: Parsed command-line overrides.
+        explicit: Whether the user named specific tools on the command line.
+        toml_options: Already parsed companion settings, when validating.
+        toml_path: Source of already parsed companion settings.
+
+    Returns:
+        Structured diagnostics for the run and config validate.
+    """
+    findings: list[dict[str, str]] = []
+    if toml_options is None:
+        toml_options = (
+            config._toml_options
+            if config._toml_options is not None
+            else config._discovered_toml_options
+        )
+        toml_path = Path(config._toml_path) if config._toml_path else None
+    if selected is not None:
+        selected = {_resolve_registered_tool_name(name) or name for name in selected}
+    for name, block in config.tools.items():
+        registered = _resolve_registered_tool_name(name)
+        if not registered:
+            if explicit:
+                continue
+            paths = config._tool_sources.get(name, [])
+            if not paths:
+                paths = [config.config_path] if config.config_path else []
+            for path in paths or [""]:
+                item = {
+                    "code": "unknown_tool",
+                    "location": "tools",
+                    "message": (
+                        f"unknown tool '{name}'" + (f" ({path})" if path else "")
+                    ),
+                }
+                hint = suggest(name, known_config_tool_names())
+                if hint:
+                    item["suggestion"] = hint
+                findings.append(item)
+            continue
+        if selected is not None and registered not in selected:
+            continue
+        if not block.plugin_options and not block.global_options:
+            continue
+        source = (
+            toml_options
+            if toml_options is not None
+            else {registered: load_lintro_tool_config(registered)}
+        )
+        raw_options = _explicit_toml_options(
+            source,
+            registered,
+            is_tool_injectable(registered),
+        )
+        findings.extend(
+            resolve_run_options(
+                tool=tool_manager.get_tool(registered),
+                candidates=block.plugin_options,
+                global_options=block.global_options,
+                effective=raw_options,
+                project_path=config.config_path,
+                global_path=config.global_config_path,
+                cli={
+                    key: value
+                    for alias in _ordered_tool_keys(registered)
+                    for key, value in (overrides or {}).get(alias, {}).items()
+                },
+                toml_path=str(toml_path) if toml_path else None,
+            ),
+        )
+    return findings
 
 
 def _unknown_tool_error_message(*, name: str, available_names: list[str]) -> str:
@@ -275,7 +366,7 @@ def configure_tool_for_execution(
 
     # Build CLI overrides from --tool-options
     cli_overrides: dict[str, object] = {}
-    for option_key in get_tool_lookup_keys(tool_name):
+    for option_key in _ordered_tool_keys(tool_name):
         overrides = tool_option_dict.get(option_key)
         if overrides:
             cli_overrides.update(overrides)
@@ -283,14 +374,26 @@ def configure_tool_for_execution(
     # Apply unified config with CLI overrides
     if lintro_config is None:
         lintro_config = get_config()
+    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_name == ToolName.SEMGREP.value:
         cli_overrides.setdefault(
             "rule_packs",
-            lintro_config.get_tool_config(tool_name).rule_packs,
+            tool_cfg.rule_packs,
         )
     config_manager.apply_config_to_tool(
         tool=tool,
         cli_overrides=cli_overrides if cli_overrides else None,
+        yaml_options=tool_cfg.plugin_options,
+        global_options=tool_cfg.global_options,
+        toml_options=(
+            lintro_config._toml_options
+            if lintro_config._toml_options is not None
+            else lintro_config._discovered_toml_options
+        ),
+        native_line_length=(
+            lintro_config._native_line_length
+            or lintro_config._discovered_toml_options is not None
+        ),
     )
 
     # Set common options
@@ -309,7 +412,6 @@ def configure_tool_for_execution(
         tool.set_options(diff_base=diff_base)
 
     # Resolve per-tool auto_install: per-tool config > global effective > False
-    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_cfg.auto_install is not None:
         effective_tool_auto_install = tool_cfg.auto_install
     else:
@@ -322,9 +424,7 @@ def configure_tool_for_execution(
         formatting_decision is not None or "black" in selected_tools
     ):
         if formatting_decision is None:
-            ruff_config = (
-                config_manager.get_tool_config("ruff").lintro_tool_config or {}
-            )
+            ruff_config = _ruff_options(config_manager, lintro_config)
             formatting_decision = resolve_python_formatting(
                 selected_tools,
                 action=action,
@@ -355,6 +455,27 @@ def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:
         return False
     result = decision.black_result
     return result is not None and result.unavailable and not result.success
+
+
+def _ruff_options(
+    config_manager: UnifiedConfigManager,
+    lintro_config: LintroConfig,
+) -> dict[str, Any]:
+    """Return mapping-safe Ruff options from the selected configuration.
+
+    Args:
+        config_manager: Ordinary discovery configuration.
+        lintro_config: Loaded explicit TOML snapshot, when selected.
+
+    Returns:
+        Ruff options for formatting ownership.
+    """
+    options = (
+        lintro_config._toml_options.get("ruff", {})
+        if lintro_config._toml_options is not None
+        else config_manager.get_tool_config("ruff").lintro_tool_config
+    )
+    return options if isinstance(options, dict) else {}
 
 
 def resolve_run_formatting(
@@ -390,7 +511,7 @@ def resolve_run_formatting(
         The decision, or None when Ruff and Black are not both selected.
     """
     options = tool_option_dict or {}
-    ruff_config = config_manager.get_tool_config("ruff").lintro_tool_config or {}
+    ruff_config = _ruff_options(config_manager, lintro_config)
     decision = resolve_python_formatting(
         selected_tools,
         action=action,
@@ -513,7 +634,20 @@ def get_tool_lookup_keys(tool_name: str) -> set[str]:
     Returns:
         Set of lowercase keys to check in tool_option_dict.
     """
-    return {tool_name.lower()}
+    return set(_tool_name_lookup_candidates(tool_name.lower()))
+
+
+def _ordered_tool_keys(tool_name: str) -> list[str]:
+    """Get all possible lookup keys for a tool in tool_option_dict.
+
+    Args:
+        tool_name: The canonical display name for the tool.
+
+    Returns:
+        Lowercase keys in merge order, with the registered spelling last.
+    """
+    name = _resolve_registered_tool_name(tool_name.lower()) or tool_name.lower()
+    return _tool_name_lookup_candidates(name)[::-1]
 
 
 def _normalize_scan_roots(

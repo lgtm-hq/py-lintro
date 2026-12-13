@@ -36,6 +36,7 @@ from lintro.config.review_config import (
 from lintro.config.watch_config import WatchConfig
 from lintro.enums.config_key import ConfigKey
 from lintro.exceptions.errors import ConfigurationError
+from lintro.utils.config import _find_pyproject
 from lintro.utils.path_utils import find_file_upward
 from lintro.utils.plugin_tool_names import known_plugin_tool_names
 
@@ -773,12 +774,32 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
             f"tools.{tool_name}.auto_install must be a boolean, got {type_name}",
         )
 
-    return LintroToolConfig(
+    config = LintroToolConfig(
         enabled=enabled,
         config_source=config_source,
         auto_install=auto_install,
         rule_packs=data.get("rule_packs", []),
     )
+    config._plugin_options = _plugin_keys(data)
+    return config
+
+
+def _plugin_keys(block: object) -> dict[str, object]:
+    """Extract candidates without treating structural fields as plugin input.
+
+    Args:
+        block: One tool's raw options from a single tier.
+
+    Returns:
+        Non-structural keys, empty for scalar declarations.
+    """
+    if not isinstance(block, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in block.items()
+        if key not in LintroToolConfig.model_fields
+    }
 
 
 def _parse_tools_config(data: dict[str, Any]) -> dict[str, LintroToolConfig]:
@@ -1237,9 +1258,31 @@ def _convert_pyproject_to_config(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _structural_pyproject_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Convert TOML settings, leaving plugin options to the unified manager.
+
+    Args:
+        data: Raw [tool.lintro] section.
+
+    Returns:
+        Configuration containing only structural per-tool fields.
+    """
+    result = _convert_pyproject_to_config(data)
+    for name, block in result["tools"].items():
+        if isinstance(block, dict):
+            result["tools"][name] = {
+                key: value
+                for key, value in block.items()
+                if key in LintroToolConfig.model_fields
+            }
+    return result
+
+
 def load_config(
     config_path: Path | str | None = None,
     allow_pyproject_fallback: bool = True,
+    *,
+    validate_source_tools: bool = True,
 ) -> LintroConfig:
     """Load Lintro configuration.
 
@@ -1271,6 +1314,8 @@ def load_config(
             .lintro-config.yaml.
         allow_pyproject_fallback: Whether to fall back to pyproject.toml
             if no .lintro-config.yaml is found.
+        validate_source_tools: Check structural tool fields before merging tiers.
+            Validation callers may disable this after collecting source errors.
 
     Returns:
         LintroConfig: Loaded configuration.
@@ -1280,6 +1325,8 @@ def load_config(
             is not a mapping, or a parsed config value is invalid.
     """
     project_data: dict[str, Any] = {}
+    toml_options: dict[str, Any] | None = None
+    discovered_toml_options: dict[str, Any] | None = None
     resolved_path: str | None = None
 
     try:
@@ -1293,18 +1340,40 @@ def load_config(
             global_config_path = str(global_file.resolve())
             logger.debug(f"Loaded global config from: {global_config_path}")
 
+        global_only = bool(
+            config_path
+            and global_file
+            and Path(config_path).resolve() == global_file.resolve(),
+        )
+
+        if global_only:
+            toml_options = {}
+
         # Try explicit path first
-        if config_path:
+        if config_path and not global_only:
             path = Path(config_path)
             if path.exists():
-                project_data = _load_yaml_file(path)
+                if path.suffix == ".toml":
+                    with path.open("rb") as stream:
+                        tool = _require_mapping_value(
+                            tomllib.load(stream).get("tool", {}),
+                            "tool",
+                        )
+                    lintro_section = _require_mapping_value(
+                        tool.get("lintro", {}),
+                        "tool.lintro",
+                    )
+                    toml_options = lintro_section
+                    project_data = _structural_pyproject_config(lintro_section)
+                else:
+                    project_data = _load_yaml_file(path)
                 resolved_path = str(path.resolve())
                 logger.debug(f"Loaded config from explicit path: {resolved_path}")
             else:
                 logger.warning(f"Config file not found: {config_path}")
 
         # Try searching for .lintro-config.yaml
-        if not project_data:
+        if not project_data and not global_only:
             found_path = _find_config_file()
             if found_path is not None and _is_global_tier_only(
                 candidate=found_path,
@@ -1329,10 +1398,11 @@ def load_config(
                 logger.debug(f"Loaded config from: {resolved_path}")
 
         # Fall back to pyproject.toml
-        if not project_data and allow_pyproject_fallback:
+        if not project_data and allow_pyproject_fallback and not global_only:
             pyproject_data, pyproject_path = _load_pyproject_fallback()
+            discovered_toml_options = pyproject_data
             if pyproject_data:
-                project_data = _convert_pyproject_to_config(pyproject_data)
+                project_data = _structural_pyproject_config(pyproject_data)
                 resolved_path = (
                     str(pyproject_path.resolve()) if pyproject_path else None
                 )
@@ -1346,6 +1416,16 @@ def load_config(
         for source_data in (global_data, project_data):
             for section in MAPPING_SECTIONS:
                 _require_mapping_section(data=source_data, section=section)
+
+        if validate_source_tools:
+            for source_data, source_path in (
+                (global_data, global_config_path),
+                (project_data, resolved_path),
+            ):
+                try:
+                    _parse_tools_config(source_data.get("tools", {}))
+                except ValueError as exc:
+                    raise ConfigurationError(f"{exc} ({source_path})") from exc
 
         # Tool names are case-insensitive, so both tiers must agree on one key per
         # tool before merging or tracking contributions.
@@ -1370,6 +1450,36 @@ def load_config(
         else:
             tool_enable_paths = []
         config = build_config_from_dict(data, resolved_path=resolved_path)
+        config._toml_options = toml_options
+        config._discovered_toml_options = discovered_toml_options
+        for source, source_path in (
+            (global_data, global_config_path),
+            (project_data, resolved_path),
+        ):
+            if source_path:
+                for name in source.get("tools", {}):
+                    paths = config._tool_sources.setdefault(name, [])
+                    if source_path not in paths:
+                        paths.append(source_path)
+        anchor = Path.cwd() if config_path is None else None
+        _load_companion_options(config, validate_source_tools, anchor)
+        config._native_line_length = bool(
+            resolved_path
+            and Path(resolved_path).suffix != ".toml"
+            and (
+                anchor is not None
+                or Path(resolved_path).parent == Path.cwd().resolve()
+                or (config._toml_path and Path(config._toml_path) == _find_pyproject())
+            ),
+        )
+        # Keep both values even when a project key shadows a global key.
+        # Plugin validation can reject the higher tier after discovery.
+        if isinstance(global_tools, dict):
+            for name, block in config.tools.items():
+                project = (project_tools or {}).get(name, {})
+                if isinstance(project, dict):
+                    block._global_options = _plugin_keys(global_tools.get(name))
+                    block._plugin_options = _plugin_keys(project)
         config.global_config_path = global_config_path
         config.global_contributed_keys = sorted(
             [
@@ -1385,6 +1495,48 @@ def load_config(
         return config
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from exc
+
+
+def _load_companion_options(
+    config: LintroConfig,
+    strict: bool,
+    anchor: Path | None = None,
+) -> None:
+    """Snapshot the resolved YAML project's companion for every consumer.
+
+    Args:
+        config: Loaded project configuration.
+        strict: Raise source errors during execution; validation reports them.
+        anchor: Invocation directory for automatically discovered YAML.
+
+    Raises:
+        ConfigurationError: If a companion cannot be read or has invalid tables.
+    """
+    if config.config_path is None:
+        return
+    project = Path(config.config_path)
+    if project.suffix == ".toml":
+        config._toml_path = str(project)
+        return
+    companion = _find_pyproject(anchor if anchor is not None else project.parent)
+    config._toml_options = {}
+    if companion is None:
+        return
+    config._toml_path = str(companion)
+    location = str(companion)
+    code = "parse_error"
+    try:
+        document = tomllib.loads(companion.read_text(encoding="utf-8"))
+        code = "invalid_type"
+        location = "tool"
+        tool = _require_mapping_value(document.get("tool", {}), location)
+        location = "tool.lintro"
+        config._toml_options = _require_mapping_value(tool.get("lintro", {}), location)
+    except (ValueError, OSError) as exc:
+        message = f"{exc} ({companion})"
+        config._toml_error = (code, location, message)
+        if strict:
+            raise ConfigurationError(message) from exc
 
 
 def _require_mapping_value(value: Any, label: str) -> dict[str, Any]:

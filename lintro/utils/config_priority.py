@@ -54,43 +54,25 @@ def get_effective_line_length(tool_name: str) -> int | None:
     Returns:
         Effective line length, or None to use tool default.
     """
-    # 1. Check tool-specific lintro config
-    lintro_tool = load_lintro_tool_config(tool_name)
-    if "line_length" in lintro_tool and isinstance(lintro_tool["line_length"], int):
-        return lintro_tool["line_length"]
-    if "line-length" in lintro_tool and isinstance(lintro_tool["line-length"], int):
-        return lintro_tool["line-length"]
+    for source in (load_lintro_tool_config(tool_name), load_lintro_global_config()):
+        for key in ("line_length", "line-length"):
+            value = source.get(key)
+            if type(value) is int and value > 0:
+                return value
 
-    # 2. Check global lintro config
-    lintro_global = load_lintro_global_config()
-    if "line_length" in lintro_global and isinstance(
-        lintro_global["line_length"],
-        int,
-    ):
-        return lintro_global["line_length"]
-    if "line-length" in lintro_global and isinstance(
-        lintro_global["line-length"],
-        int,
-    ):
-        return lintro_global["line-length"]
-
-    # 3. Fall back to Ruff's line-length as source of truth
     pyproject = load_pyproject()
-    tool_section_raw = pyproject.get("tool", {})
-    tool_section = tool_section_raw if isinstance(tool_section_raw, dict) else {}
-    ruff_config_raw = tool_section.get("ruff", {})
-    ruff_config = ruff_config_raw if isinstance(ruff_config_raw, dict) else {}
-    if "line-length" in ruff_config and isinstance(ruff_config["line-length"], int):
-        return ruff_config["line-length"]
-    if "line_length" in ruff_config and isinstance(ruff_config["line_length"], int):
-        return ruff_config["line_length"]
+    tool_section = pyproject.get("tool", {})
+    ruff_config = tool_section.get("ruff", {}) if isinstance(tool_section, dict) else {}
+    if isinstance(ruff_config, dict):
+        for key in ("line-length", "line_length"):
+            value = ruff_config.get(key)
+            if type(value) is int and value > 0:
+                return value
 
-    # 4. Check native tool config (for non-Ruff tools)
     native = _load_native_tool_config(tool_name)
     setting_key = GLOBAL_SETTINGS.get("line_length", {}).get("tools", {}).get(tool_name)
     if setting_key:
-        native_value = _get_nested_value(native, setting_key)
-        if isinstance(native_value, int):
-            return native_value
-
+        value = _get_nested_value(native, setting_key)
+        if type(value) is int and value > 0:
+            return value
     return None

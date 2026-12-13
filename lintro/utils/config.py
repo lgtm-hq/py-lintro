@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import configparser
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -201,6 +202,23 @@ def load_lintro_global_config() -> dict[str, Any]:
     return {k: v for k, v in lintro_config.items() if k not in excluded_sections}
 
 
+def _tool_table(source: Mapping[str, Any], tool_name: str) -> Mapping[str, Any]:
+    """Look up a tool table, preferring the exact spelling over aliases.
+
+    Args:
+        source: Lintro settings from TOML.
+        tool_name: Registered tool name.
+
+    Returns:
+        The selected table or an empty mapping.
+    """
+    for key in (tool_name, tool_name.replace("-", "_"), tool_name.replace("_", "-")):
+        if key in source:
+            table = source[key]
+            return table if isinstance(table, Mapping) else {}
+    return {}
+
+
 def load_lintro_tool_config(tool_name: str) -> dict[str, Any]:
     """Load tool-specific Lintro config from [tool.lintro.<tool>].
 
@@ -210,8 +228,7 @@ def load_lintro_tool_config(tool_name: str) -> dict[str, Any]:
     Returns:
         Tool-specific Lintro configuration
     """
-    lintro_config = _get_lintro_section()
-    tool_config = lintro_config.get(tool_name, {})
+    tool_config = _tool_table(_get_lintro_section(), tool_name)
     return tool_config if isinstance(tool_config, dict) else {}
 
 

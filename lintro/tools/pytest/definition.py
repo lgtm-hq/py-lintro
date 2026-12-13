@@ -143,6 +143,8 @@ class PytestPlugin(BaseToolPlugin):
                 "collect_only": False,
             },
             default_timeout=PYTEST_DEFAULT_TIMEOUT,
+            # Also controls pytest-timeout's per-test deadline.
+            run_options=frozenset(),
         )
 
     def set_options(self, **kwargs: Any) -> None:
