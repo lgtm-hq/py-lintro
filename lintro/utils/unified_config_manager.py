@@ -12,7 +12,11 @@ from typing import Any
 
 from loguru import logger
 
-from lintro.utils.config import load_lintro_global_config, load_lintro_tool_config
+from lintro.utils.config import (
+    _tool_table,
+    load_lintro_global_config,
+    load_lintro_tool_config,
+)
 from lintro.utils.config_constants import ToolConfigInfo
 from lintro.utils.config_priority import get_effective_line_length
 from lintro.utils.config_validation import (
@@ -39,8 +43,7 @@ def _explicit_toml_options(
     Returns:
         Tool options with valid normalized line length.
     """
-    raw = toml.get(tool_name, {})
-    options = raw if isinstance(raw, Mapping) else {}
+    options = _tool_table(toml, tool_name)
     result = {
         k: v for k, v in options.items() if k not in {"line_length", "line-length"}
     }
@@ -156,18 +159,22 @@ class UnifiedConfigManager:
             if line_length is not None:
                 effective_opts["line_length"] = line_length
 
-        if toml_options is None:
-            # Preserve plugin validation for callers using the manager's cached
-            # cwd settings rather than a normalized loaded-config snapshot.
-            effective_opts.update(tool_config.lintro_tool_config)
-        else:
-            effective_opts.update(
-                _explicit_toml_options(
-                    toml_options,
-                    tool_name,
-                    tool_config.is_injectable,
-                ),
-            )
+        source = (
+            toml_options
+            if toml_options is not None
+            else {
+                **self.global_config,
+                tool_name: tool_config.lintro_tool_config,
+            }
+        )
+        normalized = _explicit_toml_options(
+            source,
+            tool_name,
+            tool_config.is_injectable,
+        )
+        raw = _tool_table(source, tool_name)
+        width_requested = "line_length" in raw or "line-length" in raw
+        effective_opts.update(normalized)
 
         if yaml_options or global_options:
             resolve_run_options(
@@ -181,6 +188,13 @@ class UnifiedConfigManager:
         # Apply CLI overrides last (highest priority)
         if cli_overrides:
             effective_opts.update(cli_overrides)
+
+        if width_requested and "line_length" not in effective_opts:
+            raise ValueError(f"{tool_name}.line_length must be a positive integer")
+        if "line_length" in effective_opts:
+            width = effective_opts["line_length"]
+            if type(width) is not int or width <= 0:
+                raise ValueError(f"{tool_name}.line_length must be a positive integer")
 
         # Apply to tool
         if effective_opts:

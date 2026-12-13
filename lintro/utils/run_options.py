@@ -243,6 +243,7 @@ def resolve_run_options(
                         )
                     elif key in effective:
                         fallback = str(global_path)
+                    fallback = "the command-line override" if key in cli else fallback
                     message = f"invalid value ({exc}), using {fallback}"
                 else:
                     if key in cli or (is_global and key in toml_keys):

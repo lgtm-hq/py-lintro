@@ -70,9 +70,11 @@ def _resolve_registered_tool_name(name: str) -> str | None:
     Returns:
         The registered tool name if found, otherwise ``None``.
     """
-    for candidate in _tool_name_lookup_candidates(name=name):
+    candidates = _tool_name_lookup_candidates(name=name)
+    for candidate in candidates:
         if tool_manager.is_tool_registered(candidate):
-            return candidate
+            registered = tool_manager.get_tool_names()
+            return next((key for key in candidates if key in registered), candidate)
     return None
 
 
@@ -106,6 +108,8 @@ def tool_option_diagnostics(
             else config._discovered_toml_options
         )
         toml_path = Path(config._toml_path) if config._toml_path else None
+    if selected is not None:
+        selected = {_resolve_registered_tool_name(name) or name for name in selected}
     for name, block in config.tools.items():
         registered = _resolve_registered_tool_name(name)
         if not registered:
@@ -149,7 +153,11 @@ def tool_option_diagnostics(
                 effective=raw_options,
                 project_path=config.config_path,
                 global_path=config.global_config_path,
-                cli=(overrides or {}).get(registered),
+                cli={
+                    key: value
+                    for alias in _ordered_tool_keys(registered)
+                    for key, value in (overrides or {}).get(alias, {}).items()
+                },
                 toml_path=str(toml_path) if toml_path else None,
             ),
         )
@@ -358,7 +366,7 @@ def configure_tool_for_execution(
 
     # Build CLI overrides from --tool-options
     cli_overrides: dict[str, object] = {}
-    for option_key in get_tool_lookup_keys(tool_name):
+    for option_key in _ordered_tool_keys(tool_name):
         overrides = tool_option_dict.get(option_key)
         if overrides:
             cli_overrides.update(overrides)
@@ -626,7 +634,20 @@ def get_tool_lookup_keys(tool_name: str) -> set[str]:
     Returns:
         Set of lowercase keys to check in tool_option_dict.
     """
-    return {tool_name.lower()}
+    return set(_tool_name_lookup_candidates(tool_name.lower()))
+
+
+def _ordered_tool_keys(tool_name: str) -> list[str]:
+    """Get all possible lookup keys for a tool in tool_option_dict.
+
+    Args:
+        tool_name: The canonical display name for the tool.
+
+    Returns:
+        Lowercase keys in merge order, with the registered spelling last.
+    """
+    name = _resolve_registered_tool_name(tool_name.lower()) or tool_name.lower()
+    return _tool_name_lookup_candidates(name)[::-1]
 
 
 def _normalize_scan_roots(

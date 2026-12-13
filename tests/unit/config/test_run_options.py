@@ -1078,6 +1078,10 @@ def test_explicit_toml_line_length(
     tool = tool_manager.get_tool("black").copy_for_execution()
     tool.reset_options()
     default = tool.options.get("line_length")
+    if tool_specific and not (type(value) is int and value > 0):
+        with pytest.raises(ValueError, match="positive integer"):
+            manager.apply_config_to_tool(tool, toml_options={"black": {key: value}})
+        return
     manager.apply_config_to_tool(
         tool,
         toml_options={"black": {key: value}} if tool_specific else {key: value},
@@ -1213,7 +1217,9 @@ def test_explicit_toml_normalization_matches_validation(
     global_file.write_text("tools:\n  ruff:\n    timeout: 20\n")
     monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
     target = project.with_name("explicit.toml")
-    target.write_text("[tool.lintro.ruff]\nline_length='bad'\n")
+    target.write_text(
+        "[tool.lintro]\nline_length=120\n[tool.lintro.ruff]\nline_length='bad'\n",
+    )
     config = load_config(config_path=target)
     configured = configure_tool_for_execution(
         tool=tool_manager.get_tool("ruff"),
@@ -1510,3 +1516,113 @@ def test_invalid_auto_tool_line_length_keeps_global_timeout(
     )
     assert configured.options["timeout"] == 20
     assert configured.options["line_length"] == 120
+
+
+@pytest.mark.parametrize("value", ["'bad'", "0", "-5", "true", "false"])
+@pytest.mark.parametrize("companion", [False, True])
+def test_invalid_automatic_width_keeps_native_and_global_timeout(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    companion: bool,
+) -> None:
+    """Keep a native width without attributing invalid TOML to YAML.
+
+    Args:
+        project: Isolated project path.
+        monkeypatch: Global configuration isolation.
+        value: Invalid TOML width.
+        companion: Whether a YAML project has a TOML companion.
+    """
+    global_file = project.parent / "global.yaml"
+    global_file.write_text("tools:\n  ruff:\n    timeout: 20\n")
+    monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(global_file))
+    if companion:
+        project.write_text("tools:\n  ruff:\n    enabled: true\n")
+    project.with_name("pyproject.toml").write_text(
+        f"[tool.lintro.ruff]\nline_length={value}\n[tool.ruff]\nline-length=120\n",
+    )
+    config = load_config()
+    tool = tool_manager.get_tool("ruff").copy_for_execution()
+    UnifiedConfigManager().apply_config_to_tool(
+        tool,
+        toml_options=(
+            config._toml_options if companion else config._discovered_toml_options
+        ),
+        native_line_length=True,
+        global_options=config.get_tool_config("ruff").global_options,
+    )
+    assert tool.options["timeout"] == 20
+    assert tool.options["line_length"] == 120
+    assert tool_option_diagnostics(config) == []
+
+
+@pytest.mark.parametrize(
+    "yaml_name,toml_name",
+    [("pip-audit", "pip_audit"), ("pip_audit", "pip-audit")],
+)
+@pytest.mark.parametrize("selected", [None, "pip_audit", "pip-audit", "ruff"])
+@pytest.mark.parametrize("cli", [False, True, "both"])
+def test_tool_alias_diagnostics_and_execution(
+    project: Path,
+    yaml_name: str,
+    toml_name: str,
+    selected: str | None,
+    cli: bool | str,
+) -> None:
+    """Use either tool spelling for selection, TOML and CLI options.
+
+    Args:
+        project: Isolated project path.
+        yaml_name: YAML spelling.
+        toml_name: Opposite TOML and CLI spelling.
+        selected: Optional diagnostic filter.
+        cli: Whether CLI supersedes both files.
+    """
+    project.write_text(f"tools:\n  {yaml_name}:\n    unknown_key: 1\n    timeout: 95\n")
+    project.with_name("pyproject.toml").write_text(
+        f"[tool.lintro.{toml_name}]\ntimeout=40\n",
+    )
+    config = load_config(config_path=project)
+    overrides: dict[str, dict[str, object]] = (
+        {toml_name: {"timeout": 55}} if cli else {}
+    )
+    if cli == "both":
+        overrides = {"pip_audit": {"timeout": 55}, "pip-audit": {"timeout": 60}}
+    notes = tool_option_diagnostics(
+        config,
+        selected=[selected] if selected else None,
+        overrides=overrides,
+    )
+    assert len(notes) == (0 if selected == "ruff" else 1 if cli else 2)
+    assert all(str(project) in note["message"] for note in notes)
+    tool = configure_tool_for_execution(
+        tool=tool_manager.get_tool("pip-audit"),
+        tool_name="pip-audit",
+        config_manager=UnifiedConfigManager(),
+        tool_option_dict=overrides,
+        exclude=None,
+        include_venv=False,
+        incremental=False,
+        action=Action.CHECK,
+        selected_tools={"pip-audit"},
+        lintro_config=config,
+    )
+    assert tool.options["timeout"] == (55 if cli else 95)
+
+
+def test_cli_fallback_does_not_claim_invalid_toml(project: Path) -> None:
+    """Attribute the retained timeout to CLI when both files are invalid.
+
+    Args:
+        project: Isolated project path.
+    """
+    project.write_text("tools:\n  pip-audit:\n    timeout: -1\n")
+    project.with_name("pyproject.toml").write_text(
+        "[tool.lintro.pip_audit]\ntimeout=-2\n",
+    )
+    config = load_config(config_path=project)
+    notes = tool_option_diagnostics(config, overrides={"pip_audit": {"timeout": 55}})
+    assert len(notes) == 1
+    assert "using the command-line override" in notes[0]["message"]
+    assert str(project) in notes[0]["message"]
