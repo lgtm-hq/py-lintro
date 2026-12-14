@@ -32,8 +32,10 @@ from lintro.tools.cargo_audit.definition import CargoAuditPlugin
 from lintro.utils.execution.tool_configuration import configure_tool_for_execution
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.fingerprint_baseline import fingerprint
+from lintro.utils.tool_metadata import tool_notes
 from lintro.utils.tool_options import parse_tool_options
 from lintro.utils.unified_config import UnifiedConfigManager
+from tests.unit.mcp.session_helpers import call_tool_with_results
 
 VULNERABLE_LOCK = """version = 3
 
@@ -1682,3 +1684,151 @@ def test_nothing_in_scope_wins_over_a_refused_cargo_audit(
         assert_that(result.output).is_not_none().contains(
             "directory (1): vendor/dep/Cargo.lock;",
         )
+
+
+def _mcp_entry(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    result: ToolResult,
+    tool: str,
+) -> dict[str, Any]:
+    """Send a real cargo_audit result through the MCP tool and return its entry.
+
+    Args:
+        tmp_path: Workspace root for the server.
+        monkeypatch: Pytest monkeypatch fixture.
+        result: The plugin's result.
+        tool: ``lintro_check`` or ``lintro_format``.
+
+    Returns:
+        The tool's per-tool entry.
+    """
+    payload = call_tool_with_results(
+        workspace=tmp_path.resolve(),
+        monkeypatch=monkeypatch,
+        results=[result],
+        tool=tool,
+    )
+    assert_that(payload["tools"]).is_length(1)
+    return dict(payload["tools"][0])
+
+
+@pytest.mark.parametrize("tool", ["lintro_check", "lintro_format"])
+def test_mcp_names_the_lockfile_left_out_beside_an_audited_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: _FakeCargoAudit,
+    tool: str,
+) -> None:
+    """A clean audit that left a lockfile out carries a note naming it.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Used to change the working directory.
+        fake: The fake cargo-audit.
+        tool: MCP tool under test.
+    """
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    _crate(root, "app")
+    _crate(root, "vendor/dep", vulnerable=True)
+    monkeypatch.chdir(root)
+    result = _check(fake, ["."], exclude=["vendor/"])
+
+    entry = _mcp_entry(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        result=result,
+        tool=tool,
+    )
+
+    assert_that(entry["status"]).is_equal_to("passed")
+    assert_that(entry["notes"]).is_length(1)
+    assert_that(entry["notes"][0]["summary"]).is_equal_to("1 lockfile(s) excluded")
+    assert_that(entry["notes"][0]["message"]).contains("vendor/dep/Cargo.lock")
+
+
+@pytest.mark.parametrize("tool", ["lintro_check", "lintro_format"])
+def test_mcp_names_the_lockfile_when_every_lockfile_is_left_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: _FakeCargoAudit,
+    tool: str,
+) -> None:
+    """When nothing is audited the entry says no files and names what was left out.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Used to change the working directory.
+        fake: The fake cargo-audit.
+        tool: MCP tool under test.
+    """
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    _crate(root, "vendor/dep", vulnerable=True)
+    monkeypatch.chdir(root)
+    result = _check(fake, ["."], exclude=["vendor/"])
+
+    entry = _mcp_entry(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        result=result,
+        tool=tool,
+    )
+
+    assert_that(fake.audited()).is_empty()
+    assert_that(entry["no_files"]).is_true()
+    assert_that(entry["notes"]).is_length(1)
+    assert_that(entry["notes"][0]["message"]).contains("vendor/dep/Cargo.lock")
+
+
+def test_vendored_note_is_structured_and_bounded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: _FakeCargoAudit,
+) -> None:
+    """Skipped vendored copies are noted, naming no more than the output does.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Used to change the working directory.
+        fake: The fake cargo-audit.
+    """
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    _crate(root, "app")
+    for index in range(15):
+        _crate(root, f"vendor/dep{index:02d}")
+    monkeypatch.chdir(root)
+
+    result = _check(fake, ["."])
+
+    notes = tool_notes(result.metadata)
+    assert_that(notes).is_length(1)
+    assert_that(notes[0]["summary"]).is_equal_to("15 vendored lockfile(s) skipped")
+    assert_that(notes[0]["message"]).contains("(15): ").contains("and 5 more")
+    # Ten lockfiles are named; the sentence's own "top-level Cargo.lock" is the 11th.
+    assert_that(notes[0]["message"].count("Cargo.lock")).is_equal_to(11)
+
+
+def test_a_fully_audited_run_carries_no_notes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: _FakeCargoAudit,
+) -> None:
+    """A run that audited every lockfile it was given adds no notes.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Used to change the working directory.
+        fake: The fake cargo-audit.
+    """
+    root = (tmp_path / "repo").resolve()
+    root.mkdir()
+    _crate(root, "app")
+    monkeypatch.chdir(root)
+
+    result = _check(fake, ["."])
+
+    assert_that(tool_notes(result.metadata)).is_empty()
