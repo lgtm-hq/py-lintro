@@ -40,6 +40,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
 from lintro.utils.execution.tool_configuration import configure_tool_for_execution
 from lintro.utils.unified_config import UnifiedConfigManager
+from lintro.utils.wait_cancel import cancel_waits, reset_waits
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -72,6 +73,11 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
 
     Returns:
         The value returned by the coroutine.
+
+    Raises:
+        KeyboardInterrupt: The wait was interrupted; waits in the tool
+            workers are cancelled first (#3543).
+        asyncio.CancelledError: The wait was cancelled; handled likewise.
     """
     try:
         asyncio.get_running_loop()
@@ -83,7 +89,13 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
     # loop inside a dedicated worker thread and block for its result.
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(asyncio.run, coro)
-        return future.result()
+        try:
+            return future.result()
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            # Wake the tool workers' waits before leaving the pool, which
+            # waits for the coroutine and so for them (#3543).
+            cancel_waits()
+            raise
 
 
 def run_tools_parallel(
@@ -129,6 +141,14 @@ def run_tools_parallel(
 
     Returns:
         List of ToolResult objects.
+
+    Raises:
+        KeyboardInterrupt: The run was interrupted (Ctrl-C). Waits in the
+            tool workers are cancelled first (:mod:`lintro.utils.wait_cancel`,
+            #3543), so the workers stop at once, and are let run normally
+            again once the workers have stopped.
+        asyncio.CancelledError: The run was cancelled; handled as an
+            interruption.
     """
     from loguru import logger
 
@@ -160,6 +180,7 @@ def run_tools_parallel(
     # Disable progress when not in a TTY
     disable_progress = not sys.stdout.isatty()
 
+    interrupted = False
     try:
         with Progress(
             SpinnerColumn(),
@@ -305,7 +326,15 @@ def run_tools_parallel(
                 for _, result in batch_results:
                     all_results.append(result)
 
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Set before the shutdown below waits for the workers: a worker
+        # waiting for an npx lock never sees the interruption itself (#3543).
+        interrupted = True
+        cancel_waits()
+        raise
     finally:
         executor.shutdown()
+        if interrupted:
+            reset_waits()
 
     return all_results

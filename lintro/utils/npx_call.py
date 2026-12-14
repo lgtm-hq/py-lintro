@@ -75,11 +75,13 @@ from lintro.utils.npx_integrity import (
     await_settled,
     check_unchanged,
     existing_change,
+    interrupted_message,
     note_own_change,
     verified_cache,
     wait_limit,
 )
 from lintro.utils.npx_unfinished import BoundCache, bound_cache
+from lintro.utils.wait_cancel import waits_cancelled
 
 #: npx/bunx flags that take the package spec as the next argument.
 PACKAGE_FLAGS: frozenset[str] = frozenset({"-p", "--package"})
@@ -575,11 +577,12 @@ def _settle_cold(
         The cache as verified once settled with no unfinished entry.
 
     Raises:
-        NpxIntegrityError: The cache was still changing at *deadline*, or an
-            unfinished entry could not be removed; lintro did not run the
-            tool.
+        NpxIntegrityError: The cache was still changing at *deadline*, an
+            unfinished entry could not be removed, or the run was interrupted
+            (#3543); lintro did not run the tool.
     """
     npx_root = Path(os.path.realpath(cache)) / "_npx"
+    started = time.monotonic()
     while True:
         await_settled(npx_root, deadline)
         after = verified_cache(cache, timeout=_remaining(deadline))
@@ -605,6 +608,13 @@ def _settle_cold(
                 "(no package-lock.json), so lintro did not run the tool and "
                 "its findings are incomplete. Delete it once no npm or npx "
                 "process is running, then run lintro again.",
+            )
+        if waits_cancelled():
+            raise NpxIntegrityError(
+                interrupted_message(
+                    f"lintro's npm cache {npx_root} to settle",
+                    time.monotonic() - started,
+                ),
             )
         if time.monotonic() >= deadline:
             raise NpxIntegrityError(

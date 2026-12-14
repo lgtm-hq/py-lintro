@@ -21,6 +21,7 @@ from lintro.exceptions.errors import UnsafeCommandError
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
+from lintro.utils.wait_cancel import cancel_waits, reset_waits
 
 if TYPE_CHECKING:
     from lintro.enums.action import Action
@@ -127,6 +128,7 @@ class AsyncToolExecutor:
 
     max_workers: int = field(default_factory=_get_default_max_workers)
     _executor: ThreadPoolExecutor | None = field(default=None, init=False)
+    _cancelled_waits: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         """Initialize the thread pool executor."""
@@ -387,7 +389,13 @@ class AsyncToolExecutor:
             run_with_name(name, tool, clock)
             for (name, tool), clock in zip(tools, clocks, strict=True)
         ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Ctrl-C reaches this coroutine, never the workers: wake their
+            # waits so they stop at once instead of at their deadline (#3543).
+            self._cancel_waits()
+            raise
 
         # ``asyncio.gather(return_exceptions=True)`` aggregates *any* raised
         # value, including ``BaseException`` subclasses that are not
@@ -408,6 +416,7 @@ class AsyncToolExecutor:
                     f"Tool {tool_name} raised fatal "
                     f"{type(result).__name__}; propagating after cleanup",
                 )
+                self._cancel_waits()
                 self.shutdown()
                 if isinstance(result, asyncio.CancelledError):
                     raise asyncio.CancelledError(*result.args) from result
@@ -451,8 +460,21 @@ class AsyncToolExecutor:
 
         return processed_results
 
+    def _cancel_waits(self) -> None:
+        """Make every worker's wait give up, until :meth:`shutdown` (#3543)."""
+        self._cancelled_waits = True
+        cancel_waits()
+
     def shutdown(self) -> None:
-        """Shutdown the thread pool executor."""
+        """Shutdown the thread pool executor.
+
+        Waits for running workers. A wait this executor cancelled is let run
+        normally again only once they have all stopped, so the next run starts
+        clean.
+        """
         if self._executor:
             self._executor.shutdown(wait=True)
             self._executor = None
+        if self._cancelled_waits:
+            self._cancelled_waits = False
+            reset_waits()

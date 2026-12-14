@@ -29,7 +29,9 @@ check fingerprints:
 
 Waiting counts against the tool's timeout. A wait that runs out raises
 :class:`NpxInstallLockTimeoutError`, an :class:`NpxIntegrityError`, so the run is an
-execution failure with incomplete findings, never a skip.
+execution failure with incomplete findings, never a skip. So does a wait that
+an interrupted parallel run cancels (:mod:`lintro.utils.wait_cancel`, #3543):
+the worker stops at once instead of waiting out the deadline.
 
 The lock is ``flock`` on POSIX and ``msvcrt.locking`` on Windows, which has no
 shared mode, so there every holder is exclusive. The OS drops the lock when the
@@ -68,7 +70,8 @@ from pathlib import Path
 
 from loguru import logger
 
-from lintro.utils.npx_integrity import NpxIntegrityError
+from lintro.utils.npx_integrity import NpxIntegrityError, interrupted_message
+from lintro.utils.wait_cancel import pause
 
 #: Suffix of the per-pin lock file beside the per-pin cache.
 INSTALL_LOCK_SUFFIX: str = ".lintro-install.lock"
@@ -392,7 +395,8 @@ def _acquire(cache: Path, path: Path, *, shared: bool, deadline: float) -> int:
         The locked descriptor, which is the file at *path*.
 
     Raises:
-        NpxInstallLockTimeoutError: Another run held the lock until *deadline*.
+        NpxInstallLockTimeoutError: Another run held the lock until *deadline*,
+            or the run was interrupted while waiting (#3543).
         NpxInstallLockError: The file locked was still not the one at the path
             at *deadline*.
     """
@@ -414,7 +418,14 @@ def _acquire(cache: Path, path: Path, *, shared: bool, deadline: float) -> int:
                         f"Waiting up to {deadline - now:.0f}s for another lintro "
                         f"run to finish installing {cache.name} (lock {path}).",
                     )
-                time.sleep(min(_POLL_SECONDS, deadline - now))
+                if pause(min(_POLL_SECONDS, deadline - now)):
+                    raise NpxInstallLockTimeoutError(
+                        interrupted_message(
+                            f"another lintro run to finish installing "
+                            f"{cache.name} (lock {path})",
+                            time.monotonic() - started,
+                        ),
+                    )
             locked = True
         finally:
             if not locked:
@@ -425,7 +436,13 @@ def _acquire(cache: Path, path: Path, *, shared: bool, deadline: float) -> int:
         now = time.monotonic()
         if now >= deadline:
             raise NpxInstallLockError(_replaced_message(path, now - started))
-        time.sleep(min(_POLL_SECONDS, deadline - now))
+        if pause(min(_POLL_SECONDS, deadline - now)):
+            raise NpxInstallLockTimeoutError(
+                interrupted_message(
+                    f"lintro's npx install lock {path} to stay in place",
+                    time.monotonic() - started,
+                ),
+            )
 
 
 @contextlib.contextmanager

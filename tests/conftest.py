@@ -19,6 +19,7 @@ from loguru import logger
 from lintro.plugins.discovery import discover_all_tools
 from lintro.plugins.registry import ToolRegistry
 from lintro.utils.path_utils import normalize_file_path_for_display
+from lintro.utils.wait_cancel import reset_waits
 
 # Ensure stable docker builds under pytest-xdist by disabling BuildKit, which
 # can be flaky with concurrent builds/tags on some local setups.
@@ -148,6 +149,23 @@ def _isolate_plugin_registry() -> Generator[None]:
             ToolRegistry._tools = original_tools
             ToolRegistry._instances = original_instances
             ToolRegistry._origins = original_origins
+
+
+@pytest.fixture(autouse=True)
+def _reset_wait_cancel() -> Generator[None]:
+    """Clear the parallel-run interruption flag after every test.
+
+    :mod:`lintro.utils.wait_cancel` keeps one process-wide flag. A test that
+    interrupts a run sets it on purpose; clearing it here keeps every later
+    npx wait in the session running normally (#3543).
+
+    Yields:
+        None: Clears the flag once the test has finished.
+    """
+    try:
+        yield
+    finally:
+        reset_waits()
 
 
 @pytest.fixture(autouse=True)
