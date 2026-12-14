@@ -59,7 +59,7 @@ def parse_markdownlint_output(output: str) -> list[MarkdownlintIssue]:
     # Also handles variations like: file:line MD### Message
     # [Expected: ...; Actual: ...]
     pattern: re.Pattern[str] = re.compile(
-        r"^([^:]+):(\d+)(?::(\d+))?\s+(?:error\s+)?(MD\d+)(?:/[^:\s]+)?(?::\s*)?"
+        r"^(.+?):(\d+)(?::(\d+))?\s+(?:error\s+)?(MD\d+)(?:/[^:\s]+)?(?::\s*)?"
         r"(.+?)(?:\s+\[(?:Context|Expected|Actual):.*?\])?$",
     )
 

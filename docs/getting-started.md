@@ -400,7 +400,7 @@ lintro check --tools actionlint
 
 ```bash
 # Check Dockerfiles
-lintro check Dockerfile* --tools hadolint
+lintro check --tools hadolint -- Dockerfile*
 ```
 
 **Tools:**

@@ -6,6 +6,7 @@ It validates TOML syntax and can format TOML files consistently.
 
 from __future__ import annotations
 
+import glob
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
 from typing import Any
@@ -36,6 +37,7 @@ from lintro.tools.core.option_validators import (
     validate_bool,
     validate_str,
 )
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Taplo configuration
 TAPLO_DEFAULT_TIMEOUT: int = 30
@@ -155,7 +157,7 @@ class TaploPlugin(BaseToolPlugin):
         args: list[str] = []
 
         if self.options.get("schema"):
-            args.extend(["--schema", str(self.options["schema"])])
+            args.extend(["--schema", option_path_value(str(self.options["schema"]))])
 
         return args
 
@@ -242,10 +244,13 @@ class TaploPlugin(BaseToolPlugin):
         all_outputs: list[str] = []
         all_success: bool = True
 
+        # Taplo expands glob patterns even for existing literal file names.
+        targets = [glob.escape(path) for path in ctx.rel_files]
+
         # Run taplo lint for syntax errors
         lint_cmd: list[str] = self._get_executable_command(tool_name="taplo") + ["lint"]
         lint_cmd.extend(self._build_lint_args())
-        lint_cmd.extend(ctx.rel_files)
+        lint_cmd.extend(targets)
 
         logger.debug(
             f"[TaploPlugin] Running lint: {' '.join(lint_cmd)} (cwd={ctx.cwd})",
@@ -272,7 +277,7 @@ class TaploPlugin(BaseToolPlugin):
             "--check",
         ]
         fmt_cmd.extend(self._build_format_args())
-        fmt_cmd.extend(ctx.rel_files)
+        fmt_cmd.extend(targets)
 
         logger.debug(
             f"[TaploPlugin] Running format check: {' '.join(fmt_cmd)} (cwd={ctx.cwd})",
@@ -333,12 +338,13 @@ class TaploPlugin(BaseToolPlugin):
             return ctx
 
         # Build check command for before/after comparison
+        targets = [glob.escape(path) for path in ctx.rel_files]
         check_cmd: list[str] = self._get_executable_command(tool_name="taplo") + [
             "fmt",
             "--check",
         ]
         check_cmd.extend(self._build_format_args())
-        check_cmd.extend(ctx.rel_files)
+        check_cmd.extend(targets)
 
         # Count initial formatting issues
         try:
@@ -356,7 +362,7 @@ class TaploPlugin(BaseToolPlugin):
         # Also check for lint errors (syntax issues that formatting won't fix)
         lint_cmd: list[str] = self._get_executable_command(tool_name="taplo") + ["lint"]
         lint_cmd.extend(self._build_lint_args())
-        lint_cmd.extend(ctx.rel_files)
+        lint_cmd.extend(targets)
 
         try:
             _, lint_output = self._run_subprocess(
@@ -378,7 +384,7 @@ class TaploPlugin(BaseToolPlugin):
         # Apply formatting with taplo fmt
         fix_cmd: list[str] = self._get_executable_command(tool_name="taplo") + ["fmt"]
         fix_cmd.extend(self._build_format_args())
-        fix_cmd.extend(ctx.rel_files)
+        fix_cmd.extend(targets)
 
         logger.debug(f"[TaploPlugin] Fixing: {' '.join(fix_cmd)} (cwd={ctx.cwd})")
         try:

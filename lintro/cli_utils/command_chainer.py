@@ -69,14 +69,58 @@ class CommandChainer:
             True if the arguments contain comma separators indicating chaining.
         """
         for arg_index, arg in enumerate(args):
+            if arg == "--":
+                return False
             if arg == self.separator:
                 return True
-            if arg_index == 0 and self.separator in arg:
-                # Check if splitting by comma yields known commands
-                parts = [p.strip() for p in arg.split(self.separator) if p.strip()]
-                if parts and all(p in self.command_names for p in parts):
-                    return True
+            if arg_index == 0 and self._split_commands(arg) is not None:
+                return True
         return False
+
+    def _split_commands(self, arg: str) -> list[str] | None:
+        """Split one argument that joins known commands with the separator.
+
+        Args:
+            arg: A raw argument at a command boundary.
+
+        Returns:
+            The command names (``"fmt,chk"`` gives ``["fmt", "chk"]``), or
+            None when ``arg`` is not a separator-joined list of commands.
+        """
+        if self.separator not in arg:
+            return None
+        fragments = [part.strip() for part in arg.split(self.separator)]
+        commands = [part for part in fragments if part]
+        if commands and all(part in self.command_names for part in commands):
+            return commands
+        return None
+
+    def splitting_arguments(self, args: Sequence[str]) -> list[str]:
+        """Return the raw arguments :meth:`normalize_args` reads as chain syntax.
+
+        These are the standalone separators and the separator-joined command
+        lists at a command boundary, up to the first ``--``. A caller can then
+        refuse a chain when one of them could equally be a file name.
+
+        Args:
+            args: Raw command line arguments.
+
+        Returns:
+            Each argument that separates or splits commands, in order.
+        """
+        splitting: list[str] = []
+        at_command_boundary = True
+        for arg in args:
+            if arg == "--":
+                break
+            if arg == self.separator:
+                splitting.append(arg)
+                at_command_boundary = True
+                continue
+            if at_command_boundary and self._split_commands(arg) is not None:
+                splitting.append(arg)
+            at_command_boundary = False
+        return splitting
 
     def normalize_args(self, args: Sequence[str]) -> list[str]:
         """Normalize comma-adjacent args into separate tokens.
@@ -94,25 +138,23 @@ class CommandChainer:
         """
         normalized: list[str] = []
 
-        for arg in args:
+        for index, arg in enumerate(args):
+            if arg == "--":
+                normalized.extend(args[index:])
+                break
             if arg == self.separator:
                 normalized.append(arg)
                 continue
 
             at_command_boundary = not normalized or normalized[-1] == self.separator
-            if at_command_boundary and self.separator in arg:
-                # Check if this looks like comma-separated commands
-                raw_parts = [part.strip() for part in arg.split(self.separator)]
-                fragments = [part for part in raw_parts if part]
-
-                # Only split if all parts are known commands
-                if fragments and all(part in self.command_names for part in fragments):
-                    for idx, part in enumerate(fragments):
-                        if part:
-                            normalized.append(part)
-                        if idx < len(fragments) - 1:
-                            normalized.append(self.separator)
-                    continue
+            # Only split if all parts are known commands
+            fragments = self._split_commands(arg) if at_command_boundary else None
+            if fragments is not None:
+                for idx, part in enumerate(fragments):
+                    normalized.append(part)
+                    if idx < len(fragments) - 1:
+                        normalized.append(self.separator)
+                continue
 
             # Not comma-separated commands, keep as-is
             normalized.append(arg)
@@ -131,7 +173,10 @@ class CommandChainer:
         command_groups: list[list[str]] = []
         current_group: list[str] = []
 
-        for arg in args:
+        for index, arg in enumerate(args):
+            if arg == "--":
+                current_group.extend(args[index:])
+                break
             if arg == self.separator:
                 if current_group:
                     command_groups.append(current_group)

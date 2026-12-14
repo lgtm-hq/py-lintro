@@ -247,7 +247,8 @@ class MarkdownlintPlugin(BaseToolPlugin):
                 if temp_config_path:
                     cmd.extend(["--config", temp_config_path])
 
-        cmd.extend(ctx.rel_files)
+        # The CLI's literal marker disables brace and wildcard expansion.
+        cmd.extend(f":{path}" for path in ctx.rel_files)
 
         logger.debug(
             f"[MarkdownlintPlugin] Running: {' '.join(cmd)} (cwd={ctx.cwd})",

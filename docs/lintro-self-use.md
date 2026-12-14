@@ -74,7 +74,7 @@ uv run lintro check lintro/ tests/ --tools ruff,pydoclint
 uv run lintro check .github/ --tools yamllint
 
 # JSON formatting
-uv run lintro check *.json --tools prettier
+uv run lintro check --tools prettier -- *.json
 ```
 
 ### 3. Auto-fixing
