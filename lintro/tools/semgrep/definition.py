@@ -845,7 +845,8 @@ class SemgrepPlugin(BaseToolPlugin):
         message = (
             f"{self._timeout_message(ctx.timeout)}\n\n"
             f"{scan.unscanned_files} of {len(ctx.rel_files)} file(s) were not "
-            "scanned; findings from the other batches are kept.\n"
+            "scanned to completion (their batch timed out, never started or "
+            "failed); findings from every batch that reported are kept.\n"
             f"{scan.failure_output}"
         )
         return ToolResult.from_outcome(

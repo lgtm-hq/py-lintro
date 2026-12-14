@@ -271,9 +271,13 @@ class BatchedScan:
         report: Merged JSON report of every batch that produced one.
         failures: One line per batch that did not produce a clean verdict.
         failure_output: ``failures`` followed by those batches' own output.
-        parse_failures: Batches whose report could not be read.
-        unscanned_files: Files in batches that timed out or never started.
+        parse_failures: Batches whose report could not be read or did not
+            have the shape of a Semgrep report.
+        unscanned_files: Files in every batch without a clean verdict: one
+            that timed out, never started, could not be launched or failed.
         other_failures: Failed batches that did not time out.
+        timed_out: The shared deadline stopped a batch or kept one from
+            starting.
     """
 
     report: dict[str, Any]
@@ -282,40 +286,84 @@ class BatchedScan:
     parse_failures: int = 0
     unscanned_files: int = 0
     other_failures: int = 0
+    timed_out: bool = False
 
-    @property
-    def timed_out(self) -> bool:
-        """Whether the shared deadline left any file unscanned.
 
-        Returns:
-            True when a batch timed out or was never started.
-        """
-        return self.unscanned_files > 0
+def _shape_error(report: dict[str, Any]) -> str | None:
+    """Say why a decoded report is not shaped like a Semgrep report.
+
+    A batch's report is merged into the others', so a missing or malformed
+    ``results`` list must be caught here: merged, it would either read as a
+    clean batch with no findings or discard every other batch's findings.
+
+    Args:
+        report: One batch's decoded report.
+
+    Returns:
+        The reason, or None when ``results`` is a list and ``errors``, if
+        present, is a list too.
+    """
+    if not isinstance(report.get("results"), list):
+        return "its report has no results list"
+    if "errors" in report and not isinstance(report["errors"], list):
+        return "its report's errors field is not a list"
+    return None
+
+
+def _error_failure(report: dict[str, Any]) -> str | None:
+    """Say whether a well-shaped report's ``errors`` fail its batch.
+
+    Uses the rule a single invocation applies: an entry without a ``level``
+    counts as an error, and an entry that is not an object cannot be read,
+    so it cannot be shown to be harmless.
+
+    Args:
+        report: One batch's report, already checked by :func:`_shape_error`.
+
+    Returns:
+        The reason, or None when every entry is a readable non-error.
+    """
+    errors = report.get("errors", [])
+    unreadable = sum(1 for error in errors if not isinstance(error, dict))
+    fatal = sum(
+        1
+        for error in errors
+        if isinstance(error, dict) and error.get("level", "error") == "error"
+    )
+    if fatal:
+        return f"Semgrep reported {fatal} error-level error(s)"
+    if unreadable:
+        return f"{unreadable} unreadable entry(ies) in its errors"
+    return None
 
 
 def _batch_failure(
     run: BatchRun,
     report: dict[str, Any] | None,
+    shape_error: str | None,
 ) -> str | None:
     """Say why a finished batch has no clean verdict, if it has none.
 
     Args:
         run: The finished invocation.
-        report: Its parsed report, or None when it could not be read.
+        report: Its well-shaped report, or None when it had none.
+        shape_error: Why its decoded report was rejected, if it was.
 
     Returns:
         The reason, or None for a clean verdict (exit 0, or exit 1 with
-        findings, as for a single invocation).
+        findings, as for a single invocation, and no error-level entry).
     """
     if run.error is not None:
         return f"could not run: {run.error}"
     if run.returncode not in (0, 1):
         return f"exit status {run.returncode}"
+    if shape_error is not None:
+        return shape_error
     if report is None:
         return "its report could not be read"
-    if run.returncode == 1 and not report.get("results"):
+    if run.returncode == 1 and not report["results"]:
         return "exit status 1 without findings"
-    return None
+    return _error_failure(report)
 
 
 def summarize_batches(
@@ -325,11 +373,14 @@ def summarize_batches(
 ) -> BatchedScan:
     """Fold several batch runs into one merged report and failure account.
 
-    A batch that failed (launch error, unexpected exit status, unreadable
-    report) is named in ``failures`` and its own output is kept for
-    diagnosis; any report it did produce still contributes findings, so a
-    failure never hides them. Only a batch with a clean verdict contributes
-    its ``paths`` coverage: a failed batch earns no checked credit.
+    A batch that failed (launch error, unexpected exit status, unreadable or
+    malformed report, error-level entry in ``errors``) is named in
+    ``failures`` and its own output is kept for diagnosis; any well-shaped
+    report it did produce still contributes findings, so a failure never
+    hides them. A report without a ``results`` list, or with an ``errors``
+    field that is not a list, is not merged at all. Only a batch with a clean
+    verdict contributes its ``paths`` coverage: a failed batch earns no
+    checked credit, and its files count as unscanned.
 
     Args:
         runs: Every batch, in order.
@@ -347,11 +398,13 @@ def summarize_batches(
     for index, run in enumerate(runs, start=1):
         label = f"Semgrep batch {index} of {total} ({run.files} file(s))"
         if not run.started or run.timed_out:
+            scan.timed_out = True
             scan.unscanned_files += run.files
             stop = "timed out" if run.timed_out else "not started: deadline spent"
             scan.failures.append(f"{label} {stop}")
             continue
         report: dict[str, Any] | None = None
+        shape_error: str | None = None
         # A failed exit with no JSON object is a crash, not a bad report, as
         # for a single invocation.
         crashed = run.returncode not in (0, 1) and (
@@ -363,11 +416,17 @@ def summarize_batches(
             except ValueError:
                 scan.parse_failures += 1
         if report is not None:
-            reports.append(report)
-        reason = _batch_failure(run, report)
+            shape_error = _shape_error(report)
+            if shape_error is None:
+                reports.append(report)
+            else:
+                report = None
+                scan.parse_failures += 1
+        reason = _batch_failure(run, report, shape_error)
         if reason is None and report is not None:
             clean.append(report)
             continue
+        scan.unscanned_files += run.files
         scan.other_failures += 1
         scan.failures.append(f"{label} failed: {reason}")
         details.append(run.output)

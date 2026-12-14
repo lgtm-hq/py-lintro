@@ -556,3 +556,162 @@ def test_path_with_a_line_separator_stays_one_argument() -> None:
 
     assert_that(seen).is_equal_to([["semgrep", "a.py", odd]])
     assert_that([issue.file for issue in issues]).is_equal_to(["a.py", odd])
+
+
+def _answer(report: object, returncode: int = 0) -> SubprocessResult:
+    """Answer an invocation with a JSON document.
+
+    Args:
+        report: The JSON value Semgrep prints.
+        returncode: Its exit status.
+
+    Returns:
+        The scripted answer.
+    """
+    text = json.dumps(report)
+    return SubprocessResult(returncode, text, "", text)
+
+
+@pytest.mark.usefixtures("two_per_batch")
+def test_batch_without_a_results_list_is_not_a_clean_empty_scan(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+) -> None:
+    """``{}`` next to empty reports fails the scan instead of passing it.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+    """
+
+    def respond(index: int, _files: list[str]) -> SubprocessResult:
+        return _answer({} if index == 0 else {"results": [], "errors": []})
+
+    result, calls = _scan(semgrep_plugin, tree, respond)
+
+    assert_that(calls).is_length(3)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.inspected_files).is_not_equal_to(True)
+    assert_that(result.output).is_not_none().contains(
+        "Semgrep batch 1 of 3 (2 file(s)) failed: its report has no results list",
+    )
+
+
+@pytest.mark.usefixtures("two_per_batch")
+@pytest.mark.parametrize(
+    ("malformed", "reason"),
+    [
+        ({"results": None}, "its report has no results list"),
+        ({"results": [], "errors": "boom"}, "its report's errors field is not a list"),
+    ],
+    ids=["results-null", "errors-not-a-list"],
+)
+def test_malformed_batch_report_fails_the_scan_and_keeps_sibling_findings(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+    malformed: dict[str, object],
+    reason: str,
+) -> None:
+    """A malformed report never discards the findings of the valid batches.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+        malformed: The second batch's report.
+        reason: The diagnostic lintro gives for it.
+    """
+    result, calls = _scan(semgrep_plugin, tree, _fail_second(_answer(malformed)))
+
+    assert_that(calls).is_length(3)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(_findings(result)).is_equal_to(
+        [(f"f{index}.py", 1, "test.rule") for index in (0, 1, 4, 5)],
+    )
+    assert_that(result.parse_failures_count).is_equal_to(1)
+    assert_that(result.output).is_not_none().contains(
+        f"Semgrep batch 2 of 3 (2 file(s)) failed: {reason}",
+    )
+
+
+def test_malformed_batch_earns_no_scanned_credit() -> None:
+    """A batch without a results list adds neither coverage nor findings."""
+    clean = BatchRun(files=1, output=json.dumps(_report(["a.py"])), returncode=0)
+    malformed = BatchRun(
+        files=1,
+        output=json.dumps({"results": None, "paths": {"scanned": ["b.py"]}}),
+        returncode=0,
+    )
+
+    scan = summarize_batches([clean, malformed], parse=_extract_semgrep_json)
+
+    assert_that(scan.report["paths"]).is_equal_to({"scanned": ["a.py"]})
+    assert_that(scan.report["results"]).is_length(1)
+    assert_that(scan.unscanned_files).is_equal_to(1)
+    assert_that(scan.timed_out).is_false()
+
+
+@pytest.mark.usefixtures("two_per_batch")
+def test_fatal_error_before_a_timeout_keeps_both_failures(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+) -> None:
+    """An error-level entry stays an execution failure next to the timeout.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+    """
+
+    def respond(index: int, _files: list[str]) -> SubprocessResult:
+        if index == 1:
+            raise subprocess.TimeoutExpired(cmd=["semgrep"], timeout=1)
+        errors = [{"level": "error", "message": "fatal"}]
+        return _answer({"results": [], "errors": errors})
+
+    result, calls = _scan(semgrep_plugin, tree, respond)
+
+    assert_that(calls).is_length(2)
+    assert_that(result.timed_out).is_true()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.failure_besides_timeout).is_not_none().contains(
+        "1 Semgrep batch(es) failed besides the timeout",
+    )
+    assert_that(result.output).is_not_none().contains(
+        "Semgrep batch 1 of 3 (2 file(s)) failed: "
+        "Semgrep reported 1 error-level error(s)",
+        "6 of 6 file(s) were not scanned",
+    )
+
+
+@pytest.mark.usefixtures("two_per_batch")
+def test_launch_failure_before_a_timeout_counts_as_unscanned(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+) -> None:
+    """Files of a batch that never launched are unscanned, like timed-out ones.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+    """
+
+    def respond(index: int, _files: list[str]) -> SubprocessResult:
+        if index == 0:
+            raise OSError("exec failed")
+        raise subprocess.TimeoutExpired(cmd=["semgrep"], timeout=1)
+
+    result, calls = _scan(semgrep_plugin, tree, respond)
+
+    assert_that(calls).is_length(2)
+    assert_that(result.timed_out).is_true()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.failure_besides_timeout).is_not_none()
+    assert_that(result.output).is_not_none().contains(
+        "6 of 6 file(s) were not scanned",
+        "Semgrep batch 1 of 3 (2 file(s)) failed: could not run: exec failed",
+        "Semgrep batch 2 of 3 (2 file(s)) timed out",
+    )
