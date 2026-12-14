@@ -60,7 +60,7 @@ def test_tool_config_empty_data() -> None:
     config = _parse_tool_config("ruff", {})
 
     assert_that(config.enabled).is_true()
-    assert_that(config.config_source).is_none()
+    assert_that(config.retired_keys).is_empty()
 
 
 def test_disabled_tool() -> None:

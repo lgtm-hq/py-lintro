@@ -438,7 +438,7 @@ def test_load_config_scalar_tool_override_hides_global_tool_children(
     config = load_config(allow_pyproject_fallback=False)
 
     assert_that(config.tools["ruff"].enabled).is_false()
-    assert_that(config.tools["ruff"].config_source).is_none()
+    assert_that(config.tools["ruff"].retired_keys).is_empty()
     assert_that(config.global_contributed_keys).is_equal_to(["ai.enabled"])
 
 
@@ -463,7 +463,10 @@ def test_load_config_project_tool_mapping_keeps_global_disable(
     config = load_config(allow_pyproject_fallback=False)
 
     assert_that(config.tools["ruff"].enabled).is_false()
-    assert_that(config.tools["ruff"].config_source).is_equal_to("ruff.toml")
+    assert_that(config.tools["ruff"].retired_keys).is_equal_to(
+        frozenset({"config_source"}),
+    )
+    assert_that(config.tools["ruff"].plugin_options).is_empty()
     assert_that(config.global_contributed_keys).contains("tools.ruff.enabled")
 
 
@@ -489,7 +492,10 @@ def test_load_config_tool_names_merge_case_insensitively(
 
     assert_that(config.tools).contains_key("ruff")
     assert_that(config.tools["ruff"].enabled).is_false()
-    assert_that(config.tools["ruff"].config_source).is_equal_to("ruff.toml")
+    assert_that(config.tools["ruff"].retired_keys).is_equal_to(
+        frozenset({"config_source"}),
+    )
+    assert_that(config.tools["ruff"].plugin_options).is_empty()
     assert_that(config.global_contributed_keys).contains("tools.ruff.enabled")
     assert_that(config.global_contributed_keys).does_not_contain("tools.Ruff")
 

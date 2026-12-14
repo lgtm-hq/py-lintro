@@ -18,6 +18,30 @@ DEPRECATED_KEYS = {
 }
 MAX_TIMEOUT = 24 * 60 * 60
 
+# Keys once accepted under ``tools.<name>`` that no tool ever read. They are
+# kept out of plugin options and reported, so a setting cannot look in force.
+RETIRED_TOOL_KEYS = frozenset({"config_source"})
+
+# Each plugin's own option that selects its native config file. Only plugins
+# that really have one are listed; tests check every entry against the plugin.
+CONFIG_SELECTORS = {
+    "bandit": "configfile",
+    "buf": "config",
+    "gitleaks": "config",
+    "mypy": "config_file",
+    "oxfmt": "config",
+    "oxlint": "config",
+    "semgrep": "config",
+    "spectral": "ruleset",
+    "stylelint": "config",
+    "svelte-check": "tsconfig",
+    "trufflehog": "config",
+    "tsc": "project",
+    "vale": "config",
+    "vue-tsc": "project",
+    "yamllint": "config_file",
+}
+
 
 def suggest(name: str, candidates: frozenset[str]) -> str | None:
     """Find a likely correction for a configuration key.
@@ -162,17 +186,76 @@ def _ignored_option(tool: Any, key: str) -> tuple[ValidationCode, str, str | Non
             f"or [tool.lintro.{name}] still work for now",
             None,
         )
+    explicit = {
+        parameter
+        for parameter in inspect.signature(tool.set_options).parameters
+        if _known_option(tool, parameter)
+    }
     known = (
         frozenset(tool.definition.default_options)
         | tool.definition.run_options
+        | explicit
         | {
             "enabled",
-            "config_source",
             "auto_install",
             "rule_packs",
         }
     )
     return ValidationCode.UNKNOWN_OPTION, "unknown option", suggest(key, known)
+
+
+def retired_key_finding(tool: Any, key: str) -> dict[str, str]:
+    """Explain a retired ``tools.<name>`` key without applying it.
+
+    The key is never translated into the plugin's own selector: a user who
+    sets both keeps the selector exactly as written.
+
+    Args:
+        tool: Registered plugin.
+        key: Retired key found in the tool's YAML block.
+
+    Returns:
+        A ``deprecated_option`` diagnostic naming the plugin's own config
+        selector when it has one.
+    """
+    name = tool.definition.name
+    message = (
+        f"retired and ignored. It never changed which config file {name} "
+        "loads, and lintro no longer reads it."
+    )
+    selector = CONFIG_SELECTORS.get(name)
+    if selector is None:
+        message += " Remove this key. Use native config discovery where supported."
+    elif selector in tool.definition.run_options:
+        message += f" To choose a config file, set tools.{name}.{selector}."
+    else:
+        message += (
+            f" To choose a config file, use {name}'s own '{selector}' option: "
+            f"--tool-options {name}:{selector}=<path> or "
+            f"[tool.lintro.{name}] {selector}."
+        )
+    return {
+        "code": str(ValidationCode.DEPRECATED_OPTION),
+        "location": f"tools.{name}.{key}",
+        "message": message,
+    }
+
+
+def is_retired_finding(item: Mapping[str, str]) -> bool:
+    """Tell whether a diagnostic reports a retired ``tools.<name>`` key.
+
+    Args:
+        item: Diagnostic produced by option resolution.
+
+    Returns:
+        True for findings built by :func:`retired_key_finding`.
+    """
+    location = item.get("location", "")
+    return (
+        item.get("code") == ValidationCode.DEPRECATED_OPTION
+        and location.startswith("tools.")
+        and location.rsplit(".", 1)[-1] in RETIRED_TOOL_KEYS
+    )
 
 
 def resolve_run_options(

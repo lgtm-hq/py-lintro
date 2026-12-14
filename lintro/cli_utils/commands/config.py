@@ -485,7 +485,6 @@ def _output_json(
             "enabled": tool_config.enabled,
             "is_injectable": is_tool_injectable(tool_name),
             "effective_line_length": effective_ll,
-            "config_source": tool_config.config_source,
         }
         if verbose:
             native = _load_native_tool_config(tool_name)
@@ -658,13 +657,11 @@ def _output_rich(
     config_table.add_column("Tool", style="cyan")
     config_table.add_column("Sync Status", justify="center")
     config_table.add_column("Line Length", justify="center", style="yellow")
-    config_table.add_column("Config Source", style="dim")
 
     if verbose:
         config_table.add_column("Native Config", style="dim")
 
     for tool_name in tool_names:
-        tool_config = config.get_tool_config(tool_name)
         injectable = is_tool_injectable(tool_name)
         status = (
             "[green]✓ Syncable[/green]"
@@ -674,9 +671,7 @@ def _output_rich(
         effective_ll = config.get_effective_line_length(tool_name)
         ll_display = str(effective_ll) if effective_ll else "[dim]default[/dim]"
 
-        cfg_source = tool_config.config_source or "[dim]auto[/dim]"
-
-        row = [tool_name, status, ll_display, cfg_source]
+        row = [tool_name, status, ll_display]
 
         if verbose:
             native = _load_native_tool_config(tool_name)

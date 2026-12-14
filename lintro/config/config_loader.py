@@ -39,6 +39,7 @@ from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.config import _find_pyproject
 from lintro.utils.path_utils import find_file_upward
 from lintro.utils.plugin_tool_names import known_plugin_tool_names
+from lintro.utils.run_options import RETIRED_TOOL_KEYS
 
 try:
     import yaml
@@ -752,7 +753,9 @@ def _parse_precedence(raw: Any) -> list[tuple[str, str]]:
 def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig:
     """Parse a single tool configuration.
 
-    Tools control enablement, config sources and optional packaged rules.
+    Tools control enablement, auto-install and optional packaged rules.
+    Retired keys such as ``config_source`` are recorded for a warning and
+    kept out of the plugin options, so they never reach a tool.
 
     Args:
         tool_name: Name of the tool being parsed (used in error messages).
@@ -765,7 +768,6 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
         ValueError: If auto_install is not a boolean.
     """
     enabled = data.get("enabled", True)
-    config_source = data.get("config_source")
     auto_install_raw = data.get("auto_install")
     auto_install: bool | None = None
     if isinstance(auto_install_raw, bool):
@@ -778,11 +780,11 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
 
     config = LintroToolConfig(
         enabled=enabled,
-        config_source=config_source,
         auto_install=auto_install,
         rule_packs=data.get("rule_packs", []),
     )
     config._plugin_options = _plugin_keys(data)
+    config._retired_keys = {key for key in data if key in RETIRED_TOOL_KEYS}
     return config
 
 
@@ -800,7 +802,7 @@ def _plugin_keys(block: object) -> dict[str, object]:
     return {
         str(key): value
         for key, value in block.items()
-        if key not in LintroToolConfig.model_fields
+        if key not in LintroToolConfig.model_fields and key not in RETIRED_TOOL_KEYS
     }
 
 

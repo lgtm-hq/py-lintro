@@ -183,13 +183,26 @@ The configuration system works in a specific order:
    - Example: If `.prettierrc` doesn't exist, use `defaults.prettier`
    - Generated as temporary config files when needed
 
-4. **Tools Tier** - Per-tool enable/disable, config metadata, and auto-install
+4. **Tools Tier** - Per-tool enable/disable and auto-install
    - `enabled`: Whether the tool is enabled
-   - `config_source`: Parsed and displayed metadata only in 0.180.34; no execution
-     consumer uses this field to select a native configuration file. Use native
-     discovery or an explicitly documented per-wrapper option instead.
    - `auto_install`: Per-tool auto-install override (`true`/`false`/omit to inherit
      global)
+   - Each tool finds its native config file itself. There is no cross-tool key for
+     choosing one; see the migration note below.
+
+   **Migration: `tools.<name>.config_source` is retired.** The key was shown by
+   `lintro config` but never changed which config file a tool loaded. Lintro now ignores
+   it, never passes it to the tool, and prints one warning per affected tool on stderr.
+   To pick a config file, use the tool's own option instead, for example `config_file`
+   for yamllint and mypy, `config` for semgrep or stylelint, `configfile` for bandit,
+   `ruleset` for spectral and `project` for tsc. Where the tool accepts that option
+   under `tools.<name>`, set `tools.<name>.<option>`; otherwise the warning names
+   `--tool-options <name>:<option>=<path>` or `[tool.lintro.<name>]`. For tools without
+   such an option, remove the key and use native config discovery where the tool
+   supports it; some, such as pip-audit, have no native config file. Lintro never turns
+   `config_source` into the tool's own option, and a selector you set stays as written.
+   The top-level `config_source` in `lintro config`, which says where lintro's own
+   settings came from, is unchanged.
 
 5. **AI Tier** - AI-powered summaries and fix suggestions (opt-in)
    - `enabled`: Master switch (default: `false`); `lint` and `review` are separate
@@ -412,7 +425,8 @@ The config command shows:
 
 - **Enforce settings**: Central `line_length`, `target_python`
 - **Tool execution order**: Derived from each tool's declared claims
-- **Per-tool configuration**: Whether enabled, native config found
+- **Config source**: Where lintro's own settings came from (`config_source` in `--json`)
+- **Per-tool configuration**: Whether enabled, sync status and effective line length
 - **Defaults applied**: Which tools are using fallback defaults
 
 ### Severity Counts and the Count Delta
