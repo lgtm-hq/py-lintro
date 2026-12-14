@@ -10,7 +10,7 @@ import html
 from typing import TYPE_CHECKING
 
 from lintro.models.core.tool_outcome import matched_no_files
-from lintro.utils.result_reason import skipped_reason, verdict_gap
+from lintro.utils.result_reason import not_run_reason, skipped_reason, verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -80,6 +80,10 @@ SKIPPED: str = "skipped"
 #: nothing (#3579): it checked no file, so a zero would read as a pass.
 NOT_RUN_NO_FILES: str = "not run (no files matched)"
 
+#: Shown in place of an issue count for a tool that declined to check
+#: anything (#3579); the report's statement quotes its reason.
+NOT_RUN_DECLINED: str = "not run (declined)"
+
 
 def not_run_cell(result: ToolResult) -> str | None:
     """Return what a report shows in place of a count for a tool that did not run.
@@ -92,16 +96,17 @@ def not_run_cell(result: ToolResult) -> str | None:
 
     Returns:
         :data:`SKIPPED`, :data:`NOT_RUN` for an unavailable tool,
-        :data:`NOT_RUN_NO_FILES` for a tool that matched no files, or None
-        for a tool that ran.
+        :data:`NOT_RUN_NO_FILES` for a tool that matched no files,
+        :data:`NOT_RUN_DECLINED` for one that declined, or None for a tool
+        that ran (an incomplete result included).
     """
     if skipped_reason(result) is not None:
         return SKIPPED
     if result.unavailable:
         return NOT_RUN
-    if matched_no_files(result):
-        return NOT_RUN_NO_FILES
-    return None
+    if not_run_reason(result) is None:
+        return None
+    return NOT_RUN_NO_FILES if matched_no_files(result) else NOT_RUN_DECLINED
 
 
 def says_no_issues(result: ToolResult) -> bool:

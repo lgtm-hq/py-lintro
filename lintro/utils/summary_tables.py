@@ -25,6 +25,8 @@ from lintro.utils.console import (
 from lintro.utils.result_reason import (
     NO_FILES_REASON,
     incomplete_note,
+    incomplete_reason,
+    not_run_reason,
     residual_unknown_detail,
 )
 from lintro.utils.tool_metadata import get_ai_count, tool_notes
@@ -50,10 +52,11 @@ UNKNOWN_RESIDUAL_ROW: str = "Residual Unknown (tools)"
 # is how a fully excluded scan read as green (#1678, #3579).
 NO_FILES_NOTE: str = NO_FILES_REASON
 
-# TOTALS rows counting tools by status (#3579). A tool that matched no files
-# is NOT RUN, so "Tools Passed" counts only tools that checked something.
+# TOTALS rows counting tools by status (#3579). A tool that checked no file
+# (its discovery matched nothing, or it declined) is NOT RUN, so "Tools
+# Passed" counts only tools that checked something and gave a full verdict.
 TOOLS_PASSED_ROW: str = "Tools Passed"
-TOOLS_NOT_RUN_ROW: str = "Tools Not Run (no files)"
+TOOLS_NOT_RUN_ROW: str = "Tools Not Run"
 
 # ANSI color codes — only emit when stdout is a terminal
 _USE_COLOR = sys.stdout.isatty()
@@ -190,9 +193,11 @@ class ToolStatusCounts:
     """How many tools the summary table shows as PASS and as NOT RUN.
 
     Attributes:
-        passed: Tools that ran and passed; a tool that matched no files is
-            never one of them (#3579).
-        not_run: Tools whose file discovery matched nothing.
+        passed: Tools shown as PASS that gave a complete verdict. A NOT RUN
+            tool is never one of them, and neither is a PASS row whose
+            Notes say the result is incomplete (#3579).
+        not_run: Tools shown as NOT RUN: file discovery matched nothing, or
+            the tool declined to check anything.
     """
 
     passed: int
@@ -215,30 +220,36 @@ def count_tool_statuses(
     passed = 0
     not_run = 0
     for result in tool_results:
-        if matched_no_files(result):
+        if not_run_reason(result) is not None:
             not_run += 1
-        elif not _is_result_skipped(result)[0] and (
-            _ran_status_label(result, action) == _PASS_LABEL
+        elif (
+            not _is_result_skipped(result)[0]
+            and incomplete_reason(result) is None
+            and _ran_status_label(result, action) == _PASS_LABEL
         ):
             passed += 1
     return ToolStatusCounts(passed=passed, not_run=not_run)
 
 
-def _not_run_row(tool_display: str, result: ToolResult, action: Action) -> list[str]:
-    """Build the summary row of a tool whose file discovery matched nothing.
+def _not_run_row(
+    tool_display: str,
+    reason: str,
+    result: ToolResult,
+    action: Action,
+) -> list[str]:
+    """Build the summary row of a tool that checked no file.
 
     Args:
         tool_display: The tool's display cell.
-        result: The file-less result.
+        reason: Why it is NOT RUN (:func:`not_run_reason`).
+        result: The NOT RUN result.
         action: The action being performed, which sets the column count.
 
     Returns:
         ``NOT RUN``, a dash in every count column and the notes.
     """
     count_columns = {Action.TEST: 5, Action.FIX: 4}.get(action, 1)
-    notes = _notes_cell(
-        [NO_FILES_NOTE, *_annotation_notes(result), incomplete_note(result) or ""],
-    )
+    notes = _notes_cell([reason, *_annotation_notes(result)])
     return [tool_display, _NOT_RUN_LABEL, *(["-"] * count_columns), notes]
 
 
@@ -370,10 +381,14 @@ def print_summary_table(
             # Read the producer's structured skip status
             is_skipped, skip_reason = _is_result_skipped(result)
 
-            # A tool whose file discovery matched nothing checked no file, so
-            # it is NOT RUN in every mode, never PASS (#3579).
-            if matched_no_files(result):
-                summary_data.append(_not_run_row(tool_display, result, action))
+            # A tool that checked no file (empty discovery, or a decline) is
+            # NOT RUN in every mode, never PASS (#3579). Incomplete evidence
+            # wins: such a result is not NOT RUN and keeps its own row.
+            why_not_run = not_run_reason(result)
+            if why_not_run is not None:
+                summary_data.append(
+                    _not_run_row(tool_display, why_not_run, result, action),
+                )
                 continue
 
             # Special handling for pytest/test action
@@ -551,6 +566,7 @@ def print_summary_table(
                             if ai_unverified_value > 0
                             else ""
                         ),
+                        NO_FILES_NOTE if matched_no_files(result) else "",
                         *_annotation_notes(result),
                         residual_note,
                     ],
@@ -596,7 +612,9 @@ def print_summary_table(
                 # "timeout" (#3612).
                 has_execution_failure = result.execution_failed or result.timed_out
 
-                base_note = ""
+                # Only an incomplete file-less result reaches here; keep the
+                # fact beside the reason it is incomplete.
+                base_note = NO_FILES_NOTE if matched_no_files(result) else ""
 
                 # Check for framework deferral pattern in output
                 if (
@@ -722,8 +740,8 @@ def print_totals_table(
             whose only mutator ended in the third state would print a measured
             "0 remaining" under a tool row that reads "unknown".
         tool_counts: Tools shown as PASS and as NOT RUN (#3579). When given,
-            the table ends with a "Tools Passed" row, and a "Tools Not Run
-            (no files)" row when any tool matched no files.
+            the table ends with a "Tools Passed" row, and a "Tools Not Run"
+            row when any tool checked no file.
     """
     try:
         import click

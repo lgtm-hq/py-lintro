@@ -584,14 +584,19 @@ A timed-out tool reports:
 
 Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`,
 `unavailable` or `not_run` (see `lintro.enums.tool_result_status.ToolResultStatus`).
-`not_run` means the tool's file discovery matched nothing, so it checked no file: it is
-not a pass and not a skip, and it does not fail the run. Such a tool keeps
-`success: true`, `skipped: false` and `issues_count: 0`, and `summary.not_run_tools`
-names it, so `status: "ok"` counts only tools that checked something. Missing binaries
-set `status: unavailable` and `unavailable: true`; they are not a lint failure unless
-`execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which also
-reports a below-minimum tool as `unavailable` instead of `skipped`. `lintro list-tools`
-table output has a matching Status column.
+`not_run` means the tool checked no file: its file discovery matched nothing, or it
+declined after discovery and said it inspected no file (`ToolResult.inspected_files` set
+to `false`, as import-linter does without configuration). It is not a pass and not a
+skip, and it does not fail the run. Such a tool keeps `success: true`, `skipped: false`
+and `issues_count: 0`, carries `not_run_reason` (`no files matched`, or the tool's own
+reason for declining), and is named in `summary.not_run_tools`. Incomplete evidence
+wins: a result that also could not be fully parsed is reported with `incomplete: true`,
+never `not_run`. So `status: "ok"` never covers a tool that said it checked nothing. A
+result whose coverage is unknown (a plugin that leaves `inspected_files` unset) still
+reads `ok`. Missing binaries set `status: unavailable` and `unavailable: true`; they are
+not a lint failure unless `execution.strict_missing_tools` (or `--strict-missing-tools`)
+is enabled, which also reports a below-minimum tool as `unavailable` instead of
+`skipped`. `lintro list-tools` table output has a matching Status column.
 
 A per-tool object may carry `metadata.notes`: things to know about a complete result
 that are neither findings nor a failure. Each note is an object with `summary` (a few
@@ -2454,12 +2459,6 @@ TOML-style sections inside `.bandit`.
 Lintro also accepts `severity`, `confidence`, `tests`, `skips`, `configfile` and
 `baseline` as Bandit tool options. Severity and confidence accept `LOW`, `MEDIUM` or
 `HIGH`; a baseline is a path to a native Bandit JSON report.
-
-A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
-file given as the `configfile` option, is not scanned and gets no per-file entry in
-Bandit's report metrics. When that is true of every file Lintro passed, the run is
-reported as "no files": it shows as NOT RUN and does not fail the run. When only some
-files are excluded, the run is an ordinary one.
 
 A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
 file given as the `configfile` option, is not scanned and gets no per-file entry in

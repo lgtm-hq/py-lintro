@@ -41,9 +41,15 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from lintro.models.core.tool_outcome import NoFiles, ToolOutcome, Unavailable
+from lintro.models.core.tool_outcome import (
+    Checked,
+    NoFiles,
+    ToolOutcome,
+    Unavailable,
+)
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
+from lintro.utils.result_reason import NO_FILES_REASON
 
 __all__ = [
     "REPORT_FIX_FILES_METADATA_KEY",
@@ -348,6 +354,16 @@ def report_tool_result(
     )
     if (
         problem is None
+        and status in _NOT_RUN
+        and (issues or fixed not in (None, 0) or remaining not in (None, 0))
+    ):
+        # A tool that checked no file has nothing to list and nothing to
+        # fix. ``found`` reads a fix row's ``remaining`` only, so listed fix
+        # history and a non-zero ``fixed`` (equal to ``net_resolved``) are
+        # checked here.
+        problem = "has status 'not_run' but lists findings or fix counts"
+    if (
+        problem is None
         and fix_row
         and remaining is None
         and not (incomplete or flags["unavailable"])
@@ -379,10 +395,20 @@ def report_tool_result(
             output=output,
         )
     if problem is None and status in _NOT_RUN and not incomplete:
+        # ``not_run_reason`` says which kind (#3579): empty discovery
+        # rebuilds as such; anything else is a decline that inspected no
+        # file, quoted in the output so the digest can name it.
+        reason = _text(entry, "not_run_reason")
+        if reason is None or reason == NO_FILES_REASON:
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=NoFiles()),
+                name=name,
+                output=output,
+            )
         return ToolResult.from_outcome(
-            ToolOutcome(execution=NoFiles()),
+            ToolOutcome(execution=Checked(success=True, inspected_files=False)),
             name=name,
-            output=output,
+            output=reason,
         )
     if problem is None and flags["skipped"]:
         return ToolResult(

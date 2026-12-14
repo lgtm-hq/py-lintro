@@ -142,9 +142,10 @@ lintro check --tools ruff,prettier
 ### Every tool reads NOT RUN
 
 **Cause**: Nothing was actually scanned. A tool whose file discovery matched nothing is
-shown as `NOT RUN` with a `no files matched` note, and the TOTALS table counts it under
-`Tools Not Run (no files)` rather than `Tools Passed`. A run where every tool is NOT RUN
-inspected no files at all. It still exits 0: matching no files is not a failure.
+shown as `NOT RUN` with a `no files matched` note; a tool that declined (for example
+import-linter without configuration) is `NOT RUN` with its own reason. The TOTALS table
+counts both under `Tools Not Run`, not `Tools Passed`. A run where every tool is NOT RUN
+inspected no files at all. It still exits 0: checking no file is not a failure.
 
 **Solution**: Check your exclusions. Exclude patterns from `.lintro-ignore` and the
 built-in defaults are gitignore-style and are interpreted **relative to the project

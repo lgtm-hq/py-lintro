@@ -471,7 +471,7 @@ def write_output_file(
                 # Timeouts are execution failures, not findings, so they never
                 # appear in ``total_issues``; a consumer reads them here.
                 "timed_out_tools": timed_out_tool_names(all_results),
-                # Tools whose file discovery matched nothing (#3579).
+                # Tools that checked no file, status ``not_run`` (#3579).
                 "not_run_tools": not_run_tool_names(all_results),
             },
             "results": [],

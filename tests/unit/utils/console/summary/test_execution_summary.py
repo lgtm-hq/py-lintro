@@ -105,7 +105,7 @@ def test_execution_summary_counts_no_files_tools_as_not_run(
     totals = _totals_row(output=out)
     assert_that(totals).contains_entry(
         {"Tools Passed": 1},
-        {"Tools Not Run (no files)": 2},
+        {"Tools Not Run": 2},
     )
     assert_that(out).contains("NOT RUN", "ART:success.txt")
 
