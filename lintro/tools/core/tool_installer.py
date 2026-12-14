@@ -252,7 +252,9 @@ def _which_outside_node_modules(
         target = _canonical(Path(found))
         if target is None or _inside_project_node_modules(target, project_root):
             continue
-        return found
+        # A relative PATH entry gives a relative path, which callers would
+        # take for "not a global install"; keep the link's own name.
+        return os.path.abspath(found)
     return None
 
 
@@ -525,8 +527,9 @@ class ToolInstaller:
         Otherwise, whether the installed version is newer or older than the
         pin, the project's dependencies are restored exactly as for a
         declared tool that is missing, with each undeclared companion added
-        at lintro's pin (#3644). Either way the plan notes the difference,
-        and ``lintro install`` and ``--upgrade`` plan it alike.
+        at lintro's pin (#3644). This holds when the pin names lintro's own
+        version too; only a pin naming another version gets the note about
+        the difference. ``lintro install`` and ``--upgrade`` plan it alike.
 
         Args:
             plan: Plan to add to.
@@ -534,7 +537,8 @@ class ToolInstaller:
             installed_version: The tool's installed version.
             pin: The project's pin of the tool.
         """
-        plan.project_pin_notes[tool.name] = pin.note
+        if pin.note is not None:
+            plan.project_pin_notes[tool.name] = pin.note
         if pin.admits(installed_version):
             if not self._plan_companions(plan, tool, installed_version):
                 plan.already_ok.append(tool)
@@ -549,10 +553,12 @@ class ToolInstaller:
             return
         plan.to_install.append((tool, hint))
         self._note_project_install(plan, tool, hint)
-        plan.project_pin_notes[tool.name] = (
+        drift = (
             f"{pin.package} {installed_version} is installed but package.json "
-            f"declares {pin.declared}; `{hint}` restores the declared version, "
-            f"and {pin.note}"
+            f"declares {pin.declared}; `{hint}` restores the declared version"
+        )
+        plan.project_pin_notes[tool.name] = (
+            drift if pin.note is None else f"{drift}, and {pin.note}"
         )
 
     def _plan_companions(
@@ -679,7 +685,7 @@ class ToolInstaller:
             plan.package_json_additions[tool.name] = (env.node_project.root, added)
         if root is not None or added:
             pin = project_pin(env, tool)
-            if pin is not None:
+            if pin is not None and pin.note is not None:
                 plan.project_pin_notes[tool.name] = pin.note
 
     def _check_prerequisites(self, tool: ManifestTool) -> str | None:

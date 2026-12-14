@@ -1216,3 +1216,125 @@ def test_executable_linked_into_the_project_is_not_a_global_install(
     assert_that([call["argv"] for call in sandbox.calls()]).is_equal_to(
         [[*_GLOBAL_ADD["npm"], sandbox.cli_spec, sandbox.preset_spec]],
     )
+
+
+# ---------------------------------------------------------------------------
+# Review round 3 of PR #3721
+# ---------------------------------------------------------------------------
+
+
+def test_global_cli_on_a_relative_path_entry_counts(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A global install found through a relative PATH entry is installed.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    sandbox.run_manager(
+        "npm",
+        *_GLOBAL_ADD["npm"],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+    relative = os.path.relpath(sandbox.global_prefix / "bin", sandbox.workdir)
+    entries = os.environ["PATH"].split(os.pathsep)
+    absolute = str(sandbox.global_prefix / "bin")
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join(relative if e == absolute else e for e in entries),
+    )
+
+    code, output = _install("npm", "--global")
+
+    assert_that(os.path.isabs(relative)).is_false()
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).contains("All tools are already installed")
+    assert_that(sandbox.calls()).is_empty()
+
+
+def _prettier_pinned_project(sandbox: _Sandbox) -> tuple[str, str]:
+    """Declare prettier at lintro's own version with a newer one installed.
+
+    Args:
+        sandbox: The sandbox.
+
+    Returns:
+        lintro's prettier version and the newer installed version.
+    """
+    pin = ManifestRegistry.load().get("prettier").version
+    newer = f"{int(pin.split('.')[0]) + 1}.0.0"
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], f"prettier@{newer}")
+    sandbox.declare({"prettier": pin})
+    return pin, newer
+
+
+def _install_prettier(*flags: str) -> tuple[int, str]:
+    """Run ``lintro install prettier`` with npm through the CLI.
+
+    Args:
+        *flags: Extra flags such as ``--upgrade``.
+
+    Returns:
+        The exit code and the output.
+    """
+    result = CliRunner().invoke(
+        install_command,
+        ["prettier", "--yes", "--node-package-manager", "npm", *flags],
+    )
+    return result.exit_code, result.output
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+def test_newer_tool_than_a_pin_at_lintros_version_is_restored(
+    sandbox: _Sandbox,
+    flags: tuple[str, ...],
+) -> None:
+    """A pin naming lintro's own version is still checked against what is installed.
+
+    Args:
+        sandbox: The sandbox.
+        flags: Extra CLI flags.
+    """
+    pin, newer = _prettier_pinned_project(sandbox)
+
+    code, output = _install_prettier(*flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [{"manager": "npm", "cwd": str(sandbox.project), "argv": ["install"]}],
+    )
+    flat = _flat(output)
+    assert_that(flat).contains(
+        f"prettier {newer} is installed but package.json declares {pin}",
+    )
+    assert_that(flat).does_not_contain("the project's pin is kept")
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, "prettier")).is_equal_to(pin)
+    rerun_code, rerun = _install_prettier(*flags)
+    assert_that(rerun_code).described_as(rerun).is_equal_to(0)
+    assert_that(rerun).contains("All tools are already installed")
+
+
+def test_restore_that_leaves_the_tool_off_its_pin_is_reported_partial(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verification checks the declaration even when it names lintro's version.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    pin, newer = _prettier_pinned_project(sandbox)
+    monkeypatch.setenv("STUB_SKIP", "prettier")
+
+    code, output = _install_prettier()
+
+    assert_that(code).is_equal_to(1)
+    assert_that(_flat(output)).contains(
+        "PARTIAL",
+        f"prettier {newer} is still outside the project's declaration {pin}",
+    )

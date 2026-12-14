@@ -348,17 +348,20 @@ class NpmStrategy(InstallStrategy):
 
 @dataclass(frozen=True)
 class ProjectPin:
-    """A project pin of an npm tool that lintro keeps instead of its own.
+    """A project's exact-compatible pin of an npm tool, which lintro keeps.
 
     Attributes:
         package: npm package name of the tool.
         declared: The spec the project's ``package.json`` declares.
-        note: What the plan prints about the kept pin.
+        note: What the plan prints when the pin differs from lintro's
+            version, or None when it names lintro's version. The note is
+            only about that difference; the installed version is checked
+            against the declaration either way (#3644).
     """
 
     package: str
     declared: str
-    note: str
+    note: str | None
 
     def admits(self, version: str) -> bool:
         """Report whether an installed version is one the declaration allows.
@@ -374,12 +377,14 @@ class ProjectPin:
 
 
 def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | None:
-    """Return the project's pin of the tool when that pin wins over lintro's.
+    """Return the project's pin of the tool, which the installed tool must match.
 
-    The project declares the tool at an exact-compatible spec naming another
-    version that is still at or above lintro's minimum, so the project's pin
-    wins (#3644): lintro restores it rather than stopping, whatever version
-    is installed, and the plan states the difference as a note.
+    The project declares the tool at an exact-compatible spec at or above
+    lintro's minimum, so the project's pin wins (#3644): an installed version
+    the declaration does not allow is restored, whether it is newer or older
+    and whether or not the pin names lintro's own version. When the pin
+    names another version than lintro's, the plan also states the
+    difference as a note.
 
     Args:
         env: The current install environment.
@@ -387,20 +392,17 @@ def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | Non
 
     Returns:
         The pin, or None when the rule does not apply (no Node project, a
-        global install, no declaration, a declaration naming lintro's own
-        version, a range or opaque spec, or a pin below the minimum).
+        global install, no declaration, a range or opaque spec, or a pin
+        below the minimum).
     """
     if tool.install_type != "npm":
         return None
     pkg = ecosystem_package_name(tool.name, tool.install_package)
-    declared = _project_pin(
-        env,
-        pkg,
-        tool.version,
-        minimum=tool.min_version or tool.version,
-    )
+    declared = _supported_pin(env, pkg, minimum=tool.min_version or tool.version)
     if declared is None:
         return None
+    if exact_version(declared) == tool.version:
+        return ProjectPin(package=pkg, declared=declared, note=None)
     manager, _source = env.node_manager()
     adopt = add_dependency_command(
         manager=manager,
@@ -458,11 +460,34 @@ def _project_pin(
     Returns:
         The declared spec, or None when the rule does not apply.
     """
+    declared = _supported_pin(env, package, minimum=minimum)
+    if declared is None or exact_version(declared) == version:
+        return None
+    return declared
+
+
+def _supported_pin(
+    env: InstallEnvironment,
+    package: str,
+    *,
+    minimum: str,
+) -> str | None:
+    """Return a declared exact-compatible pin at or above *minimum*.
+
+    Args:
+        env: The current install environment.
+        package: npm package name.
+        minimum: Lowest version lintro accepts.
+
+    Returns:
+        The declared spec, or None for no project install, no declaration,
+        a range or opaque spec, or a pin below *minimum*.
+    """
     declared = _declared_spec(env, package)
     if declared is None:
         return None
     pinned = exact_version(declared)
-    if pinned is None or pinned == version:
+    if pinned is None:
         return None
     if range_admits_version(f">={minimum}", pinned) is not True:
         return None
