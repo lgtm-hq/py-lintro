@@ -7,6 +7,7 @@ using asyncio and ThreadPoolExecutor for subprocess isolation.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import os
 import time
 from collections.abc import Callable
@@ -107,7 +108,7 @@ class AsyncToolExecutor:
 
         loop = asyncio.get_running_loop()
         opts = options or {}
-        started = time.monotonic()
+        started, started_wall = time.monotonic(), datetime.datetime.now(datetime.UTC)
 
         if action == Action.FIX:
             from lintro.utils.tool_executor import _run_fix_with_retry
@@ -145,7 +146,11 @@ class AsyncToolExecutor:
         # Recorded only once the result is known (#3578). A raised or
         # cancelled run never resumes here, so it records nothing.
         result = finish_incremental_run(tool, result, record=action == Action.CHECK)
-        return replace(result, duration_seconds=time.monotonic() - started)
+        return replace(
+            result,
+            duration_seconds=time.monotonic() - started,
+            started_at=started_wall,
+        )
 
     async def run_tools_parallel(
         self,
@@ -213,6 +218,10 @@ class AsyncToolExecutor:
                         "tool crashed" if action == Action.FIX else None
                     ),
                     duration_seconds=duration_seconds,
+                    started_at=(
+                        datetime.datetime.now(datetime.UTC)
+                        - datetime.timedelta(seconds=duration_seconds)
+                    ),
                     execution_failed=execution_failed,
                 ),
             )

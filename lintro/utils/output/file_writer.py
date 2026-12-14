@@ -15,7 +15,7 @@ import datetime
 import html
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,6 +34,7 @@ from lintro.formatters.formatter import (
 )
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
+from lintro.models.core.tool_result import DURATION_PRECISION
 from lintro.parsers.base_issue import BaseIssue
 from lintro.utils.json_output import serialize_tool_result, timed_out_tool_names
 from lintro.utils.output.helpers import (
@@ -203,7 +204,26 @@ _CSV_REPORT_HEADER: list[str] = [
     # Appended after the original columns so their positions do not change:
     # the notes a tool attached to a complete result (#3352).
     "notes",
+    # Appended last for the same reason: the tool's wall-clock seconds, empty
+    # for a tool that did not run (#2335).
+    "duration_seconds",
 ]
+
+
+def _duration_cell(result: ToolResult, *, empty: str) -> str:
+    """Format a result's wall-clock seconds for a tabular report.
+
+    Args:
+        result: The tool result to describe.
+        empty: Text for a tool that did not run, so it never reads as ``0``.
+
+    Returns:
+        The rounded seconds, or ``empty`` when the tool has no measured run.
+    """
+    duration = result.measured_duration_seconds
+    if duration is None:
+        return empty
+    return f"{duration:.{DURATION_PRECISION}f}"
 
 
 def render_csv_report(all_results: Sequence[ToolResult]) -> str:
@@ -224,6 +244,7 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
         merged_issues = _merged_issues(result)
         merged_count = len(merged_issues)
         notes = csv_notes(result)
+        duration = _duration_cell(result, empty="")
         if merged_issues:
             for issue in merged_issues:
                 rows.append(
@@ -236,12 +257,13 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
                         sanitize_csv_value(str(issue.message or "")),
                         sanitize_csv_value(str(issue.doc_url or "")),
                         notes,
+                        duration,
                     ],
                 )
         else:
             rows.append(
                 [sanitize_csv_value(result.name), sanitize_csv_value(str(merged_count))]
-                + ["", "", "", "", "", notes],
+                + ["", "", "", "", "", notes, duration],
             )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -268,10 +290,13 @@ def render_markdown_report(
     """
     lines: list[str] = ["# Lintro Report", ""]
     lines.append("## Summary\n")
-    lines.append("| Tool | Issues |")
-    lines.append("|------|--------|")
+    lines.append("| Tool | Issues | Duration (s) |")
+    lines.append("|------|--------|--------------|")
     for result in all_results:
-        lines.append(f"| {result.name} | {_issue_cell(result)} |")
+        lines.append(
+            f"| {result.name} | {_issue_cell(result)} "
+            f"| {_duration_cell(result, empty='-')} |",
+        )
     lines.append("")
     for result in all_results:
         lines.append(f"### {result.name} ({_issue_heading(result)})")
@@ -369,12 +394,17 @@ class JsonReportExtras:
             ``summary.severity_counts``.
         severity_delta: Change in those tallies since the previous comparable
             run, added under ``summary.severity_delta``.
+        timing_summary: Always-on timing block (``wall_seconds``,
+            ``cumulative_tool_seconds``, ``slowest_tools``) merged into
+            ``summary``. Built by the caller from ``lintro.profiling`` because
+            this package may not import it (#2335).
     """
 
     diagnostics: list[dict[str, str]] | None = None
     profile_data: ProfileData | None = None
     severity_counts: SeverityCounts | None = None
     severity_delta: SeverityDelta | None = None
+    timing_summary: Mapping[str, Any] | None = None
 
 
 def write_output_file(
@@ -435,6 +465,8 @@ def write_output_file(
             json_data["summary"]["total_baselined"] = sum(
                 result.baselined_count or 0 for result in all_results
             )
+        if extras.timing_summary is not None:
+            json_data["summary"].update(extras.timing_summary)
         if extras.severity_counts is not None:
             json_data["summary"]["severity_counts"] = extras.severity_counts.to_dict()
         if extras.severity_delta is not None:

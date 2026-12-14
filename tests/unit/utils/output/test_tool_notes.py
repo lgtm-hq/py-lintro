@@ -243,17 +243,22 @@ def test_csv_reports_add_a_notes_column_after_the_original_ones(
     manager = OutputManager(base_dir=str(tmp_path / "runs"))
     manager._write_csv_summary(results=[result])
     reports = {
-        "output": (_saved(tmp_path, result, OutputFormat.CSV), _CSV_COLUMNS),
+        "output": (
+            _saved(tmp_path, result, OutputFormat.CSV),
+            _CSV_COLUMNS,
+            ["duration_seconds"],
+        ),
         "summary": (
             (manager.run_dir / "summary.csv").read_text(encoding="utf-8"),
             _CSV_COLUMNS[:-1],
+            [],
         ),
     }
 
-    for name, (text, columns) in reports.items():
+    for name, (text, columns, extra) in reports.items():
         rows = list(csv.DictReader(io.StringIO(text)))
         assert_that(list(rows[0])).described_as(name).is_equal_to(
-            [*columns, "notes"],
+            [*columns, "notes", *extra],
         )
         assert_that([row["notes"] for row in rows]).described_as(name).is_equal_to(
             [_NOTE],

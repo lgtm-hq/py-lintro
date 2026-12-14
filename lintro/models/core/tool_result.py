@@ -7,6 +7,7 @@ fixed vs remaining counts for fix-capable tools.
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,11 @@ from lintro.models.core.tool_outcome import ToolOutcome, outcome_from_result
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
+
+# Decimal places every reported per-tool duration is rounded to: the
+# ``--profile`` report and the always-on ``duration_seconds`` JSON field share
+# it, so the two never disagree about the same run.
+DURATION_PRECISION: int = 2
 
 
 @dataclass(frozen=True)
@@ -189,6 +195,12 @@ class ToolResult:
     # failure. Read only when both flags are set.
     failure_besides_timeout: str | None = field(default=None, kw_only=True)
 
+    # Timezone-aware UTC instant the executor started the tool, recorded beside
+    # ``duration_seconds`` (the one wall-clock measurement) so a report can say
+    # when a run began and how long the whole run's tools spanned. ``None``
+    # wherever ``duration_seconds`` is ``None``.
+    started_at: datetime.datetime | None = field(default=None, kw_only=True)
+
     @classmethod
     def from_outcome(cls, outcome: ToolOutcome, **payload: Any) -> ToolResult:
         """Construct legacy-compatible fields from explicit producer evidence.
@@ -227,6 +239,20 @@ class ToolResult:
             The current execution and accounting state, without inferred counts.
         """
         return outcome_from_result(self)
+
+    @property
+    def measured_duration_seconds(self) -> float | None:
+        """Wall-clock seconds of a run that actually happened.
+
+        Returns:
+            ``duration_seconds`` for a result produced by running the tool
+            (including a crash or timeout, which report their elapsed time),
+            or ``None`` for a skipped, unavailable or no-files result and for a
+            result nobody timed. ``None`` is never a measured zero.
+        """
+        if self.skipped or self.unavailable or self.no_files:
+            return None
+        return self.duration_seconds
 
     @property
     def unavailable(self) -> bool:

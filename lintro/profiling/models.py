@@ -43,6 +43,23 @@ class ProfileData(TypedDict):
     suggestions: list[str]
 
 
+class TimingSummary(TypedDict):
+    """Always-on timing block merged into the JSON report's ``summary``.
+
+    Attributes:
+        wall_seconds: Seconds from the first tool's start to the last tool's
+            end, or ``None`` when no tool has a start time. Under parallel
+            execution this is less than ``cumulative_tool_seconds``.
+        cumulative_tool_seconds: Sum of the per-tool durations, or ``None``
+            when no tool ran.
+        slowest_tools: Up to five ``[name, seconds]`` pairs, slowest first.
+    """
+
+    wall_seconds: float | None
+    cumulative_tool_seconds: float | None
+    slowest_tools: list[list[str | float]]
+
+
 @dataclass
 class ToolTiming:
     """Per-tool timing attribution for a single profiled run.

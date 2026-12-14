@@ -7,10 +7,17 @@ table, a JSON-serializable payload, and optimization suggestions.
 
 from __future__ import annotations
 
+import datetime
 from typing import TYPE_CHECKING
 
 from lintro.formatters.formatter import merge_detected_and_remaining
-from lintro.profiling.models import ProfileData, ProfileToolEntry, ToolTiming
+from lintro.models.core.tool_result import DURATION_PRECISION
+from lintro.profiling.models import (
+    ProfileData,
+    ProfileToolEntry,
+    TimingSummary,
+    ToolTiming,
+)
 from lintro.profiling.suggestions import get_suggestions
 
 if TYPE_CHECKING:
@@ -18,7 +25,10 @@ if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
 
 # Rounding precision (decimal places) for reported durations.
-_DURATION_PRECISION: int = 2
+_DURATION_PRECISION: int = DURATION_PRECISION
+
+# How many tools ``summary.slowest_tools`` lists.
+SLOWEST_TOOLS_LIMIT: int = 5
 
 
 def _merged_issues(result: ToolResult) -> list[BaseIssue]:
@@ -120,6 +130,74 @@ def build_profile_data(results: list[ToolResult]) -> ProfileData:
         "tools": tools,
         "suggestions": get_suggestions(timings),
     }
+
+
+def build_timing_summary(results: list[ToolResult]) -> TimingSummary:
+    """Build the always-on timing block for the JSON report summary.
+
+    Ranks with :func:`build_timings`, the ``--profile`` sort, over only the
+    results that actually ran, so a skipped, unavailable or no-files tool can
+    never appear as a fast one.
+
+    Args:
+        results: Completed tool results from a run.
+
+    Returns:
+        ``wall_seconds`` (first start to last end, ``None`` without start
+        times), ``cumulative_tool_seconds`` (``None`` when nothing ran) and
+        the ``slowest_tools`` ``[name, seconds]`` pairs, slowest first.
+    """
+    ran = [r for r in results if r.measured_duration_seconds is not None]
+    timings = build_timings(ran)
+    slowest: list[list[str | float]] = [
+        [t.tool, round(t.duration, _DURATION_PRECISION)]
+        for t in timings[:SLOWEST_TOOLS_LIMIT]
+    ]
+    spans = [
+        (r.started_at, r.started_at + datetime.timedelta(seconds=duration))
+        for r in ran
+        if r.started_at is not None
+        and (duration := r.measured_duration_seconds) is not None
+    ]
+    wall = (
+        round(
+            (
+                max(end for _, end in spans) - min(start for start, _ in spans)
+            ).total_seconds(),
+            _DURATION_PRECISION,
+        )
+        if spans
+        else None
+    )
+    cumulative = (
+        round(sum(t.duration for t in timings), _DURATION_PRECISION)
+        if timings
+        else None
+    )
+    return {
+        "wall_seconds": wall,
+        "cumulative_tool_seconds": cumulative,
+        "slowest_tools": slowest,
+    }
+
+
+def render_slowest_tools_line(results: list[ToolResult]) -> str:
+    """Render the one-line ``Slowest tools: ...`` job-summary text.
+
+    Args:
+        results: Completed tool results from a run.
+
+    Returns:
+        ``Slowest tools: semgrep 412.70s, mypy 233.00s``, or an empty string
+        when no tool ran.
+    """
+    slowest = build_timing_summary(results)["slowest_tools"]
+    if not slowest:
+        return ""
+    body = ", ".join(
+        f"{name} {seconds:.{_DURATION_PRECISION}f}s" for name, seconds in slowest
+    )
+    return f"Slowest tools: {body}"
 
 
 def _render_table(timings: list[ToolTiming], total_duration: float) -> list[str]:
