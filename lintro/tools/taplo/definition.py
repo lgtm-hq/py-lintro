@@ -29,7 +29,10 @@ from lintro.models.core.tool_outcome import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.taplo.taplo_issue import TaploIssue
-from lintro.parsers.taplo.taplo_parser import parse_taplo_output
+from lintro.parsers.taplo.taplo_parser import (
+    parse_taplo_fmt_check,
+    parse_taplo_output,
+)
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
@@ -43,6 +46,43 @@ from lintro.utils.option_paths import option_path_value
 # Constants for Taplo configuration
 TAPLO_DEFAULT_TIMEOUT: int = 30
 TAPLO_FILE_PATTERNS: list[str] = ["*.toml"]
+
+
+# Raw taplo output kept in a failed result is cut to this many characters.
+_FAILURE_OUTPUT_LIMIT: int = 8000
+
+
+def _truncate(text: str, limit: int = _FAILURE_OUTPUT_LIMIT) -> str:
+    """Shorten *text* to about *limit* characters, keeping both ends.
+
+    Args:
+        text: Output to shorten.
+        limit: Largest length returned unchanged.
+
+    Returns:
+        The text, or its head and tail around a marker naming what was cut.
+    """
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    omitted = len(text) - 2 * half
+    return f"{text[:half]}\n[... {omitted} characters truncated ...]\n{text[-half:]}"
+
+
+def _diagnostics(*outputs: str) -> str:
+    """Join taplo's diagnostics, ANSI codes removed and truncated if very large.
+
+    Callers pass ``taplo lint`` output and the fmt check's stderr, never the
+    ``--diff`` patch on its stdout.
+
+    Args:
+        *outputs: Captured output to keep.
+
+    Returns:
+        The non-empty parts joined by newlines.
+    """
+    parts = [strip_ansi_codes(text).strip() for text in outputs]
+    return _truncate("\n".join(part for part in parts if part))
 
 
 @register_tool
@@ -265,10 +305,6 @@ class TaploPlugin(BaseToolPlugin):
         if isinstance(ctx, ToolResult):
             return ctx
 
-        all_issues: list[TaploIssue] = []
-        all_outputs: list[str] = []
-        all_success: bool = True
-
         # Taplo expands glob patterns even for existing literal file names.
         targets = [glob.escape(path) for path in ctx.rel_files]
 
@@ -281,76 +317,87 @@ class TaploPlugin(BaseToolPlugin):
             f"[TaploPlugin] Running lint: {' '.join(lint_cmd)} (cwd={ctx.cwd})",
         )
         try:
-            lint_success, lint_output = self._run_subprocess(
+            lint = self._run_subprocess_result(
                 cmd=lint_cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
             )
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(ctx.timeout)
+        lint_issues = parse_taplo_output(output=lint.output)
 
-        if not lint_success:
-            all_success = False
-        if lint_output:
-            all_outputs.append(lint_output)
-            lint_issues = parse_taplo_output(output=lint_output)
-            all_issues.extend(lint_issues)
-
-        # Run taplo fmt --check for formatting issues
+        # Run taplo fmt --check --diff for formatting issues
         fmt_cmd = self._build_fmt_check_cmd(targets)
 
         logger.debug(
             f"[TaploPlugin] Running format check: {' '.join(fmt_cmd)} (cwd={ctx.cwd})",
         )
         try:
-            fmt_success, fmt_output = self._run_subprocess(
+            fmt = self._run_subprocess_result(
                 cmd=fmt_cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
             )
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(ctx.timeout)
+        fmt_issues = parse_taplo_fmt_check(stdout=fmt.stdout, stderr=fmt.stderr)
 
-        if not fmt_success:
-            all_success = False
-        if fmt_output:
-            all_outputs.append(fmt_output)
-            # Format check output may contain file paths of files that need formatting
-            fmt_issues = parse_taplo_output(output=fmt_output)
-            all_issues.extend(fmt_issues)
-
+        all_issues: list[TaploIssue] = [*lint_issues, *fmt_issues]
         count = len(all_issues)
-        output = (
-            strip_ansi_codes("\n".join(all_outputs)).strip() if all_outputs else None
+
+        # Each invocation must explain its own exit. A fmt diff cannot vouch
+        # for a lint failure that named nothing, nor the reverse (#3709).
+        invocations = (
+            ("taplo lint", lint, lint_issues, lint.output),
+            ("taplo fmt --check", fmt, fmt_issues, fmt.stderr),
         )
-        if not all_success and count == 0:
-            # A non-zero exit that names no finding is not a verdict. Say so
-            # and keep what taplo printed, rather than a bare failure (#3709).
-            # The files were not checked, so none is recorded as checked.
+        if any(not run.success and not found for _, run, found, _ in invocations):
+            # Not a verdict: keep every real finding, quote what each
+            # unexplained invocation printed, and record nothing as checked.
+            parts: list[str] = []
+            for label, run, found, diagnostics in invocations:
+                if run.success or found:
+                    text = _diagnostics(diagnostics)
+                else:
+                    quoted = _diagnostics(run.output) or "It printed nothing."
+                    text = (
+                        f"{label} exited {run.returncode} without reporting a "
+                        f"finding.\n{quoted}"
+                    )
+                if text:
+                    parts.append(text)
             return ToolResult.from_outcome(
-                ToolOutcome(execution=Checked(success=False)),
+                ToolOutcome(execution=Checked(success=False), issues_count=count),
                 name=self.definition.name,
-                output=(
-                    "taplo exited non-zero without reporting a finding.\n"
-                    f"{output or 'taplo printed nothing.'}"
-                ),
-                issues=[],
+                output="\n\n".join(parts),
+                issues=all_issues,
                 cwd=ctx.cwd,
                 execution_failed=True,
             )
         # Both invocations were handed ctx.rel_files and returned (#3578).
         self._record_checked(ctx.files)
 
+        output: str | None = None
+        if count > 0:
+            # The patch on stdout was only read for file names. Its TOML
+            # content stays out of the result; diagnostics and a count do not.
+            summary = (
+                f"taplo lint: {len(lint_issues)} issue(s); "
+                f"taplo fmt --check: {len(fmt_issues)} issue(s)."
+            )
+            diagnostics = _diagnostics(lint.output, fmt.stderr)
+            output = f"{diagnostics}\n{summary}" if diagnostics else summary
+
         return ToolResult.from_outcome(
             ToolOutcome(
                 execution=Checked(
-                    success=all_success and count == 0,
+                    success=lint.success and fmt.success and count == 0,
                     inspected_files=True,
                 ),
                 issues_count=count,
             ),
             name=self.definition.name,
-            output=output if count > 0 else None,
+            output=output,
             issues=all_issues,
             cwd=ctx.cwd,
         )
@@ -380,7 +427,7 @@ class TaploPlugin(BaseToolPlugin):
 
         # Count initial formatting issues
         try:
-            _, initial_output = self._run_subprocess(
+            initial = self._run_subprocess_result(
                 cmd=check_cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
@@ -388,7 +435,10 @@ class TaploPlugin(BaseToolPlugin):
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(timeout_val=ctx.timeout, initial_count=0)
 
-        initial_issues = parse_taplo_output(output=initial_output)
+        initial_issues = parse_taplo_fmt_check(
+            stdout=initial.stdout,
+            stderr=initial.stderr,
+        )
         initial_count = len(initial_issues)
 
         # Also check for lint errors (syntax issues that formatting won't fix)
@@ -397,11 +447,11 @@ class TaploPlugin(BaseToolPlugin):
         lint_cmd.extend(targets)
 
         try:
-            _, lint_output = self._run_subprocess(
+            lint_output = self._run_subprocess_result(
                 cmd=lint_cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
-            )
+            ).output
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(
                 timeout_val=ctx.timeout,
@@ -420,11 +470,11 @@ class TaploPlugin(BaseToolPlugin):
 
         logger.debug(f"[TaploPlugin] Fixing: {' '.join(fix_cmd)} (cwd={ctx.cwd})")
         try:
-            fix_success, fix_output = self._run_subprocess(
+            fix_success, fix_output = self._run_subprocess_result(
                 cmd=fix_cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
-            )
+            ).as_tuple()
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(
                 timeout_val=ctx.timeout,
