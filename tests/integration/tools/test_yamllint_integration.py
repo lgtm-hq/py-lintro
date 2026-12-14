@@ -518,3 +518,35 @@ def test_every_output_format_reports_the_warning(
     assert_that(getattr(issue, "rule", None)).is_equal_to("colons")
     assert_that(str(getattr(issue, "level", "")).lower()).contains("warning")
     assert_that(result.output).is_not_none().contains(relaxed_only_file)
+
+
+@pytest.mark.parametrize(
+    "output_format",
+    ["parsable", "standard", "colored", "github", "auto"],
+)
+def test_every_output_format_keeps_the_parenthesized_message(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+    output_format: str,
+) -> None:
+    """The line-length message keeps its ``(N > M characters)`` in every format.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Pytest fixture providing a temporary directory.
+        output_format: yamllint output format under test.
+    """
+    document = tmp_path / "long.yaml"
+    document.write_text("key: a value that is longer than twenty\n")
+    yamllint_plugin = get_plugin("yamllint")
+    yamllint_plugin.set_options(
+        config_data="rules: {line-length: {max: 20, level: warning}}",
+        format=output_format,
+    )
+
+    result = yamllint_plugin.check([str(document)], {})
+
+    assert_that(result.issues_count).is_equal_to(1)
+    issue = result.issues[0]
+    assert_that(getattr(issue, "rule", None)).is_equal_to("line-length")
+    assert_that(issue.message).is_equal_to("line too long (39 > 20 characters)")

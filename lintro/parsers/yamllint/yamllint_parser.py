@@ -14,10 +14,12 @@ _YAMLLINT_PATTERN: re.Pattern[str] = re.compile(
 )
 
 # ``github`` format: "::level file=path,line=N,col=N::N:N [rule] message". A
-# syntax error names its rule in trailing parentheses instead of brackets.
+# syntax error names its rule in trailing parentheses instead of brackets. A
+# bracketed rule keeps the whole rest of the line as the message, because that
+# message may itself end in parentheses ("line too long (90 > 80 characters)").
 _GITHUB_PATTERN: re.Pattern[str] = re.compile(
     r"^::(error|warning) file=(.+?),line=(\d+),col=(\d+)::\d+:\d+\s+"
-    r"(?:\[([^\]]+)\]\s+)?(.+?)(?:\s+\(([^)]+)\))?$",
+    r"(?:\[([^\]]+)\]\s+(.+)|(.+?)(?:\s+\(([^)]+)\))?)$",
 )
 
 # ``standard`` format (also ``colored`` once the colour codes are stripped, and
@@ -113,15 +115,22 @@ def parse_yamllint_output(output: str) -> list[YamllintIssue]:
             file, line_num, column, level, message, rule = match.groups()
             issue = _issue(file, line_num, column, level, message, rule)
         elif match := _GITHUB_PATTERN.match(line):
-            level, file, line_num, column, bracket_rule, message, paren_rule = (
-                match.groups()
-            )
+            (
+                level,
+                file,
+                line_num,
+                column,
+                bracket_rule,
+                bracket_message,
+                paren_message,
+                paren_rule,
+            ) = match.groups()
             issue = _issue(
                 file,
                 line_num,
                 column,
                 level,
-                message,
+                bracket_message or paren_message,
                 bracket_rule or paren_rule,
             )
         elif raw_line[0].isspace():

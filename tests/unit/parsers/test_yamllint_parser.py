@@ -180,3 +180,37 @@ def test_parse_yamllint_output_github_format() -> None:
         ],
     )
     assert_that(result[2].message).is_equal_to("syntax error: expected ','")
+
+
+_LONG_LINE = "line too long (90 > 80 characters)"
+
+_LONG_LINE_OUTPUT = {
+    "parsable": (f"m.yaml:1:81: [warning] {_LONG_LINE} (line-length)",),
+    "standard": ("m.yaml", f"  1:81      warning  {_LONG_LINE}  (line-length)"),
+    "colored": (
+        "\x1b[4mm.yaml\x1b[0m",
+        f"  \x1b[2m1:81\x1b[0m      \x1b[33mwarning\x1b[0m  {_LONG_LINE}  "
+        "\x1b[2m(line-length)\x1b[0m",
+    ),
+    "github": (
+        "::group::m.yaml",
+        f"::warning file=m.yaml,line=1,col=81::1:81 [line-length] {_LONG_LINE}",
+        "::endgroup::",
+    ),
+}
+
+
+@pytest.mark.parametrize("output_format", sorted(_LONG_LINE_OUTPUT))
+def test_parse_yamllint_output_keeps_parenthesized_message(
+    output_format: str,
+) -> None:
+    """A message ending in parentheses is kept whole beside its rule, in any format.
+
+    Args:
+        output_format: yamllint output format under test.
+    """
+    result = parse_yamllint_output("\n".join(_LONG_LINE_OUTPUT[output_format]))
+
+    assert_that(
+        [(i.line, i.column, i.rule, i.message) for i in result],
+    ).is_equal_to([(1, 81, "line-length", _LONG_LINE)])
