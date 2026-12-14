@@ -1,8 +1,8 @@
 # Exit Codes
 
-`lintro check` reports its result through the process exit code. By default the contract
-has two values. An opt-in detailed contract adds a third, so automation can tell "the
-code has lint findings" apart from "a tool could not give a verdict".
+`lintro check` and `lintro format` report their results through the process exit code.
+Use `--exit-code-detail` to distinguish findings from runs without a usable verdict. See
+[format exit codes](#format-exit-codes) for fixes and dry runs.
 
 ## Default contract
 
@@ -107,11 +107,26 @@ plugins leave at its default.
   another command in the chain.
 - **`execution.fail_fast`.** It does not stop the run today, so it has no effect on the
   exit code.
-- **`lintro fmt`, `lintro fmt --dry-run` and `lintro test`.** They keep the default 0/1
-  contract; the flag exists on `lintro check` only, and the config key applies to
-  `check` runs only.
+- **`lintro test`.** It keeps the default 0/1 contract.
 - **The Python API.** `lintro.api.check()` reads `execution.exit_code_detail` from the
   config, so `LintroResult.exit_code` can be `3` when it is on.
+
+## Format exit codes
+
+Use `lintro fmt --exit-code-detail` to apply fixes or
+`lintro fmt --dry-run --exit-code-detail` to preview them without editing source files.
+The same flag works with `format` and `fix`. The `execution.exit_code_detail` config key
+applies only to `check`, so format runs require the flag.
+
+| Code | `fmt`                                        | `fmt --dry-run`   |
+| ---- | -------------------------------------------- | ----------------- |
+| `0`  | Clean or fully fixed                         | No changes needed |
+| `1`  | Issues remain after fixing                   | Changes pending   |
+| `2`  | Invalid arguments, lintro config or baseline | Same              |
+| `3`  | No usable verdict                            | Same              |
+
+A crash, timeout or unavailable tool under `--strict-missing-tools` takes precedence
+over findings. Without the flag these failures still exit `1`.
 
 ## `lintro review` is different
 

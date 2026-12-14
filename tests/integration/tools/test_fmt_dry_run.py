@@ -7,6 +7,7 @@ without modifying any files, and that exit codes follow check semantics.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -62,21 +63,47 @@ def clean_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return file_path
 
 
-def test_dry_run_does_not_modify_files_and_lists_issues(fixable_file: Path) -> None:
+@pytest.mark.parametrize("detail", [False, True])
+def test_dry_run_does_not_modify_files_and_lists_issues(
+    fixable_file: Path,
+    detail: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Dry-run previews would-be fixes without writing and lists the issues.
 
     Args:
         fixable_file: Fixture file containing fixable issues.
+        detail: Whether to opt into detailed exit codes.
+        monkeypatch: Keep tool caches outside the target tree.
     """
-    runner = CliRunner()
+    workspace = fixable_file.parent
+    (workspace / "pyproject.toml").write_text("[tool.ruff]\n")
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(workspace / "ruff-cache"))
+    root = workspace / "src"
+    root.mkdir()
+    fixable_file.rename(root / fixable_file.name)
+    (root / "clean.py").write_text(_CLEAN_SOURCE)
 
-    result = runner.invoke(
+    def checksums() -> dict[Path, bytes]:
+        """Checksum the entire target tree.
+
+        Returns:
+            SHA-256 digest of each file.
+        """
+        return {
+            path: sha256(path.read_bytes()).digest()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    before = checksums()
+    flags = ["--exit-code-detail"] if detail else []
+    result = CliRunner().invoke(
         format_command,
-        ["--tools", "ruff", "--dry-run", str(fixable_file)],
+        ["--tools", "ruff", "--dry-run", *flags, str(root)],
     )
 
-    # File content must be byte-for-byte unchanged.
-    assert_that(fixable_file.read_text()).is_equal_to(_FIXABLE_SOURCE)
+    assert_that(checksums()).is_equal_to(before)
 
     # Preview must announce dry-run, list the fixable issues, and summarize.
     assert_that(result.output).contains("Dry run - no files modified")
