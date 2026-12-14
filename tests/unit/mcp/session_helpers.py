@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
+from assertpy import assert_that
 from mcp.client import Client
 from mcp.types import CallToolResult, TextContent
 
@@ -104,7 +105,7 @@ def call_tool_with_results(
 
     async def _call(client: Client) -> dict[str, Any]:
         result = await client.call_tool(name=tool, arguments={"tools": ["ruff"]})
-        assert not result.is_error
+        assert_that(result.is_error).is_false()
         return payload_from_result(result)
 
     return run_in_memory_client(workspace=workspace, check=_call)
