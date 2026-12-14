@@ -17,8 +17,6 @@ class LintroToolConfig(BaseModel):
     Attributes:
         model_config: Pydantic model configuration (class-level).
         enabled: Whether the tool is enabled.
-        config_source: Optional explicit path to native config file.
-            If not set, tool uses its own config discovery.
         auto_install: Per-tool auto-install override.
             None means inherit from global setting.
         rule_packs: Opt-in packaged rules for Semgrep; empty by default.
@@ -27,7 +25,6 @@ class LintroToolConfig(BaseModel):
     model_config = ConfigDict(frozen=False, extra="forbid")
 
     enabled: bool = True
-    config_source: str | None = None
     auto_install: bool | None = None
     rule_packs: list[str] = Field(default_factory=list)
 
@@ -36,6 +33,9 @@ class LintroToolConfig(BaseModel):
     _plugin_options: dict[str, object] = PrivateAttr(default_factory=dict)
 
     _global_options: dict[str, object] = PrivateAttr(default_factory=dict)
+
+    # Retired keys found in either tier. They are reported, never forwarded.
+    _retired_keys: set[str] = PrivateAttr(default_factory=set)
 
     @property
     def plugin_options(self) -> Mapping[str, object]:
@@ -54,6 +54,15 @@ class LintroToolConfig(BaseModel):
             Read-only global options.
         """
         return MappingProxyType(self._global_options)
+
+    @property
+    def retired_keys(self) -> frozenset[str]:
+        """Return retired keys set for this tool in any YAML tier.
+
+        Returns:
+            Retired key names, such as ``config_source``.
+        """
+        return frozenset(self._retired_keys)
 
     @field_validator("rule_packs", mode="before")
     @classmethod

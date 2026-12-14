@@ -11,6 +11,8 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
+import click
+
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.exceptions.errors import ToolSelectionError, UnsafeCommandError
@@ -76,6 +78,7 @@ from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
 from lintro.utils.output import OutputManager
 from lintro.utils.refused_command import command_refusal, mark_refused_command
+from lintro.utils.run_options import is_retired_finding
 from lintro.utils.tool_snapshots import (
     reset_upgrade_suggestions,
     with_version_lag_note,
@@ -575,7 +578,7 @@ def _warn_config_options(ctx: RunContext, diagnostics: list[dict[str, str]]) -> 
     """
     warnings = []
     for item in diagnostics:
-        if item["code"] == "overridden_option":
+        if item["code"] == "overridden_option" or is_retired_finding(item):
             continue
         detail = f"{item['location']}: {item['message']}"
         if hint := item.get("suggestion"):
@@ -586,6 +589,26 @@ def _warn_config_options(ctx: RunContext, diagnostics: list[dict[str, str]]) -> 
             text="Configuration warning: " + "; ".join(warnings),
             color="yellow",
         )
+
+
+def _warn_retired_keys(diagnostics: list[dict[str, str]]) -> None:
+    """Tell the user on stderr, once per tool, that a retired key is ignored.
+
+    Stderr keeps machine-readable stdout intact, so the warning is shown for
+    every output format.
+
+    Args:
+        diagnostics: Findings from this run's option resolution.
+    """
+    for item in diagnostics:
+        if is_retired_finding(item):
+            click.echo(
+                click.style(
+                    f"Configuration warning: {item['location']}: {item['message']}",
+                    fg="yellow",
+                ),
+                err=True,
+            )
 
 
 def execute_run(
@@ -724,6 +747,7 @@ def execute_run(
         tool_option_dict,
         explicit=bool(tools and tools.lower() != "all"),
     )
+    _warn_retired_keys(diagnostics)
     if output_format.lower() != "json":
         _warn_config_options(ctx, diagnostics)
 

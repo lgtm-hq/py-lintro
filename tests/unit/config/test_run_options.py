@@ -360,7 +360,9 @@ def test_validation_guidance(project: Path, cli_runner: CliRunner) -> None:
         code="deprecated_option",
         suggestion="line_length",
     )
-    assert_that(by_key["tools.oxlint.config_file"]["suggestion"]).is_not_none()
+    assert_that(by_key["tools.oxlint.config_file"]).contains_entry(
+        suggestion="config",
+    )
     assert_that(by_key["tools"]).contains_entry(code="unknown_tool", suggestion="ruff")
     assert_that(by_key["tools.semgrep.metrics"]["code"]).is_equal_to("ignored_option")
 

@@ -28,7 +28,11 @@ from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
-from lintro.utils.run_options import resolve_run_options, suggest
+from lintro.utils.run_options import (
+    resolve_run_options,
+    retired_key_finding,
+    suggest,
+)
 from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
 from lintro.utils.unified_config_manager import _explicit_toml_options
 
@@ -133,6 +137,14 @@ def tool_option_diagnostics(
             continue
         if selected is not None and registered not in selected:
             continue
+        if not (block.retired_keys or block.plugin_options or block.global_options):
+            continue
+        tool = tool_manager.get_tool(registered)
+        # Report retired keys before option resolution; the loader has already
+        # kept them out of the options a plugin can receive.
+        findings.extend(
+            retired_key_finding(tool, key) for key in sorted(block.retired_keys)
+        )
         if not block.plugin_options and not block.global_options:
             continue
         source = (
@@ -147,7 +159,7 @@ def tool_option_diagnostics(
         )
         findings.extend(
             resolve_run_options(
-                tool=tool_manager.get_tool(registered),
+                tool=tool,
                 candidates=block.plugin_options,
                 global_options=block.global_options,
                 effective=raw_options,

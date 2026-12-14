@@ -44,7 +44,7 @@ from lintro.config.lintro_config import (
 from lintro.enums.validation_code import ValidationCode
 from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.config import STRUCTURAL_SECTIONS, _find_pyproject
-from lintro.utils.run_options import DEPRECATED_KEYS
+from lintro.utils.run_options import DEPRECATED_KEYS, RETIRED_TOOL_KEYS
 from lintro.utils.run_options import suggest as _suggest
 from lintro.utils.yaml_loader import safe_load
 
@@ -164,6 +164,18 @@ def _check_unknown_keys(
         if key in known:
             continue
         location = f"{prefix}.{key}" if prefix else key
+        if key in RETIRED_TOOL_KEYS and prefix.startswith("tools."):
+            warnings.append(
+                ValidationMessage(
+                    code=ValidationCode.DEPRECATED_OPTION,
+                    message=(
+                        "retired and ignored. It never changed which config "
+                        "file the tool loads, and lintro no longer reads it."
+                    ),
+                    location=location,
+                ),
+            )
+            continue
         if key in DEPRECATED_KEYS:
             warnings.append(
                 ValidationMessage(
