@@ -27,6 +27,7 @@ from lintro.models.core.tool_outcome import (
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.taplo.taplo_issue import TaploIssue
 from lintro.parsers.taplo.taplo_parser import parse_taplo_output
 from lintro.plugins.base import BaseToolPlugin
@@ -147,6 +148,30 @@ class TaploPlugin(BaseToolPlugin):
             args.append("--option=reorder_keys=true")
 
         return args
+
+    def _build_fmt_check_cmd(self, targets: list[str]) -> list[str]:
+        """Build the ``taplo fmt --check`` command that reports unformatted files.
+
+        ``--diff`` is not for display. Taplo 0.10 sometimes exits before its
+        log writer flushes, so the ``ERROR ... path=`` line naming an
+        unformatted file can be lost while the exit code still says 1. The
+        patch ``--diff`` prints on stdout is always complete, and its header
+        names the file (#3709).
+
+        Args:
+            targets: Glob-escaped file arguments.
+
+        Returns:
+            The full command.
+        """
+        cmd: list[str] = self._get_executable_command(tool_name="taplo") + [
+            "fmt",
+            "--check",
+            "--diff",
+        ]
+        cmd.extend(self._build_format_args())
+        cmd.extend(targets)
+        return cmd
 
     def _build_lint_args(self) -> list[str]:
         """Build linting CLI arguments for Taplo.
@@ -272,12 +297,7 @@ class TaploPlugin(BaseToolPlugin):
             all_issues.extend(lint_issues)
 
         # Run taplo fmt --check for formatting issues
-        fmt_cmd: list[str] = self._get_executable_command(tool_name="taplo") + [
-            "fmt",
-            "--check",
-        ]
-        fmt_cmd.extend(self._build_format_args())
-        fmt_cmd.extend(targets)
+        fmt_cmd = self._build_fmt_check_cmd(targets)
 
         logger.debug(
             f"[TaploPlugin] Running format check: {' '.join(fmt_cmd)} (cwd={ctx.cwd})",
@@ -300,7 +320,24 @@ class TaploPlugin(BaseToolPlugin):
             all_issues.extend(fmt_issues)
 
         count = len(all_issues)
-        output = "\n".join(all_outputs) if all_outputs else None
+        output = (
+            strip_ansi_codes("\n".join(all_outputs)).strip() if all_outputs else None
+        )
+        if not all_success and count == 0:
+            # A non-zero exit that names no finding is not a verdict. Say so
+            # and keep what taplo printed, rather than a bare failure (#3709).
+            # The files were not checked, so none is recorded as checked.
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=Checked(success=False)),
+                name=self.definition.name,
+                output=(
+                    "taplo exited non-zero without reporting a finding.\n"
+                    f"{output or 'taplo printed nothing.'}"
+                ),
+                issues=[],
+                cwd=ctx.cwd,
+                execution_failed=True,
+            )
         # Both invocations were handed ctx.rel_files and returned (#3578).
         self._record_checked(ctx.files)
 
@@ -339,12 +376,7 @@ class TaploPlugin(BaseToolPlugin):
 
         # Build check command for before/after comparison
         targets = [glob.escape(path) for path in ctx.rel_files]
-        check_cmd: list[str] = self._get_executable_command(tool_name="taplo") + [
-            "fmt",
-            "--check",
-        ]
-        check_cmd.extend(self._build_format_args())
-        check_cmd.extend(targets)
+        check_cmd = self._build_fmt_check_cmd(targets)
 
         # Count initial formatting issues
         try:

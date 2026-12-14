@@ -332,3 +332,58 @@ def test_parse_taplo_output_ansi_codes_stripped() -> None:
     assert_that(result).is_length(1)
     assert_that(result[0].file).is_equal_to("pyproject.toml")
     assert_that(result[0].code).is_equal_to("invalid_value")
+
+
+_DIFF_ONLY = (
+    "diff a//proj/[c].toml b//proj/[c].toml\n"
+    "--- a//proj/[c].toml\n"
+    "+++ b//proj/[c].toml\n"
+    "@@ -0,1 +0,1 @@\n"
+    "\x1b[31m-x=1\x1b[0m\n"
+    "\x1b[32m+x = 1\x1b[0m\n"
+    ' INFO taplo:format_files:collect_files: found files total=1 files=["/proj/[c].toml"]\n'
+)
+
+
+def test_parse_taplo_output_reads_fmt_diff_header_without_log_line() -> None:
+    """A ``--diff`` header names the file when taplo's ERROR line was lost (#3709)."""
+    result = parse_taplo_output(_DIFF_ONLY)
+    assert_that([(i.file, i.code) for i in result]).is_equal_to(
+        [("/proj/[c].toml", "format")],
+    )
+
+
+def test_parse_taplo_output_reports_a_file_once_from_diff_and_log_line() -> None:
+    """The diff header and the ERROR line for one file give one finding."""
+    output = (
+        _DIFF_ONLY + "ERROR taplo:format_files: the file is not properly formatted "
+        'path="/proj/[c].toml"\n'
+    )
+    result = parse_taplo_output(output)
+    assert_that([(i.file, i.code) for i in result]).is_equal_to(
+        [("/proj/[c].toml", "format")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("diff a//p/x b/y.toml b//p/x b/y.toml", ["/p/x b/y.toml"]),
+        ("diff a//p/one.toml b//p/two.toml", []),
+        ("diff a/ b/", []),
+        (" diff a//p/x.toml b//p/x.toml", []),
+    ],
+    ids=["separator_inside_path", "different_halves", "empty_path", "indented"],
+)
+def test_parse_taplo_output_diff_header_needs_the_same_path_twice(
+    header: str,
+    expected: list[str],
+) -> None:
+    """Only a header naming one path twice is a finding, even with ``" b/"`` in it.
+
+    Args:
+        header: A candidate diff header line.
+        expected: The files the parser should report.
+    """
+    result = parse_taplo_output(header)
+    assert_that([i.file for i in result]).is_equal_to(expected)

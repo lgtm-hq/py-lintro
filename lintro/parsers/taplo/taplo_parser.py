@@ -30,6 +30,37 @@ _FMT_CHECK_PATTERN: re.Pattern[str] = re.compile(
     r'^ERROR\s+(?:taplo:format_files:\s*)?(.+?)\s+path="([^"]+)"',
 )
 
+_DIFF_HEADER_PREFIX: str = "diff a/"
+_DIFF_HEADER_SEPARATOR: str = " b/"
+_FMT_MESSAGE: str = "the file is not properly formatted"
+
+
+def _diff_header_path(line: str) -> str | None:
+    """Return the file a ``taplo fmt --diff`` header names.
+
+    Taplo 0.10 can exit before its log writer flushes, so the ``ERROR ... path=``
+    line on stderr is sometimes missing (#3709). The ``--diff`` patch goes to
+    stdout and is always complete; each one starts ``diff a/<path> b/<path>``
+    with the same path twice. Splitting on the halves, not on ``" b/"``, keeps a
+    path that itself contains ``" b/"`` intact.
+
+    Args:
+        line: One output line with ANSI codes already removed.
+
+    Returns:
+        The path, or None when the line is not a diff header.
+    """
+    if not line.startswith(_DIFF_HEADER_PREFIX):
+        return None
+    rest = line[len(_DIFF_HEADER_PREFIX) :]
+    half, odd = divmod(len(rest) - len(_DIFF_HEADER_SEPARATOR), 2)
+    if odd or half <= 0:
+        return None
+    path = rest[:half]
+    if rest[half:] != _DIFF_HEADER_SEPARATOR + path:
+        return None
+    return path
+
 
 def parse_taplo_output(output: str | None) -> list[TaploIssue]:
     """Parse taplo output into a list of TaploIssue objects.
@@ -65,15 +96,39 @@ def parse_taplo_output(output: str | None) -> list[TaploIssue]:
 
     lines: list[str] = output.splitlines()
     i: int = 0
+    # A file can be named by both its diff header and its log line.
+    unformatted: set[str] = set()
 
     while i < len(lines):
         line: str = lines[i]
+
+        diff_path = _diff_header_path(line)
+        if diff_path is not None:
+            if diff_path not in unformatted:
+                unformatted.add(diff_path)
+                issues.append(
+                    TaploIssue(
+                        file=diff_path,
+                        line=0,
+                        column=0,
+                        level="error",
+                        code="format",
+                        message=_FMT_MESSAGE,
+                    ),
+                )
+            i += 1
+            continue
 
         # Try to match taplo fmt --check output first
         fmt_match: re.Match[str] | None = _FMT_CHECK_PATTERN.match(line)
         if fmt_match:
             message: str = fmt_match.group(1).strip()
             file_path: str = fmt_match.group(2)
+            if message == _FMT_MESSAGE:
+                if file_path in unformatted:
+                    i += 1
+                    continue
+                unformatted.add(file_path)
             issues.append(
                 TaploIssue(
                     file=file_path,

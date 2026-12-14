@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from assertpy import assert_that
 
 from lintro.tools.taplo.definition import TaploPlugin
@@ -373,3 +374,78 @@ def test_fix_fails_when_the_format_command_fails(
     assert_that(result.output).is_not_none().contains("failed to write test.toml")
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
+
+
+def test_check_finds_unformatted_file_when_taplo_drops_its_log_line(
+    taplo_plugin: TaploPlugin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fmt check asks for ``--diff`` and reads the file from its header (#3709).
+
+    Taplo 0.10 can exit 1 without flushing the ERROR line that names the file,
+    so the stdout patch is the only reliable report.
+
+    Args:
+        taplo_plugin: The TaploPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path("[c].toml").write_text("x=1\n")
+    Path("c.toml").write_text("x=1\n")
+    target = (tmp_path / "[c].toml").resolve()
+    lost_log = (
+        f"diff a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+        "@@ -0,1 +0,1 @@\n-x=1\n+x = 1\n"
+        " INFO taplo:format_files:collect_files: found files total=1\n"
+    )
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_: object) -> tuple[bool, str]:
+        commands.append(cmd)
+        return (True, "") if "lint" in cmd else (False, lost_log)
+
+    with patch.object(taplo_plugin, "_run_subprocess", side_effect=fake_run):
+        result = taplo_plugin.check(["[c].toml"], {})
+
+    assert_that(commands[1][-3:]).is_equal_to(["--check", "--diff", "[[]c].toml"])
+    assert_that(
+        [(Path(issue.file).name, issue.get_code()) for issue in result.issues or []],
+    ).is_equal_to([("[c].toml", "format")])
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_false()
+
+
+def test_check_failure_without_findings_is_an_explained_execution_failure(
+    taplo_plugin: TaploPlugin,
+    tmp_path: Path,
+) -> None:
+    """A non-zero taplo exit that names no finding cannot pass as a verdict.
+
+    It used to come back as ``success=False`` with no output, no issues and
+    ``execution_failed=False`` (#3709).
+
+    Args:
+        taplo_plugin: The TaploPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    test_file = tmp_path / "a.toml"
+    test_file.write_text("x=1\n")
+    info_only = " INFO taplo:format_files:collect_files: found files total=1\n"
+
+    with patch.object(
+        taplo_plugin,
+        "_run_subprocess",
+        side_effect=[(True, ""), (False, info_only)],
+    ):
+        result = taplo_plugin.check([str(test_file)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues).is_empty()
+    assert_that(result.output).contains(
+        "taplo exited non-zero without reporting a finding",
+        "found files total=1",
+    )
+    assert_that(taplo_plugin.incremental_checked).is_empty()
