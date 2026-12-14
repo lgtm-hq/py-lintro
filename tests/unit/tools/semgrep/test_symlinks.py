@@ -1,6 +1,6 @@
 """A symlinked file in the target list no longer stops the Semgrep scan (#3654).
 
-Semgrep 1.189.0 rejects a symbolic link named on its command line
+Semgrep rejects a symbolic link named on its command line
 (``Invalid scanning root: ... is a symbolic link``), exits 2 and scans nothing
 else, so lintro drops file symlinks first. After the scan it says what
 happened to each dropped link's target, using only the ``paths.scanned`` of
@@ -36,7 +36,7 @@ from lintro.utils.json_output import serialize_tool_result
 from lintro.utils.summary_tables import print_summary_table
 from lintro.utils.tool_metadata import tool_notes
 
-# What Semgrep 1.189.0 printed for ``semgrep scan --json ... src/app.py
+# What the pinned Semgrep printed for ``semgrep scan --json ... src/app.py
 # src/link_to_app.py``: exit 2, no results, nothing scanned.
 _SEMGREP_SYMLINK_REFUSAL = {
     "results": [],
@@ -74,7 +74,7 @@ def _report_text(report: dict[str, Any], returncode: int = 0) -> SubprocessResul
 
 
 def _semgrep(scans: Callable[[str], bool] = lambda _name: True) -> Semgrep:
-    """Build a Semgrep that behaves like 1.189.0.
+    """Build a Semgrep that behaves like the pinned release.
 
     Args:
         scans: Whether Semgrep has a rule for a handed file; a file without
@@ -230,7 +230,7 @@ def two_per_batch(semgrep_plugin: SemgrepPlugin, six_files: Path) -> Iterator[No
 
 
 def test_mocked_semgrep_refuses_a_named_symlink(project: Path) -> None:
-    """The scripted Semgrep fails the whole invocation, as 1.189.0 does.
+    """The scripted Semgrep fails the whole invocation, as the pinned release does.
 
     Args:
         project: Project with symlinks.
