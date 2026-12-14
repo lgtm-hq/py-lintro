@@ -131,10 +131,11 @@ class ToolRunSummary:
             finding one tool fixed and another reintroduced nets out (#1743).
         skip_reason: Why the tool was skipped or unavailable, or ``None``.
         verdict_gap: Structured keys that stop the tool reading as a plain
-            pass, shared with the JSON report (see
+            pass, built from the JSON report's helpers (see
             :func:`~lintro.utils.json_output.verdict_gap_fields`): ``skipped``,
-            ``unavailable`` and its reason, ``incomplete`` and its reason,
-            ``diagnostics`` and ``notes``. Empty for a clean, complete run.
+            ``no_files``, ``unavailable`` and its reason, ``incomplete`` and
+            its reason, ``diagnostics`` and ``notes``. Empty for a clean run
+            that checked files.
     """
 
     tool: str

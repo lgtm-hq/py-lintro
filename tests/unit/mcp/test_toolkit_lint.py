@@ -22,11 +22,14 @@ from mcp.types import CallToolResult, Tool
 from lintro.enums.action import Action
 from lintro.enums.probe_failure import ProbeFailure
 from lintro.mcp.toolkits.lint import build_lint_toolkit
-from lintro.models.core.run_artifact import RunArtifact
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.json_output import create_json_output
 from lintro.utils.tool_metadata import ToolNote, with_tool_notes
-from tests.unit.mcp.session_helpers import payload_from_result, run_in_memory_client
+from tests.unit.mcp.session_helpers import (
+    call_tool_with_results,
+    payload_from_result,
+    run_in_memory_client,
+)
 
 _T = TypeVar("_T")
 
@@ -394,35 +397,6 @@ def test_format_rejects_a_tool_that_cannot_format(workspace: Path) -> None:
     assert_that(payload["error"]["code"]).is_equal_to("tool_unavailable")
 
 
-def _check_with_results(
-    *,
-    workspace: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    results: list[ToolResult],
-) -> dict[str, Any]:
-    """Call ``lintro_check`` with the run replaced by canned tool results.
-
-    Args:
-        workspace: Workspace root for the server under test.
-        monkeypatch: Pytest monkeypatch fixture.
-        results: Tool results the stand-in run produces.
-
-    Returns:
-        The ``lintro_check`` payload.
-    """
-    monkeypatch.setattr(
-        "lintro.mcp.toolkits.lint.run_lintro",
-        lambda **_: RunArtifact(tool_results=results),
-    )
-    result, payload = _call(
-        workspace=workspace,
-        tool="lintro_check",
-        arguments={"tools": ["ruff"]},
-    )
-    assert_that(result.is_error).is_false()
-    return payload
-
-
 def _gap_results() -> list[ToolResult]:
     """Build results for a clean, a noted, a skipped and an unavailable tool.
 
@@ -459,7 +433,7 @@ def test_check_carries_notes_and_did_not_run_reasons(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A noted, skipped or unavailable tool cannot read as a plain pass."""
-    payload = _check_with_results(
+    payload = call_tool_with_results(
         workspace=workspace,
         monkeypatch=monkeypatch,
         results=_gap_results(),
@@ -485,7 +459,7 @@ def test_check_clean_tool_entry_is_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A clean, complete tool keeps exactly its four original keys."""
-    payload = _check_with_results(
+    payload = call_tool_with_results(
         workspace=workspace,
         monkeypatch=monkeypatch,
         results=_gap_results(),
@@ -503,7 +477,7 @@ def test_check_tool_entries_agree_with_the_json_report(
 ) -> None:
     """Every reason and note in the MCP payload matches the JSON report's."""
     results = _gap_results()
-    payload = _check_with_results(
+    payload = call_tool_with_results(
         workspace=workspace,
         monkeypatch=monkeypatch,
         results=results,
@@ -525,3 +499,36 @@ def test_check_tool_entries_agree_with_the_json_report(
         assert_that(entry.get("notes")).is_equal_to(
             json_entry.get("metadata", {}).get("notes"),
         )
+
+
+@pytest.mark.parametrize("tool", ["lintro_check", "lintro_format"])
+def test_empty_workspace_reports_no_files_not_a_plain_pass(
+    tmp_path: Path,
+    tool: str,
+) -> None:
+    """A run that found no files to check says so beside its passed status."""
+    _, payload = _call(
+        workspace=tmp_path.resolve(),
+        tool=tool,
+        arguments={"tools": ["ruff"]},
+    )
+
+    entry = payload["tools"][0]
+    assert_that(entry["tool"]).is_equal_to("ruff")
+    assert_that(entry["no_files"]).is_true()
+    assert_that(entry).does_not_contain_key("skipped", "skip_reason")
+
+
+@pytest.mark.parametrize("tool", ["lintro_check", "lintro_format"])
+def test_run_that_checked_files_does_not_claim_no_files(
+    workspace: Path,
+    tool: str,
+) -> None:
+    """A run that inspected files carries no ``no_files`` key."""
+    _, payload = _call(
+        workspace=workspace,
+        tool=tool,
+        arguments={"tools": ["ruff"]},
+    )
+
+    assert_that(payload["tools"][0]).does_not_contain_key("no_files")

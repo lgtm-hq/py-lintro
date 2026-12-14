@@ -25,6 +25,7 @@ from lintro.models.core.tool_outcome import (
     FixMeasured,
     FixPartial,
     FixUnmeasured,
+    NoFiles,
     Skipped,
     TimedOut,
     Unavailable,
@@ -174,14 +175,18 @@ def _incomplete_fields(result: ToolResult) -> dict[str, Any]:
 def verdict_gap_fields(result: ToolResult) -> dict[str, Any]:
     """Serialize what keeps a result from reading as a plain, complete pass.
 
-    The per-tool JSON object and the MCP tool summary both carry these keys,
-    built here once from the same helpers, so the two surfaces cannot drift.
+    The MCP tool summary builds its keys here from the same helpers the
+    per-tool JSON object uses, so the two surfaces cannot drift. ``no_files``
+    and a top-level ``notes`` are MCP-only; the JSON object keeps its notes
+    under ``metadata``.
 
     Args:
         result: The tool result to serialize.
 
     Returns:
-        ``skipped`` for a skipped tool; ``unavailable``, ``unavailable_reason``
+        ``skipped`` for a skipped tool; ``no_files`` for a tool whose file
+        discovery found nothing, so no file got a verdict;
+        ``unavailable``, ``unavailable_reason``
         and any probe evidence for a tool that did not run; ``incomplete``,
         ``incomplete_reason`` and ``diagnostics`` for an incomplete result;
         and ``notes`` when the tool reported any (inputs left out,
@@ -192,6 +197,8 @@ def verdict_gap_fields(result: ToolResult) -> dict[str, Any]:
     execution = result.outcome.execution
     if isinstance(execution, Skipped):
         data["skipped"] = True
+    if isinstance(execution, NoFiles):
+        data["no_files"] = True
     if isinstance(execution, Unavailable):
         data.update(_unavailable_fields(execution))
     data.update(_incomplete_fields(result))

@@ -85,13 +85,14 @@ same tool, so a tool that did not run, left inputs out or could not finish never
 as a plain pass. Each key is present only when it applies; a clean, complete run keeps
 just `tool`, `status`, `issue_count` and `duration`:
 
-| Key           | Meaning                                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------------------------- |
-| `skipped`     | `true` when the tool was skipped; `skip_reason` says why                                                  |
-| `unavailable` | `true` when the tool could not run; with `unavailable_reason`, and `probe_failure` / `probe_seconds`      |
-| `incomplete`  | `true` when the run could not give a full verdict; with `incomplete_reason`. `status` is then `errored`   |
-| `diagnostics` | What the tool said about parts it could not analyse: `type`, `message`, and `path` / `rule_id` when known |
-| `notes`       | List of `{summary, message}`: inputs left out (skipped symlinks, unaudited lockfiles), version-lag, more  |
+| Key           | Meaning                                                                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skipped`     | `true` when the tool was skipped; `skip_reason` says why                                                                                                                               |
+| `no_files`    | `true` when file discovery found nothing for the tool, so no file got a verdict; not the same as `skipped`                                                                             |
+| `unavailable` | `true` when the tool could not run; with `unavailable_reason`, and `probe_failure` / `probe_seconds`                                                                                   |
+| `incomplete`  | `true` when the run could not give a full verdict; with `incomplete_reason`. A result that would otherwise read `passed` is then `errored`; `timed_out` and `issues` keep their status |
+| `diagnostics` | What the tool said about parts it could not analyse: `type`, `message`, and `path` / `rule_id` when known                                                                              |
+| `notes`       | List of `{summary, message}`: inputs left out (skipped symlinks, unaudited lockfiles), version-lag, more                                                                               |
 
 ```json
 {
