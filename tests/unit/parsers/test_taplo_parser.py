@@ -500,3 +500,62 @@ def test_parse_taplo_fmt_diff_ignores_a_malformed_header(stdout: str) -> None:
         stdout: Candidate patch text.
     """
     assert_that(parse_taplo_fmt_diff(stdout)).is_empty()
+
+
+_LS = " "
+
+
+def test_parse_taplo_fmt_diff_counts_only_lf_as_a_line_break() -> None:
+    """A U+2028 inside a TOML string does not end a line (#3709 review).
+
+    ``str.splitlines`` would cut the string at each separator, the six-line
+    context hunk would end early, and the fake header after it would be read
+    as a second file.
+    """
+    stdout = (
+        _file_header("/proj/real.toml")
+        + _replace_hunk("x=1", "x = 1")
+        + "@@ -1,6 +1,6 @@\n"
+        's = """\n' + f"A{_LS}" * 10 + "B\n"
+        "diff a/fake.toml b/fake.toml\n"
+        "--- a/fake.toml\n"
+        "+++ b/fake.toml\n"
+        '"""\n'
+    )
+    assert_that(parse_taplo_fmt_diff(stdout)).is_equal_to(["/proj/real.toml"])
+    assert_that(
+        parse_taplo_fmt_diff(stdout, targets=["/proj/real.toml", "fake.toml"]),
+    ).is_equal_to(["/proj/real.toml"])
+
+
+def test_parse_taplo_output_keeps_a_line_separator_inside_a_snippet() -> None:
+    """A U+2028 in a quoted source line cannot start a fake diagnostic."""
+    output = (
+        "error[invalid_value]: invalid value\n"
+        "  --> /proj/real.toml:1:5\n"
+        "   |\n"
+        f' 1 | s = "{_LS}error[fake]: no\n'
+        "   |     ^ expected a value\n"
+    )
+    assert_that(
+        [(i.file, i.code) for i in parse_taplo_output(output)],
+    ).is_equal_to([("/proj/real.toml", "invalid_value")])
+
+
+def test_parse_taplo_fmt_check_finds_a_file_name_with_a_newline() -> None:
+    """A known target named ``a<LF>b.toml`` is read across physical lines.
+
+    Taplo's log line was dropped, so the patch is the only report.
+    """
+    path = "/proj/a\nb.toml"
+    stdout = _file_header(path) + _replace_hunk("x=1", "x = 1")
+    result = parse_taplo_fmt_check(stdout=stdout, stderr=_INFO_LINE, targets=[path])
+    assert_that([(i.file, i.code) for i in result]).is_equal_to([(path, "format")])
+
+
+def test_parse_taplo_fmt_diff_with_targets_never_builds_a_path_from_fragments() -> None:
+    """A file name holding a whole fake header yields only the known target."""
+    path = "/proj/p\ndiff a/q b/q\n--- a/q\n+++ b/q\nz"
+    stdout = _file_header(path) + _replace_hunk("x=1", "x = 1")
+    assert_that(parse_taplo_fmt_diff(stdout, targets=[path])).is_equal_to([path])
+    assert_that(parse_taplo_fmt_diff(stdout, targets=["/proj/other.toml"])).is_empty()

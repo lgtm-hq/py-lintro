@@ -7,6 +7,7 @@ text output format.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.taplo.taplo_issue import TaploIssue
@@ -73,6 +74,38 @@ def _decode_debug_string(text: str) -> str:
     return _DEBUG_ESCAPE_PATTERN.sub(_replace, text)
 
 
+def _split_lines(text: str) -> list[str]:
+    """Split taplo output into physical lines the way taplo counts them.
+
+    Only LF ends a line; a trailing CR is dropped. :meth:`str.splitlines`
+    also breaks on U+2028, U+2029, NEL and other separators that valid TOML
+    strings can hold, so it would count more lines than a hunk declares and
+    let TOML content be read as a header.
+
+    Args:
+        text: Captured output.
+
+    Returns:
+        The lines, without their terminators.
+    """
+    lines = text.split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
+
+
+def _file_header_lines(path: str) -> list[str]:
+    """Return the physical lines of the ``--diff`` file header for *path*.
+
+    Args:
+        path: The file as taplo names it.
+
+    Returns:
+        The ``diff``, ``---`` and ``+++`` lines, split as taplo's output is.
+    """
+    return _split_lines(f"diff a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n")
+
+
 def _diff_header_path(line: str) -> str | None:
     """Return the file a ``taplo fmt --diff`` header names.
 
@@ -132,7 +165,49 @@ def _skip_hunk_body(lines: list[str], start: int, removed: int, added: int) -> i
     return i
 
 
-def parse_taplo_fmt_diff(stdout: str | None) -> list[str]:
+def _match_known_header(
+    lines: list[str],
+    i: int,
+    headers: list[tuple[str, list[str]]],
+) -> tuple[str, int] | None:
+    """Match a known target's file header starting at line *i*.
+
+    Args:
+        lines: The stdout lines.
+        i: Index of the candidate ``diff`` line.
+        headers: Each known path with its header lines, longest header first.
+
+    Returns:
+        The path and its header's line count, or None.
+    """
+    for path, header in headers:
+        if lines[i : i + len(header)] == header:
+            return path, len(header)
+    return None
+
+
+def _match_any_header(lines: list[str], i: int) -> tuple[str, int] | None:
+    """Match a one-line-path file header starting at line *i*.
+
+    Args:
+        lines: The stdout lines.
+        i: Index of the candidate ``diff`` line.
+
+    Returns:
+        The path and the header's line count, or None.
+    """
+    path = _diff_header_path(lines[i])
+    if path is None:
+        return None
+    if lines[i + 1 : i + 3] != [f"--- a/{path}", f"+++ b/{path}"]:
+        return None
+    return path, 3
+
+
+def parse_taplo_fmt_diff(
+    stdout: str | None,
+    targets: Iterable[str] | None = None,
+) -> list[str]:
     """Return the files a ``taplo fmt --check --diff`` patch says are unformatted.
 
     Taplo 0.10 can exit before its log writer flushes, so the ``ERROR ...
@@ -141,28 +216,43 @@ def parse_taplo_fmt_diff(stdout: str | None) -> list[str]:
     ``+++ b/P``; hunk bodies are skipped by their declared length, so TOML
     content that looks like a header is never read as one.
 
+    With *targets*, only a header naming one of those paths counts, and it is
+    matched across physical lines, so a file name holding a raw newline is
+    still found. A path is never assembled from header fragments.
+
     Args:
         stdout: Taplo's standard output, or None.
+        targets: The paths taplo prints for the files it was given, or None
+            to accept any header whose path has no line break.
 
     Returns:
         The unformatted files, in order, each once.
     """
     if not stdout:
         return []
-    lines = stdout.splitlines()
+    lines = _split_lines(stdout)
+    headers = (
+        None
+        if targets is None
+        else sorted(
+            ((path, _file_header_lines(path)) for path in set(targets)),
+            key=lambda item: len(item[1]),
+            reverse=True,
+        )
+    )
     paths: list[str] = []
     i = 0
     while i < len(lines):
-        path = _diff_header_path(lines[i])
-        if (
-            path is not None
-            and i + 2 < len(lines)
-            and lines[i + 1] == f"--- a/{path}"
-            and lines[i + 2] == f"+++ b/{path}"
-        ):
+        header = (
+            _match_any_header(lines, i)
+            if headers is None
+            else _match_known_header(lines, i, headers)
+        )
+        if header is not None:
+            path, length = header
             if path not in paths:
                 paths.append(path)
-            i += 3
+            i += length
             continue
         hunk = _HUNK_HEADER_PATTERN.match(lines[i])
         if hunk is not None:
@@ -177,7 +267,11 @@ def parse_taplo_fmt_diff(stdout: str | None) -> list[str]:
     return paths
 
 
-def parse_taplo_fmt_check(stdout: str | None, stderr: str | None) -> list[TaploIssue]:
+def parse_taplo_fmt_check(
+    stdout: str | None,
+    stderr: str | None,
+    targets: Iterable[str] | None = None,
+) -> list[TaploIssue]:
     """Parse ``taplo fmt --check --diff`` into findings.
 
     Files come from the stdout patch and from the stderr log lines; a file
@@ -187,6 +281,8 @@ def parse_taplo_fmt_check(stdout: str | None, stderr: str | None) -> list[TaploI
     Args:
         stdout: Taplo's standard output (the patch), or None.
         stderr: Taplo's standard error (logs and diagnostics), or None.
+        targets: The paths taplo prints for its inputs; see
+            :func:`parse_taplo_fmt_diff`.
 
     Returns:
         List of TaploIssue objects.
@@ -200,7 +296,7 @@ def parse_taplo_fmt_check(stdout: str | None, stderr: str | None) -> list[TaploI
             code="format",
             message=_FMT_MESSAGE,
         )
-        for path in parse_taplo_fmt_diff(stdout)
+        for path in parse_taplo_fmt_diff(stdout, targets)
     ]
     unformatted = {issue.file for issue in issues}
     for issue in parse_taplo_output(stderr):
@@ -244,7 +340,7 @@ def parse_taplo_output(output: str | None) -> list[TaploIssue]:
     # Strip ANSI codes for consistent parsing across environments
     output = strip_ansi_codes(output)
 
-    lines: list[str] = output.splitlines()
+    lines: list[str] = _split_lines(output)
     i: int = 0
     # Taplo can log the same unformatted file more than once.
     unformatted: set[str] = set()

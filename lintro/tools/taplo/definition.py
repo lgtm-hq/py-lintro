@@ -7,6 +7,7 @@ It validates TOML syntax and can format TOML files consistently.
 from __future__ import annotations
 
 import glob
+import os
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
 from typing import Any
@@ -53,20 +54,40 @@ _FAILURE_OUTPUT_LIMIT: int = 8000
 
 
 def _truncate(text: str, limit: int = _FAILURE_OUTPUT_LIMIT) -> str:
-    """Shorten *text* to about *limit* characters, keeping both ends.
+    """Shorten *text* to at most *limit* characters, keeping both ends.
 
     Args:
         text: Output to shorten.
-        limit: Largest length returned unchanged.
+        limit: Largest length returned.
 
     Returns:
         The text, or its head and tail around a marker naming what was cut.
     """
     if len(text) <= limit:
         return text
-    half = limit // 2
-    omitted = len(text) - 2 * half
-    return f"{text[:half]}\n[... {omitted} characters truncated ...]\n{text[-half:]}"
+
+    def marker(omitted: int) -> str:
+        return f"\n[... {omitted} characters truncated ...]\n"
+
+    # The marker for the whole text is at least as long as the real one.
+    keep = limit - len(marker(len(text)))
+    if keep < 2:
+        return text[:limit]
+    head = keep - keep // 2
+    tail = keep // 2
+    return f"{text[:head]}{marker(len(text) - keep)}{text[len(text) - tail :]}"
+
+
+def _clean(text: str | None) -> str:
+    """Return *text* without ANSI codes or surrounding whitespace.
+
+    Args:
+        text: Captured output, or None.
+
+    Returns:
+        The cleaned text.
+    """
+    return strip_ansi_codes(text or "").strip()
 
 
 def _diagnostics(*outputs: str) -> str:
@@ -81,8 +102,64 @@ def _diagnostics(*outputs: str) -> str:
     Returns:
         The non-empty parts joined by newlines.
     """
-    parts = [strip_ansi_codes(text).strip() for text in outputs]
-    return _truncate("\n".join(part for part in parts if part))
+    return _truncate("\n".join(part for part in map(_clean, outputs) if part))
+
+
+def _budgeted_report(
+    sections: list[tuple[str, str]],
+    limit: int = _FAILURE_OUTPUT_LIMIT,
+) -> str:
+    """Join report sections into at most *limit* characters in total.
+
+    Each section is a heading and a body. Headings and separators are kept
+    whole; the rest of the budget is shared among the bodies, a short body
+    giving what it does not use to the longer ones, so every body keeps a
+    bounded slice.
+
+    Args:
+        sections: ``(heading, body)`` pairs; an empty heading is left out.
+        limit: Largest length of the joined report.
+
+    Returns:
+        The report.
+    """
+    sections = [(head, body) for head, body in sections if head or body]
+    separator = "\n\n"
+    # Separators between sections, plus each heading and its newline.
+    fixed = len(separator) * max(len(sections) - 1, 0) + sum(
+        len(head) + 1 for head, _ in sections if head
+    )
+    budget = max(limit - fixed, 0)
+    shares = [0] * len(sections)
+    order = sorted(range(len(sections)), key=lambda k: len(sections[k][1]))
+    for position, index in enumerate(order):
+        share = budget // (len(order) - position)
+        shares[index] = min(len(sections[index][1]), share)
+        budget -= shares[index]
+    parts = [
+        "\n".join(part for part in (head, _truncate(body, share)) if part)
+        for (head, body), share in zip(sections, shares, strict=True)
+    ]
+    return _truncate(separator.join(parts), limit)
+
+
+def _fmt_header_paths(cwd: str, rel_files: list[str]) -> set[str]:
+    """Return the paths ``taplo fmt --diff`` prints for the files it is given.
+
+    Taplo joins its working directory, symlinks resolved, with each argument
+    verbatim (``./`` included), and its glob expansion yields the literal name
+    the escaped argument matched.
+
+    Args:
+        cwd: Directory taplo runs in.
+        rel_files: Unescaped file arguments, relative to *cwd*.
+
+    Returns:
+        Every form a header can name one of those files in.
+    """
+    bases = {cwd, os.path.realpath(cwd)}
+    joined = {os.path.join(base, rel) for base in bases for rel in rel_files}
+    return joined | {os.path.normpath(path) for path in joined}
 
 
 @register_tool
@@ -340,7 +417,11 @@ class TaploPlugin(BaseToolPlugin):
             )
         except subprocess.TimeoutExpired:
             return self._handle_timeout_error(ctx.timeout)
-        fmt_issues = parse_taplo_fmt_check(stdout=fmt.stdout, stderr=fmt.stderr)
+        fmt_issues = parse_taplo_fmt_check(
+            stdout=fmt.stdout,
+            stderr=fmt.stderr,
+            targets=_fmt_header_paths(ctx.cwd, ctx.rel_files),
+        )
 
         all_issues: list[TaploIssue] = [*lint_issues, *fmt_issues]
         count = len(all_issues)
@@ -354,22 +435,23 @@ class TaploPlugin(BaseToolPlugin):
         if any(not run.success and not found for _, run, found, _ in invocations):
             # Not a verdict: keep every real finding, quote what each
             # unexplained invocation printed, and record nothing as checked.
-            parts: list[str] = []
+            # The fmt patch never enters the report, only its stderr.
+            sections: list[tuple[str, str]] = []
             for label, run, found, diagnostics in invocations:
                 if run.success or found:
-                    text = _diagnostics(diagnostics)
+                    sections.append(("", _clean(diagnostics)))
                 else:
-                    quoted = _diagnostics(run.output) or "It printed nothing."
-                    text = (
-                        f"{label} exited {run.returncode} without reporting a "
-                        f"finding.\n{quoted}"
+                    sections.append(
+                        (
+                            f"{label} exited {run.returncode} without "
+                            "reporting a finding.",
+                            _clean(diagnostics) or "It printed nothing.",
+                        ),
                     )
-                if text:
-                    parts.append(text)
             return ToolResult.from_outcome(
                 ToolOutcome(execution=Checked(success=False), issues_count=count),
                 name=self.definition.name,
-                output="\n\n".join(parts),
+                output=_budgeted_report(sections),
                 issues=all_issues,
                 cwd=ctx.cwd,
                 execution_failed=True,
@@ -438,6 +520,7 @@ class TaploPlugin(BaseToolPlugin):
         initial_issues = parse_taplo_fmt_check(
             stdout=initial.stdout,
             stderr=initial.stderr,
+            targets=_fmt_header_paths(ctx.cwd, ctx.rel_files),
         )
         initial_count = len(initial_issues)
 

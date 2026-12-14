@@ -571,3 +571,104 @@ def test_check_truncates_a_very_large_unexplained_failure(
     assert_that(result.execution_failed).is_true()
     assert_that(output).contains("START", "END", "characters truncated")
     assert_that(len(output)).is_less_than(10_000)
+
+
+def test_check_finds_an_unformatted_file_whose_name_holds_a_newline(
+    taplo_plugin: TaploPlugin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The diff header for ``a<LF>b.toml`` spans lines and still names the file.
+
+    Taplo's ERROR line is dropped, so only the patch reports the file.
+
+    Args:
+        taplo_plugin: The TaploPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Fixture restoring the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path("a\nb.toml").write_text("x=1\n")
+    target = tmp_path.resolve() / "a\nb.toml"
+
+    with patch.object(
+        taplo_plugin,
+        "_run_subprocess_result",
+        side_effect=[
+            taplo_run(True),
+            taplo_run(False, _INFO_LINE, stdout=_diff_for(target)),
+        ],
+    ):
+        result = taplo_plugin.check(["a\nb.toml"], {})
+
+    assert_that([(i.file, i.get_code()) for i in result.issues or []]).is_equal_to(
+        [(str(target), "format")],
+    )
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.output).is_not_none().does_not_contain("x = 1", "@@")
+
+
+def test_check_unexplained_fmt_failure_never_quotes_the_patch(
+    taplo_plugin: TaploPlugin,
+    tmp_path: Path,
+) -> None:
+    """A patch naming no known target is not a finding and is not quoted.
+
+    Args:
+        taplo_plugin: The TaploPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    test_file = tmp_path / "a.toml"
+    test_file.write_text("x=1\n")
+    stdout = _diff_for(tmp_path / "elsewhere.toml") + "SECRET_VALUE = 1\n"
+
+    with patch.object(
+        taplo_plugin,
+        "_run_subprocess_result",
+        side_effect=[taplo_run(True), taplo_run(False, _INFO_LINE, stdout=stdout)],
+    ):
+        result = taplo_plugin.check([str(test_file)], {})
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues).is_empty()
+    assert_that(result.output).is_not_none().contains(
+        "taplo fmt --check exited 1 without reporting a finding.",
+        "found files total=1",
+    ).does_not_contain("SECRET_VALUE", "x = 1", "elsewhere.toml")
+
+
+def test_check_keeps_two_huge_unexplained_failures_within_one_budget(
+    taplo_plugin: TaploPlugin,
+    tmp_path: Path,
+) -> None:
+    """Both commands share one 8,000-character report, and both are quoted.
+
+    Args:
+        taplo_plugin: The TaploPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    test_file = tmp_path / "a.toml"
+    test_file.write_text("x=1\n")
+    lint_noise = "LINT_HEAD\n" + "l" * 50_000 + "\nLINT_TAIL"
+    fmt_noise = "FMT_HEAD\n" + "f" * 50_000 + "\nFMT_TAIL"
+
+    with patch.object(
+        taplo_plugin,
+        "_run_subprocess_result",
+        side_effect=[taplo_run(False, lint_noise), taplo_run(False, fmt_noise)],
+    ):
+        result = taplo_plugin.check([str(test_file)], {})
+
+    output = result.output or ""
+    assert_that(result.execution_failed).is_true()
+    assert_that(len(output)).is_less_than_or_equal_to(8000)
+    assert_that(output).contains(
+        "taplo lint exited 1 without reporting a finding.",
+        "taplo fmt --check exited 1 without reporting a finding.",
+        "LINT_HEAD",
+        "LINT_TAIL",
+        "FMT_HEAD",
+        "FMT_TAIL",
+    )
+    assert_that(output.count("l" * 1000)).is_greater_than(0)
+    assert_that(output.count("f" * 1000)).is_greater_than(0)
