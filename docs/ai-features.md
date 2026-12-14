@@ -827,13 +827,30 @@ escalation-model knob belongs to the cascade issue, not this step.
 
 ```yaml
 review:
-  verify: p1+low-confidence # default; also `p1` or `off`
+  verify: p1+inline-p2 # default; also `p1` or `off`
 ```
 
-- `p1+low-confidence` (default) re-checks every P1 and every finding the reviewer marked
-  `confidence: low`, P1s first, then low-confidence P2s, then P3s, at most 12 per round.
-  `p1` re-checks the P1s only. `off` skips the call. Questions are never re-checked:
-  they carry no severity and never move the verdict.
+- `p1+inline-p2` (default) spends the slots on the findings that move the verdict
+  (#3698): every P1 first, then every P2 the
+  [confidence gate](#confidence-gate-on-inline-posting) will post inline — the findings
+  that request changes — medium confidence before high, then, only while slots remain,
+  the findings the reviewer marked `confidence: low` (P2s before P3s), which the gate
+  keeps in the notes block at its default floor
+  (`review_inline_min_confidence: medium`). Low-confidence findings rank last even when
+  that floor is lowered to `low` and they post inline, so they never take a slot from a
+  medium or high P2. A P2 counts as inline only after the severity gates that run after
+  verification: an unevidenced `code-smell`, `test-gap` or `contract-drift` P2 that the
+  P2 evidence gate turns into a P3 note takes no inline slot. At most 12 per round. `p1`
+  re-checks the P1s only. `off` skips the call. Questions are never re-checked: they
+  carry no severity and never move the verdict.
+- `p1+low-confidence`, the old default, is **deprecated**: it is accepted as an alias of
+  `p1+inline-p2` and logs a warning. Its selection verified low-confidence findings that
+  never post inline and never verified the P2s that do, so it is aliased rather than
+  kept, and a config that restated the old default gets the fix too.
+- **The cap is visible.** When more findings are eligible than the 12 slots, the ones
+  left out stay unverified, are logged, and are named as `"<severity> <file>:<line>"` in
+  the JSON `verification.cut` list and the run record's `verification_cut`, so a cut is
+  never read as a pass.
 - Three outcomes per finding. **Confirmed** (`unrefuted`): kept, marked `verified`.
   **Refuted**: dropped from the round; the finding's location, title, severity and the
   verifier's evidence are recorded so a dropped finding is never silent. **Weakened**:

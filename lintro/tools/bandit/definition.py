@@ -34,6 +34,7 @@ from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.utils.config import load_bandit_config
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Bandit configuration
 # Full-repo scans with B404/B603/B607 enabled routinely exceed 30s in CI.
@@ -418,11 +419,11 @@ class BanditPlugin(BaseToolPlugin):
 
         configfile_opt = self.options.get("configfile")
         if configfile_opt is not None:
-            cmd.extend(["-c", str(configfile_opt)])
+            cmd.extend(["-c", option_path_value(str(configfile_opt))])
 
         baseline_opt = self.options.get("baseline")
         if baseline_opt is not None:
-            cmd.extend(["-b", str(baseline_opt)])
+            cmd.extend(["-b", option_path_value(str(baseline_opt))])
 
         if self.options.get("ignore_nosec"):
             cmd.append("--ignore-nosec")

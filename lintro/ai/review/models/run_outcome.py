@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from lintro.ai.review.enums.review_verdict import ReviewVerdict
 
@@ -57,6 +57,9 @@ class RunOutcome:
         verified: Findings the verification pass tried to refute and could
             not (#2728), the confirmed ones and the P1s it moved to P2;
             serialized only when non-zero.
+        verification_cut: Findings the verification pass's per-call cap
+            left unverified (#3698), each as ``"<severity> <file>:<line>"``,
+            so a cut is not read as a pass; serialized only when non-empty.
         resolved: Number of findings this round resolved. ``None`` on a record
             persisted before the field existed — history renders that as ``—``
             rather than as a fabricated zero, which would read as "this round
@@ -86,6 +89,7 @@ class RunOutcome:
     downgraded_p2: int = 0
     refuted: int = 0
     verified: int = 0
+    verification_cut: tuple[str, ...] = field(default_factory=tuple)
     resolved: int | None = None
     open_after: int | None = None
     narrative: str = ""

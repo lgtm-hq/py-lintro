@@ -23,6 +23,7 @@ from lintro.ai.review.moved_verification import (
     MovedVerificationRequest,
     run_moved_verification,
 )
+from lintro.ai.review.posting_policy import PostingPolicy
 from lintro.ai.review.repo_context import repo_context_source_for
 from lintro.ai.review.result_assembly import ReviewRunOutcome
 from lintro.ai.review.session import NOTHING_REVIEWED_REASON, warn_nothing_reviewed
@@ -291,6 +292,10 @@ async def _verify_and_gate(
                 provider=options.provider,
                 ai_config=plan.ai_config,
                 budget=plan.budget,
+                # Verification ranks the P2s this policy will post inline
+                # ahead of low-confidence notes (#3698), so selection and
+                # posting read one rule.
+                posting_policy=PostingPolicy.from_ai_config(plan.ai_config),
                 repo_source=repo_context_source_for(
                     context=context,
                     ai_config=plan.ai_config,

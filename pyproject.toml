@@ -416,7 +416,8 @@ exclude = [
 # GHSA-84m7-p3x7-pcfv / CVE-2026-59951: mcp 1.29.0, pinned exactly by semgrep;
 # see the osv entry. Drop both together once semgrep's pin moves.
 # Additional MCP client/server advisories are unreachable in Semgrep scan;
-# their individual OSV rows carry evidence and the 2027-01-05 expiry.
+# their individual OSV rows carry evidence and the 2027-02-02 expiry
+# (extended 2026-12-14 with owner approval, #2981).
 # GHSA-qx49-fqc8-xw99 / CVE-2026-115563 (OAuth client, mcp.client.auth) joined
 # them on 2026-11-20 with the same expiry; pip-audit reports it as the CVE.
 # GHSA-53pm-wgxf-c6qf / CVE-2026-132276: wcmatch 8.5.2 ReDoS, pinned by

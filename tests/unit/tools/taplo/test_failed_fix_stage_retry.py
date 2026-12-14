@@ -14,6 +14,7 @@ from assertpy import assert_that
 
 from lintro.tools.taplo.definition import TaploPlugin
 from lintro.utils.execution.fix_retry import run_fix_with_retry
+from tests.unit.tools.taplo.taplo_runs import taplo_run
 
 _FORMAT_ISSUE = """error[formatting]: the file is not properly formatted
   --> test.toml:2:1
@@ -37,14 +38,14 @@ def test_failed_taplo_fmt_then_clean_retry_stays_unmeasured(
         ),
         patch.object(
             taplo_plugin,
-            "_run_subprocess",
+            "_run_subprocess_result",
             side_effect=[
-                (False, _FORMAT_ISSUE),
-                (True, ""),
-                (False, "error: permission denied (os error 13)"),
-                (True, ""),
-                (True, ""),
-                (True, ""),
+                taplo_run(False, _FORMAT_ISSUE),
+                taplo_run(True, ""),
+                taplo_run(False, "error: permission denied (os error 13)"),
+                taplo_run(True, ""),
+                taplo_run(True, ""),
+                taplo_run(True, ""),
             ],
         ),
     ):

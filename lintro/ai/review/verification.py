@@ -4,9 +4,11 @@ The pipeline has a recall mechanism (the adversarial sweep asks "what did I
 miss?") but, before this, nothing that asked "is this finding real?" — the
 verdict's precision rested on prompt calibration plus the mechanical gates.
 This pass puts the findings that decide the verdict to the model once more,
-prompted to *refute*: every P1 and, by default, every finding the reviewer
-marked low-confidence, each with its cited hunk and the surrounding
-post-change code inside the 0.9 boundary fencing. One provider call per
+prompted to *refute*: every P1 and, by default, every P2 the posting policy
+will post inline (the findings that request changes, #3698), then — only
+while slots remain — the findings the reviewer marked low-confidence, which
+the policy keeps out of inline threads. Each goes with its cited hunk and the
+surrounding post-change code inside the 0.9 boundary fencing. One provider call per
 round covers all of them (ADR-0010 decision A), on the run's own model — the
 escalation-model knob is the cascade issue's, not this step's.
 
@@ -16,7 +18,9 @@ Three outcomes per finding: ``confirmed`` (kept, marked verified),
 :attr:`~lintro.ai.review.enums.severity_downgrade_reason.SeverityDowngradeReason.REFUTATION_WEAKENED`).
 The pass runs after synthesis and *before* the mechanical severity gates, so
 the gates see its severities. It is fail-soft: any failure keeps the selected
-findings unverified and records ``VERIFICATION_FAILED``.
+findings unverified and records ``VERIFICATION_FAILED``. Findings the
+:data:`MAX_VERIFICATION_FINDINGS` cap leaves out are named on the summary
+(``cut``) and in the run record, so a cut is never read as a pass.
 
 Every provider call below goes through :mod:`lintro.ai.review.provider_call`,
 the single seam tests replace.
@@ -45,15 +49,22 @@ from lintro.ai.review.models.coverage_degradation import (
     SYNTHESIS_CHUNK_INDEX,
     CoverageDegradation,
 )
-from lintro.ai.review.models.review_finding import ReviewFinding, Severity
+from lintro.ai.review.models.review_finding import ReviewFinding
 from lintro.ai.review.models.verification_outcome import (
     VerificationSummary,
 )
+from lintro.ai.review.posting_policy import PostingPolicy
 from lintro.ai.review.prompt_redaction import redact_prompt_text
 from lintro.ai.review.verification_prompt import render_verification_findings
 from lintro.ai.review.verification_response import (
     apply_verification_verdicts,
     parse_verification_answer,
+)
+from lintro.ai.review.verification_selection import (
+    MAX_VERIFICATION_FINDINGS,
+    cut_label,
+    rank_for_verification,
+    select_for_verification,
 )
 from lintro.ai.sanitize import make_boundary_marker
 from lintro.ai.token_budget import estimate_tokens
@@ -75,20 +86,15 @@ __all__ = [
     "VerificationPass",
     "VerificationPassRequest",
     "await_call_until_stop",
+    "cut_label",
+    "rank_for_verification",
     "run_verification_pass",
     "select_for_verification",
     "verification_degradations",
 ]
 
-#: Upper bound on findings put to the verifier in one call. Past it the
-#: lowest-priority selections (low-confidence P3s first) are left unverified
-#: rather than making the call unanswerable.
-MAX_VERIFICATION_FINDINGS = 12
-
 #: Completion budget for the answer: a few lines per finding.
 _MAX_TOKENS = 4_096
-
-_LOW_CONFIDENCE = "low"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -102,6 +108,8 @@ class VerificationPassRequest:
         provider: Configured AI provider instance.
         ai_config: AI configuration for retries, budget and timeouts.
         budget: Session cost budget tracker.
+        posting_policy: The run's inline posting policy; it decides which P2s
+            post inline and so take a slot ahead of low-confidence findings.
         repo_source: Head-side reader for the cited code; ``None`` sends the
             findings without surrounding code.
         repo_root: Absolute path to the repository under review.
@@ -121,6 +129,7 @@ class VerificationPassRequest:
     provider: BaseAIProvider
     ai_config: AIConfig
     budget: CostBudget
+    posting_policy: PostingPolicy = PostingPolicy()
     repo_source: RepoContextSource | None = None
     repo_root: str = ""
     allowed_paths: frozenset[str] | None = None
@@ -145,42 +154,6 @@ class VerificationPass:
 
 class VerificationInterruptedError(Exception):
     """The run's stop event won the race against the provider call."""
-
-
-def select_for_verification(
-    *,
-    findings: Sequence[ReviewFinding],
-    mode: ReviewVerifyMode,
-) -> tuple[int, ...]:
-    """Return the indices of the findings the pass will verify.
-
-    Questions are never verified: they carry no severity and never move the
-    verdict. Selection order is P1s first (they decide "Blocked"), then
-    low-confidence findings by severity, so a cap cuts the least
-    consequential first.
-
-    Args:
-        findings: The round's findings, in order.
-        mode: Which findings to verify.
-
-    Returns:
-        Indices into ``findings``, at most :data:`MAX_VERIFICATION_FINDINGS`.
-    """
-    if mode is ReviewVerifyMode.OFF:
-        return ()
-    ranked: list[tuple[int, int, int]] = []
-    for index, finding in enumerate(findings):
-        if finding.is_question:
-            continue
-        is_p1 = finding.severity is Severity.P1
-        low = finding.confidence.strip().lower() == _LOW_CONFIDENCE
-        if is_p1:
-            ranked.append((0, 0, index))
-        elif low and mode is ReviewVerifyMode.P1_AND_LOW_CONFIDENCE:
-            band = {Severity.P2: 1, Severity.P3: 2}.get(finding.severity, 2)
-            ranked.append((1, band, index))
-    ranked.sort()
-    return tuple(index for _, _, index in ranked[:MAX_VERIFICATION_FINDINGS])
 
 
 def verification_degradations(
@@ -252,6 +225,7 @@ def _failed(
     *,
     findings: Sequence[ReviewFinding],
     selected: int,
+    cut: tuple[str, ...],
     usage: tuple[int, int, float] = (0, 0, 0.0),
 ) -> VerificationPass:
     """Return the fail-soft result: findings unchanged, pass marked failed.
@@ -259,6 +233,7 @@ def _failed(
     Args:
         findings: The round's findings, returned as they were.
         selected: How many findings the pass tried to verify.
+        cut: Labels of the eligible findings the cap left out.
         usage: Tokens and cost the failed call still consumed.
 
     Returns:
@@ -270,6 +245,7 @@ def _failed(
         summary=VerificationSummary(
             enabled=True,
             selected=selected,
+            cut=cut,
             failed=True,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -295,7 +271,24 @@ async def run_verification_pass(
         summary says so.
     """
     findings = tuple(request.findings)
-    indices = select_for_verification(findings=findings, mode=request.mode)
+    ranked = rank_for_verification(
+        findings=findings,
+        mode=request.mode,
+        policy=request.posting_policy,
+    )
+    indices = ranked[:MAX_VERIFICATION_FINDINGS]
+    cut = tuple(
+        cut_label(finding=findings[index])
+        for index in ranked[MAX_VERIFICATION_FINDINGS:]
+    )
+    if cut:
+        logger.warning(
+            "Verification pass: {} eligible findings left unverified by the "
+            "{}-finding cap: {}",
+            len(cut),
+            MAX_VERIFICATION_FINDINGS,
+            ", ".join(cut),
+        )
     if not indices:
         return VerificationPass(
             findings=findings,
@@ -353,12 +346,13 @@ async def run_verification_pass(
         logger.warning(
             "The verification pass was interrupted; findings kept unverified.",
         )
-        return _failed(findings=findings, selected=len(indices))
+        return _failed(findings=findings, selected=len(indices), cut=cut)
     except AITurnLimitError as exc:
         logger.warning("The verification pass hit its per-call turn limit.")
         return _failed(
             findings=findings,
             selected=len(indices),
+            cut=cut,
             usage=(exc.input_tokens, exc.output_tokens, exc.cost_estimate),
         )
     except Exception:
@@ -368,7 +362,7 @@ async def run_verification_pass(
         logger.opt(exception=True).warning(
             "The verification pass failed; findings kept unverified.",
         )
-        return _failed(findings=findings, selected=len(indices))
+        return _failed(findings=findings, selected=len(indices), cut=cut)
 
     usage = (response.input_tokens, response.output_tokens, response.cost_estimate)
     verdicts = parse_verification_answer(content=response.content, count=len(indices))
@@ -377,7 +371,12 @@ async def run_verification_pass(
         # with no usable verdict for any selected finding. Both leave every
         # selected finding unverified, so both are the failed pass.
         logger.warning("The verification pass answered outside its schema.")
-        return _failed(findings=findings, selected=len(indices), usage=usage)
+        return _failed(
+            findings=findings,
+            selected=len(indices),
+            cut=cut,
+            usage=usage,
+        )
     kept, confirmed, refuted, downgraded, refutations = apply_verification_verdicts(
         findings=findings,
         indices=indices,
@@ -395,6 +394,7 @@ async def run_verification_pass(
         summary=VerificationSummary(
             enabled=True,
             selected=len(indices),
+            cut=cut,
             confirmed=confirmed,
             refuted=refuted,
             downgraded=downgraded,

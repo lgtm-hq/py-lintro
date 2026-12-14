@@ -71,3 +71,18 @@ def test_group_ignores_empty_groups(mock_group: click.Group) -> None:
     result = chainer.group_commands(["fmt", ",", ",", "chk"])
 
     assert_that(result).is_equal_to([["fmt"], ["chk"]])
+
+
+def test_end_of_options_protects_literal_commas(mock_group: click.Group) -> None:
+    """A comma after the path separator cannot introduce another command.
+
+    Args:
+        mock_group: Click command group.
+    """
+    chainer = CommandChainer(mock_group)
+    check = ["chk", "--", ",", "fmt,chk"]
+    assert_that(chainer.should_chain(check)).is_false()
+    normalized = chainer.normalize_args(["fmt", ",", *check])
+    assert_that(chainer.group_commands(normalized)).is_equal_to(
+        [["fmt"], check],
+    )

@@ -46,6 +46,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.utils.option_paths import option_path_value
 from lintro.utils.path_filtering import filter_existing_paths
 
 # Constants for TruffleHog configuration
@@ -54,7 +55,7 @@ TRUFFLEHOG_FILE_PATTERNS: list[str] = ["*"]  # Scans all files
 
 
 def _existing_option_path(raw_path: str) -> str | None:
-    """Return ``raw_path`` when it exists on disk, else ``None``.
+    """Return the guarded path when it exists on disk, else ``None``.
 
     Used for optional TruffleHog file flags (currently ``--exclude-paths``) so
     CI-only paths that are absent locally are skipped rather than handed to the
@@ -67,8 +68,9 @@ def _existing_option_path(raw_path: str) -> str | None:
         The path string when the file or directory exists, otherwise ``None``.
     """
     try:
-        if Path(raw_path).exists():
-            return raw_path
+        path = option_path_value(raw_path)
+        if Path(path).exists():
+            return path
     except OSError:
         return None
     return None

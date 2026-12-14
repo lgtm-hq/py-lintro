@@ -141,7 +141,8 @@ class BufPlugin(BaseToolPlugin):
         args: list[str] = ["."]
 
         if self.options.get("config"):
-            args.extend(["--config", str(self.options["config"])])
+            # Bind the value without rewriting inline YAML as a path (#3584).
+            args.append(f"--config={self.options['config']}")
         if self.options.get("disable_symlinks"):
             args.append("--disable-symlinks")
 
