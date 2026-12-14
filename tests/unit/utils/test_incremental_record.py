@@ -24,19 +24,27 @@ from lintro.config.lintro_config import LintroConfig
 from lintro.enums.action import Action
 from lintro.enums.capability import Cap
 from lintro.enums.execution_class import ExecutionClass
+from lintro.enums.probe_failure import ProbeFailure
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.run_artifact import RunArtifact
 from lintro.models.core.tool_outcome import (
     Checked,
+    ExecutionOutcome,
+    NoFiles,
+    Skipped,
     TimedOut,
     ToolOutcome,
     Unavailable,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.tool_snapshot import ToolSnapshot
 from lintro.parsers.base_issue import BaseIssue
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.execution_preparation import PreparedExecution
+from lintro.plugins.execution_preparation import (
+    PreparedExecution,
+    verify_tool_version,
+)
 from lintro.plugins.protocol import ToolDefinition
 from lintro.tools import tool_manager
 from lintro.utils.execution import parallel_executor
@@ -45,6 +53,7 @@ from lintro.utils.execution.tool_configuration import ToolsToRunResult
 from lintro.utils.file_cache import (
     FileFingerprint,
     FingerprintSnapshot,
+    ToolCache,
     snapshot_fingerprints,
 )
 from lintro.utils.incremental_record import (
@@ -91,6 +100,29 @@ def _timed_out(_ctx: PreparedExecution) -> ToolResult:
     return ToolResult.from_outcome(
         ToolOutcome(execution=TimedOut("timed out after 1s")),
         name="fake",
+    )
+
+
+def _skipped(_ctx: PreparedExecution) -> ToolResult:
+    return ToolResult.from_outcome(
+        ToolOutcome(execution=Skipped("fake skipped its run")),
+        name="fake",
+    )
+
+
+def _unavailable(_ctx: PreparedExecution) -> ToolResult:
+    return ToolResult.from_outcome(
+        ToolOutcome(execution=Unavailable("fake vanished mid-run")),
+        name="fake",
+    )
+
+
+def _parse_failure(_ctx: PreparedExecution) -> ToolResult:
+    return ToolResult(
+        name="fake",
+        success=True,
+        inspected_files=True,
+        parse_failures_count=1,
     )
 
 
@@ -324,8 +356,22 @@ def test_files_are_checked_once_the_tool_runs_after_an_early_result(
 @PARALLEL
 @pytest.mark.parametrize(
     "behaviour",
-    [_failed, _timed_out, _finding_in_bad(complete=False)],
-    ids=["failed", "timed-out", "finding-unproven-report"],
+    [
+        _failed,
+        _timed_out,
+        _finding_in_bad(complete=False),
+        _skipped,
+        _unavailable,
+        _parse_failure,
+    ],
+    ids=[
+        "failed",
+        "timed-out",
+        "finding-unproven-report",
+        "skipped-after-handing",
+        "unavailable-after-handing",
+        "parse-failure",
+    ],
 )
 def test_an_unproven_run_records_nothing(
     monkeypatch: pytest.MonkeyPatch,
@@ -333,7 +379,10 @@ def test_an_unproven_run_records_nothing(
     parallel: bool,
     behaviour: Behaviour,
 ) -> None:
-    """A failed, timed-out or unproven run leaves every file to the next run.
+    """A run that did not finish clean leaves every file to the next run.
+
+    The plugin states it handed both files before it ends, so only the
+    outcome stands between those files and the cache.
 
     Args:
         monkeypatch: Isolates the executor.
@@ -899,3 +948,172 @@ def test_a_full_check_that_proved_nothing_keeps_existing_entries(
     _run(monkeypatch, project, behaviour=_clean, parallel=parallel, handed=handed)
 
     assert_that(len(handed)).is_equal_to(before)
+
+
+# --- A tool the version gate stops records nothing (#3537) -----------------
+
+#: A binary that passes the gate: the tool after an upgrade.
+_UPGRADED = ToolSnapshot(
+    name="fake",
+    available=True,
+    version="1.0.0",
+    min_version="1.0.0",
+    version_check_passed=True,
+)
+
+#: Every way the real gate stops a tool before it runs.
+_STOPPED = {
+    "below-minimum": ToolSnapshot(
+        name="fake",
+        available=True,
+        version="0.1.0",
+        min_version="1.0.0",
+        probe_error="Version 0.1.0 is below minimum requirement 1.0.0",
+    ),
+    "known-bad": ToolSnapshot(
+        name="fake",
+        available=True,
+        version="1.0.1",
+        min_version="1.0.0",
+        known_bad=True,
+        probe_error="Version 1.0.1 is a known-bad release",
+    ),
+    "missing-binary": ToolSnapshot(
+        name="fake",
+        probe_error="fake is not installed",
+        probe_failure=ProbeFailure.BINARY_MISSING,
+    ),
+    "failed-probe": ToolSnapshot(
+        name="fake",
+        probe_error="fake --version exited 2",
+    ),
+    "probe-timeout": ToolSnapshot(
+        name="fake",
+        probe_error="fake --version timed out",
+        probe_failure=ProbeFailure.PROBE_TIMEOUT,
+        probe_seconds=10.0,
+    ),
+}
+
+
+def _gate(
+    monkeypatch: pytest.MonkeyPatch,
+    snapshot: ToolSnapshot,
+    *,
+    strict: bool,
+) -> None:
+    """Run lintro's real version gate against a scripted probe.
+
+    Args:
+        monkeypatch: Replaces the probe and the missing-tool policy.
+        snapshot: What the probe reports for the fake tool.
+        strict: Whether ``--strict-missing-tools`` is in force.
+    """
+    monkeypatch.delenv("LINTRO_ALLOW_VERSION_LAG", raising=False)
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        verify_tool_version,
+    )
+    monkeypatch.setattr(
+        "lintro.utils.tool_snapshots.get_tool_snapshot",
+        lambda *_args, **_kwargs: snapshot,
+    )
+    monkeypatch.setattr(
+        "lintro.utils.tool_snapshots.is_strict_missing_tools",
+        lambda: strict,
+    )
+
+
+@PARALLEL
+@pytest.mark.parametrize("stopped", list(_STOPPED), ids=list(_STOPPED))
+def test_a_tool_the_version_gate_stops_is_checked_once_it_can_run(
+    monkeypatch: pytest.MonkeyPatch,
+    project: Path,
+    parallel: bool,
+    stopped: str,
+) -> None:
+    """Two stopped runs record nothing, so the upgraded tool checks every file.
+
+    The second stopped run is strict. Had the first recorded the files, the
+    second would find nothing to check and pass instead of failing.
+
+    Args:
+        monkeypatch: Isolates the executor and the probe.
+        project: Project directory.
+        parallel: Whether to use the parallel dispatcher.
+        stopped: Which gate refusal the first two runs meet.
+    """
+    handed: list[list[str]] = []
+    _gate(monkeypatch, _STOPPED[stopped], strict=False)
+    first = _run(monkeypatch, project, parallel=parallel, handed=handed)
+    _gate(monkeypatch, _STOPPED[stopped], strict=True)
+    strict = _run(monkeypatch, project, parallel=parallel, handed=handed)
+    _gate(monkeypatch, _UPGRADED, strict=True)
+    upgraded = _run(monkeypatch, project, parallel=parallel, handed=handed)
+    again = _run(monkeypatch, project, parallel=parallel, handed=handed)
+
+    stopped_result = first.tool_results[0]
+    assert_that(stopped_result.skipped or stopped_result.unavailable).is_true()
+    assert_that(stopped_result.no_files).is_false()
+    assert_that(strict.tool_results[0].unavailable).is_true()
+    assert_that(strict.tool_results[0].no_files).is_false()
+    assert_that(strict.exit_code).is_equal_to(1)
+    assert_that(upgraded.exit_code).is_equal_to(0)
+    assert_that(again.tool_results[0].no_files).is_true()
+    assert_that(handed).is_equal_to([BOTH])
+
+
+@pytest.mark.parametrize(
+    ("execution", "record", "recorded"),
+    [
+        (Checked(success=True, inspected_files=True), True, BOTH),
+        (Checked(success=True, inspected_files=True), False, []),
+        (Checked(success=True), True, []),
+        (Checked(success=False, inspected_files=True), True, []),
+        (Skipped("below minimum"), True, []),
+        (Unavailable("not installed"), True, []),
+        (Unavailable("below minimum", strict=True), True, []),
+        (NoFiles(), True, []),
+        (TimedOut("timed out after 1s"), True, []),
+    ],
+    ids=[
+        "checked-clean",
+        "checked-clean-format-run",
+        "checked-without-inspection-evidence",
+        "checked-failed-verdict",
+        "skipped",
+        "unavailable",
+        "unavailable-strict",
+        "no-files",
+        "timed-out",
+    ],
+)
+def test_only_a_clean_checked_outcome_records_its_files(
+    project: Path,
+    execution: ExecutionOutcome,
+    record: bool,
+    recorded: list[str],
+) -> None:
+    """Each outcome kind, given files the plugin stated it handed.
+
+    Args:
+        project: Project directory; its cache starts empty.
+        execution: How the run ended.
+        record: Whether the run was a check (a format run never records).
+        recorded: Files the cache must hold afterwards.
+    """
+    files = [str(project / name) for name in BOTH]
+    tool = SimpleNamespace(
+        incremental_pending=[
+            PendingCheck("fake", str(project), snapshot_fingerprints(files)),
+        ],
+        incremental_checked=set(files),
+    )
+    result = ToolResult.from_outcome(ToolOutcome(execution=execution), name="fake")
+
+    finish_incremental_run(tool, result, record=record)
+
+    cached = sorted(
+        os.path.basename(path) for path in ToolCache.load("fake").fingerprints
+    )
+    assert_that(cached).is_equal_to(recorded)
