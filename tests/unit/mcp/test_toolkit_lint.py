@@ -506,7 +506,10 @@ def test_empty_workspace_reports_no_files_not_a_plain_pass(
     tmp_path: Path,
     tool: str,
 ) -> None:
-    """A run that found no files to check says so beside its passed status."""
+    """A run that found no files is ``not_run`` with ``no_files``, not passed.
+
+    Matches the JSON report's ``status`` for the same tool (#3579).
+    """
     _, payload = _call(
         workspace=tmp_path.resolve(),
         tool=tool,
@@ -515,6 +518,7 @@ def test_empty_workspace_reports_no_files_not_a_plain_pass(
 
     entry = payload["tools"][0]
     assert_that(entry["tool"]).is_equal_to("ruff")
+    assert_that(entry["status"]).is_equal_to("not_run")
     assert_that(entry["no_files"]).is_true()
     assert_that(entry).does_not_contain_key("skipped", "skip_reason")
 
@@ -524,7 +528,7 @@ def test_run_that_checked_files_does_not_claim_no_files(
     workspace: Path,
     tool: str,
 ) -> None:
-    """A run that inspected files carries no ``no_files`` key."""
+    """A run that inspected files carries no ``no_files`` key and ran."""
     _, payload = _call(
         workspace=workspace,
         tool=tool,
@@ -532,3 +536,4 @@ def test_run_that_checked_files_does_not_claim_no_files(
     )
 
     assert_that(payload["tools"][0]).does_not_contain_key("no_files")
+    assert_that(payload["tools"][0]["status"]).is_not_equal_to("not_run")

@@ -190,7 +190,10 @@ def test_sarif_records_the_refusal_on_the_invocation(refused: ToolResult) -> Non
                         "message": {
                             "text": f"{_STATEMENT} Reason: {_WHY}",
                         },
-                        "properties": {"tool": "osv_scanner"},
+                        "properties": {
+                            "tool": "osv_scanner",
+                            "status": "unavailable",
+                        },
                     },
                 ],
             },

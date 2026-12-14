@@ -12,7 +12,11 @@ from html import escape
 from lintro.ai.prompts.review import format_lint_results_section
 from lintro.ai.review.lint_report_entry import REPORT_NOTE_METADATA_KEY
 from lintro.models.core.tool_result import ToolResult
-from lintro.utils.result_reason import incomplete_reason, unavailable_reason
+from lintro.utils.result_reason import (
+    incomplete_reason,
+    not_run_reason,
+    unavailable_reason,
+)
 
 __all__ = ["format_lint_results_for_prompt"]
 
@@ -26,7 +30,8 @@ def format_lint_results_for_prompt(
 
     A tool that did not run or did not complete gets one line naming why,
     ahead of the findings, so its silence never reads as a clean result
-    (#3497); an unavailable tool gets one too. Findings it did report are
+    (#3497); an unavailable tool gets one too, and so does one that checked
+    no file (#3579). Findings it did report are
     kept like any other. Both lists are capped at ``max_entries``.
 
     Every piece of tool-supplied text is untrusted, so ``&``, ``<`` and ``>``
@@ -88,13 +93,21 @@ def _tool_note(result: ToolResult) -> str | None:
         result: One tool's result.
 
     Returns:
-        The note for the digest, or None for a complete or skipped tool.
+        The note for the digest, or None for a complete or skipped tool. A
+        tool that checked no file says why (#3579), so its silence does not
+        read as clean.
     """
     reason = incomplete_reason(result)
     if reason:
         return f"did not run / incomplete: {reason}"
+    unavailable = unavailable_reason(result)
+    if unavailable:
+        return unavailable
+    why_not_run = not_run_reason(result)
+    if why_not_run:
+        return f"did not run: {why_not_run}"
     note = result.metadata.get(REPORT_NOTE_METADATA_KEY)
-    return unavailable_reason(result) or (note if isinstance(note, str) else None)
+    return note if isinstance(note, str) else None
 
 
 def _text(value: object) -> str:

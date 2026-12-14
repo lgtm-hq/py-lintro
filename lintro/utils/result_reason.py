@@ -26,18 +26,29 @@ A skipped or unavailable tool is not incomplete: it made no claim either way.
 
 from __future__ import annotations
 
-from lintro.models.core.tool_outcome import Skipped
+from lintro.models.core.tool_outcome import Checked, Skipped, matched_no_files
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
 
 __all__ = [
+    "DECLINED_REASON",
     "INCOMPLETE_NOTE_PREFIX",
+    "NO_FILES_REASON",
     "incomplete_note",
     "incomplete_reason",
+    "not_run_reason",
     "skipped_reason",
     "unavailable_reason",
     "verdict_gap",
 ]
+
+#: Why a tool whose file discovery matched nothing did not run (#3579). The
+#: console summary shows the same words in its Notes column.
+NO_FILES_REASON: str = "no files matched"
+
+#: Why a tool that declined to check anything did not run, when its output
+#: does not say (#3579).
+DECLINED_REASON: str = "the tool declined; nothing was checked"
 
 #: Longest piece of tool output quoted in a reason.
 _QUOTE_LIMIT: int = 160
@@ -167,6 +178,46 @@ def skipped_reason(result: ToolResult) -> str | None:
     return execution.reason if isinstance(execution, Skipped) else None
 
 
+def not_run_reason(result: ToolResult) -> str | None:
+    """Name why *result* is NOT RUN: it gave a verdict about no file (#3579).
+
+    This decides the NOT RUN status in every report. Two outcomes qualify:
+    file discovery matched nothing (``matched_no_files``), or the tool
+    declined after discovery and says it inspected no file
+    (``inspected_files=False`` on a successful run with no findings, such as
+    import-linter without configuration). Incomplete evidence wins: a result
+    :func:`incomplete_reason` names is reported as incomplete, never NOT RUN.
+    A skip or an unavailable tool keeps its own status.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        :data:`NO_FILES_REASON` for empty discovery; the first line of the
+        tool's output, or :data:`DECLINED_REASON`, for a decline; None for
+        any other result.
+    """
+    if result.skipped or result.unavailable or incomplete_reason(result):
+        return None
+    if matched_no_files(result):
+        return NO_FILES_REASON
+    execution = result.outcome.execution
+    declined = (
+        isinstance(execution, Checked)
+        and execution.success
+        and execution.inspected_files is False
+        and not result.issues_count
+        and not result.issues
+        and not result.initial_issues
+        and not result.initial_issues_count
+        and not result.fixed_issues_count
+        and not result.remaining_issues_count
+    )
+    if not declined:
+        return None
+    return quote_first_line(result.output, limit=_QUOTE_LIMIT) or DECLINED_REASON
+
+
 def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
     """Say that *result* is no clean verdict, for a report to print.
 
@@ -180,8 +231,9 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
     Returns:
         ``(headline, reason)``: the headline says the tool was skipped, did
         not run or did not complete; the reason is the skip reason, the
-        unavailable reason in full, or :func:`incomplete_reason`. None for a
-        complete result.
+        unavailable reason in full, :func:`incomplete_reason`, or
+        :func:`not_run_reason` for a tool that checked no file (#3579).
+        Incomplete evidence comes before NOT RUN. None for a complete result.
     """
     skipped = skipped_reason(result)
     if skipped is not None:
@@ -192,7 +244,13 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
         headline = f"{result.name} did not run, so nothing was checked."
         return headline, f"Reason: {why or 'tool not found'}"
     reason = incomplete_reason(result)
-    if reason is None:
+    if reason is not None:
+        headline = (
+            f"{result.name} could not complete its check; findings are incomplete."
+        )
+        return headline, f"Reason: {reason}"
+    why_not_run = not_run_reason(result)
+    if why_not_run is None:
         return None
-    headline = f"{result.name} could not complete its check; findings are incomplete."
-    return headline, f"Reason: {reason}"
+    headline = f"{result.name} did not run, so nothing was checked."
+    return headline, f"Reason: {why_not_run}"

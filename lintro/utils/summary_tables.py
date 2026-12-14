@@ -6,17 +6,29 @@ Handles formatting and display of execution summary tables with tabulate.
 import contextlib
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from lintro.enums.action import Action
 from lintro.enums.tool_name import ToolName, normalize_tool_name
-from lintro.models.core.tool_outcome import FixUnmeasured, NoFiles, Skipped, Unavailable
+from lintro.models.core.tool_outcome import (
+    FixUnmeasured,
+    Skipped,
+    Unavailable,
+    matched_no_files,
+)
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.console import (
     get_summary_value,
     get_tool_emoji,
 )
-from lintro.utils.result_reason import incomplete_note, residual_unknown_detail
+from lintro.utils.result_reason import (
+    NO_FILES_REASON,
+    incomplete_note,
+    incomplete_reason,
+    not_run_reason,
+    residual_unknown_detail,
+)
 from lintro.utils.tool_metadata import get_ai_count, tool_notes
 
 # Constants
@@ -35,16 +47,27 @@ UNKNOWN_RESIDUAL_NOTE: str = "residual unknown"
 # TOTALS row counting the tools the derived totals had to leave out.
 UNKNOWN_RESIDUAL_ROW: str = "Residual Unknown (tools)"
 
-# Note shown when a tool passed without inspecting a single file. A zero-file
-# run and a genuinely clean run are both ``PASS 0``; without this note they are
-# indistinguishable, which is how a fully excluded scan reads as green (#1678).
-NO_FILES_NOTE: str = "no files matched"
+# Note beside a NOT RUN row: the tool's file discovery matched nothing, so it
+# inspected no file. Such a row used to read ``PASS 0`` with this note, which
+# is how a fully excluded scan read as green (#1678, #3579).
+NO_FILES_NOTE: str = NO_FILES_REASON
+
+# TOTALS rows counting tools by status (#3579). A tool that checked no file
+# (its discovery matched nothing, or it declined) is NOT RUN, so "Tools
+# Passed" counts only tools that checked something and gave a full verdict.
+TOOLS_PASSED_ROW: str = "Tools Passed"
+TOOLS_NOT_RUN_ROW: str = "Tools Not Run"
+
 # ANSI color codes — only emit when stdout is a terminal
 _USE_COLOR = sys.stdout.isatty()
 _GREEN = "\033[92m" if _USE_COLOR else ""
 _RED = "\033[91m" if _USE_COLOR else ""
 _YELLOW = "\033[93m" if _USE_COLOR else ""
 _RESET = "\033[0m" if _USE_COLOR else ""
+
+_PASS_LABEL: str = f"{_GREEN}✅ PASS{_RESET}"
+_FAIL_LABEL: str = f"{_RED}❌ FAIL{_RESET}"
+_NOT_RUN_LABEL: str = f"{_YELLOW}⏸️  NOT RUN{_RESET}"
 
 
 def _safe_cast(
@@ -97,19 +120,6 @@ def _get_ai_unverified_count(result: ToolResult) -> int:
     return get_ai_count(result, "unverified_count")
 
 
-def _is_no_files_result(result: ToolResult) -> bool:
-    """Read empty discovery separately from other no-inspection outcomes.
-
-    Args:
-        result: The structured result, when available.
-
-    Returns:
-        True only for an explicit empty file set. A decline or an unknown
-        legacy result must not render as "no files matched".
-    """
-    return isinstance(result.outcome.execution, NoFiles)
-
-
 def _is_result_skipped(result: ToolResult) -> tuple[bool, str]:
     """Read structured skip tracking without interpreting output text.
 
@@ -138,6 +148,109 @@ def _non_run_status_label(result: ToolResult) -> str:
     if isinstance(result.outcome.execution, Unavailable):
         return f"{_YELLOW}⚠️  UNAVAIL{_RESET}"
     return f"{_YELLOW}⏭️  SKIP{_RESET}"
+
+
+def _is_pytest(tool_name: str) -> bool:
+    """Whether *tool_name* names pytest.
+
+    Args:
+        tool_name: Raw tool name.
+
+    Returns:
+        True for pytest; False for any other or unknown name.
+    """
+    with contextlib.suppress(ValueError):
+        return normalize_tool_name(tool_name) == ToolName.PYTEST
+    return False
+
+
+def _ran_status_label(result: ToolResult, action: Action) -> str:
+    """Return the PASS or FAIL label for a tool that ran.
+
+    The one place the summary table decides PASS, so the TOTALS count of
+    passed tools cannot disagree with the rows.
+
+    Args:
+        result: A result that was not skipped, unavailable or file-less.
+        action: The action being performed.
+
+    Returns:
+        The coloured PASS or FAIL label.
+    """
+    outcome = result.outcome
+    if action == Action.TEST and _is_pytest(result.name) and result.pytest_summary:
+        failed = _safe_cast(result.pytest_summary, "failed", 0, int)
+        return _PASS_LABEL if failed == 0 else _FAIL_LABEL
+    if action == Action.FIX:
+        # A format run passes when it ran, whatever it fixed.
+        return _PASS_LABEL if outcome.success else _FAIL_LABEL
+    clean = outcome.success and outcome.issues_count == 0
+    return _PASS_LABEL if clean else _FAIL_LABEL
+
+
+@dataclass(frozen=True)
+class ToolStatusCounts:
+    """How many tools the summary table shows as PASS and as NOT RUN.
+
+    Attributes:
+        passed: Tools shown as PASS that gave a complete verdict. A NOT RUN
+            tool is never one of them, and neither is a PASS row whose
+            Notes say the result is incomplete (#3579).
+        not_run: Tools shown as NOT RUN: file discovery matched nothing, or
+            the tool declined to check anything.
+    """
+
+    passed: int
+    not_run: int
+
+
+def count_tool_statuses(
+    tool_results: Sequence[ToolResult],
+    action: Action,
+) -> ToolStatusCounts:
+    """Count the tools the summary table shows as PASS and as NOT RUN.
+
+    Args:
+        tool_results: The run's tool results.
+        action: The action being performed.
+
+    Returns:
+        The counts, decided by the same rules as the table's rows.
+    """
+    passed = 0
+    not_run = 0
+    for result in tool_results:
+        if not_run_reason(result) is not None:
+            not_run += 1
+        elif (
+            not _is_result_skipped(result)[0]
+            and incomplete_reason(result) is None
+            and _ran_status_label(result, action) == _PASS_LABEL
+        ):
+            passed += 1
+    return ToolStatusCounts(passed=passed, not_run=not_run)
+
+
+def _not_run_row(
+    tool_display: str,
+    reason: str,
+    result: ToolResult,
+    action: Action,
+) -> list[str]:
+    """Build the summary row of a tool that checked no file.
+
+    Args:
+        tool_display: The tool's display cell.
+        reason: Why it is NOT RUN (:func:`not_run_reason`).
+        result: The NOT RUN result.
+        action: The action being performed, which sets the column count.
+
+    Returns:
+        ``NOT RUN``, a dash in every count column and the notes.
+    """
+    count_columns = {Action.TEST: 5, Action.FIX: 4}.get(action, 1)
+    notes = _notes_cell([reason, *_annotation_notes(result)])
+    return [tool_display, _NOT_RUN_LABEL, *(["-"] * count_columns), notes]
 
 
 def _notes_cell(parts: Sequence[str]) -> str:
@@ -268,11 +381,18 @@ def print_summary_table(
             # Read the producer's structured skip status
             is_skipped, skip_reason = _is_result_skipped(result)
 
+            # A tool that checked no file (empty discovery, or a decline) is
+            # NOT RUN in every mode, never PASS (#3579). Incomplete evidence
+            # wins: such a result is not NOT RUN and keeps its own row.
+            why_not_run = not_run_reason(result)
+            if why_not_run is not None:
+                summary_data.append(
+                    _not_run_row(tool_display, why_not_run, result, action),
+                )
+                continue
+
             # Special handling for pytest/test action
-            # Safely check if this is pytest by normalizing the tool name
-            is_pytest = False
-            with contextlib.suppress(ValueError):
-                is_pytest = normalize_tool_name(tool_name) == ToolName.PYTEST
+            is_pytest = _is_pytest(tool_name)
 
             if action == Action.TEST and is_pytest:
                 if is_skipped:
@@ -299,12 +419,7 @@ def print_summary_table(
                     duration = _safe_cast(pytest_summary, "duration", 0.0, float)
                     total = _safe_cast(pytest_summary, "total", 0, int)
 
-                    # Create detailed status display
-                    status_display = (
-                        f"{_GREEN}✅ PASS{_RESET}"
-                        if failed == 0
-                        else f"{_RED}❌ FAIL{_RESET}"
-                    )
+                    status_display = _ran_status_label(result, action)
 
                     # Format duration with proper units
                     duration_str = f"{duration:.2f}s"
@@ -342,11 +457,7 @@ def print_summary_table(
                     continue
 
                 # Non-pytest tool in test mode - show basic pass/fail
-                status_display = (
-                    f"{_GREEN}✅ PASS{_RESET}"
-                    if (success and issues_count == 0)
-                    else f"{_RED}❌ FAIL{_RESET}"
-                )
+                status_display = _ran_status_label(result, action)
                 summary_data.append(
                     [
                         tool_display,
@@ -380,10 +491,7 @@ def print_summary_table(
                     continue
 
                 # Format operations: show fixed count and remaining status
-                if success:
-                    status_display = f"{_GREEN}✅ PASS{_RESET}"
-                else:
-                    status_display = f"{_RED}❌ FAIL{_RESET}"
+                status_display = _ran_status_label(result, action)
 
                 # Get result output for parsing
                 result_output = result.output
@@ -458,11 +566,7 @@ def print_summary_table(
                             if ai_unverified_value > 0
                             else ""
                         ),
-                        (
-                            NO_FILES_NOTE
-                            if not residual_note and _is_no_files_result(result)
-                            else ""
-                        ),
+                        NO_FILES_NOTE if matched_no_files(result) else "",
                         *_annotation_notes(result),
                         residual_note,
                     ],
@@ -508,7 +612,9 @@ def print_summary_table(
                 # "timeout" (#3612).
                 has_execution_failure = result.execution_failed or result.timed_out
 
-                base_note = NO_FILES_NOTE if _is_no_files_result(result) else ""
+                # Only an incomplete file-less result reaches here; keep the
+                # fact beside the reason it is incomplete.
+                base_note = NO_FILES_NOTE if matched_no_files(result) else ""
 
                 # Check for framework deferral pattern in output
                 if (
@@ -528,17 +634,12 @@ def print_summary_table(
                     ],
                 )
 
+                status_display = _ran_status_label(result, action)
                 if (has_execution_failure and issues_count == 0) or (
                     not success and issues_count == 0
                 ):
-                    status_display = f"{_RED}❌ FAIL{_RESET}"
                     issues_display = f"{_RED}ERROR{_RESET}"
                 else:
-                    status_display = (
-                        f"{_GREEN}✅ PASS{_RESET}"
-                        if (success and issues_count == 0)
-                        else f"{_RED}❌ FAIL{_RESET}"
-                    )
                     issues_display = (
                         f"{_GREEN}{issues_count}{_RESET}"
                         if issues_count == 0
@@ -611,6 +712,7 @@ def print_totals_table(
     total_ai_verified: int = 0,
     total_fixable: int = 0,
     residual_unknown_tools: Sequence[str] = (),
+    tool_counts: ToolStatusCounts | None = None,
 ) -> None:
     """Print a totals summary table for the run.
 
@@ -637,6 +739,9 @@ def print_totals_table(
             ``total_remaining``, so the table has to say so: without it a run
             whose only mutator ended in the third state would print a measured
             "0 remaining" under a tool row that reads "unknown".
+        tool_counts: Tools shown as PASS and as NOT RUN (#3579). When given,
+            the table ends with a "Tools Passed" row, and a "Tools Not Run"
+            row when any tool checked no file.
     """
     try:
         import click
@@ -671,6 +776,10 @@ def print_totals_table(
                 rows.append(["  Info", severity_info])
                 rows.append(["  Auto-fixable", total_fixable])
             rows.append(["Affected Files", affected_files])
+        if tool_counts is not None:
+            rows.append([TOOLS_PASSED_ROW, tool_counts.passed])
+            if tool_counts.not_run:
+                rows.append([TOOLS_NOT_RUN_ROW, tool_counts.not_run])
 
         headers: list[str] = ["Metric", "Count"]
         table: str = tabulate(

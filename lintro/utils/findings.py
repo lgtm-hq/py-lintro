@@ -25,6 +25,7 @@ from lintro.enums.severity_level import SeverityLevel
 from lintro.enums.tool_run_status import ToolRunStatus, tool_run_status
 from lintro.formatters.formatter import merge_detected_and_remaining
 from lintro.utils.json_output import verdict_gap_fields
+from lintro.utils.result_reason import not_run_reason
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -316,8 +317,14 @@ def tool_summary_from_result(
     verdict_gap = verdict_gap_fields(result)
     if status == ToolRunStatus.PASSED and verdict_gap.get("incomplete"):
         # An incomplete run (unparsed output, unknown residual) never
-        # inspected everything, so it must not read as a clean pass.
+        # inspected everything, so it must not read as a clean pass. This
+        # wins over NOT RUN: ``not_run_reason`` is None for such a result.
         status = ToolRunStatus.ERRORED
+    elif not_run_reason(result) is not None:
+        # The tool checked no file (empty discovery, or it declined), so it
+        # gave no verdict: not a pass (#3579). ``no_files`` and
+        # ``not_run_reason`` stay beside it.
+        status = ToolRunStatus.NOT_RUN
     return ToolRunSummary(
         tool=str(result.name or ""),
         status=status,

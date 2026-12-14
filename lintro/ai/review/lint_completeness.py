@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from lintro.models.core.tool_result import ToolResult
-from lintro.utils.result_reason import incomplete_reason
+from lintro.utils.result_reason import incomplete_reason, not_run_reason
 
 __all__ = ["LintRunCounts", "count_lint_results"]
 
@@ -21,8 +21,10 @@ class LintRunCounts:
     """How many lint tools answered, how many did not, and what they found.
 
     Attributes:
-        ran: Tools that produced a complete verdict. A skipped or unavailable
-            tool is counted in neither field: it made no claim either way.
+        ran: Tools that produced a complete verdict. A skipped, unavailable
+            or NOT RUN tool (it checked no file: its discovery matched
+            nothing, or it declined; #3579) is counted in neither field: it
+            made no claim either way.
         incomplete: Tools that did not run or did not complete.
         issues: Findings reported by all tools, incomplete ones included.
     """
@@ -39,11 +41,17 @@ def count_lint_results(results: list[ToolResult]) -> LintRunCounts:
         results: Tool results from a lint run or a saved report.
 
     Returns:
-        The counts, so neither a refused nor a skipped tool is counted as
-        one that ran.
+        The counts, so neither a refused, a skipped nor a NOT RUN tool is
+        counted as one that ran.
     """
     incomplete = sum(1 for result in results if incomplete_reason(result))
-    no_claim = sum(1 for result in results if result.skipped or result.unavailable)
+    # ``not_run_reason`` is None for an incomplete result, so no tool is
+    # subtracted twice.
+    no_claim = sum(
+        1
+        for result in results
+        if result.skipped or result.unavailable or not_run_reason(result)
+    )
     return LintRunCounts(
         ran=len(results) - incomplete - no_claim,
         incomplete=incomplete,

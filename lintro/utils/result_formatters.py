@@ -13,8 +13,7 @@ from loguru import logger
 
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
-from lintro.models.core.tool_outcome import NoFiles
-from lintro.utils.result_reason import verdict_gap
+from lintro.utils.result_reason import NO_FILES_REASON, not_run_reason, verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -140,7 +139,7 @@ def print_tool_result(
         result is not None
         and issues_count == 0
         and success is not False
-        and not isinstance(result.outcome.execution, NoFiles)
+        and not_run_reason(result) != NO_FILES_REASON
     ):
         gap = verdict_gap(result)
         if gap is not None:
@@ -355,7 +354,7 @@ def print_tool_result(
         # If the tool reported a failure (e.g., parse error), do not claim pass
         if success is False:
             console_output_func(text="✗ Tool execution failed", color="red")
-        elif result is not None and isinstance(result.outcome.execution, NoFiles):
+        elif result is not None and not_run_reason(result) == NO_FILES_REASON:
             console_output_func(
                 text=("⚠️  No files processed (excluded by patterns)"),
             )

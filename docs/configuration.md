@@ -522,8 +522,9 @@ both inspected and unknown results, for comparison and storage.
 #### JSON output
 
 In `--output-format json` the tallies appear under `summary`, alongside `total_issues`,
-`total_net_resolved`, `total_remaining`, `timed_out_tools` and `residual_unknown_tools`
-(the tools the two derived totals could not cover; see
+`total_net_resolved`, `total_remaining`, `timed_out_tools`, `not_run_tools` (the tools
+whose file discovery matched nothing) and `residual_unknown_tools` (the tools the two
+derived totals could not cover; see
 [Mutate-then-verify](#mutate-then-verify-lintro-format)). `summary.total_fixed` carries
 the same value as `total_net_resolved` and is **deprecated**: read the new key. It will
 be removed in a later release. The `summary.health_score` object is **gone** — this is a
@@ -581,12 +582,23 @@ A timed-out tool reports:
   detected _before_ the timeout (for example the pre-fix check of a `format` run) are
   still reported.
 
-Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`, or
-`unavailable` (see `lintro.enums.tool_result_status.ToolResultStatus`). Missing binaries
-set `status: unavailable` and `unavailable: true`; they are not a lint failure unless
-`execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which also
-reports a below-minimum tool as `unavailable` instead of `skipped`. `lintro list-tools`
-table output has a matching Status column.
+Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`,
+`unavailable` or `not_run` (see `lintro.enums.tool_result_status.ToolResultStatus`).
+`not_run` means the tool checked no file: its file discovery matched nothing, or it
+declined after discovery and said it inspected no file (`ToolResult.inspected_files` set
+to `false`, as import-linter does without configuration). It is not a pass and not a
+skip, and it does not fail the run. Such a tool keeps `success: true`, `skipped: false`
+and `issues_count: 0`, carries `not_run_reason` (`no files matched`, or the tool's own
+reason for declining), and is named in `summary.not_run_tools`. Incomplete evidence
+wins: a result that also could not be fully parsed keeps `incomplete: true` (alongside
+its existing `ok`/`failed` status), never `not_run`, so consumers must check
+`incomplete` before treating `status: "ok"` as a clean pass. For complete runs,
+`status: "ok"` never covers a tool that said it checked nothing. A result whose coverage
+is unknown (a plugin that leaves `inspected_files` unset) still reads `ok`. Missing
+binaries set `status: unavailable` and `unavailable: true`; they are not a lint failure
+unless `execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which
+also reports a below-minimum tool as `unavailable` instead of `skipped`.
+`lintro list-tools` table output has a matching Status column.
 
 A per-tool object may carry `metadata.notes`: things to know about a complete result
 that are neither findings nor a failure. Each note is an object with `summary` (a few
@@ -2453,14 +2465,8 @@ Lintro also accepts `severity`, `confidence`, `tests`, `skips`, `configfile` and
 A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
 file given as the `configfile` option, is not scanned and gets no per-file entry in
 Bandit's report metrics. When that is true of every file Lintro passed, the run is
-reported as "no files": it passes without claiming any file was inspected. When only
-some files are excluded, the run is an ordinary one.
-
-A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
-file given as the `configfile` option, is not scanned and gets no per-file entry in
-Bandit's report metrics. When that is true of every file Lintro passed, the run is
-reported as "no files": it passes without claiming any file was inspected. When only
-some files are excluded, the run is an ordinary one.
+reported as "no files": it shows as NOT RUN and does not fail the run. When only some
+files are excluded, the run is an ordinary one.
 
 #### Semgrep Configuration
 
@@ -3457,7 +3463,7 @@ Stylelint resolves configuration per file (walking upward). Lintro supports:
 
 `.stylelintignore` (and the `ignoreFiles` config key) is honored by the underlying tool.
 When Stylelint's own ignore configuration excludes every file it was given, the run is
-reported as "no files": it passes without claiming any file was inspected. Lintro passes
+reported as "no files": it shows as NOT RUN and does not fail the run. Lintro passes
 `--allow-empty-input`, so a run excluded by `.stylelintignore` prints an empty report
 instead of failing on Stylelint's `AllFilesIgnoredError`, and a run excluded by
 `ignoreFiles` reports every file as `"ignored": true`. Lintro reads both as "no files".
@@ -3865,8 +3871,8 @@ present. No additional configuration is required for Lintro.
 
 `.htmlvalidateignore` is honored by the underlying tool. When it excludes every file
 Lintro passed, html-validate exits 1 with `No files matching patterns`; Lintro reports
-that run as "no files", passing without claiming any file was inspected. Any other error
-from html-validate still fails the run.
+that run as "no files", shown as NOT RUN without failing the run. Any other error from
+html-validate still fails the run.
 
 html-validate treats every path it is given as a glob, so a path holding a glob shape
 can fail to match itself, or match a different file (`[slug].html` matches `s.html`).
@@ -4030,9 +4036,9 @@ extended_capitalisation_policy = "lower"
 file it lints, even a clean or empty one. It prints an empty report, with a warning, for
 a file it skips: one `.sqlfluffignore` excludes, or one larger than
 `large_file_skip_byte_limit` (20,000 bytes by default). When SQLFluff skips every file
-Lintro passed, check and format runs are reported as "no files": they pass without
-claiming any file was inspected, and the reason quotes SQLFluff's first skip warning.
-When only some files are skipped, the run is an ordinary one.
+Lintro passed, check and format runs are reported as "no files": they show as NOT RUN
+without failing the run, and the reason quotes SQLFluff's first skip warning. When only
+some files are skipped, the run is an ordinary one.
 
 **Supported Dialects:**
 

@@ -481,7 +481,7 @@ def _strict_probe(name: str, **kwargs: object) -> ToolSnapshot:
 @pytest.mark.parametrize(
     ("changed", "black_note"),
     [
-        ("notes.txt", None),
+        ("notes.txt", "Tool: black | did not run: no files matched"),
         (
             "app.py",
             "Tool: black | unavailable: below minimum 24.0.0, found 2.0.0. "
@@ -494,15 +494,18 @@ def test_review_digest_names_strict_black_only_when_it_had_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     changed: str,
-    black_note: str | None,
+    black_note: str,
 ) -> None:
     """``lintro review`` under strict mode notes a blocked Black only with files.
+
+    Without Python files Black is not blocked: it matched no files, which the
+    digest names as such (#3579) rather than as unavailable.
 
     Args:
         tmp_path: Isolated project root.
         monkeypatch: Working-directory and probe control.
         changed: The one changed file in the review.
-        black_note: Expected digest note for Black, or None for none.
+        black_note: Expected digest note for Black.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LINTRO_ALLOW_VERSION_LAG", raising=False)
@@ -524,8 +527,8 @@ def test_review_digest_names_strict_black_only_when_it_had_files(
         for line in format_lint_results_for_prompt(results=results).splitlines()
         if line.startswith("Tool: black")
     ]
-    assert_that(black.success).is_equal_to(black_note is None)
-    assert_that(notes).is_equal_to([black_note] if black_note else [])
+    assert_that(black.success).is_equal_to(changed == "notes.txt")
+    assert_that(notes).is_equal_to([black_note])
 
 
 @pytest.mark.parametrize("loaded", [False, True])
