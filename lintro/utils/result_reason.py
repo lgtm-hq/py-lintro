@@ -210,6 +210,8 @@ def not_run_reason(result: ToolResult) -> str | None:
         and not result.issues
         and not result.initial_issues
         and not result.initial_issues_count
+        and not result.fixed_issues_count
+        and not result.remaining_issues_count
     )
     if not declined:
         return None

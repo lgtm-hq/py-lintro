@@ -590,13 +590,15 @@ to `false`, as import-linter does without configuration). It is not a pass and n
 skip, and it does not fail the run. Such a tool keeps `success: true`, `skipped: false`
 and `issues_count: 0`, carries `not_run_reason` (`no files matched`, or the tool's own
 reason for declining), and is named in `summary.not_run_tools`. Incomplete evidence
-wins: a result that also could not be fully parsed is reported with `incomplete: true`,
-never `not_run`. So `status: "ok"` never covers a tool that said it checked nothing. A
-result whose coverage is unknown (a plugin that leaves `inspected_files` unset) still
-reads `ok`. Missing binaries set `status: unavailable` and `unavailable: true`; they are
-not a lint failure unless `execution.strict_missing_tools` (or `--strict-missing-tools`)
-is enabled, which also reports a below-minimum tool as `unavailable` instead of
-`skipped`. `lintro list-tools` table output has a matching Status column.
+wins: a result that also could not be fully parsed keeps `incomplete: true` (alongside
+its existing `ok`/`failed` status), never `not_run`, so consumers must check
+`incomplete` before treating `status: "ok"` as a clean pass. For complete runs,
+`status: "ok"` never covers a tool that said it checked nothing. A result whose coverage
+is unknown (a plugin that leaves `inspected_files` unset) still reads `ok`. Missing
+binaries set `status: unavailable` and `unavailable: true`; they are not a lint failure
+unless `execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which
+also reports a below-minimum tool as `unavailable` instead of `skipped`.
+`lintro list-tools` table output has a matching Status column.
 
 A per-tool object may carry `metadata.notes`: things to know about a complete result
 that are neither findings nor a failure. Each note is an object with `summary` (a few

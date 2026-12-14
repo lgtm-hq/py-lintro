@@ -318,3 +318,34 @@ def test_a_decline_with_findings_is_not_not_run() -> None:
     ).contains(
         '"status": "failed"',
     )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        ToolResult(
+            name="demo",
+            success=True,
+            inspected_files=False,
+            fixed_issues_count=1,
+        ),
+        ToolResult(
+            name="demo",
+            success=True,
+            inspected_files=False,
+            remaining_issues_count=1,
+        ),
+    ],
+    ids=["fixed-count", "remaining-count"],
+)
+def test_a_decline_with_fix_accounting_is_not_not_run(
+    result: ToolResult,
+) -> None:
+    """Partial fix accounting is never classified as NOT RUN.
+
+    Args:
+        result: Synthetic result carrying nonzero fix/remaining counts.
+    """
+    assert_that(not_run_reason(result)).is_none()
+    payload = serialize_tool_result(result, action=Action.FIX)
+    assert_that(payload["status"]).is_not_equal_to(ToolResultStatus.NOT_RUN.value)
