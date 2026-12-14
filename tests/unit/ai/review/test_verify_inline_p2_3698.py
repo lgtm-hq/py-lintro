@@ -237,6 +237,79 @@ def test_p2_the_posting_policy_routes_to_notes_takes_no_inline_slot() -> None:
     assert_that(indices).is_equal_to((1,))
 
 
+def test_lowered_inline_floor_keeps_low_p2s_behind_medium_and_high() -> None:
+    """Low P2s that post inline under a ``low`` floor still rank last.
+
+    With ``review_inline_min_confidence: low`` every low P2 passes the
+    posting policy. Twelve of them ahead of a medium and a high P2 must not
+    fill the cap and cut the two higher-confidence findings.
+    """
+    findings = [_finding(confidence="low")] * MAX_VERIFICATION_FINDINGS + [
+        _finding(confidence="medium"),
+        _finding(confidence="high"),
+    ]
+    medium_index = MAX_VERIFICATION_FINDINGS
+    high_index = MAX_VERIFICATION_FINDINGS + 1
+
+    selected = select_for_verification(
+        findings=findings,
+        mode=ReviewVerifyMode.P1_AND_INLINE_P2,
+        policy=PostingPolicy(inline_min_confidence=ConfidenceLevel.LOW),
+    )
+
+    assert_that(selected).is_length(MAX_VERIFICATION_FINDINGS)
+    assert_that(selected[:2]).is_equal_to((medium_index, high_index))
+    assert_that(selected).does_not_contain(MAX_VERIFICATION_FINDINGS - 1)
+
+
+@pytest.mark.parametrize(
+    "inline_floor",
+    [ConfidenceLevel.MEDIUM, ConfidenceLevel.LOW],
+    ids=["default-floor", "lowered-floor"],
+)
+def test_p2s_the_evidence_gate_demotes_take_no_inline_slot(
+    inline_floor: ConfidenceLevel,
+) -> None:
+    """An unevidenced code-smell P2 is ranked by its gated outcome.
+
+    The P2 evidence gate runs after verification and turns an unevidenced
+    code-smell P2 into a P3 note, so twelve of them must not fill the cap
+    ahead of a real high-confidence logic-bug P2. A low-confidence P2 still
+    ranks after the logic bug, whatever the inline floor.
+
+    Args:
+        inline_floor: The posting policy's inline confidence floor.
+    """
+    smells = [
+        _finding(
+            category="code-smell",
+            confidence="medium",
+            evidence_claimed=False,
+        ),
+    ] * MAX_VERIFICATION_FINDINGS
+    findings = [
+        *smells,
+        _finding(confidence="low"),
+        _finding(category="logic-bug", confidence="high"),
+    ]
+    low_index = MAX_VERIFICATION_FINDINGS
+    logic_bug_index = MAX_VERIFICATION_FINDINGS + 1
+
+    ranked = rank_for_verification(
+        findings=findings,
+        mode=ReviewVerifyMode.P1_AND_INLINE_P2,
+        policy=PostingPolicy(inline_min_confidence=inline_floor),
+    )
+    selected = select_for_verification(
+        findings=findings,
+        mode=ReviewVerifyMode.P1_AND_INLINE_P2,
+        policy=PostingPolicy(inline_min_confidence=inline_floor),
+    )
+
+    assert_that(selected).contains(logic_bug_index)
+    assert_that(ranked).is_equal_to((logic_bug_index, low_index))
+
+
 def test_questions_and_inline_p3s_are_not_selected() -> None:
     """Questions never move the verdict; an inline P3 cannot request changes."""
     findings = [

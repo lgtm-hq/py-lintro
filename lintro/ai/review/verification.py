@@ -49,21 +49,26 @@ from lintro.ai.review.models.coverage_degradation import (
     SYNTHESIS_CHUNK_INDEX,
     CoverageDegradation,
 )
-from lintro.ai.review.models.review_finding import ReviewFinding, Severity
+from lintro.ai.review.models.review_finding import ReviewFinding
 from lintro.ai.review.models.verification_outcome import (
     VerificationSummary,
 )
-from lintro.ai.review.posting_policy import PostingPolicy, coerce_confidence
+from lintro.ai.review.posting_policy import PostingPolicy
 from lintro.ai.review.prompt_redaction import redact_prompt_text
 from lintro.ai.review.verification_prompt import render_verification_findings
 from lintro.ai.review.verification_response import (
     apply_verification_verdicts,
     parse_verification_answer,
 )
+from lintro.ai.review.verification_selection import (
+    MAX_VERIFICATION_FINDINGS,
+    cut_label,
+    rank_for_verification,
+    select_for_verification,
+)
 from lintro.ai.sanitize import make_boundary_marker
 from lintro.ai.token_budget import estimate_tokens
 from lintro.config.review_config import ReviewVerifyMode
-from lintro.enums.confidence_level import ConfidenceLevel
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Sequence
@@ -88,20 +93,8 @@ __all__ = [
     "verification_degradations",
 ]
 
-#: Upper bound on findings put to the verifier in one call. Past it the
-#: lowest-priority selections (low-confidence P3s first) are left unverified
-#: rather than making the call unanswerable, and are named as cut.
-MAX_VERIFICATION_FINDINGS = 12
-
 #: Completion budget for the answer: a few lines per finding.
 _MAX_TOKENS = 4_096
-
-#: Modes that rank inline P2s after the P1s. ``P1_AND_LOW_CONFIDENCE`` is the
-#: deprecated alias the config loader maps; a caller that builds the options
-#: directly still gets the corrected selection.
-_INLINE_P2_MODES = frozenset(
-    {ReviewVerifyMode.P1_AND_INLINE_P2, ReviewVerifyMode.P1_AND_LOW_CONFIDENCE},
-)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -161,87 +154,6 @@ class VerificationPass:
 
 class VerificationInterruptedError(Exception):
     """The run's stop event won the race against the provider call."""
-
-
-def rank_for_verification(
-    *,
-    findings: Sequence[ReviewFinding],
-    mode: ReviewVerifyMode,
-    policy: PostingPolicy | None = None,
-) -> tuple[int, ...]:
-    """Return every finding the mode makes eligible, highest priority first.
-
-    Questions are never verified: they carry no severity and never move the
-    verdict. In the default mode the order follows what the posting policy
-    will do with each finding (#3698): P1s first (they decide "Blocked"),
-    then the P2s it posts inline (they request changes), medium confidence
-    before high and then payload order, then low-confidence findings by
-    severity, which the policy keeps in the notes block. A cap therefore
-    cuts a finding that never posts inline before one that does.
-
-    Args:
-        findings: The round's findings, in order.
-        mode: Which findings to verify.
-        policy: The run's posting policy; ``None`` uses the default policy.
-
-    Returns:
-        Indices into ``findings``, uncapped.
-    """
-    if mode is ReviewVerifyMode.OFF:
-        return ()
-    policy = policy if policy is not None else PostingPolicy()
-    widened = mode in _INLINE_P2_MODES
-    ranked: list[tuple[int, int, int]] = []
-    for index, finding in enumerate(findings):
-        if finding.is_question:
-            continue
-        confidence = coerce_confidence(raw=finding.confidence)
-        if finding.severity is Severity.P1:
-            ranked.append((0, 0, index))
-        elif not widened:
-            continue
-        elif finding.severity is Severity.P2 and policy.posts_inline(
-            finding=finding,
-        ):
-            ranked.append((1, confidence.numeric_order, index))
-        elif confidence is ConfidenceLevel.LOW:
-            band = 0 if finding.severity is Severity.P2 else 1
-            ranked.append((2, band, index))
-    ranked.sort()
-    return tuple(index for _, _, index in ranked)
-
-
-def select_for_verification(
-    *,
-    findings: Sequence[ReviewFinding],
-    mode: ReviewVerifyMode,
-    policy: PostingPolicy | None = None,
-) -> tuple[int, ...]:
-    """Return the indices of the findings the pass will verify.
-
-    Args:
-        findings: The round's findings, in order.
-        mode: Which findings to verify.
-        policy: The run's posting policy; ``None`` uses the default policy.
-
-    Returns:
-        The first :data:`MAX_VERIFICATION_FINDINGS` indices of
-        :func:`rank_for_verification`.
-    """
-    ranked = rank_for_verification(findings=findings, mode=mode, policy=policy)
-    return ranked[:MAX_VERIFICATION_FINDINGS]
-
-
-def cut_label(*, finding: ReviewFinding) -> str:
-    """Name a finding the cap left unverified, compactly enough to persist.
-
-    Args:
-        finding: The cut finding.
-
-    Returns:
-        ``"<severity> <file>:<line>"``, e.g. ``"P2 pkg/api.py:12"``.
-    """
-    return f"{finding.severity} {finding.file}:{finding.line}"
 
 
 def verification_degradations(

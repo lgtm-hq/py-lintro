@@ -835,9 +835,14 @@ review:
   [confidence gate](#confidence-gate-on-inline-posting) will post inline — the findings
   that request changes — medium confidence before high, then, only while slots remain,
   the findings the reviewer marked `confidence: low` (P2s before P3s), which the gate
-  keeps in the notes block. At most 12 per round. `p1` re-checks the P1s only. `off`
-  skips the call. Questions are never re-checked: they carry no severity and never move
-  the verdict.
+  keeps in the notes block at its default floor
+  (`review_inline_min_confidence: medium`). Low-confidence findings rank last even when
+  that floor is lowered to `low` and they post inline, so they never take a slot from a
+  medium or high P2. A P2 counts as inline only after the severity gates that run after
+  verification: an unevidenced `code-smell`, `test-gap` or `contract-drift` P2 that the
+  P2 evidence gate turns into a P3 note takes no inline slot. At most 12 per round. `p1`
+  re-checks the P1s only. `off` skips the call. Questions are never re-checked: they
+  carry no severity and never move the verdict.
 - `p1+low-confidence`, the old default, is **deprecated**: it is accepted as an alias of
   `p1+inline-p2` and logs a warning. Its selection verified low-confidence findings that
   never post inline and never verified the P2s that do, so it is aliased rather than
