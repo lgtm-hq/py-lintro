@@ -61,7 +61,10 @@ __all__ = [
 #: Upper bound on files per batched invocation. The argv limit alone would
 #: allow thousands of files in one process, but the plugin's timeout applies
 #: to each invocation, so a batch must stay small enough to finish inside the
-#: deadline that used to cover a single file.
+#: deadline that used to cover a single file. pydoclint, the first adopter,
+#: checks lintro's own 2,541 files in about 13 s in one sequential pass, so a
+#: full batch takes about 1.3 s against its 30 s timeout. A batch that still
+#: times out is re-run per file, each run with the full per-file deadline.
 DEFAULT_MAX_FILES_PER_BATCH: int = 256
 
 
@@ -336,6 +339,7 @@ def run_batched_check(
     policy: PerFileCheckPolicy = DEFAULT_CHECK_POLICY,
     max_files: int = DEFAULT_MAX_FILES_PER_BATCH,
     budget: int | None = None,
+    crashed: Callable[[str], bool] | None = None,
 ) -> ToolResult:
     """Check the prepared files in batches and aggregate the outcome.
 
@@ -346,6 +350,11 @@ def run_batched_check(
     recognised verdict (a crash, an unexpected exit status, a malformed report,
     a launch error or a timeout) is re-run one file at a time, so the result is
     the one the per-file runner would have produced for those files.
+
+    The batch verdict comes from the exit status and the parsed findings, so a
+    run that reported some findings and then died with a findings exit status
+    would look complete. A tool may only adopt this runner if it cannot emit
+    such a partial report, or if ``crashed`` recognises one from its output.
 
     Args:
         ctx: Prepared execution context from ``BaseToolPlugin.prepare``.
@@ -358,6 +367,9 @@ def run_batched_check(
         max_files: Most files one invocation may hold.
         budget: Total argv-byte budget per command line. Defaults to the
             OS-derived budget.
+        crashed: Recognises a batch's output as a crash even when its exit
+            status and findings look like a verdict. Such a batch is re-run
+            one file at a time.
 
     Returns:
         ToolResult carrying every issue found across the prepared files.
@@ -393,14 +405,17 @@ def run_batched_check(
             issues_imply_failure=policy.issues_imply_failure,
             findings_exit_codes=policy.findings_exit_codes,
         )
-        if outcome.error is None and not outcome.timed_out:
+        crash_reported = crashed is not None and crashed(outcome.output)
+        if outcome.error is None and not outcome.timed_out and not crash_reported:
             if outcome.inspected_files is True:
                 plugin._record_checked(batch)
             # The path is only used to name skipped or failed entries, which
             # a recognised verdict never produces.
             aggregated.add_file_result(batch[0], outcome)
             return
-        reason = "timed out" if outcome.timed_out else outcome.error
+        reason = (
+            "timed out" if outcome.timed_out else outcome.error or "reported a crash"
+        )
         logger.debug(
             f"[{plugin.definition.name}] Batch of {len(batch)} file(s) {reason}; "
             "re-running it one file at a time",

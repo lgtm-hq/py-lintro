@@ -18,12 +18,12 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pydoclint.pydoclint_issue import PydoclintIssue
 from lintro.parsers.pydoclint.pydoclint_parser import parse_pydoclint_output
 from lintro.plugins.base import PreparedExecution
-from lintro.tools.core.check_runner import (
-    PerFileCheckPolicy,
-    run_batched_check,
-    run_per_file_check,
+from lintro.tools.core.check_runner import run_batched_check, run_per_file_check
+from lintro.tools.pydoclint.definition import (
+    PYDOCLINT_CHECK_POLICY,
+    PydoclintPlugin,
+    pydoclint_crashed,
 )
-from lintro.tools.pydoclint.definition import PydoclintPlugin
 from tests.integration._tools import require_tool
 
 pytestmark = require_tool("pydoclint")
@@ -158,36 +158,46 @@ def _per_file(plugin: PydoclintPlugin, ctx: PreparedExecution) -> ToolResult:
         plugin=plugin,
         command=lambda file_path: [*prefix, file_path],
         parse=lambda output: parse_pydoclint_output(output=output),
-        policy=PerFileCheckPolicy(issues_imply_failure=True),
+        policy=PYDOCLINT_CHECK_POLICY,
     )
 
 
-@pytest.mark.parametrize("max_files", [256, 2], ids=["one-batch", "many-batches"])
-def test_batched_findings_match_per_file_findings(
-    fixture_tree: Path,
-    max_files: int,
-) -> None:
-    """Both runners report the same findings in the same order.
+def test_plugin_check_matches_per_file_findings(fixture_tree: Path) -> None:
+    """The production check path reports what one run per file reports.
 
     Args:
         fixture_tree: Root of the fixture tree.
-        max_files: Batch size cap for the batched run.
+    """
+    plugin = PydoclintPlugin()
+    per_file = _per_file(plugin, _prepare(plugin, fixture_tree))
+
+    batched = PydoclintPlugin().check([str(fixture_tree)], {})
+
+    assert_that(_findings(batched)).is_equal_to(_findings(per_file))
+    assert_that(_verdict(batched)).is_equal_to(_verdict(per_file))
+
+
+def test_many_small_batches_match_per_file_findings(fixture_tree: Path) -> None:
+    """Splitting the tree across several invocations changes nothing.
+
+    Args:
+        fixture_tree: Root of the fixture tree.
     """
     plugin = PydoclintPlugin()
     ctx = _prepare(plugin, fixture_tree)
-
     per_file = _per_file(plugin, ctx)
+
     batched = run_batched_check(
         ctx,
         plugin=plugin,
         command_prefix=plugin._build_command(),
         parse=lambda output: parse_pydoclint_output(output=output),
-        policy=PerFileCheckPolicy(issues_imply_failure=True),
-        max_files=max_files,
+        policy=PYDOCLINT_CHECK_POLICY,
+        max_files=2,
+        crashed=pydoclint_crashed,
     )
 
     assert_that(_findings(batched)).is_equal_to(_findings(per_file))
-    assert_that(sorted(_findings(batched))).is_equal_to(sorted(_findings(per_file)))
     assert_that(_verdict(batched)).is_equal_to(_verdict(per_file))
 
 

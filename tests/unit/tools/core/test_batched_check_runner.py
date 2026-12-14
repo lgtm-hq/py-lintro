@@ -19,7 +19,7 @@ from assertpy import assert_that
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.core.argv_batching import argv_cost
 from lintro.tools.core.check_runner import plan_batches
-from lintro.tools.pydoclint.definition import PydoclintPlugin
+from lintro.tools.pydoclint.definition import PydoclintPlugin, pydoclint_crashed
 
 #: Command prefix the pydoclint plugin builds with its default options.
 PREFIX: list[str] = ["pydoclint", "--quiet"]
@@ -314,3 +314,37 @@ def test_a_launch_error_on_a_batch_falls_back(modules: list[Path]) -> None:
 
     assert_that(result.execution_failed).is_false()
     assert_that(result.issues_count).is_equal_to(len(modules))
+
+
+def test_a_batch_that_crashed_after_reporting_findings_falls_back(
+    modules: list[Path],
+) -> None:
+    """Partial findings followed by a traceback are not taken as a verdict.
+
+    Args:
+        modules: Modules the runner is pointed at.
+    """
+    plugin = PydoclintPlugin()
+    partial = (
+        _finding(str(modules[0]))
+        + "Traceback (most recent call last):\nBrokenPipeError: [Errno 32]\n"
+    )
+    fake = _fake_pydoclint(batch=SubprocessResult(1, partial, "", partial))
+
+    with patch.object(plugin, "_run_subprocess_result", side_effect=fake):
+        result = plugin.check([str(path) for path in modules], {})
+
+    assert_that(result.execution_failed).is_false()
+    assert_that(sorted(issue.file for issue in result.issues)).is_equal_to(
+        sorted(str(path) for path in modules),
+    )
+
+
+def test_pydoclint_crash_detection_ignores_ordinary_findings() -> None:
+    """Only a real traceback line marks a run as crashed."""
+    findings = _finding("pkg/traceback.py")
+
+    assert_that(pydoclint_crashed(findings)).is_false()
+    assert_that(
+        pydoclint_crashed(findings + "Traceback (most recent call last):\n"),
+    ).is_true()

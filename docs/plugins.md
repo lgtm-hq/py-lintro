@@ -559,12 +559,17 @@ return run_batched_check(
     plugin=self,
     command_prefix=self._build_command(),
     parse=lambda output: parse_pydoclint_output(output=output),
-    policy=PerFileCheckPolicy(issues_imply_failure=True),
+    policy=PYDOCLINT_CHECK_POLICY,
+    crashed=pydoclint_crashed,
 )
 ```
 
-Check that the tool reads its configuration the same way for a batch as for one file
-before switching. pydoclint, for example, reads `pyproject.toml` from the working
+The batch verdict comes from the exit status and the parsed findings, so a run that
+printed some findings and then died with a findings exit status would look complete.
+Adopt the runner only for a tool that cannot emit such a partial report, or pass
+`crashed`, a predicate over the output that recognises one (pydoclint's looks for a
+Python traceback). Also check that the tool reads its configuration the same way for a
+batch as for one file. pydoclint, for example, reads `pyproject.toml` from the working
 directory, not from the paths it is given.
 
 ### Per-file fix runs

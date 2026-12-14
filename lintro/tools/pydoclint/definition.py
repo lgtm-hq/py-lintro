@@ -10,6 +10,7 @@ See docs/tool-analysis/pydoclint-analysis.md for recommended settings.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from lintro.enums.capability import Cap
@@ -26,6 +27,29 @@ from lintro.tools.core.check_runner import PerFileCheckPolicy, run_batched_check
 # Constants for Pydoclint configuration
 PYDOCLINT_DEFAULT_TIMEOUT: int = 30
 PYDOCLINT_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
+
+#: How a pydoclint invocation's outcome is classified: any parsed finding
+#: fails the run, whatever the exit status.
+PYDOCLINT_CHECK_POLICY: PerFileCheckPolicy = PerFileCheckPolicy(
+    issues_imply_failure=True,
+)
+
+#: An uncaught exception in pydoclint exits 1, the same status as findings.
+#: pydoclint prints findings only after checking every file, but a crash while
+#: printing them could leave a partial report that looks like a verdict.
+_PYTHON_TRACEBACK = re.compile(r"^Traceback \(most recent call last\):$", re.MULTILINE)
+
+
+def pydoclint_crashed(output: str) -> bool:
+    """Tell whether a pydoclint run died with an uncaught exception.
+
+    Args:
+        output: Combined output of the run.
+
+    Returns:
+        Whether the output carries a Python traceback.
+    """
+    return bool(_PYTHON_TRACEBACK.search(output))
 
 
 @register_tool
@@ -118,7 +142,8 @@ class PydoclintPlugin(BaseToolPlugin):
             plugin=self,
             command_prefix=self._build_command(),
             parse=lambda output: parse_pydoclint_output(output=output),
-            policy=PerFileCheckPolicy(issues_imply_failure=True),
+            policy=PYDOCLINT_CHECK_POLICY,
+            crashed=pydoclint_crashed,
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
