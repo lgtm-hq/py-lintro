@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +13,7 @@ from lintro.enums.tool_status import ToolStatus
 from lintro.tools.oxlint import doctor as oxlint_doctor
 from lintro.tools.oxlint.doctor import (
     TSGOLINT_INSTALL_HINT,
+    TYPESCRIPT_MIN_VERSION,
     OxlintCheckResult,
     check_oxlint_type_aware,
     oxlintrc_type_aware_enabled,
@@ -181,6 +183,56 @@ def test_check_typescript_unparseable_is_unknown() -> None:
     assert_that(_status(results, "oxlint.type-aware.typescript")).is_equal_to(
         ToolStatus.UNKNOWN,
     )
+
+
+def test_check_typescript_prerelease_of_minimum_is_incompatible() -> None:
+    """A beta of the minimum TypeScript is below it, not equal to it (#3566)."""
+    with (
+        patch(f"{MODULE}.oxlintrc_type_aware_enabled", return_value=False),
+        patch(f"{MODULE}._resolve_tsgolint", return_value="tsgolint"),
+        patch(
+            f"{MODULE}._detect_typescript_version",
+            return_value=f"{TYPESCRIPT_MIN_VERSION}-beta",
+        ),
+    ):
+        results = check_oxlint_type_aware(option_enabled=True)
+
+    assert_that(_status(results, "oxlint.type-aware.typescript")).is_equal_to(
+        ToolStatus.INCOMPATIBLE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        ("Version 9.9.9\n", "9.9.9"),
+        ("Version 9.9.9-beta\n", "9.9.9-beta"),
+        ("Version 9.9.9-dev.20260101\n", "9.9.9-dev.20260101"),
+    ],
+)
+def test_detect_typescript_version_keeps_the_tsc_prerelease(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    printed: str,
+    expected: str,
+) -> None:
+    """``tsc --version`` is read with its pre-release suffix (#3566).
+
+    Args:
+        tmp_path: Working directory with no ``node_modules``.
+        monkeypatch: Changes into ``tmp_path``.
+        printed: What ``tsc --version`` prints.
+        expected: The version the doctor must read.
+    """
+    monkeypatch.chdir(tmp_path)
+    completed = SimpleNamespace(returncode=0, stdout=printed, stderr="")
+    with (
+        patch(f"{MODULE}.shutil.which", return_value="/usr/bin/tsc"),
+        patch(f"{MODULE}.subprocess.run", return_value=completed),
+    ):
+        version = oxlint_doctor._detect_typescript_version()
+
+    assert_that(version).is_equal_to(expected)
 
 
 # =============================================================================

@@ -42,9 +42,63 @@ from lintro.utils.tool_snapshots import known_bad_install_hint
 # Sentinel value for unknown/unspecified version requirements
 VERSION_UNKNOWN: str = "unknown"
 
+#: A pre-release suffix in the forms tools print (#3566): semver style
+#: (``-rc.1``, ``-rc1``, ``-beta.2``, ``-alpha``, ``-dev``) or PEP 440 style
+#: (``rc1``, ``a1``, ``b2``, ``.dev0``). Extraction keeps only these, and
+#: :func:`parse_version` accepts a hyphen only in front of one of them, so a
+#: suffix extraction keeps is always one the parser can order. Every form is
+#: one the PEP 440 normaliser in ``packaging`` reads (``-rc.1`` is ``rc1``,
+#: ``-alpha`` is ``a0``, ``-preview`` and ``-pre`` are ``rc0``, ``-dev`` is
+#: ``.dev0``), so the mapping is PEP 440's own. The lookahead stops a word
+#: that merely starts with a tag (``-device``, ``-prefix``) from counting as
+#: one. A release-channel or build tag such as ``-stable``, ``-nightly`` or
+#: ``-5-gabc123`` is not in the list: extraction leaves it out, and
+#: :func:`parse_version` refuses it. A pre-release may carry a dev part, as
+#: PEP 440 allows (``rc1.dev2``, ``-rc.1.dev2``); it sorts below ``rc1``. The
+#: dev part is tried first, so the longest valid suffix is the one kept.
+PRERELEASE_SUFFIX_PATTERN: str = (
+    r"(?i:(?:[-_.]?(?:alpha|beta|preview|pre|rc)(?:[-_.]?\d+)?|(?:a|b|c)\d+)"
+    r"(?:[-_.]?dev(?:[-_.]?\d+)?)?"
+    r"|[-_.]?dev(?:[-_.]?\d+)?)(?![A-Za-z0-9])"
+)
+
+#: A pre-release tag with a number, right after the text extraction kept.
+#: When one is there, the suffix was not one extraction understands in full
+#: (``2.7.0.dev1rc1``), and reading the release in front of it would drop the
+#: pre-release; the output is reported as having no readable version instead.
+_DANGLING_PRERELEASE_RE: re.Pattern[str] = re.compile(
+    r"(?i:[-_.]?(?:alpha|beta|preview|pre|rc|dev|a|b|c)[-_.]?\d)",
+)
+
 # Common regex pattern for tools that output simple version numbers
-# Matches version strings like "1.2.3", "0.14.0", "25.1", etc.
-VERSION_NUMBER_PATTERN: str = r"(\d+(?:\.\d+)*)"
+# Matches version strings like "1.2.3", "0.14.0", "25.1", "2.7.0-rc.1", etc.
+VERSION_NUMBER_PATTERN: str = rf"(\d+(?:\.\d+)*(?:{PRERELEASE_SUFFIX_PATTERN})?)"
+
+#: Release segment only, for tools whose hyphenated tag is not a pre-release.
+_RELEASE_ONLY_PATTERN: str = r"(\d+(?:\.\d+)*)"
+
+#: The whole version text :func:`parse_version` accepts with a hyphen in it.
+_VERSION_TEXT_RE: re.Pattern[str] = re.compile(
+    rf"\d+(?:\.\d+)*(?:{PRERELEASE_SUFFIX_PATTERN})?",
+)
+
+#: CSI (``ESC [ ... final``) and OSC (``ESC ] ... BEL`` or ``ESC \``)
+#: terminal escape sequences, plus any other two-byte ``ESC x`` escape.
+#: Colour codes such as ``ESC[31m`` would otherwise read as version ``31``.
+_TERMINAL_ESCAPE_RE: re.Pattern[str] = re.compile(
+    "|".join(
+        (
+            r"\x1b\[[0-?]*[ -/]*[@-~]",
+            r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?",
+            r"\x1b[@-Z\\-_]",
+        ),
+    ),
+)
+
+#: Tools whose version carries a release-channel tag, not a pre-release:
+#: ``rustfmt 1.8.0-beta`` is the rustfmt shipped on the beta toolchain, and
+#: the same rustfmt number ships on every channel. Its suffix is left out.
+TOOLS_WITH_CHANNEL_SUFFIX: frozenset[ToolName] = frozenset({ToolName.RUSTFMT})
 
 # Tools that use the simple version number pattern
 TOOLS_WITH_SIMPLE_VERSION_PATTERN: set[ToolName] = {
@@ -390,12 +444,20 @@ def printed_output_excerpt(output: str, *, limit: int = 200) -> str:
 def parse_version(version_str: str) -> Version:
     """Parse a version string into a comparable Version object.
 
-    Uses the standard packaging library for robust version parsing that
-    handles PEP 440 compliant versions including pre-release, post-release,
-    and development versions.
+    Every version lintro compares goes through here, so the minimum check,
+    the known-bad list and the upgrade advisory share one ordering: PEP 440
+    as implemented by ``packaging``.
+
+    A pre-release keeps its identity (#3566): the semver forms tools print
+    (``-rc.1``, ``-rc1``, ``-beta.2``, ``-alpha``, ``-dev``) read as their
+    PEP 440 equivalents (``rc1``, ``rc1``, ``b2``, ``a0``, ``.dev0``), so
+    ``2.7.0-rc.1`` is a pre-release of 2.7.0 and sorts below it. Build
+    metadata after ``+`` is dropped and never affects ordering. Any other
+    hyphenated tag (``-nightly``, ``-5-gabc123``) raises instead of reading
+    as the release it is attached to: an unknown version is never clean.
 
     Args:
-        version_str: Version string like "1.2.3", "0.14.0", or "v1.0.0-alpha"
+        version_str: Version string like "1.2.3", "v0.14.0" or "2.7.0-rc.1".
 
     Returns:
         Version: Comparable Version object from packaging library.
@@ -408,21 +470,22 @@ def parse_version(version_str: str) -> Version:
         <Version('1.2.3')>
         >>> parse_version("v0.14.0")
         <Version('0.14.0')>
+        >>> parse_version("2.7.0-rc.1")
+        <Version('2.7.0rc1')>
     """
-    # Strip common prefixes and suffixes that packaging can't handle
     cleaned = version_str.strip()
 
     # Handle optional leading 'v' (e.g., "v1.2.3")
     if cleaned.lower().startswith("v"):
         cleaned = cleaned[1:]
 
-    # Handle pre-release suffixes with hyphens (convert to PEP 440 format)
-    # e.g., "1.0.0-alpha" -> "1.0.0a0", "1.0.0-beta.1" -> "1.0.0b1"
-    cleaned = cleaned.split("+")[0]  # Remove build metadata
-    if "-" in cleaned:
-        base, suffix = cleaned.split("-", 1)
-        # Try to use just the base version for simpler comparison
-        cleaned = base
+    # Build metadata ("+build.5") never orders a version.
+    cleaned = cleaned.split("+", 1)[0]
+
+    # A hyphen is accepted only in front of a known pre-release tag; anything
+    # else (a channel or git-describe tag) is not a version lintro can order.
+    if "-" in cleaned and _VERSION_TEXT_RE.fullmatch(cleaned) is None:
+        raise ValueError(f"Unable to parse version string: {version_str!r}")
 
     try:
         return Version(cleaned)
@@ -454,6 +517,28 @@ def compare_versions(version1: str, version2: str) -> int:
     v1 = parse_version(version1)
     v2 = parse_version(version2)
     return (v1 > v2) - (v1 < v2)
+
+
+def _readable_version(version: str | None) -> str | None:
+    """Keep an extracted version only when :func:`parse_version` can order it.
+
+    A version the gate cannot order is reported as unreadable, through the
+    same path as output with no version in it, rather than raising out of
+    the comparison or reading as a release (#2996, #3566).
+
+    Args:
+        version: Version text extracted from the tool's output, or None.
+
+    Returns:
+        The version text unchanged, or None when it is missing or unparseable.
+    """
+    if not version:
+        return None
+    try:
+        parse_version(version)
+    except ValueError:
+        return None
+    return version
 
 
 def check_tool_version(
@@ -581,7 +666,9 @@ def check_tool_version(
         parser_tool_name: str | ToolName = (
             normalized_tool_name if normalized_tool_name is not None else tool_name
         )
-        info.current_version = extract_version_from_output(output, parser_tool_name)
+        info.current_version = _readable_version(
+            extract_version_from_output(output, parser_tool_name),
+        )
 
         if not info.current_version:
             info.parse_failed = True
@@ -666,8 +753,33 @@ def check_tool_version(
     return info
 
 
+def _whole_version(match: re.Match[str]) -> str | None:
+    """Return the matched version unless a pre-release tag was left behind.
+
+    The suffix pattern keeps the longest pre-release it understands. When a
+    tag with a number still follows (``2.7.0.dev1rc1``), the kept text would
+    read as an earlier or final release, so no version is returned and the
+    output counts as unreadable (#3566).
+
+    Args:
+        match: A match whose group 1 is the version text.
+
+    Returns:
+        The version text, or None when a pre-release tag follows it.
+    """
+    if _DANGLING_PRERELEASE_RE.match(match.string, match.end(1)):
+        return None
+    return match.group(1)
+
+
 def extract_version_from_output(output: str, tool_name: str | ToolName) -> str | None:
     """Extract version string from tool --version output.
+
+    Terminal escape sequences are removed first, so a colour code is never
+    read as a version. A pre-release suffix the tool prints (``2.7.0-rc.1``,
+    ``2.6.5rc1``, ``2.0.0.dev0``) is kept, so :func:`parse_version` sees the
+    pre-release rather than the final release (#3566); build metadata after
+    ``+`` and channel or git-describe tags are left out.
 
     Args:
         output: Raw output from tool --version
@@ -676,45 +788,56 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
     Returns:
         Optional[str]: Extracted version string, or None if not found
     """
-    output = output.strip()
+    output = _TERMINAL_ESCAPE_RE.sub("", output).strip()
     tool_name = normalize_tool_name(tool_name)
+    suffix = rf"(?:{PRERELEASE_SUFFIX_PATTERN})?"
 
     # Tool-specific patterns first (most reliable)
     if tool_name == ToolName.BLACK:
         # black: "black, 25.9.0 (compiled: yes)"
-        match = re.search(r"black,\s+(\d+(?:\.\d+)*)", output, re.IGNORECASE)
+        match = re.search(rf"black,\s+(\d+(?:\.\d+)*{suffix})", output, re.IGNORECASE)
         if match:
-            return match.group(1)
+            return _whole_version(match)
 
     elif tool_name in TOOLS_WITH_SIMPLE_VERSION_PATTERN:
         # Tools with simple version output (see TOOLS_WITH_SIMPLE_VERSION_PATTERN)
-        match = re.search(VERSION_NUMBER_PATTERN, output)
+        pattern = (
+            _RELEASE_ONLY_PATTERN
+            if tool_name in TOOLS_WITH_CHANNEL_SUFFIX
+            else VERSION_NUMBER_PATTERN
+        )
+        match = re.search(pattern, output)
         if match:
-            return match.group(1)
+            return (
+                match.group(1)
+                if tool_name in TOOLS_WITH_CHANNEL_SUFFIX
+                else _whole_version(match)
+            )
 
     elif tool_name == ToolName.MARKDOWNLINT:
         # markdownlint-cli2: "markdownlint-cli2 v0.19.1 (markdownlint v0.39.0)"
         # Extract the cli2 version (first version number after "v")
         match = re.search(
-            r"markdownlint-cli2\s+v(\d+(?:\.\d+)*)",
+            rf"markdownlint-cli2\s+v(\d+(?:\.\d+)*{suffix})",
             output,
             re.IGNORECASE,
         )
         if match:
-            return match.group(1)
+            return _whole_version(match)
         # Fallback: look for any version pattern
-        match = re.search(r"v(\d+(?:\.\d+)+)", output)
+        match = re.search(rf"v(\d+(?:\.\d+)+{suffix})", output)
         if match:
-            return match.group(1)
+            return _whole_version(match)
 
     elif tool_name == ToolName.CLIPPY:
         # For clippy, we check Rust version instead (clippy is tied to Rust)
         # rustc --version outputs: "rustc 1.92.0 (ded5c06cf 2025-12-08)"
         # cargo clippy --version outputs: "clippy 0.1.92 (ded5c06cf2 2025-12-08)"
-        # Extract Rust version from rustc output
-        match = re.search(r"rustc\s+(\d+(?:\.\d+)*)", output, re.IGNORECASE)
+        # Extract Rust version from rustc output; a beta toolchain prints
+        # "rustc 1.93.0-beta.3", a pre-release of 1.93.0.
+        match = re.search(rf"rustc\s+(\d+(?:\.\d+)*{suffix})", output, re.IGNORECASE)
         if match:
-            return match.group(1)
+            return _whole_version(match)
         # Fallback: try clippy version format (0.1.X -> 1.X.0)
         # Clippy uses 0.1.X where X is the Rust minor version
         match = re.search(r"clippy\s+0\.1\.(\d+)", output, re.IGNORECASE)
@@ -723,8 +846,8 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
 
     # Fallback: look for version-like pattern (more restrictive)
     # Match version numbers that look reasonable: 1.2.3, 0.14, 25.1, etc.
-    match = re.search(r"\b(\d+(?:\.\d+){0,3})\b", output)
+    match = re.search(rf"\b(\d+(?:\.\d+){{0,3}}{suffix})\b", output)
     if match:
-        return match.group(1)
+        return _whole_version(match)
 
     return None

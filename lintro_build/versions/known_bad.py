@@ -7,9 +7,11 @@ it reaches ``manifest.json``.
 ``versions`` uses one deliberately small grammar, enforced here and again by
 the runtime (``lintro.tools.core.manifest_models``) before it hands the
 string to ``packaging``: comma-separated clauses, each ``==``, ``!=``, ``<``,
-``<=``, ``>`` or ``>=`` followed by a plain numeric release ``N(.N)*``, with a
-trailing ``.*`` allowed only after ``==`` and ``!=``. Nothing else: no
-``~=``, no pre-release, post-release, epoch or local parts. Every string the
+``<=``, ``>`` or ``>=`` followed by a numeric release ``N(.N)*``, optionally
+with one canonical PEP 440 pre-release part ``aN``, ``bN`` or ``rcN``
+(``==2.7.0rc1``, #3566), or with a trailing ``.*`` allowed only after ``==``
+and ``!=``. Nothing else: no ``~=``, no dev, post-release, epoch or local
+parts, and no semver spelling such as ``2.7.0-rc.1``. Every string the
 grammar accepts is a valid ``packaging`` specifier, so a generated manifest
 never holds an entry the runtime rejects. The generator is stdlib-only, so
 the check is a pattern.
@@ -27,16 +29,17 @@ KNOWN_BAD_KEYS: frozenset[str] = frozenset({"versions", "reason", "reference"})
 #: One clause of the known-bad grammar; keep in step with
 #: ``lintro.tools.core.manifest_models.KNOWN_BAD_CLAUSE``.
 _CLAUSE = re.compile(
-    r" *(?:(?:==|!=) *[0-9]+(?:\.[0-9]+)*(?:\.\*)?"
-    r"|(?:<=|>=|<|>) *[0-9]+(?:\.[0-9]+)*) *",
+    r" *(?:(?:==|!=) *[0-9]+(?:\.[0-9]+)*(?:\.\*|(?:a|b|rc)[0-9]+)?"
+    r"|(?:<=|>=|<|>) *[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?) *",
 )
 
 #: The grammar in words, for the error message and the docs.
 GRAMMAR = (
     "comma-separated clauses, each ==, !=, <, <=, > or >= followed by a "
-    "plain numeric release such as 2.7.0, with a trailing .* only after == "
-    "or != (e.g. '==2.7.0', '>=2.4.0,<2.6.0', '==2.7.*'); no ~=, "
-    "pre-release, post-release, epoch or local parts"
+    "numeric release such as 2.7.0, optionally with one PEP 440 pre-release "
+    "part aN, bN or rcN (2.7.0rc1), and a trailing .* only after == or != "
+    "on a plain release (e.g. '==2.7.0', '==2.7.0rc1', '>=2.4.0,<2.6.0', "
+    "'==2.7.*'); no ~=, dev, post-release, epoch or local parts"
 )
 
 

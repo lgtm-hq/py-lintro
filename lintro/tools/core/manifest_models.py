@@ -8,21 +8,23 @@ from dataclasses import dataclass, field
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 #: One clause of the known-bad ``versions`` grammar: ``==``, ``!=``, ``<``,
-#: ``<=``, ``>`` or ``>=`` and a plain numeric release, with a trailing ``.*``
-#: only after ``==`` and ``!=``. The manifest generator enforces the same
+#: ``<=``, ``>`` or ``>=`` and a numeric release, optionally with one
+#: canonical PEP 440 pre-release part (``2.7.0rc1``, #3566), or with a trailing
+#: ``.*`` only after ``==`` and ``!=``. The manifest generator enforces the same
 #: grammar (``lintro_build/versions/known_bad.py``), so a generated manifest
 #: never holds an entry this rejects.
 KNOWN_BAD_CLAUSE = re.compile(
-    r" *(?:(?:==|!=) *[0-9]+(?:\.[0-9]+)*(?:\.\*)?"
-    r"|(?:<=|>=|<|>) *[0-9]+(?:\.[0-9]+)*) *",
+    r" *(?:(?:==|!=) *[0-9]+(?:\.[0-9]+)*(?:\.\*|(?:a|b|rc)[0-9]+)?"
+    r"|(?:<=|>=|<|>) *[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?) *",
 )
 
 #: The grammar in words, for error messages.
 KNOWN_BAD_GRAMMAR = (
     "comma-separated clauses, each ==, !=, <, <=, > or >= followed by a "
-    "plain numeric release such as 2.7.0, with a trailing .* only after == "
-    "or != (e.g. '==2.7.0', '>=2.4.0,<2.6.0', '==2.7.*'); no ~=, "
-    "pre-release, post-release, epoch or local parts"
+    "numeric release such as 2.7.0, optionally with one PEP 440 pre-release "
+    "part aN, bN or rcN (2.7.0rc1), and a trailing .* only after == or != "
+    "on a plain release (e.g. '==2.7.0', '==2.7.0rc1', '>=2.4.0,<2.6.0', "
+    "'==2.7.*'); no ~=, dev, post-release, epoch or local parts"
 )
 
 
