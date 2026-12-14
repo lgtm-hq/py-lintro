@@ -37,6 +37,7 @@ from lintro.ai.review.sticky.findings import (
 from lintro.ai.review.sticky.footer import round_footer
 from lintro.ai.review.sticky.history import _history_section, _this_run_section
 from lintro.ai.review.sticky.notes import _notes_section
+from lintro.ai.review.sticky.reasoning import _reasoning_section
 from lintro.ai.review.sticky.sections import (
     _coverage_limited_row,
     _coverage_section,
@@ -45,7 +46,6 @@ from lintro.ai.review.sticky.sections import (
     _downgrade_row,
     _header,
     _incomplete_banner,
-    _reasoning_section,
     _state_downgrade_row,
     _suggestion_drops_row,
     _summary_section,
@@ -237,7 +237,11 @@ def round_sections(
         Section(name="summary", text=_summary_section(result=result)),
         Section(
             name="reasoning",
-            text=_reasoning_section(result=result, verdict=plan.verdict),
+            text=_reasoning_section(
+                result=result,
+                verdict=plan.verdict,
+                records=plan.match.records,
+            ),
         ),
         Section(name="degraded_row", text=_degraded_row(failure=plan.inline_failure)),
         Section(name="suggestion_drops", text=_suggestion_drops_row(result=result)),

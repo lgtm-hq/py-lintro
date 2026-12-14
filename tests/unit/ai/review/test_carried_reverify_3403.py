@@ -348,7 +348,11 @@ def _row(*, body: str, title: str) -> str:
     Returns:
         The row.
     """
-    return next(line for line in body.splitlines() if title in line)
+    # The reasoning notice names the deciding finding too (#3692), so only a
+    # table row counts.
+    return next(
+        line for line in body.splitlines() if line.startswith("|") and title in line
+    )
 
 
 def _unread_round(*, pr: _Pr, severity: Severity) -> StickyRequest:

@@ -3,7 +3,7 @@
 Each test here pins one behaviour the rendered surfaces were missing relative
 to the epic's mocks: linked finding titles, an honest run-history table, a
 per-round narrative, a regression that says it is one, config-excluded files in
-the skipped list, the verdict rubric under the pill, and the highlighted mode-B
+the skipped list, the derived verdict in the title, and the highlighted mode-B
 fix.
 """
 
@@ -195,7 +195,7 @@ def test_a_model_written_bracket_cannot_break_out_of_the_link(
 # --- 2. run history: fixed count and still-open count ------------------------
 
 
-def test_history_row_reports_open_after_the_round_and_what_it_fixed(
+def test_history_reports_open_after_the_round_and_what_it_fixed(
     sample_review_result: ReviewResult,
 ) -> None:
     """Round two fixed one finding and left one open; the table says so."""
@@ -223,7 +223,7 @@ def test_history_row_reports_open_after_the_round_and_what_it_fixed(
     assert_that(second).contains("| ✔ fixed | 🔴 P1 | ~~Race~~ |")
 
 
-def test_history_row_falls_back_for_state_without_the_new_counts(
+def test_history_falls_back_for_state_without_the_new_counts(
     sample_review_result: ReviewResult,
 ) -> None:
     """A record persisted before the counts existed renders raised and ``—``."""
@@ -506,7 +506,7 @@ def test_config_excluded_reason_reads_as_a_configured_choice() -> None:
         pytest.param((_finding(),), ReviewVerdict.BLOCKED, id="blocked"),
     ],
 )
-def test_verdict_explainer_renders_on_every_round(
+def test_title_carries_the_derived_verdict_on_every_round(
     sample_review_result: ReviewResult,
     findings: tuple[ReviewFinding, ...],
     verdict: ReviewVerdict,
@@ -527,7 +527,7 @@ def test_verdict_explainer_renders_on_every_round(
     assert_that(body).contains(f"## 🔎 Lintro Review — {labels[verdict]}")
 
 
-def test_verdict_explainer_sits_directly_under_the_pill(
+def test_derived_verdict_sits_in_the_title_not_a_pill(
     sample_review_result: ReviewResult,
 ) -> None:
     """The mockup puts the derived verdict in the title, not a separate pill."""
