@@ -541,6 +541,45 @@ execution error when the command exits non-zero _without_ producing a parseable 
 (leave it `None` when the tool's exit status is a reliable verdict on its own). `label`
 renames the progress bar.
 
+### Batched check runs
+
+A tool that accepts many paths per invocation, names the file on every finding, and
+gives each file the same verdict whichever files share its run should use
+`lintro.tools.core.check_runner.run_batched_check()` instead. It takes the command
+prefix rather than a per-file builder, appends the files in batches that fit the OS argv
+limit and a per-invocation file cap (`max_files`, default 256, so one run stays inside
+the plugin's timeout), and classifies each batch with the same `PerFileCheckPolicy`. A
+batch that crashes, exits with an unexpected status, returns a report the parser
+rejects, cannot be launched or times out is re-run one file at a time, so a batch
+failure costs time but never hides another file's findings. A batch of one file runs
+exactly once: its timeout or crash stands, as it would in the per-file runner. A path
+containing a line separator (any character `str.splitlines()` splits on) always runs
+alone, so a line-oriented report cannot attribute its findings to another file. Its own
+header still splits into fragments, and a fragment can look like another file's path, so
+any finding from that run is dropped and the file is reported as an execution error and
+not recorded as checked. In the worst case, a batch of `N` files that times out and
+whose files then each time out alone costs `(N + 1) * timeout`, one deadline more than
+the per-file runner. pydoclint uses it:
+
+```python
+return run_batched_check(
+    ctx,
+    plugin=self,
+    command_prefix=self._build_command(),
+    parse=lambda output: parse_pydoclint_output(output=output),
+    policy=PYDOCLINT_CHECK_POLICY,
+    crashed=pydoclint_crashed,
+)
+```
+
+The batch verdict comes from the exit status and the parsed findings, so a run that
+printed some findings and then died with a findings exit status would look complete.
+Adopt the runner only for a tool that cannot emit such a partial report, or pass
+`crashed`, a predicate over the output that recognises one (pydoclint's looks for a
+Python traceback). Also check that the tool reads its configuration the same way for a
+batch as for one file. pydoclint, for example, reads `pyproject.toml` from the working
+directory, not from the paths it is given.
+
 ### Per-file fix runs
 
 Tools that fix one file at a time should not write their own loop. Call
