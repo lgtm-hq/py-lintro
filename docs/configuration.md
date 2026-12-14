@@ -630,12 +630,15 @@ files:
 
 - `duration_seconds` — wall-clock seconds the tool ran, rounded to two decimals (the
   same precision as `--profile`). A timed-out or crashed tool reports the time it spent
-  before it failed.
-- `started_at` — ISO 8601 UTC instant the tool started.
+  before it failed. Under parallel execution the clock starts when a worker picks the
+  tool up, so time spent queued behind other tools is not counted.
+- `started_at` — ISO 8601 UTC instant the tool started, sampled together with the start
+  of `duration_seconds`.
 
 Both are `null` for a tool that did not run (`skipped`, `unavailable`, or no files to
-check) and for a result nobody timed. `null` means "no measurement", never zero seconds.
-`started_at` is also `null` when only a duration is known.
+check), for a tool that failed before a worker started it, and for a result nobody
+timed. `null` means "no measurement", never zero seconds. `started_at` is also `null`
+when only a duration is known.
 
 `summary` gains a timing block, built from those same per-tool values:
 
@@ -672,7 +675,9 @@ The same seconds appear in the other reports: CSV (`--output-format csv`) has a 
 `duration_seconds` column, empty for a tool that did not run; the Markdown report's
 summary table has a `Duration (s)` column, `-` for such a tool; and
 `--output-format github` ends with one line such as `Slowest tools: pydoclint 92.00s`.
-`--profile` output is unchanged.
+When `GITHUB_STEP_SUMMARY` is set, that line is also appended to the job summary file,
+after anything earlier steps wrote; if the file cannot be written lintro logs a warning
+and the run continues. `--profile` output is unchanged.
 
 ### Artifacts Under GitHub Actions
 

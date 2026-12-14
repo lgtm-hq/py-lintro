@@ -483,6 +483,34 @@ def _render_stdout_document(
         slowest_line = render_slowest_tools_line(all_results)
         if slowest_line:
             ctx.logger.console_output(text=slowest_line)
+            _append_step_summary(slowest_line)
+
+
+def _append_step_summary(line: str) -> None:
+    """Append one line to the GitHub Actions job summary, if there is one.
+
+    Actions does not copy a step's stdout into ``$GITHUB_STEP_SUMMARY``, so a
+    line meant for the job summary has to be written to that file. Earlier
+    content stays: the file is opened for append, and a leading blank line
+    keeps the text its own Markdown paragraph after whatever came before. A
+    write failure is logged and ignored, because a missing summary line must
+    not fail the run.
+
+    Args:
+        line: The text to append, without a trailing newline.
+    """
+    import os
+
+    from loguru import logger
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write(f"\n{line}\n")
+    except OSError as exc:
+        logger.warning(f"Could not write the GitHub step summary: {exc}")
 
 
 def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:

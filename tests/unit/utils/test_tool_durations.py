@@ -6,7 +6,8 @@ import asyncio
 import csv
 import datetime
 import io
-from itertools import count
+from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -24,6 +25,7 @@ from lintro.profiling.report import (
     render_slowest_tools_line,
 )
 from lintro.utils.async_tool_executor import AsyncToolExecutor
+from lintro.utils.execution.run_renderer import _append_step_summary
 from lintro.utils.json_output import create_json_output, serialize_tool_result
 from lintro.utils.output.file_writer import (
     JsonReportExtras,
@@ -335,23 +337,145 @@ def test_markdown_summary_table_has_duration_column(
     assert_that(bandit_row).ends_with("| - |")
 
 
-def test_async_executor_records_start_and_duration_from_one_clock(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The async path stamps ``started_at`` and a fake-clock duration.
+@dataclass
+class _FakeClocks:
+    """Fake monotonic and UTC clocks that move only when told to.
+
+    Attributes:
+        monotonic_now: Current fake monotonic reading.
+        utc_now: Current fake UTC instant.
+    """
+
+    monotonic_now: float = 100.0
+    utc_now: datetime.datetime = _T0
+
+    def monotonic(self) -> float:
+        """Read the fake monotonic clock.
+
+        Returns:
+            The current fake monotonic reading.
+        """
+        return self.monotonic_now
+
+    def utc(self) -> datetime.datetime:
+        """Read the fake UTC clock.
+
+        Returns:
+            The current fake UTC instant.
+        """
+        return self.utc_now
+
+    def advance(self, seconds: float) -> None:
+        """Let ``seconds`` pass on both clocks.
+
+        Args:
+            seconds: Elapsed seconds.
+        """
+        self.monotonic_now += seconds
+        self.utc_now += datetime.timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clocks(monkeypatch: pytest.MonkeyPatch) -> _FakeClocks:
+    """Install fake monotonic and UTC clocks in the async executor.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The fake clocks the executor now reads.
     """
-    ticks = count(start=100, step=7)
+    fake = _FakeClocks()
     monkeypatch.setattr(
         async_executor_module,
         "time",
-        SimpleNamespace(monotonic=lambda: float(next(ticks))),
+        SimpleNamespace(monotonic=fake.monotonic),
     )
+    monkeypatch.setattr(async_executor_module, "_utc_now", fake.utc)
+    return fake
+
+
+@dataclass
+class _ClockedTool(MockToolPlugin):
+    """Mock tool whose ``check`` takes ``seconds`` on the fake clocks.
+
+    Attributes:
+        clocks: Fake clocks to advance.
+        seconds: Fake seconds one check takes.
+        error: Message of a ``ValueError`` raised after the time passes.
+        utc_step_after: Seconds the UTC clock alone jumps after the check,
+            imitating a wall-clock adjustment.
+    """
+
+    clocks: _FakeClocks = field(default_factory=_FakeClocks)
+    seconds: float = 0.0
+    error: str | None = None
+    utc_step_after: float = 0.0
+
+    def check(
+        self,
+        paths: list[str],
+        options: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        """Spend ``seconds`` of fake time, then return or raise.
+
+        Args:
+            paths: Paths to check (ignored).
+            options: Check options (ignored).
+
+        Returns:
+            The configured check result.
+
+        Raises:
+            ValueError: With ``error`` as the message, when set.
+        """
+        self.clocks.advance(self.seconds)
+        if self.error is not None:
+            self.clocks.utc_now += datetime.timedelta(seconds=self.utc_step_after)
+            raise ValueError(self.error)
+        return super().check(paths, options)
+
+
+def _run_parallel(
+    executor: AsyncToolExecutor,
+    tools: list[_ClockedTool],
+) -> dict[str, ToolResult]:
+    """Run ``tools`` through ``run_tools_parallel`` and index by name.
+
+    Args:
+        executor: The executor to run on.
+        tools: Tools to run, submitted in this order.
+
+    Returns:
+        Each tool's result, keyed by tool name.
+    """
+    pairs = [(tool.definition.name, cast(BaseToolPlugin, tool)) for tool in tools]
+
+    async def run() -> list[tuple[str, ToolResult]]:
+        return await executor.run_tools_parallel(
+            tools=pairs,
+            paths=["."],
+            action=Action.CHECK,
+        )
+
+    return dict(asyncio.run(run()))
+
+
+def test_async_executor_records_start_and_duration_from_one_clock(
+    clocks: _FakeClocks,
+) -> None:
+    """The async path stamps the worker's UTC start and monotonic duration.
+
+    Args:
+        clocks: Fake clocks fixture.
+    """
+    clocks.advance(5)
     executor = AsyncToolExecutor(max_workers=1)
-    tool = MockToolPlugin(definition=MockToolDefinition(name="fake"))
-    before = datetime.datetime.now(datetime.UTC)
+    tool = _ClockedTool(
+        definition=MockToolDefinition(name="fake"),
+        clocks=clocks,
+        seconds=7,
+    )
 
     async def run() -> ToolResult:
         return await executor.run_tool_async(
@@ -364,10 +488,168 @@ def test_async_executor_records_start_and_duration_from_one_clock(
         result = asyncio.run(run())
     finally:
         executor.shutdown()
-    after = datetime.datetime.now(datetime.UTC)
 
     assert_that(result.duration_seconds).is_equal_to(7.0)
-    assert_that(result.started_at).is_not_none()
-    started = cast(datetime.datetime, result.started_at)
-    assert_that(started.tzinfo).is_not_none()
-    assert_that(before <= started <= after).is_true()
+    assert_that(result.started_at).is_equal_to(_T0 + datetime.timedelta(seconds=5))
+
+
+def test_queued_tool_duration_excludes_time_waiting_for_a_worker(
+    clocks: _FakeClocks,
+) -> None:
+    """A fast tool queued behind a slow one reports only its own run time.
+
+    With one worker the fast check waits 60 s for the slow one to finish.
+    Its clock starts when the worker picks it up, so it reports 0.1 s and
+    a start 60 s after the run began, and it does not rank first.
+
+    Args:
+        clocks: Fake clocks fixture.
+    """
+    executor = AsyncToolExecutor(max_workers=1)
+    slow = _ClockedTool(
+        definition=MockToolDefinition(name="slow"),
+        clocks=clocks,
+        seconds=60,
+    )
+    fast = _ClockedTool(
+        definition=MockToolDefinition(name="fast"),
+        clocks=clocks,
+        seconds=0.1,
+    )
+
+    try:
+        results = _run_parallel(executor, [slow, fast])
+    finally:
+        executor.shutdown()
+
+    assert_that(results["slow"].duration_seconds).is_equal_to(60.0)
+    assert_that(results["slow"].started_at).is_equal_to(_T0)
+    assert_that(results["fast"].duration_seconds).is_close_to(0.1, 1e-9)
+    assert_that(results["fast"].started_at).is_equal_to(
+        _T0 + datetime.timedelta(seconds=60),
+    )
+    summary = build_timing_summary(list(results.values()))
+    assert_that(summary["slowest_tools"][0]).is_equal_to(["slow", 60.0])
+
+
+def test_crashed_tool_keeps_the_start_sampled_by_its_worker(
+    clocks: _FakeClocks,
+) -> None:
+    """A crash reports the worker's own start, not ``now - duration``.
+
+    The UTC clock steps forward an hour as the tool fails. The crash result
+    keeps the start sampled when the worker began, and its duration comes
+    from the monotonic clock alone.
+
+    Args:
+        clocks: Fake clocks fixture.
+    """
+    executor = AsyncToolExecutor(max_workers=1)
+    first = _ClockedTool(
+        definition=MockToolDefinition(name="first"),
+        clocks=clocks,
+        seconds=10,
+    )
+    crash = _ClockedTool(
+        definition=MockToolDefinition(name="crash"),
+        clocks=clocks,
+        seconds=4,
+        error="boom",
+        utc_step_after=3600,
+    )
+
+    try:
+        results = _run_parallel(executor, [first, crash])
+    finally:
+        executor.shutdown()
+
+    failed = results["crash"]
+    assert_that(failed.success).is_false()
+    assert_that(failed.output).contains("boom")
+    assert_that(failed.duration_seconds).is_equal_to(4.0)
+    assert_that(failed.started_at).is_equal_to(_T0 + datetime.timedelta(seconds=10))
+
+
+def test_tool_failing_before_its_worker_starts_reports_no_timing(
+    clocks: _FakeClocks,
+) -> None:
+    """A tool that never reached a worker has null timing, not queue time.
+
+    Args:
+        clocks: Fake clocks fixture.
+    """
+    executor = AsyncToolExecutor(max_workers=1)
+    executor.shutdown()
+    tool = _ClockedTool(
+        definition=MockToolDefinition(name="never"),
+        clocks=clocks,
+        seconds=30,
+    )
+    clocks.advance(45)
+
+    results = _run_parallel(executor, [tool])
+
+    result = results["never"]
+    assert_that(result.success).is_false()
+    assert_that(result.output).contains("shut down")
+    assert_that(result.duration_seconds).is_none()
+    assert_that(result.started_at).is_none()
+    assert_that(tool.check_called).is_false()
+
+
+def test_slowest_line_appends_once_to_the_github_step_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slowest-tools line is appended to an existing job summary once.
+
+    Args:
+        tmp_path: Temporary directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    summary_file = tmp_path / "step_summary.md"
+    summary_file.write_text("## Earlier step\n\nkept as is\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+
+    _append_step_summary("Slowest tools: mypy 30.04s")
+
+    content = summary_file.read_text(encoding="utf-8")
+    assert_that(content).starts_with("## Earlier step\n\nkept as is\n")
+    assert_that(content.count("Slowest tools:")).is_equal_to(1)
+    assert_that(content).ends_with("\nSlowest tools: mypy 30.04s\n")
+
+
+def test_step_summary_write_failure_does_not_raise(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unwritable summary path is ignored instead of failing the run.
+
+    Args:
+        tmp_path: Temporary directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    missing = tmp_path / "no_such_dir" / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(missing))
+
+    _append_step_summary("Slowest tools: mypy 30.04s")
+
+    assert_that(missing.exists()).is_false()
+
+
+def test_step_summary_untouched_outside_actions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without ``GITHUB_STEP_SUMMARY`` no file is written.
+
+    Args:
+        tmp_path: Temporary directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    _append_step_summary("Slowest tools: mypy 30.04s")
+
+    assert_that(list(tmp_path.iterdir())).is_empty()
