@@ -13,14 +13,75 @@ _YAMLLINT_PATTERN: re.Pattern[str] = re.compile(
     r"^([^:]+):(\d+):(\d+):\s*\[(error|warning)\]\s+(.+?)(?:\s+\(([^)]+)\))?$",
 )
 
+# ``github`` format: "::level file=path,line=N,col=N::N:N [rule] message". A
+# syntax error names its rule in trailing parentheses instead of brackets. A
+# bracketed rule keeps the whole rest of the line as the message, because that
+# message may itself end in parentheses ("line too long (90 > 80 characters)").
+_GITHUB_PATTERN: re.Pattern[str] = re.compile(
+    r"^::(error|warning) file=(.+?),line=(\d+),col=(\d+)::\d+:\d+\s+"
+    r"(?:\[([^\]]+)\]\s+(.+)|(.+?)(?:\s+\(([^)]+)\))?)$",
+)
+
+# ``standard`` format (also ``colored`` once the colour codes are stripped, and
+# ``auto``): a bare path header, then "  line:col  level  message  (rule)".
+_STANDARD_PATTERN: re.Pattern[str] = re.compile(
+    r"^\s+(\d+):(\d+)\s+(error|warning)\s+(.+?)(?:\s+\(([^)]+)\))?$",
+)
+
+
+def _issue(
+    file: str,
+    line: str,
+    column: str,
+    level: str,
+    message: str,
+    rule: str | None,
+) -> YamllintIssue | None:
+    """Build an issue from the text captured from one output line.
+
+    Args:
+        file: Path as yamllint printed it.
+        line: Line number text.
+        column: Column number text.
+        level: ``error`` or ``warning``.
+        message: Problem description.
+        rule: Rule name, if the line carried one.
+
+    Returns:
+        The issue, or None when the line number is not a number.
+    """
+    try:
+        line_int = int(line)
+    except ValueError:
+        logger.debug(f"Invalid line number in yamllint output: {line}")
+        return None
+    try:
+        column_int = int(column) if column else 0
+    except ValueError:
+        logger.debug(f"Invalid column number in yamllint output: {column}")
+        column_int = 0
+    return YamllintIssue(
+        file=file,
+        line=line_int,
+        column=column_int,
+        level=normalize_severity_level(level),
+        rule=rule,
+        message=message.strip(),
+    )
+
 
 def parse_yamllint_output(output: str) -> list[YamllintIssue]:
     """Parse yamllint output into a list of YamllintIssue objects.
 
-    Yamllint outputs in parsable format as:
-    filename:line:column: [level] message (rule)
+    Every output format yamllint has is understood, so the findings do not
+    depend on how the raw output is displayed:
 
-    Example outputs:
+    - ``parsable``: ``filename:line:column: [level] message (rule)``
+    - ``standard``, ``colored`` and ``auto``: a path header, then
+      ``  line:column  level  message  (rule)`` lines
+    - ``github``: ``::level file=path,line=N,col=N::N:N [rule] message``
+
+    Example parsable outputs:
     test_samples/yaml_violations.yml:3:1: [warning] missing document start
         "---" (document-start)
     test_samples/yaml_violations.yml:6:32: [error] trailing spaces
@@ -43,54 +104,44 @@ def parse_yamllint_output(output: str) -> list[YamllintIssue]:
     # Strip ANSI codes for consistent parsing across environments
     output = strip_ansi_codes(output)
 
-    lines: list[str] = output.splitlines()
-
-    for line in lines:
-        line = line.strip()
+    current_file: str | None = None
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
         if not line:
             continue
 
-        match: re.Match[str] | None = _YAMLLINT_PATTERN.match(line)
-        if match:
-            try:
-                filename: str
-                line_num: str
-                column: str
-                level: str
-                message: str
-                rule: str | None
-                filename, line_num, column, level, message, rule = match.groups()
+        issue: YamllintIssue | None = None
+        if match := _YAMLLINT_PATTERN.match(line):
+            file, line_num, column, level, message, rule = match.groups()
+            issue = _issue(file, line_num, column, level, message, rule)
+        elif match := _GITHUB_PATTERN.match(line):
+            (
+                level,
+                file,
+                line_num,
+                column,
+                bracket_rule,
+                bracket_message,
+                paren_message,
+                paren_rule,
+            ) = match.groups()
+            issue = _issue(
+                file,
+                line_num,
+                column,
+                level,
+                bracket_message or paren_message,
+                bracket_rule or paren_rule,
+            )
+        elif raw_line[0].isspace():
+            match = _STANDARD_PATTERN.match(raw_line)
+            if match and current_file is not None:
+                line_num, column, level, message, rule = match.groups()
+                issue = _issue(current_file, line_num, column, level, message, rule)
+        elif not line.startswith("::"):
+            current_file = line
 
-                # Validate and convert line number
-                try:
-                    line_int = int(line_num)
-                except ValueError:
-                    logger.debug(f"Invalid line number in yamllint output: {line_num}")
-                    continue
-
-                # Validate and convert column number
-                column_int: int = 0
-                if column:
-                    try:
-                        column_int = int(column)
-                    except ValueError:
-                        logger.debug(
-                            f"Invalid column number in yamllint output: {column}",
-                        )
-                        column_int = 0
-
-                issues.append(
-                    YamllintIssue(
-                        file=filename,
-                        line=line_int,
-                        column=column_int,
-                        level=normalize_severity_level(level),
-                        rule=rule,
-                        message=message.strip(),
-                    ),
-                )
-            except (ValueError, TypeError, IndexError) as e:
-                logger.debug(f"Failed to parse yamllint line '{line}': {e}")
-                continue
+        if issue is not None:
+            issues.append(issue)
 
     return issues

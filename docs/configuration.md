@@ -4067,6 +4067,33 @@ max = 120
 spaces = 2
 ```
 
+**The `relaxed` option.** yamllint has no `--relaxed` flag; its relaxed preset is
+configuration. Lintro's `relaxed: true` therefore runs yamllint with `-d relaxed`
+(inline config data). yamllint does not accept `-d` together with a config file (`-c`),
+so the option combines with the others as follows, and every combination it cannot
+honour fails the run with a lintro message instead of a yamllint usage error:
+
+| Combination                                         | Result                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `relaxed` alone                                     | `-d relaxed`                                                                    |
+| `relaxed` + `config_data` (a YAML mapping)          | `extends: relaxed` is merged into the data and passed with `-d`                 |
+| `relaxed` + `config_data` that sets `extends`       | Rejected: yamllint allows one preset                                            |
+| `relaxed` + `config_file`                           | Rejected: put `extends: relaxed` in the file instead                            |
+| `relaxed` + a discovered `.yamllint` project config | Rejected, naming the config: put `extends: relaxed` in that file instead        |
+| `config_file` + `config_data`                       | Rejected: yamllint takes one config source                                      |
+| `strict` or `no_warnings` with anything above       | Allowed: they are separate flags (`--strict`, `--no-warnings`) and always apply |
+
+The discovered-config rejection applies whenever the run would use a project
+`.yamllint`, `.yamllint.yml` or `.yamllint.yaml` found by walking up from a checked
+file. `set_options` rejects the combinations it can see at once; the options given for a
+single run are checked when the run starts.
+
+Every yamllint option (`format`, `config_file`, `config_data`, `strict`, `relaxed`,
+`no_warnings`) is read from the options merged for the run, so a value passed for one
+run takes precedence over the plugin's own for that run only. `format` only changes how
+the raw output is shown: findings are read from every yamllint format (`parsable`,
+`standard`, `colored`, `github`, `auto`), so none is lost.
+
 ### Markdown Tools
 
 #### Markdownlint-cli2 Configuration
