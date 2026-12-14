@@ -26,11 +26,10 @@ from lintro.utils.output.constants import (
     DEFAULT_TIMESTAMP_FORMAT,
 )
 from lintro.utils.output.helpers import (
-    NOT_RUN,
-    SKIPPED,
     csv_notes,
     html_escape,
     markdown_escape,
+    not_run_cell,
     render_html_notes,
     render_markdown_notes,
     sanitize_csv_value,
@@ -129,12 +128,10 @@ def _issue_cell(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        The issue count, ``skipped`` for a skipped tool, or ``did not run``
-        for a tool that never ran; a zero would read as a clean pass.
+        The issue count, or the :func:`not_run_cell` label for a tool that
+        never ran; a zero would read as a clean pass.
     """
-    if skipped_reason(result) is not None:
-        return SKIPPED
-    return NOT_RUN if result.unavailable else str(result.issues_count)
+    return not_run_cell(result) or str(result.issues_count)
 
 
 def _issue_heading(result: ToolResult) -> str:
@@ -144,13 +141,12 @@ def _issue_heading(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        ``N issue(s)``, ``skipped`` for a skipped tool, or ``did not run`` for
-        a tool that never ran.
+        ``N issue(s)``, or the :func:`not_run_cell` label for a tool that
+        never ran.
     """
-    if skipped_reason(result) is not None:
-        return SKIPPED
-    if result.unavailable:
-        return NOT_RUN
+    label = not_run_cell(result)
+    if label is not None:
+        return label
     count = result.issues_count
     return f"{count} {'issue' if count == 1 else 'issues'}"
 

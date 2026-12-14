@@ -36,11 +36,14 @@ from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
 from lintro.models.core.tool_result import DURATION_PRECISION
 from lintro.parsers.base_issue import BaseIssue
-from lintro.utils.json_output import serialize_tool_result, timed_out_tool_names
+from lintro.utils.json_output import (
+    not_run_tool_names,
+    serialize_tool_result,
+    timed_out_tool_names,
+)
 from lintro.utils.output.helpers import (
-    NOT_RUN,
-    SKIPPED,
     csv_notes,
+    not_run_cell,
     render_html_notes,
     render_markdown_notes,
     render_plain_notes,
@@ -355,12 +358,10 @@ def _issue_cell(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        The issue count, ``skipped`` for a skipped tool, or ``did not run``
-        for a tool that never ran; a zero would read as a clean pass.
+        The issue count, or the :func:`not_run_cell` label for a tool that
+        never ran; a zero would read as a clean pass.
     """
-    if skipped_reason(result) is not None:
-        return SKIPPED
-    return NOT_RUN if result.unavailable else str(_merged_issue_count(result))
+    return not_run_cell(result) or str(_merged_issue_count(result))
 
 
 def _issue_heading(result: ToolResult) -> str:
@@ -370,12 +371,10 @@ def _issue_heading(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        ``N issues``, ``skipped`` for a skipped tool, or ``did not run`` for a
-        tool that never ran.
+        ``N issues``, or the :func:`not_run_cell` label for a tool that never
+        ran.
     """
-    if skipped_reason(result) is not None:
-        return SKIPPED
-    return NOT_RUN if result.unavailable else f"{_merged_issue_count(result)} issues"
+    return not_run_cell(result) or f"{_merged_issue_count(result)} issues"
 
 
 def _render_markdown_execution_failure(result: ToolResult) -> list[str]:
@@ -472,6 +471,8 @@ def write_output_file(
                 # Timeouts are execution failures, not findings, so they never
                 # appear in ``total_issues``; a consumer reads them here.
                 "timed_out_tools": timed_out_tool_names(all_results),
+                # Tools whose file discovery matched nothing (#3579).
+                "not_run_tools": not_run_tool_names(all_results),
             },
             "results": [],
         }

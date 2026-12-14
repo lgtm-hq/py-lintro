@@ -187,7 +187,7 @@ def test_sarif_records_the_skip_as_a_warning_notification(
                     {
                         "level": "warning",
                         "message": {"text": f"{_STATEMENT} Reason: {_REASON}"},
-                        "properties": {"tool": "cargo_audit"},
+                        "properties": {"tool": "cargo_audit", "status": "skipped"},
                     },
                 ],
             },

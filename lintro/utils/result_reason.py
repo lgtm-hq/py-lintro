@@ -26,7 +26,7 @@ A skipped or unavailable tool is not incomplete: it made no claim either way.
 
 from __future__ import annotations
 
-from lintro.models.core.tool_outcome import Skipped
+from lintro.models.core.tool_outcome import Skipped, matched_no_files
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
 
@@ -38,6 +38,10 @@ __all__ = [
     "unavailable_reason",
     "verdict_gap",
 ]
+
+#: Why a tool whose file discovery matched nothing did not run (#3579). The
+#: console summary shows the same words in its Notes column.
+NO_FILES_REASON: str = "no files matched"
 
 #: Longest piece of tool output quoted in a reason.
 _QUOTE_LIMIT: int = 160
@@ -180,8 +184,9 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
     Returns:
         ``(headline, reason)``: the headline says the tool was skipped, did
         not run or did not complete; the reason is the skip reason, the
-        unavailable reason in full, or :func:`incomplete_reason`. None for a
-        complete result.
+        unavailable reason in full, :data:`NO_FILES_REASON` for a tool whose
+        file discovery matched nothing (#3579), or :func:`incomplete_reason`.
+        None for a complete result.
     """
     skipped = skipped_reason(result)
     if skipped is not None:
@@ -191,6 +196,9 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
         why = quote_first_line(result.unavailable_reason, limit=_REPORT_QUOTE_LIMIT)
         headline = f"{result.name} did not run, so nothing was checked."
         return headline, f"Reason: {why or 'tool not found'}"
+    if matched_no_files(result):
+        headline = f"{result.name} did not run, so nothing was checked."
+        return headline, f"Reason: {NO_FILES_REASON}"
     reason = incomplete_reason(result)
     if reason is None:
         return None

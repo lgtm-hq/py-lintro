@@ -41,7 +41,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from lintro.models.core.tool_outcome import ToolOutcome, Unavailable
+from lintro.models.core.tool_outcome import NoFiles, ToolOutcome, Unavailable
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 
@@ -79,8 +79,10 @@ _FINDINGS: Final[frozenset[str]] = frozenset({"failed", "issues"})
 _INCOMPLETE: Final[frozenset[str]] = frozenset({"errored", "timed_out", "unknown"})
 _SKIP: Final[frozenset[str]] = frozenset({"skipped"})
 _UNAVAILABLE: Final[frozenset[str]] = frozenset({"unavailable"})
+#: File discovery matched nothing, so the tool checked no file (#3579).
+_NOT_RUN: Final[frozenset[str]] = frozenset({"not_run"})
 _STATUSES: Final[frozenset[str]] = (
-    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE
+    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE | _NOT_RUN
 )
 
 #: Residual reason used when the report names none.
@@ -270,7 +272,7 @@ def _contradiction(
         if skip and not success:
             return "claims to be skipped but reports failure"
         return None
-    if status in _CLEAN and (not success or has_issues):
+    if status in _CLEAN | _NOT_RUN and (not success or has_issues):
         return f"has status {status!r} but reports failure or findings"
     if status in _FINDINGS and success and not has_issues:
         return f"has status {status!r} but reports success and no findings"
@@ -373,6 +375,12 @@ def report_tool_result(
                     strict=not success,
                 ),
             ),
+            name=name,
+            output=output,
+        )
+    if problem is None and status in _NOT_RUN and not incomplete:
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=NoFiles()),
             name=name,
             output=output,
         )

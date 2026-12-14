@@ -75,6 +75,41 @@ def test_execution_summary_check_no_issues(
     assert_that(out).contains("ART:success.txt")
 
 
+@pytest.mark.parametrize("action", [Action.CHECK, Action.FIX])
+@pytest.mark.usefixtures("labelled_ascii_art")
+def test_execution_summary_counts_no_files_tools_as_not_run(
+    tool_result_factory: Callable[..., ToolResult],
+    monkeypatch: pytest.MonkeyPatch,
+    action: Action,
+) -> None:
+    """A no-files tool is NOT RUN and counted apart from passes (#3579).
+
+    The run is still a success: the exit code and the art do not change.
+
+    Args:
+        tool_result_factory: Factory for creating ToolResult instances.
+        monkeypatch: Pytest monkeypatch fixture.
+        action: The action performed.
+    """
+    stdout, _ = patch_tty_streams(monkeypatch=monkeypatch)
+    logger = ThreadSafeConsoleLogger()
+    results = [
+        tool_result_factory(name="ruff", success=True, issues_count=0),
+        tool_result_factory(name="prettier", success=True, no_files=True),
+        tool_result_factory(name="yamllint", success=True, no_files=True),
+    ]
+
+    logger.print_execution_summary(action, results)
+
+    out = stdout.getvalue()
+    totals = _totals_row(output=out)
+    assert_that(totals).contains_entry(
+        {"Tools Passed": 1},
+        {"Tools Not Run (no files)": 2},
+    )
+    assert_that(out).contains("NOT RUN", "ART:success.txt")
+
+
 @pytest.mark.usefixtures("labelled_ascii_art")
 def test_execution_summary_check_with_issues(
     tool_result_factory: Callable[..., ToolResult],

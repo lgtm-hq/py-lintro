@@ -25,10 +25,10 @@ from lintro.models.core.tool_outcome import (
     FixMeasured,
     FixPartial,
     FixUnmeasured,
-    NoFiles,
     Skipped,
     TimedOut,
     Unavailable,
+    matched_no_files,
 )
 from lintro.models.core.tool_result import DURATION_PRECISION, ToolResult
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
@@ -56,8 +56,12 @@ def status_for_tool_result(
         issue_count: Optional serialized issue count.
 
     Returns:
-        Stable JSON status for the execution outcome.
+        Stable JSON status for the execution outcome. A tool whose file
+        discovery matched nothing is ``not_run``, never ``ok``: it checked
+        no file (#3579).
     """
+    if matched_no_files(result):
+        return ToolResultStatus.NOT_RUN
     outcome = result.outcome
     match outcome.execution:
         case Unavailable():
@@ -124,6 +128,25 @@ def timed_out_tool_names(results: Sequence[ToolResult]) -> list[str]:
         if name not in names:
             names.append(name)
     return names
+
+
+def not_run_tool_names(results: Sequence[ToolResult]) -> list[str]:
+    """Collect the names of tools that did not run because no file matched.
+
+    Used to populate ``summary.not_run_tools`` in every JSON payload, beside
+    ``timed_out_tools``, so a consumer counting ``status: "ok"`` results can
+    see which tools checked nothing (#3579).
+
+    Args:
+        results: Tool results from the run, in execution order.
+
+    Returns:
+        Tool names whose status is ``not_run``, in execution order and
+        de-duplicated. Empty when every tool had files to check.
+    """
+    return list(
+        dict.fromkeys(result.name for result in results if matched_no_files(result)),
+    )
 
 
 def _unavailable_fields(execution: Unavailable) -> dict[str, Any]:
@@ -197,7 +220,7 @@ def verdict_gap_fields(result: ToolResult) -> dict[str, Any]:
     execution = result.outcome.execution
     if isinstance(execution, Skipped):
         data["skipped"] = True
-    if isinstance(execution, NoFiles):
+    if matched_no_files(result):
         data["no_files"] = True
     if isinstance(execution, Unavailable):
         data.update(_unavailable_fields(execution))
@@ -402,6 +425,10 @@ def create_json_output(
             # failures, not findings, so they never appear in ``total_issues``;
             # this list is where a consumer reads them instead.
             "timed_out_tools": timed_out_tool_names(results),
+            # Names of tools whose file discovery matched nothing (#3579).
+            # Their ``status`` is ``not_run``; this list saves a consumer the
+            # walk over ``results``.
+            "not_run_tools": not_run_tool_names(results),
             # Names of tools whose residual the verify pass could not measure
             # (#1743). The two derived totals above leave them out rather
             # than folding a zero in, so this list is what tells a consumer

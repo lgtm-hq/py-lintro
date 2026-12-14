@@ -16,11 +16,11 @@ import pytest
 from assertpy import assert_that
 
 from lintro.enums.action import Action
+from lintro.models.core.tool_outcome import matched_no_files
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.summary_tables import (
     DEFAULT_REMAINING_COUNT,
     NO_FILES_NOTE,
-    _is_no_files_result,
     print_summary_table,
 )
 
@@ -184,14 +184,13 @@ def test_fix_with_remaining_issues(
     assert_that(combined).contains("black")
 
 
-def test_fix_no_files_shows_zero(
+def test_fix_no_files_is_not_run(
     console_capture: tuple[Callable[[str], None], list[str]],
     tool_result_factory: Callable[..., ToolResult],
 ) -> None:
-    """Display PASS with 0 fixed/remaining when no files to format.
+    """A fix run that matched no files reads NOT RUN, not PASS or SKIP (#3579).
 
-    Note: "No files to format" means the tool ran successfully but found no
-    files - this is PASS with 0 issues, not SKIPPED (consistent with check mode).
+    The tool checked no file, so it gave no verdict; it was not skipped either.
 
     Args:
         console_capture: Mock console output capture.
@@ -209,11 +208,8 @@ def test_fix_no_files_shows_zero(
     print_summary_table(capture, Action.FIX, [result])
 
     combined = "".join(output)
-    assert_that(combined).contains("PASS")
-    # Should show 0 for both Fixed and Remaining, not SKIPPED
-    assert_that(combined).does_not_contain("SKIPPED")
-    # A zero-file fix run is annotated too, mirroring the CHECK note (#1678).
-    assert_that(combined).contains(NO_FILES_NOTE)
+    assert_that(combined).contains("NOT RUN", NO_FILES_NOTE)
+    assert_that(combined).does_not_contain("PASS", "SKIP")
 
 
 def test_fix_never_reads_a_remaining_count_off_prose_output(
@@ -515,11 +511,11 @@ def test_default_remaining_count_used_in_fix_output(
 # =============================================================================
 
 
-def test_check_pass_with_no_files_is_annotated(
+def test_check_with_no_files_is_not_run(
     console_capture: tuple[Callable[[str], None], list[str]],
     tool_result_factory: Callable[..., ToolResult],
 ) -> None:
-    """A pass over zero files is annotated so it is not read as a clean scan.
+    """A check over zero files is NOT RUN, so it is not read as a clean scan.
 
     Args:
         console_capture: Mock console output capture.
@@ -537,8 +533,8 @@ def test_check_pass_with_no_files_is_annotated(
     print_summary_table(capture, Action.CHECK, [result])
 
     combined = "".join(output)
-    assert_that(combined).contains("PASS")
-    assert_that(combined).contains(NO_FILES_NOTE)
+    assert_that(combined).contains("NOT RUN", NO_FILES_NOTE)
+    assert_that(combined).does_not_contain("PASS")
 
 
 def test_check_pass_over_real_files_has_no_note(
@@ -593,14 +589,14 @@ def test_check_pass_over_real_files_has_no_note(
         "templated",
     ],
 )
-def test_is_no_files_result_does_not_infer_discovery_from_text(message: str) -> None:
+def test_matched_no_files_does_not_infer_discovery_from_text(message: str) -> None:
     """A legacy message alone is not evidence of empty discovery.
 
     Args:
         message: A framework "nothing to do" message.
     """
     result = ToolResult(output=message)
-    assert_that(_is_no_files_result(result)).is_false()
+    assert_that(matched_no_files(result)).is_false()
 
 
 @pytest.mark.parametrize(
@@ -624,17 +620,17 @@ def test_is_no_files_result_does_not_infer_discovery_from_text(message: str) -> 
         "none",
     ],
 )
-def test_is_no_files_result_ignores_ran_messages(message: str | None) -> None:
+def test_matched_no_files_ignores_ran_messages(message: str | None) -> None:
     """A tool that actually ran is never mistaken for a zero-file run.
 
     Args:
         message: A message that must not be treated as a no-files result.
     """
     result = ToolResult(output=message, inspected_files=True)
-    assert_that(_is_no_files_result(result)).is_false()
+    assert_that(matched_no_files(result)).is_false()
 
 
-def test_is_no_files_result_prefers_the_structured_flag() -> None:
+def test_matched_no_files_prefers_the_structured_flag() -> None:
     """Only structured inspection and discovery flags establish empty discovery.
 
     ``prepare_execution`` and the tool definitions that build their own
@@ -649,8 +645,8 @@ def test_is_no_files_result_prefers_the_structured_flag() -> None:
         no_files=True,
         inspected_files=False,
     )
-    assert_that(_is_no_files_result(ToolResult(output=flagged.output))).is_false()
-    assert_that(_is_no_files_result(flagged)).is_true()
+    assert_that(matched_no_files(ToolResult(output=flagged.output))).is_false()
+    assert_that(matched_no_files(flagged)).is_true()
 
     silent = ToolResult(
         name="typos",
@@ -659,7 +655,7 @@ def test_is_no_files_result_prefers_the_structured_flag() -> None:
         no_files=True,
         inspected_files=False,
     )
-    assert_that(_is_no_files_result(silent)).is_true()
+    assert_that(matched_no_files(silent)).is_true()
 
     ran = ToolResult(
         name="ruff",
@@ -667,7 +663,7 @@ def test_is_no_files_result_prefers_the_structured_flag() -> None:
         output="No issues found",
         issues_count=0,
     )
-    assert_that(_is_no_files_result(ran)).is_false()
+    assert_that(matched_no_files(ran)).is_false()
 
 
 def test_no_files_note_renders_from_the_flag_alone(

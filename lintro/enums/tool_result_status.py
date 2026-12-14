@@ -14,6 +14,8 @@ class ToolResultStatus(StrEnum):
         SKIPPED: The tool was skipped (version gate, disabled, filtered out).
         UNAVAILABLE: The tool binary could not be probed or is missing.
         UNKNOWN: Capability could not be determined (no snapshot or no version).
+        NOT_RUN: The tool's file discovery matched nothing, so it checked no
+            file and gave no verdict. Not a pass and not a skip (#3579).
     """
 
     OK = auto()
@@ -21,3 +23,5 @@ class ToolResultStatus(StrEnum):
     SKIPPED = auto()
     UNAVAILABLE = auto()
     UNKNOWN = auto()
+    # Appended last so every earlier value keeps its position.
+    NOT_RUN = auto()

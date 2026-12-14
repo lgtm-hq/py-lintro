@@ -75,9 +75,12 @@ Arguments (all optional):
 }
 ```
 
-`status` is one of `passed`, `issues`, `skipped`, `unavailable`, `timed_out`, `errored`.
-A skipped or unavailable tool also carries `skip_reason` with its skip, probe or
-version-gate diagnostic. Findings come from the same serializer that feeds SARIF
+`status` is one of `passed`, `issues`, `skipped`, `unavailable`, `timed_out`, `errored`,
+`not_run`. `not_run` means the tool's file discovery matched nothing, so it checked no
+file; such an entry also carries `no_files: true`, and its JSON report status is
+`not_run` too. Earlier releases reported such a tool as `passed`. A skipped or
+unavailable tool also carries `skip_reason` with its skip, probe or version-gate
+diagnostic. Findings come from the same serializer that feeds SARIF
 (`lintro.utils.findings`), so the two never drift apart.
 
 A tool entry also carries the reasons and notes `--output-format json` reports for the
@@ -88,7 +91,7 @@ just `tool`, `status`, `issue_count` and `duration`:
 | Key           | Meaning                                                                                                                                                                                |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `skipped`     | `true` when the tool was skipped; `skip_reason` says why                                                                                                                               |
-| `no_files`    | `true` when file discovery found nothing for the tool, so no file got a verdict; not the same as `skipped`                                                                             |
+| `no_files`    | `true` when file discovery found nothing for the tool, so no file got a verdict; `status` is then `not_run`. Not the same as `skipped`                                                 |
 | `unavailable` | `true` when the tool could not run; with `unavailable_reason`, and `probe_failure` / `probe_seconds`                                                                                   |
 | `incomplete`  | `true` when the run could not give a full verdict; with `incomplete_reason`. A result that would otherwise read `passed` is then `errored`; `timed_out` and `issues` keep their status |
 | `diagnostics` | What the tool said about parts it could not analyse: `type`, `message`, and `path` / `rule_id` when known                                                                              |

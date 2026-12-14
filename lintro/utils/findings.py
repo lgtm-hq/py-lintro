@@ -24,6 +24,7 @@ from lintro.enums.action import Action
 from lintro.enums.severity_level import SeverityLevel
 from lintro.enums.tool_run_status import ToolRunStatus, tool_run_status
 from lintro.formatters.formatter import merge_detected_and_remaining
+from lintro.models.core.tool_outcome import matched_no_files
 from lintro.utils.json_output import verdict_gap_fields
 
 if TYPE_CHECKING:
@@ -314,7 +315,11 @@ def tool_summary_from_result(
     issue_count = len(issues_for_result(result=result, action=action, scope=scope))
     status = tool_run_status(result=result, issue_count=issue_count)
     verdict_gap = verdict_gap_fields(result)
-    if status == ToolRunStatus.PASSED and verdict_gap.get("incomplete"):
+    if matched_no_files(result):
+        # File discovery matched nothing, so the tool checked no file and
+        # gave no verdict: not a pass (#3579). ``no_files`` stays beside it.
+        status = ToolRunStatus.NOT_RUN
+    elif status == ToolRunStatus.PASSED and verdict_gap.get("incomplete"):
         # An incomplete run (unparsed output, unknown residual) never
         # inspected everything, so it must not read as a clean pass.
         status = ToolRunStatus.ERRORED

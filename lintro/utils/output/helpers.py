@@ -9,7 +9,8 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from lintro.utils.result_reason import verdict_gap
+from lintro.models.core.tool_outcome import matched_no_files
+from lintro.utils.result_reason import skipped_reason, verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -74,6 +75,33 @@ NOT_RUN: str = "did not run"
 
 #: Shown in place of an issue count for a tool that was skipped (#3544).
 SKIPPED: str = "skipped"
+
+#: Shown in place of an issue count for a tool whose file discovery matched
+#: nothing (#3579): it checked no file, so a zero would read as a pass.
+NOT_RUN_NO_FILES: str = "not run (no files matched)"
+
+
+def not_run_cell(result: ToolResult) -> str | None:
+    """Return what a report shows in place of a count for a tool that did not run.
+
+    The Markdown and HTML reports share this, so a skipped, unavailable or
+    file-less tool reads the same in each of them.
+
+    Args:
+        result: The tool result.
+
+    Returns:
+        :data:`SKIPPED`, :data:`NOT_RUN` for an unavailable tool,
+        :data:`NOT_RUN_NO_FILES` for a tool that matched no files, or None
+        for a tool that ran.
+    """
+    if skipped_reason(result) is not None:
+        return SKIPPED
+    if result.unavailable:
+        return NOT_RUN
+    if matched_no_files(result):
+        return NOT_RUN_NO_FILES
+    return None
 
 
 def says_no_issues(result: ToolResult) -> bool:
