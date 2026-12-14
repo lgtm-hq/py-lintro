@@ -81,8 +81,10 @@ extend-exclude = [
   "tests/unit/parsers/typos_parser/test_issue_model.py",
   "tests/unit/tools/typos/test_execution.py",
   "tests/unit/tools/typos/test_fix_report.py",
+  "tests/unit/tools/typos/test_fix_scope.py",
   "tests/integration/tools/typos/test_check.py",
   "tests/integration/tools/typos/test_fix.py",
+  "tests/integration/tools/typos/test_fix_scope.py",
   "tests/integration/tools/typos/test_fmt_cli.py",
   "test_samples/tools/spelling/typos/typos_violations.txt",
   # Binary assets — typos reads command-line arguments as text regardless of

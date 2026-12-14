@@ -44,6 +44,14 @@ parser-selection decision.
   files whose bytes changed. Line numbers refer to the file before the fix. The listing
   is exact when nothing else changes the files or the typos configuration during the
   run. Convergence retries carry earlier passes' entries into the merged output.
+- **Fix scope (#3581)**: the write pass is handed prose files only (Markdown,
+  reStructuredText, AsciiDoc, plain text; `is_prose_file` in the definition) unless the
+  `fix_code` option is `true`. typos has no notion of comments versus string literals or
+  regular expressions, so in source code a correction can change behaviour. Findings in
+  the other files are reported as remaining and those files are never passed to
+  `--write-changes`; when no file is writable, the write pass and re-check are skipped.
+  The fix summary counts them separately:
+  `N typo(s) in source code reported, not written (...)`. See the reproduction below.
 - **Explicit-path safeguards**: Lintro always passes a resolved file list, and typos
   (like ripgrep) skips its ignore rules for paths given as arguments. `--force-exclude`
   restores the project's `[files] extend-exclude`, and the plugin additionally skips
@@ -102,6 +110,37 @@ dump), so they stay off the allowlist.
 
 A non-zero exit with no parseable findings also fails closed; typos' findings exit code
 is 2, and any other non-zero is a runtime failure even if some JSON typos were emitted.
+
+## Source code is report-only under `lintro format` (#3581)
+
+Reproduction, recorded before the fix:
+
+- **Tool:** typos-cli 1.53.0, the version lintro pins. No other spelling fixer is
+  registered in lintro: vale checks spelling but cannot fix, and there is no codespell
+  plugin.
+- **Configuration:** none. No `typos.toml`, `.typos.toml` or `_typos.toml`; built-in
+  dictionary only.
+- **Input:** `repro.py` with three lines: `import re`, a blank line, and a `re.compile`
+  raw-string pattern whose word is the stem of "vulnerability" (without its final `y`)
+  followed by the group `(?:y|ies)`.
+- **Detection:** `typos --format json repro.py` exits 2 and reports one typo on line 3
+  with the single correction "vulnerability".
+- **Output:** `typos --write-changes repro.py` exits 0 and inserts the `y` before the
+  group. The pattern then needs "vulnerability" followed by a second `y` or by `ies`, so
+  it matches neither "vulnerability" nor "vulnerabilities".
+
+The exact input bytes are the fixture in `tests/unit/tools/typos/test_fix_scope.py` and
+`tests/integration/tools/typos/test_fix_scope.py`; both files are listed in the repo's
+`.typos.toml` `extend-exclude` because they contain the misspelling on purpose. This
+document describes the input instead of quoting it so the repository's own typos check
+stays clean without an ignore entry for the word.
+
+typos splits text into identifiers and words without parsing the language, so the same
+correction is applied to a comment, a string literal, a regular expression or a test
+expectation. A rule fixes it, not a dictionary entry: `lintro format` writes typos
+corrections only in prose files, and reports the rest. `fix_code: true` restores writes
+everywhere. User-facing behaviour is documented in `docs/configuration.md` under "What
+`lintro format` writes".
 
 ## When typos is selected
 
