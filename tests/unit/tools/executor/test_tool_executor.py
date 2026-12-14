@@ -433,6 +433,8 @@ def test_executor_csv_stdout_is_clean_and_banners_go_to_stderr(
             "doc_url",
             "notes",
             "duration_seconds",
+            "skipped",
+            "skip_reason",
         ],
     )
     assert_that(any("F401" in row for row in rows[1:])).is_true()
@@ -443,16 +445,22 @@ def test_executor_csv_stdout_is_clean_and_banners_go_to_stderr(
 
 
 def _without_duration(payload: bytes) -> bytes:
-    """Drop the trailing ``duration_seconds`` cell, which is a real clock reading.
+    """Drop the ``duration_seconds`` cell, which is a real clock reading.
 
     Args:
-        payload: A CSV document whose last column is ``duration_seconds``.
+        payload: A CSV document with a ``duration_seconds`` column.
 
     Returns:
         The document with that column removed from every row.
     """
-    lines = payload.split(b"\r\n")
-    return b"\r\n".join(line.rsplit(b",", 1)[0] if line else line for line in lines)
+    import csv as _csv
+    import io as _io
+
+    rows = list(_csv.reader(_io.StringIO(payload.decode("utf-8"), newline="")))
+    at = rows[0].index("duration_seconds")
+    out = _io.StringIO(newline="")
+    _csv.writer(out).writerows([row[:at] + row[at + 1 :] for row in rows])
+    return out.getvalue().encode("utf-8")
 
 
 def test_executor_csv_stdout_bytes_match_file_artifact(
@@ -559,6 +567,8 @@ def test_executor_csv_stdout_bytes_match_file_artifact(
             "doc_url",
             "notes",
             "duration_seconds",
+            "skipped",
+            "skip_reason",
         ],
     )
     assert_that(rows).is_length(2)

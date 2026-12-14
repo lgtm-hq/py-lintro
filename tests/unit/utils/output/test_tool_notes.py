@@ -246,12 +246,12 @@ def test_csv_reports_add_a_notes_column_after_the_original_ones(
         "output": (
             _saved(tmp_path, result, OutputFormat.CSV),
             _CSV_COLUMNS,
-            ["duration_seconds"],
+            ["duration_seconds", "skipped", "skip_reason"],
         ),
         "summary": (
             (manager.run_dir / "summary.csv").read_text(encoding="utf-8"),
             _CSV_COLUMNS[:-1],
-            [],
+            ["skipped", "skip_reason"],
         ),
     }
 

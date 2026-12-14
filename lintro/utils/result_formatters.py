@@ -14,6 +14,7 @@ from loguru import logger
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.models.core.tool_outcome import NoFiles
+from lintro.utils.result_reason import verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -129,6 +130,21 @@ def print_tool_result(
     action = normalize_action(action)
     # Normalize tool name for consistent comparisons
     tool_name_normalized = tool_name.lower()
+
+    # A skipped, unavailable or incomplete tool made no clean claim, so the
+    # line that says why replaces "No issues found." on every path below,
+    # including the tool-specific ones that return early (#3544). A failed or
+    # file-less result keeps its own, existing line.
+    no_verdict: str | None = None
+    if (
+        result is not None
+        and issues_count == 0
+        and success is not False
+        and not isinstance(result.outcome.execution, NoFiles)
+    ):
+        gap = verdict_gap(result)
+        if gap is not None:
+            no_verdict = f"⚠️  {gap[0]} {gap[1]}"
 
     # Add section header for pytest/test results
     if tool_name_normalized == ToolName.PYTEST.value:
@@ -290,7 +306,9 @@ def print_tool_result(
                     f"be parsed (tool version may be incompatible)[/yellow]"
                 ),
             )
-        if issues_count == 0 and not output:
+        if no_verdict is not None:
+            console_output_func(text=no_verdict, color="yellow")
+        elif issues_count == 0 and not output:
             success_func(message="✓ No issues found.")
 
         return
@@ -311,7 +329,9 @@ def print_tool_result(
         logger.debug(f"Tool {tool_name} produced no output")
 
     # Print result status
-    if issues_count == 0:
+    if no_verdict is not None:
+        console_output_func(text=no_verdict, color="yellow")
+    elif issues_count == 0:
         # For format action, prefer consolidated fixed summary if present
         if action == Action.FIX and output and output.strip():
             # If output contains a consolidated fixed count, surface it

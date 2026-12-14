@@ -39,6 +39,7 @@ from lintro.parsers.base_issue import BaseIssue
 from lintro.utils.json_output import serialize_tool_result, timed_out_tool_names
 from lintro.utils.output.helpers import (
     NOT_RUN,
+    SKIPPED,
     csv_notes,
     render_html_notes,
     render_markdown_notes,
@@ -49,6 +50,7 @@ from lintro.utils.output.helpers import (
 from lintro.utils.output.parser_registration import ParserError
 from lintro.utils.output.parser_registry import ParserRegistry
 from lintro.utils.output.text_blocks import bound_diagnostic, markdown_code_block
+from lintro.utils.result_reason import skipped_reason
 
 try:
     import tabulate as _tabulate_module
@@ -207,6 +209,12 @@ _CSV_REPORT_HEADER: list[str] = [
     # Appended last for the same reason: the tool's wall-clock seconds, empty
     # for a tool that did not run (#2335).
     "duration_seconds",
+    # Appended after those, again leaving every earlier position alone: whether
+    # the tool was skipped and why, the same two fields the JSON report has
+    # (#3544). ``skipped`` is ``true`` or ``false``; ``skip_reason`` is empty
+    # unless the tool was skipped.
+    "skipped",
+    "skip_reason",
 ]
 
 
@@ -245,6 +253,11 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
         merged_count = len(merged_issues)
         notes = csv_notes(result)
         duration = _duration_cell(result, empty="")
+        why_skipped = skipped_reason(result)
+        skip_cells = [
+            "true" if why_skipped is not None else "false",
+            sanitize_csv_value(why_skipped or ""),
+        ]
         if merged_issues:
             for issue in merged_issues:
                 rows.append(
@@ -258,12 +271,13 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
                         sanitize_csv_value(str(issue.doc_url or "")),
                         notes,
                         duration,
+                        *skip_cells,
                     ],
                 )
         else:
             rows.append(
                 [sanitize_csv_value(result.name), sanitize_csv_value(str(merged_count))]
-                + ["", "", "", "", "", notes, duration],
+                + ["", "", "", "", "", notes, duration, *skip_cells],
             )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -341,9 +355,11 @@ def _issue_cell(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        The issue count, or ``did not run`` for a tool that never ran, whose
-        zero would read as a clean pass.
+        The issue count, ``skipped`` for a skipped tool, or ``did not run``
+        for a tool that never ran; a zero would read as a clean pass.
     """
+    if skipped_reason(result) is not None:
+        return SKIPPED
     return NOT_RUN if result.unavailable else str(_merged_issue_count(result))
 
 
@@ -354,8 +370,11 @@ def _issue_heading(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        ``N issues``, or ``did not run`` for a tool that never ran.
+        ``N issues``, ``skipped`` for a skipped tool, or ``did not run`` for a
+        tool that never ran.
     """
+    if skipped_reason(result) is not None:
+        return SKIPPED
     return NOT_RUN if result.unavailable else f"{_merged_issue_count(result)} issues"
 
 
