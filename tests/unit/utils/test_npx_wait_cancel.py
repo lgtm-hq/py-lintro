@@ -1,11 +1,11 @@
 """An interrupted parallel run ends the npx waits in its workers at once (#3543).
 
 Ctrl-C reaches the main thread only. A worker waiting for lintro's install
-lock, npm's lock or a settling cache stops when the parallel executor sets
-:mod:`lintro.utils.wait_cancel`'s flag, and reports an incomplete run. Each
-test holds the wait open far longer than it may take, starts it in a thread,
-sets the flag once the worker is pausing, and requires the thread to end well
-inside a second.
+lock, npm's lock or a settling cache stops when its dispatch's interruption
+event (:mod:`lintro.utils.wait_cancel`) is set, and reports an incomplete
+run. Each test holds the wait open far longer than it may take, starts it in
+a thread bound to its own event, sets that event once the worker is pausing,
+and requires the thread to end well inside a second.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from lintro.utils.npx_integrity import (
     await_settled,
     verified_cache,
 )
-from lintro.utils.wait_cancel import cancel_waits, pause, waits_cancelled
+from lintro.utils.wait_cancel import pause, run_cancellable, waits_cancelled
 from tests.npx_entries import tool_package, write_npx_entry
 
 _SPEC = "prettier@3.9.4"
@@ -117,10 +117,11 @@ def _interrupt_wait(
         worker's end.
     """
     raised: list[BaseException] = []
+    cancel = threading.Event()
 
     def worker() -> None:
         try:
-            wait()
+            run_cancellable(cancel, wait)
         except BaseException as exc:
             raised.append(exc)
 
@@ -128,7 +129,7 @@ def _interrupt_wait(
     thread.start()
     assert_that(pausing.wait(timeout=10)).described_as("worker waits").is_true()
     interrupted = time.monotonic()
-    cancel_waits()
+    cancel.set()
     thread.join(timeout=_LONG / 4)
     ended = time.monotonic() - interrupted
     assert_that(thread.is_alive()).described_as("worker still waiting").is_false()
@@ -222,7 +223,7 @@ def test_an_interrupt_ends_a_wait_for_npms_lock_at_once(
 
 
 def test_without_an_interrupt_a_lock_wait_runs_to_its_deadline(cache: Path) -> None:
-    """A sequential run, which never sets the flag, waits as before.
+    """A sequential run, with no dispatch bound, waits as before.
 
     Args:
         cache: Per-pin npm cache, cold.
@@ -241,12 +242,18 @@ def test_without_an_interrupt_a_lock_wait_runs_to_its_deadline(cache: Path) -> N
     assert_that(str(caught.value)).does_not_contain("interrupted")
 
 
-def test_pause_sleeps_unless_interrupted() -> None:
-    """``pause`` reports no interruption by default and wakes once one comes."""
-    assert_that(pause(0.01)).is_false()
+def test_pause_wakes_only_for_the_dispatch_it_runs_in() -> None:
+    """Unbound, ``pause`` sleeps in full; bound, it wakes for its own event."""
+    started = time.monotonic()
+    assert_that(pause(0.02)).is_false()
+    assert_that(time.monotonic() - started).is_greater_than_or_equal_to(0.02)
 
-    cancel_waits()
+    interrupted, other = threading.Event(), threading.Event()
+    interrupted.set()
 
     started = time.monotonic()
-    assert_that(pause(_LONG)).is_true()
+    assert_that(run_cancellable(interrupted, pause, _LONG)).is_true()
     assert_that(time.monotonic() - started).is_less_than(_PROMPT)
+    assert_that(run_cancellable(other, pause, 0.01)).is_false()
+    # The binding ends with the call.
+    assert_that(waits_cancelled()).is_false()

@@ -1,9 +1,9 @@
 """Ctrl-C in a parallel run wakes the waits in its workers (#3543).
 
 ``KeyboardInterrupt`` reaches the main thread only. ``run_tools_parallel``
-sets :mod:`lintro.utils.wait_cancel`'s flag before it waits for the workers,
-so a worker waiting for an npx lock stops at once, and clears it once they
-have stopped, so the next run in the process waits normally.
+gives each run its own interruption event (:mod:`lintro.utils.wait_cancel`)
+and sets it before it waits for the workers, so a worker waiting for an npx
+lock stops at once. The next run gets a fresh event.
 """
 
 from __future__ import annotations
@@ -31,10 +31,13 @@ _LONG = 30.0
 
 
 class _RecordingExecutor:
-    """Stand-in for ``AsyncToolExecutor`` that sees the flag at shutdown."""
+    """Stand-in for ``AsyncToolExecutor`` that sees the run's event at shutdown."""
 
-    #: Whether waits were cancelled when each instance shut down.
-    flag_at_shutdown: list[bool] = []
+    #: The interruption event each dispatch was handed.
+    events: list[threading.Event] = []
+
+    #: Whether the last dispatch's event was set when each instance shut down.
+    set_at_shutdown: list[bool] = []
 
     #: What the batch dispatch raises, or None to finish normally.
     raises: type[BaseException] | None = None
@@ -49,12 +52,14 @@ class _RecordingExecutor:
     async def run_tools_parallel(
         self,
         tools: list[tuple[str, Any]],
+        cancel: threading.Event,
         **_kwargs: Any,
     ) -> list[tuple[str, ToolResult]]:
         """Raise the configured interruption, or pass every tool.
 
         Args:
             tools: List of ``(tool_name, tool)`` tuples.
+            cancel: The run's interruption event.
             **_kwargs: Remaining dispatch arguments (unused).
 
         Returns:
@@ -64,6 +69,7 @@ class _RecordingExecutor:
             KeyboardInterrupt: Configured, as Ctrl-C raises it.
             SystemExit: Configured, as an exit raises it.
         """
+        self.events.append(cancel)
         if self.raises is KeyboardInterrupt:
             raise KeyboardInterrupt
         if self.raises is SystemExit:
@@ -71,8 +77,8 @@ class _RecordingExecutor:
         return [(name, ToolResult(name=name, success=True)) for name, _ in tools]
 
     def shutdown(self) -> None:
-        """Record whether waits were cancelled while the workers stopped."""
-        self.flag_at_shutdown.append(waits_cancelled())
+        """Record whether the run's event was set while the workers stopped."""
+        self.set_at_shutdown.append(self.events[-1].is_set())
 
 
 @pytest.fixture
@@ -85,7 +91,8 @@ def recording(monkeypatch: pytest.MonkeyPatch) -> type[_RecordingExecutor]:
     Returns:
         The executor class, its records cleared.
     """
-    monkeypatch.setattr(_RecordingExecutor, "flag_at_shutdown", [])
+    monkeypatch.setattr(_RecordingExecutor, "events", [])
+    monkeypatch.setattr(_RecordingExecutor, "set_at_shutdown", [])
     monkeypatch.setattr(_RecordingExecutor, "raises", None)
     monkeypatch.setattr(async_module, "AsyncToolExecutor", _RecordingExecutor)
     _one_batch(monkeypatch, tool=object())
@@ -132,14 +139,14 @@ def _run() -> list[ToolResult]:
 
 
 @pytest.mark.parametrize("interruption", [KeyboardInterrupt, SystemExit])
-def test_an_interrupt_cancels_waits_before_shutdown_and_clears_them_after(
+def test_an_interrupt_sets_the_runs_event_before_shutdown_only(
     recording: type[_RecordingExecutor],
     interruption: type[BaseException],
 ) -> None:
-    """The flag is set while the workers stop, and clear for the next run.
+    """The run's event is set while its workers stop; the next run's is not.
 
-    ``SystemExit`` is not Ctrl-C: it never sets the flag, so the run shuts
-    down exactly as before.
+    ``SystemExit`` in the main thread is not Ctrl-C: it never sets the event,
+    so the run shuts down exactly as before.
 
     Args:
         recording: The recording executor.
@@ -150,16 +157,16 @@ def test_an_interrupt_cancels_waits_before_shutdown_and_clears_them_after(
     with pytest.raises(interruption):
         _run()
 
-    assert_that(recording.flag_at_shutdown).is_equal_to(
+    assert_that(recording.set_at_shutdown).is_equal_to(
         [interruption is KeyboardInterrupt],
     )
-    assert_that(waits_cancelled()).is_false()
 
     recording.raises = None
     results = _run()
 
     assert_that([result.success for result in results]).is_equal_to([True, True])
-    assert_that(recording.flag_at_shutdown[-1]).is_false()
+    assert_that(recording.set_at_shutdown[-1]).is_false()
+    assert_that(recording.events[-1]).is_not_same_as(recording.events[0])
 
 
 class _WaitingTool:
@@ -218,4 +225,8 @@ def test_ctrl_c_stops_a_parallel_run_whose_worker_waits(
 
     assert_that(ended).is_less_than(_LONG / 3)
     assert_that(tool.woken).contains(True)
+    # Nothing outlives the interrupted run: a later wait sleeps in full.
     assert_that(waits_cancelled()).is_false()
+    paused = time.monotonic()
+    assert_that(pause(0.05)).is_false()
+    assert_that(time.monotonic() - paused).is_greater_than_or_equal_to(0.05)

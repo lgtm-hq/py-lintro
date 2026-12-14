@@ -1,60 +1,91 @@
-"""Let a Ctrl-C in a parallel run reach waits in worker threads (#3543).
+"""Let a Ctrl-C in a parallel run reach waits in its worker threads (#3543).
 
 Python delivers ``KeyboardInterrupt`` to the main thread only. A parallel
 run's tools run in pool workers, and a worker waiting for lintro's npx
 install lock, npm's lock or a settling cache would otherwise sleep until its
 deadline while the main thread, already interrupted, waits for it to finish.
 
-This module holds one process-local flag. The parallel executor sets it
-(:func:`cancel_waits`) when its main thread is interrupted, before it waits
-for the workers, and clears it (:func:`reset_waits`) once they have all
-stopped. Every wait on the npx path pauses through :func:`pause`, which wakes
-at once when the flag is set, and gives up with its own incomplete-run error.
+Each parallel dispatch owns one :class:`threading.Event`. The executor binds
+it around every tool call it hands a worker (:func:`run_cancellable`), and
+sets it when that dispatch is interrupted, before it waits for the workers.
+Every wait on the npx path pauses through :func:`pause`, which reads the event
+bound to the calling worker, wakes at once when it is set, and lets the wait
+give up with its own incomplete-run error.
 
-No signal handler is installed: only the executor's own ``except`` clause
-sets the flag. A sequential run never sets it, so its waits behave as before;
-there the wait runs in the main thread, which the interruption reaches
-directly.
-
-The flag is per process, not per run. Two parallel runs inside one process
-(an embedding caller running them on separate threads) share it: when one is
-interrupted, the other's waits end as incomplete runs too, and the first to
-finish clears it.
+The event belongs to the dispatch, not the process: interrupting one run
+never wakes another run's workers, and nothing is left set once the
+dispatch is gone, however it ended. A call with no event bound (a sequential
+run, where the wait runs in the main thread the interruption reaches
+directly) sleeps exactly as before and is never cancelled. No signal handler
+is installed.
 """
 
 from __future__ import annotations
 
-import threading
+import time
+from collections.abc import Callable
+from contextvars import ContextVar
+from threading import Event
+from typing import ParamSpec, TypeVar
 
-_CANCELLED = threading.Event()
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+#: The interruption event of the dispatch whose tool this thread is running.
+_DISPATCH: ContextVar[Event | None] = ContextVar("lintro_wait_cancel", default=None)
 
 
-def cancel_waits() -> None:
-    """Wake every pending wait and make later ones give up at once."""
-    _CANCELLED.set()
+def run_cancellable(
+    cancel: Event,
+    func: Callable[_P, _T],
+    *args: _P.args,
+    **kwargs: _P.kwargs,
+) -> _T:
+    """Call *func* with *cancel* as the event its waits pause on.
 
+    Pool threads are reused across dispatches and do not inherit the
+    submitting thread's context, so the binding is made here, in the worker,
+    and undone when the call returns or raises.
 
-def reset_waits() -> None:
-    """Let waits run normally again, once the interrupted run has stopped."""
-    _CANCELLED.clear()
+    Args:
+        cancel: The dispatch's interruption event.
+        func: The tool call.
+        *args: Positional arguments for *func*.
+        **kwargs: Keyword arguments for *func*.
+
+    Returns:
+        Whatever *func* returns.
+    """
+    token = _DISPATCH.set(cancel)
+    try:
+        return func(*args, **kwargs)
+    finally:
+        _DISPATCH.reset(token)
 
 
 def waits_cancelled() -> bool:
-    """Report whether the run was interrupted.
+    """Report whether the dispatch running this call was interrupted.
 
     Returns:
-        True between :func:`cancel_waits` and :func:`reset_waits`.
+        True only inside a dispatch whose event is set.
     """
-    return _CANCELLED.is_set()
+    cancel = _DISPATCH.get()
+    return cancel is not None and cancel.is_set()
 
 
 def pause(seconds: float) -> bool:
-    """Sleep for up to *seconds*, waking early if the run is interrupted.
+    """Sleep for up to *seconds*, waking early if the dispatch is interrupted.
 
     Args:
         seconds: How long to sleep; zero or less does not sleep.
 
     Returns:
-        True when the run was interrupted, so the caller stops waiting.
+        True when the dispatch running this call was interrupted, so the
+        caller stops waiting. Always False with no dispatch bound.
     """
-    return _CANCELLED.wait(max(seconds, 0.0))
+    seconds = max(seconds, 0.0)
+    cancel = _DISPATCH.get()
+    if cancel is None:
+        time.sleep(seconds)
+        return False
+    return cancel.wait(seconds)

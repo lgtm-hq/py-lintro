@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, TypeVar
@@ -40,7 +41,6 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
 from lintro.utils.execution.tool_configuration import configure_tool_for_execution
 from lintro.utils.unified_config import UnifiedConfigManager
-from lintro.utils.wait_cancel import cancel_waits, reset_waits
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -50,7 +50,11 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 
-def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
+def _run_coroutine_blocking(
+    coro: Coroutine[object, object, _T],
+    *,
+    cancel: threading.Event | None = None,
+) -> _T:
     """Run a coroutine to completion from a synchronous context.
 
     This helper guarantees the parallel executor can be embedded inside an
@@ -70,6 +74,8 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
 
     Args:
         coro: The coroutine to execute to completion.
+        cancel: The dispatch's interruption event, set if this thread is
+            interrupted while it waits for the worker thread (#3543).
 
     Returns:
         The value returned by the coroutine.
@@ -94,7 +100,8 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
         except (KeyboardInterrupt, asyncio.CancelledError):
             # Wake the tool workers' waits before leaving the pool, which
             # waits for the coroutine and so for them (#3543).
-            cancel_waits()
+            if cancel is not None:
+                cancel.set()
             raise
 
 
@@ -143,10 +150,10 @@ def run_tools_parallel(
         List of ToolResult objects.
 
     Raises:
-        KeyboardInterrupt: The run was interrupted (Ctrl-C). Waits in the
-            tool workers are cancelled first (:mod:`lintro.utils.wait_cancel`,
-            #3543), so the workers stop at once, and are let run normally
-            again once the workers have stopped.
+        KeyboardInterrupt: The run was interrupted (Ctrl-C). This run's
+            interruption event is set first (:mod:`lintro.utils.wait_cancel`,
+            #3543), so its workers' waits stop at once; no other run's are
+            touched.
         asyncio.CancelledError: The run was cancelled; handled as an
             interruption.
     """
@@ -180,7 +187,8 @@ def run_tools_parallel(
     # Disable progress when not in a TTY
     disable_progress = not sys.stdout.isatty()
 
-    interrupted = False
+    # This run's own interruption event, bound to its tool workers (#3543).
+    cancel = threading.Event()
     try:
         with Progress(
             SpinnerColumn(),
@@ -319,7 +327,9 @@ def run_tools_parallel(
                         action=action,
                         on_result=on_tool_complete,
                         max_fix_retries=max_fix_retries,
+                        cancel=cancel,
                     ),
+                    cancel=cancel,
                 )
 
                 # Collect results
@@ -329,12 +339,9 @@ def run_tools_parallel(
     except (KeyboardInterrupt, asyncio.CancelledError):
         # Set before the shutdown below waits for the workers: a worker
         # waiting for an npx lock never sees the interruption itself (#3543).
-        interrupted = True
-        cancel_waits()
+        cancel.set()
         raise
     finally:
         executor.shutdown()
-        if interrupted:
-            reset_waits()
 
     return all_results

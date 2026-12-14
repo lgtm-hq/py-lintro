@@ -50,6 +50,7 @@ class _FakeExecutor:
         action: Action,
         on_result: Any = None,
         max_fix_retries: int = 3,
+        cancel: Any = None,
     ) -> list[tuple[str, ToolResult]]:
         """Return a successful result for each tool without subprocess work.
 
@@ -59,6 +60,7 @@ class _FakeExecutor:
             action: Action to perform (unused).
             on_result: Optional per-tool completion callback.
             max_fix_retries: Fix retry budget (unused).
+            cancel: The run's interruption event (unused).
 
         Returns:
             A ``(tool_name, ToolResult)`` tuple for each input tool.

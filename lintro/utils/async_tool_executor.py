@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import os
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ from lintro.exceptions.errors import UnsafeCommandError
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
-from lintro.utils.wait_cancel import cancel_waits, reset_waits
+from lintro.utils.wait_cancel import run_cancellable
 
 if TYPE_CHECKING:
     from lintro.enums.action import Action
@@ -84,6 +85,7 @@ class ToolClock:
 
 def _run_timed(
     clock: ToolClock,
+    cancel: threading.Event,
     func: Callable[..., ToolResult],
     *args: Any,
 ) -> ToolResult:
@@ -92,6 +94,8 @@ def _run_timed(
     Args:
         clock: Clock started when the worker begins and stopped when ``func``
             returns or raises.
+        cancel: The dispatch's interruption event, bound for the call so the
+            tool's waits wake when the dispatch is interrupted (#3543).
         func: The tool entry point to call.
         *args: Positional arguments for ``func``.
 
@@ -100,7 +104,7 @@ def _run_timed(
     """
     clock.start()
     try:
-        return func(*args)
+        return run_cancellable(cancel, func, *args)
     finally:
         clock.stop()
 
@@ -128,7 +132,6 @@ class AsyncToolExecutor:
 
     max_workers: int = field(default_factory=_get_default_max_workers)
     _executor: ThreadPoolExecutor | None = field(default=None, init=False)
-    _cancelled_waits: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         """Initialize the thread pool executor."""
@@ -166,6 +169,7 @@ class AsyncToolExecutor:
         max_fix_retries: int = 3,
         *,
         clock: ToolClock | None = None,
+        cancel: threading.Event | None = None,
     ) -> ToolResult:
         """Run a single tool asynchronously.
 
@@ -178,12 +182,18 @@ class AsyncToolExecutor:
             clock: Clock the worker starts and stops around the tool call. A
                 caller passes one to read the timing when the call raises;
                 otherwise a private clock is used.
+            cancel: The dispatch's interruption event, set here if this call
+                is cancelled or interrupted, which wakes the tool's waits in
+                the worker (#3543). A private event is used when omitted.
 
         Returns:
             ToolResult: The result of tool execution.
 
         Raises:
             RuntimeError: If the executor has been shut down.
+            asyncio.CancelledError: The call was cancelled; the worker's
+                waits are woken first.
+            KeyboardInterrupt: The call was interrupted; likewise.
         """
         from lintro.enums.action import Action
 
@@ -193,31 +203,39 @@ class AsyncToolExecutor:
         loop = asyncio.get_running_loop()
         opts = options or {}
         clock = clock if clock is not None else ToolClock()
+        cancel = cancel if cancel is not None else threading.Event()
 
-        if action == Action.FIX:
-            from lintro.utils.tool_executor import _run_fix_with_retry
+        logger.debug(f"Starting async execution of {tool.definition.name}")
+        try:
+            if action == Action.FIX:
+                from lintro.utils.tool_executor import _run_fix_with_retry
 
-            logger.debug(f"Starting async execution of {tool.definition.name}")
-            result = await loop.run_in_executor(
-                self._executor,
-                _run_timed,
-                clock,
-                _run_fix_with_retry,
-                tool,
-                paths,
-                opts,
-                max_fix_retries,
-            )
-        else:
-            logger.debug(f"Starting async execution of {tool.definition.name}")
-            result = await loop.run_in_executor(
-                self._executor,
-                _run_timed,
-                clock,
-                tool.check,
-                paths,
-                opts,
-            )
+                result = await loop.run_in_executor(
+                    self._executor,
+                    _run_timed,
+                    clock,
+                    cancel,
+                    _run_fix_with_retry,
+                    tool,
+                    paths,
+                    opts,
+                    max_fix_retries,
+                )
+            else:
+                result = await loop.run_in_executor(
+                    self._executor,
+                    _run_timed,
+                    clock,
+                    cancel,
+                    tool.check,
+                    paths,
+                    opts,
+                )
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Ctrl-C reaches the event loop, never the worker: wake its waits
+            # so it stops at once instead of at its deadline (#3543).
+            cancel.set()
+            raise
         logger.debug(f"Completed async execution of {tool.definition.name}")
         ToolResult.validate_outcome(result)
         from lintro.utils.execution.result_shaping import (
@@ -248,6 +266,7 @@ class AsyncToolExecutor:
         options_per_tool: dict[str, dict[str, Any]] | None = None,
         on_result: Callable[[str, ToolResult], None] | None = None,
         max_fix_retries: int = 3,
+        cancel: threading.Event | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Run multiple tools in parallel.
 
@@ -258,6 +277,11 @@ class AsyncToolExecutor:
             options_per_tool: Optional dict mapping tool names to their options.
             on_result: Optional callback called when each tool completes.
             max_fix_retries: Maximum fix→verify convergence cycles.
+            cancel: This dispatch's interruption event, which the caller may
+                also set; a private one is used when omitted. It is set when
+                the dispatch is cancelled or interrupted, or a tool raises a
+                fatal exception, so the other tools' waits stop at once
+                (#3543). It is never shared with another dispatch.
 
         Returns:
             List of (tool_name, ToolResult) tuples in completion order.
@@ -271,6 +295,7 @@ class AsyncToolExecutor:
                 cleanup.
         """
         options = options_per_tool or {}
+        cancel = cancel if cancel is not None else threading.Event()
 
         from lintro.enums.action import Action
 
@@ -344,6 +369,7 @@ class AsyncToolExecutor:
                     tool_opts,
                     max_fix_retries=max_fix_retries,
                     clock=clock,
+                    cancel=cancel,
                 )
                 # Validate inside the per-tool exception boundary, before
                 # progress callbacks or aggregation see a mutable plugin result.
@@ -389,13 +415,9 @@ class AsyncToolExecutor:
             run_with_name(name, tool, clock)
             for (name, tool), clock in zip(tools, clocks, strict=True)
         ]
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except (asyncio.CancelledError, KeyboardInterrupt):
-            # Ctrl-C reaches this coroutine, never the workers: wake their
-            # waits so they stop at once instead of at their deadline (#3543).
-            self._cancel_waits()
-            raise
+        # Cancelling the gather cancels every task, and each sets ``cancel``
+        # in ``run_tool_async`` before it re-raises (#3543).
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # ``asyncio.gather(return_exceptions=True)`` aggregates *any* raised
         # value, including ``BaseException`` subclasses that are not
@@ -416,7 +438,9 @@ class AsyncToolExecutor:
                     f"Tool {tool_name} raised fatal "
                     f"{type(result).__name__}; propagating after cleanup",
                 )
-                self._cancel_waits()
+                # The dispatch ends here: wake the other tools' waits so the
+                # shutdown below does not wait out their deadlines (#3543).
+                cancel.set()
                 self.shutdown()
                 if isinstance(result, asyncio.CancelledError):
                     raise asyncio.CancelledError(*result.args) from result
@@ -460,21 +484,8 @@ class AsyncToolExecutor:
 
         return processed_results
 
-    def _cancel_waits(self) -> None:
-        """Make every worker's wait give up, until :meth:`shutdown` (#3543)."""
-        self._cancelled_waits = True
-        cancel_waits()
-
     def shutdown(self) -> None:
-        """Shutdown the thread pool executor.
-
-        Waits for running workers. A wait this executor cancelled is let run
-        normally again only once they have all stopped, so the next run starts
-        clean.
-        """
+        """Shutdown the thread pool executor."""
         if self._executor:
             self._executor.shutdown(wait=True)
             self._executor = None
-        if self._cancelled_waits:
-            self._cancelled_waits = False
-            reset_waits()
