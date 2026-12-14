@@ -1318,6 +1318,68 @@ def test_doctor_fix_announces_a_whole_project_install() -> None:
     assert_that(output.index(notice)).is_less_than(output.index("[1/1]"))
 
 
+def test_doctor_fix_announces_companions_an_upgrade_adds() -> None:
+    """``doctor --fix`` names what an upgrade entry adds to package.json (#3644).
+
+    ``lintro install`` announced it for install and upgrade entries alike;
+    the doctor path only looked at install entries.
+    """
+    root = Path("/work/demo")
+    runner = CliRunner()
+    p1, p2 = _patch_doctor_deps()
+    commitlint = _make_tool(name="commitlint", version="21.3.0", install_type="npm")
+    command = "npm install -D @commitlint/config-conventional@21.3.0"
+    plan = InstallPlan(
+        to_upgrade=[(commitlint, "21.3.0", command)],
+        package_json_additions={
+            "commitlint": (root, ("@commitlint/config-conventional@21.3.0",)),
+        },
+    )
+    executed = [
+        InstallResult(
+            tool=commitlint,
+            outcome=InstallOutcome.SUCCESS,
+            message="installed",
+            command=command,
+            step=1,
+            total_steps=1,
+        ),
+    ]
+
+    with (
+        p1,
+        p2,
+        patch("shutil.which", return_value=None),
+        patch(
+            "lintro.tools.core.snapshots.probe_all_tools",
+            return_value=_missing_snapshots(),
+        ),
+        patch(
+            "lintro.tools.core.tool_installer.ToolInstaller.plan",
+            return_value=plan,
+        ),
+        patch(
+            "lintro.tools.core.tool_installer.ToolInstaller.execute",
+            return_value=executed,
+        ),
+        patch(
+            "lintro.cli_utils.commands.doctor._fixable_results",
+            side_effect=lambda results: [
+                ToolCheckResult(tool=commitlint, status=ToolStatus.OUTDATED),
+            ],
+        ),
+    ):
+        result = runner.invoke(doctor_command, ["--fix"])
+
+    output = " ".join(result.output.split())
+    notice = (
+        "adds @commitlint/config-conventional@21.3.0 to devDependencies in "
+        f"{root / 'package.json'}"
+    )
+    assert_that(output).contains(notice)
+    assert_that(output.index(notice)).is_less_than(output.index("[1/1]"))
+
+
 def test_doctor_fix_shows_the_manual_hint_for_a_tool_it_cannot_install() -> None:
     """``doctor --fix`` prints what the user must do for a manual tool (#2045).
 

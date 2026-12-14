@@ -20,6 +20,7 @@ _OUTCOME_STYLES: dict[InstallOutcome, str] = {
     InstallOutcome.SUCCESS: "green",
     InstallOutcome.NOT_DISCOVERABLE: "yellow",
     InstallOutcome.STILL_OUTDATED: "yellow",
+    InstallOutcome.INCOMPLETE: "yellow",
     InstallOutcome.FAILED: "red",
     InstallOutcome.TIMED_OUT: "yellow",
     InstallOutcome.MANUAL_BLOCKED: "yellow",
@@ -29,6 +30,7 @@ _SUMMARY_ORDER: tuple[InstallOutcome, ...] = (
     InstallOutcome.SUCCESS,
     InstallOutcome.NOT_DISCOVERABLE,
     InstallOutcome.STILL_OUTDATED,
+    InstallOutcome.INCOMPLETE,
     InstallOutcome.FAILED,
     InstallOutcome.TIMED_OUT,
     InstallOutcome.MANUAL_BLOCKED,
@@ -38,6 +40,7 @@ _SUMMARY_LABELS: dict[InstallOutcome, str] = {
     InstallOutcome.SUCCESS: "installed",
     InstallOutcome.NOT_DISCOVERABLE: "not discoverable",
     InstallOutcome.STILL_OUTDATED: "still below minimum version",
+    InstallOutcome.INCOMPLETE: "companions not in place",
     InstallOutcome.FAILED: "failed",
     InstallOutcome.TIMED_OUT: "timed out",
     InstallOutcome.MANUAL_BLOCKED: "manual action required",
@@ -86,16 +89,21 @@ def render_package_json_additions(
     A project install adds each companion the project does not declare as a
     dev dependency, so the project owner must see that ``package.json``
     changes (#3621). When the companions are planned without knowing what
-    the target holds, the plan says why.
+    the target holds, or to restore a declared companion, the plan says why,
+    and it says when the command keeps the project's own pin of the tool
+    (#3644).
 
     Args:
         console: Console to print to.
         plan: Plan the command belongs to.
         tool: Tool the command was planned for.
     """
-    note = plan.companion_notes.get(tool.name)
-    if note is not None:
-        console.print(f"      [yellow]{escape(note)}[/yellow]", highlight=False)
+    for note in (
+        plan.project_pin_notes.get(tool.name),
+        plan.companion_notes.get(tool.name),
+    ):
+        if note is not None:
+            console.print(f"      [yellow]{escape(note)}[/yellow]", highlight=False)
     entry = plan.package_json_additions.get(tool.name)
     if entry is None:
         return
@@ -105,6 +113,24 @@ def render_package_json_additions(
         f"{escape(str(project_root / 'package.json'))}[/yellow]",
         highlight=False,
     )
+
+
+def render_kept_project_pins(console: Console, plan: InstallPlan) -> None:
+    """Name the installed tools whose project pin differs from lintro's.
+
+    Such a tool counts as installed, so no planned command carries the
+    note; the version difference is still shown (#3644).
+
+    Args:
+        console: Console to print to.
+        plan: Plan whose already-installed tools are checked.
+    """
+    for tool in plan.already_ok:
+        note = plan.project_pin_notes.get(tool.name)
+        if note is None:
+            continue
+        console.print(f"    {tool.name:<20}")
+        console.print(f"      [yellow]{escape(note)}[/yellow]", highlight=False)
 
 
 def render_manual_installs(console: Console, plan: InstallPlan) -> None:

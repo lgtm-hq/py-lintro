@@ -20,6 +20,7 @@ from rich.console import Console
 
 from lintro.cli_utils.install_output import (
     render_install_results,
+    render_kept_project_pins,
     render_manual_installs,
     render_outcome_summary,
     render_package_json_additions,
@@ -350,6 +351,7 @@ def _display_plan(console: Console, plan: object) -> None:
         console.print(
             f"  [dim]Already installed: {len(plan.already_ok)} tools[/dim]",
         )
+        render_kept_project_pins(console, plan)
 
     render_manual_installs(console, plan)
 

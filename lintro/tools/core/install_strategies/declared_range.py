@@ -140,6 +140,21 @@ class _Interval:
             return self.upper_inclusive and not exclusive
         return lowest < self.upper
 
+    def contains(self, release: Release) -> bool:
+        """Report whether *release* itself lies inside the interval.
+
+        Args:
+            release: The release to test.
+
+        Returns:
+            True when the interval admits *release*.
+        """
+        if release < self.lowest or (self.lowest_exclusive and release == self.lowest):
+            return False
+        if self.upper is None:
+            return True
+        return release < self.upper or (self.upper_inclusive and release == self.upper)
+
 
 #: Admits no release (``<0.0.0``).
 _NOTHING = _Interval(_ZERO, _ZERO)
@@ -179,6 +194,35 @@ def range_admits_at_least(spec: str, floor: str) -> bool | None:
     if all(verdict is False for verdict in verdicts):
         return False
     return None
+
+
+def range_admits_version(spec: str, version: str) -> bool | None:
+    """Decide whether a declared spec allows one installed release.
+
+    Used to tell whether what ``node_modules`` holds is what the project
+    declares (#3644). Exact-compatible specs (``1.2.3``, ``^1.2.3``) are read
+    as the node-semver ranges they are.
+
+    Args:
+        spec: A spec the classifier called exact-compatible or a range.
+        version: The installed version.
+
+    Returns:
+        True when an ``||`` alternative admits *version*, False when none
+        does, and None when that cannot be read with confidence: *version*
+        is not a plain ``MAJOR.MINOR.PATCH`` release (a prerelease follows
+        rules this module does not model), or an alternative does not parse.
+    """
+    match = _RELEASE.fullmatch(version.strip())
+    if match is None:
+        return None
+    release = _release(tuple(int(part) for part in match.groups()))
+    try:
+        parsed = [_comparators(alternative) for alternative in spec.split("||")]
+        intervals = [_meet_all(comparators, loose=False) for comparators in parsed]
+    except _UnparsedError:
+        return None
+    return any(interval.contains(release) for interval in intervals)
 
 
 def range_lowest_major(spec: str) -> int | None:

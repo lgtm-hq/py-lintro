@@ -60,9 +60,13 @@ class InstallPlan:
             companion specs its planned command adds to that project's
             ``package.json`` as dev dependencies, so the plan can say the
             file changes (#3621).
-        companion_notes: Tool name to why its companions are planned
-            without knowing what the target holds (the package manager did
-            not report its global directory), so the plan can say so.
+        companion_notes: Tool name to why its companion command runs when
+            that is not plain from the command: the package manager did not
+            report its global directory, or a declared companion is
+            installed at a version its declaration does not allow (#3644).
+        project_pin_notes: Tool name to a note that the project pins the
+            tool at another version than lintro's, which lintro keeps
+            (#3644). The tool may be planned or already installed.
     """
 
     to_install: list[tuple[ManifestTool, str]] = field(default_factory=list)
@@ -76,6 +80,7 @@ class InstallPlan:
         default_factory=dict,
     )
     companion_notes: dict[str, str] = field(default_factory=dict)
+    project_pin_notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def has_work(self) -> bool:

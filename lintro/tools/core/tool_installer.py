@@ -54,6 +54,7 @@ from lintro.tools.core.install_strategies.npm_companions import (
 )
 from lintro.tools.core.install_strategies.npm_strategy import (
     NpmStrategy,
+    project_pin_note,
     whole_project_install_root,
 )
 from lintro.tools.core.install_strategies.package_names import script_tool_name
@@ -141,6 +142,13 @@ def resolve_version_command(
     returns the original manifest command in that case (the caller must not
     treat the runner as evidence the tool is installed).
 
+    Under ``--global`` inside a Node project the requested target is the
+    global one, so the project's ``node_modules/.bin`` is not consulted: the
+    tool resolves from ``PATH`` without any ``node_modules/.bin`` directory
+    on it, as a run outside the project would resolve it (#3644). When it is
+    not there the manifest command is returned and
+    :func:`probes_global_target` tells callers to treat it as absent.
+
     Args:
         tool: Tool whose version command is being resolved.
         context: Runtime context supplying the detected Node project root.
@@ -157,6 +165,9 @@ def resolve_version_command(
     # before this helper existed — instead of splicing the Node chain on.
     if _is_wrapper_probe(command):
         return command
+    if probes_global_target(tool, context=context):
+        found = _which_outside_node_modules(command[0])
+        return [found, *command[1:]] if found is not None else command
 
     from lintro.plugins.execution_preparation import get_executable_command
 
@@ -170,6 +181,65 @@ def resolve_version_command(
     if not resolved or resolved[0] in REGISTRY_RUNNERS:
         return command
     return [*resolved, *command[1:]]
+
+
+def probes_global_target(tool: ManifestTool, *, context: RuntimeContext) -> bool:
+    """Report whether *tool* must be found in the global target, not the project.
+
+    True for an npm tool, outside the wrapper probes, when ``--global`` is
+    requested inside a Node project. :func:`resolve_version_command` then
+    returns an absolute path only when the tool is installed outside any
+    ``node_modules/.bin``; a bare command means it is not (#3644).
+
+    Args:
+        tool: Tool being probed.
+        context: Runtime context supplying the install environment.
+
+    Returns:
+        True when only a global install counts.
+    """
+    env = context.environment
+    return (
+        tool.install_type == "npm"
+        and env.prefer_global
+        and env.node_project is not None
+        and not _is_wrapper_probe(list(tool.version_command))
+    )
+
+
+def _which_outside_node_modules(binary: str) -> str | None:
+    """Find *binary* on PATH, skipping every ``node_modules/.bin`` directory.
+
+    No Node package manager installs globally into a ``node_modules/.bin``
+    (npm uses ``<prefix>/bin``, bun ``~/.bun/bin``, pnpm ``PNPM_HOME``,
+    yarn its own bin directory). Such a directory is on PATH only inside a
+    package script, where it is the project's.
+
+    Args:
+        binary: Executable name.
+
+    Returns:
+        The executable's path, or None when only a ``node_modules/.bin``
+        has it, or nothing does.
+    """
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    kept = [entry for entry in entries if entry and not _is_node_modules_bin_dir(entry)]
+    if not kept:
+        return None
+    return shutil.which(binary, path=os.pathsep.join(kept))
+
+
+def _is_node_modules_bin_dir(entry: str) -> bool:
+    """Return whether a PATH entry is a ``node_modules/.bin`` directory.
+
+    Args:
+        entry: One PATH entry.
+
+    Returns:
+        True when the entry ends in ``node_modules/.bin``.
+    """
+    path = Path(entry)
+    return path.name == ".bin" and path.parent.name == "node_modules"
 
 
 def is_resolved_command_discoverable(command: Sequence[str]) -> bool:
@@ -354,6 +424,8 @@ class ToolInstaller:
             if not self._plan_companions(plan, tool, installed_version):
                 plan.already_ok.append(tool)
             return
+        if meets_min and self._keeps_project_pin(plan, tool, installed_version):
+            return
         if not upgrade and (meets_min or tool.min_version == tool.version):
             plan.outdated.append((tool, installed_version))
             return
@@ -369,6 +441,41 @@ class ToolInstaller:
             hint = f"{SCRIPT_HINT_PREFIX} ({tool.name})"
         plan.to_upgrade.append((tool, installed_version, hint))
         self._note_project_install(plan, tool, hint)
+
+    def _keeps_project_pin(
+        self,
+        plan: InstallPlan,
+        tool: ManifestTool,
+        installed_version: str,
+    ) -> bool:
+        """Plan a tool installed at the project's own pin, not lintro's.
+
+        The project declares the tool at another version than lintro's, at
+        or above lintro's minimum, and the installed version is one the
+        declaration allows. The project's pin wins (#3644): the tool counts
+        as installed, its companions are still brought into place, and the
+        plan notes the difference. ``lintro install`` and ``--upgrade``
+        plan it alike.
+
+        Args:
+            plan: Plan to add to.
+            tool: Installed tool, below lintro's recommended version.
+            installed_version: The tool's installed version.
+
+        Returns:
+            True when the rule applied and the tool is planned.
+        """
+        note = project_pin_note(
+            self._context.environment,
+            tool,
+            installed=installed_version,
+        )
+        if note is None:
+            return False
+        plan.project_pin_notes[tool.name] = note
+        if not self._plan_companions(plan, tool, installed_version):
+            plan.already_ok.append(tool)
+        return True
 
     def _plan_companions(
         self,
@@ -400,22 +507,49 @@ class ToolInstaller:
         repair = strategy.companion_hint(env, tool, root=root)
         if repair is None:
             return False
-        command, upgrading = repair
+        command = repair.command
         if self._is_manual_hint(command):
             plan.manual.append((tool, command))
-        elif upgrading:
+        elif repair.upgrading:
             plan.to_upgrade.append((tool, installed_version, command))
         else:
             plan.to_install.append((tool, command))
+        notes = list(repair.notes)
         if root is None:
             manager, _source = env.node_manager()
-            plan.companion_notes[tool.name] = (
+            notes.append(
                 f"{manager} did not report its global package directory, so "
                 f"lintro cannot tell which companions are installed there and "
-                f"installs them at their pins again"
+                f"installs them at their pins again",
             )
+        if notes:
+            plan.companion_notes[tool.name] = "; ".join(notes)
         self._note_project_install(plan, tool, command)
         return True
+
+    def _pending_companion_command(self, tool: ManifestTool) -> str | None:
+        """Return the companion command still needed after an install ran.
+
+        Re-reads the requested target the way planning does, so a command
+        that exited zero without bringing every companion into place is not
+        reported as a success. When the target's directory is unknown the
+        plan already said so and nothing can be checked.
+
+        Args:
+            tool: Tool whose install command exited zero.
+
+        Returns:
+            The command planning would emit now, or None when every
+            companion is in place or the target cannot be read.
+        """
+        strategy = get_strategy(tool.install_type)
+        if not tool.companions or not isinstance(strategy, NpmStrategy):
+            return None
+        root = self._companion_root()
+        if root is None:
+            return None
+        repair = strategy.companion_hint(self._context.environment, tool, root=root)
+        return repair.command if repair is not None else None
 
     def _companion_root(self) -> Path | None:
         """Return the ``node_modules`` of the target this install writes to.
@@ -447,8 +581,9 @@ class ToolInstaller:
     ) -> None:
         """Record what a planned npm command does to the Node project.
 
-        Notes a command that installs the whole project, and the companion
-        packages a command adds to the project's ``package.json``.
+        Notes a command that installs the whole project, the companion
+        packages a command adds to the project's ``package.json``, and a
+        project pin of the tool that the command keeps (#3644).
 
         Args:
             plan: Plan to annotate.
@@ -464,6 +599,10 @@ class ToolInstaller:
         added = package_json_additions(env, tool, command)
         if added and env.node_project is not None:
             plan.package_json_additions[tool.name] = (env.node_project.root, added)
+        if root is not None or added:
+            note = project_pin_note(env, tool)
+            if note is not None:
+                plan.project_pin_notes[tool.name] = note
 
     def _check_prerequisites(self, tool: ManifestTool) -> str | None:
         """Check if prerequisites for installing a tool are met.
@@ -496,6 +635,8 @@ class ToolInstaller:
         command = self._resolved_version_command(tool)
         main_cmd = command[0]
         if main_cmd in REGISTRY_RUNNERS:
+            return None
+        if self._absent_from_global_target(tool, command):
             return None
         if (
             main_cmd not in _INDIRECT_PROBE_COMMANDS
@@ -687,7 +828,37 @@ class ToolInstaller:
             return True
 
         command = self._resolved_version_command(tool)
+        if self._absent_from_global_target(tool, command):
+            return False
         return is_resolved_command_discoverable(command)
+
+    def _absent_from_global_target(
+        self,
+        tool: ManifestTool,
+        command: Sequence[str],
+    ) -> bool:
+        """Report whether a ``--global`` probe found no global install.
+
+        Under ``--global`` in a Node project :func:`resolve_version_command`
+        answers with an absolute path for a global install and with the
+        bare manifest command otherwise. Running that bare command would
+        find the project's ``node_modules/.bin`` when a package script put
+        it on PATH, so it is not evidence of a global install (#3644).
+
+        Args:
+            tool: Tool being probed.
+            command: Its resolved version command.
+
+        Returns:
+            True when the tool must count as not installed in the target.
+        """
+        return (
+            probes_global_target(
+                tool,
+                context=self._context,
+            )
+            and not Path(command[0]).is_absolute()
+        )
 
     _INSTALL_TIMEOUT_SECONDS = 300
 
@@ -864,7 +1035,8 @@ class ToolInstaller:
             duration: Elapsed seconds for the install.
 
         Returns:
-            InstallResult with SUCCESS, NOT_DISCOVERABLE, or STILL_OUTDATED.
+            InstallResult with SUCCESS, NOT_DISCOVERABLE, STILL_OUTDATED, or
+            INCOMPLETE when a companion is still not in place (#3644).
         """
         if not self._verify_discoverable(tool):
             return InstallResult(
@@ -887,6 +1059,20 @@ class ToolInstaller:
                 message=(
                     f"Install command succeeded but {tool.name} {installed} "
                     f"is still below minimum {tool.min_version}"
+                ),
+                duration_seconds=duration,
+                command=command,
+            )
+
+        pending = self._pending_companion_command(tool)
+        if pending is not None:
+            return InstallResult(
+                tool=tool,
+                outcome=InstallOutcome.INCOMPLETE,
+                message=(
+                    f"Install command succeeded but the companion packages of "
+                    f"{tool.name} are still not in place; lintro would next "
+                    f"run `{pending}`"
                 ),
                 duration_seconds=duration,
                 command=command,
