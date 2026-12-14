@@ -114,3 +114,69 @@ def test_parse_yamllint_output_ansi_codes_stripped() -> None:
     assert_that(result).is_length(1)
     assert_that(result[0].file).is_equal_to("config.yml")
     assert_that(result[0].rule).is_equal_to("trailing-spaces")
+
+
+_STANDARD_OUTPUT = """m.yaml
+  1:1       warning  missing document start "---"  (document-start)
+  2:5       error    too many spaces after colon  (colons)
+
+other.yaml
+  7:3       error    syntax error: expected ',' or ']', but got ':' (syntax)
+"""
+
+_COLORED_OUTPUT = (
+    "\x1b[4mm.yaml\x1b[0m\n"
+    "  \x1b[2m1:1\x1b[0m       \x1b[33mwarning\x1b[0m  "
+    'missing document start "---"  \x1b[2m(document-start)\x1b[0m\n'
+)
+
+_GITHUB_OUTPUT = """::group::m.yaml
+::warning file=m.yaml,line=1,col=1::1:1 [document-start] missing document start "---"
+::error file=m.yaml,line=2,col=5::2:5 [colons] too many spaces after colon
+::endgroup::
+
+::group::other.yaml
+::error file=other.yaml,line=7,col=3::7:3 syntax error: expected ',' (syntax)
+::endgroup::
+"""
+
+
+def test_parse_yamllint_output_standard_format() -> None:
+    """The ``standard`` format yields every finding with its file header."""
+    result = parse_yamllint_output(_STANDARD_OUTPUT)
+
+    assert_that(
+        [(i.file, i.line, i.column, i.level.value.lower(), i.rule) for i in result],
+    ).is_equal_to(
+        [
+            ("m.yaml", 1, 1, "warning", "document-start"),
+            ("m.yaml", 2, 5, "error", "colons"),
+            ("other.yaml", 7, 3, "error", "syntax"),
+        ],
+    )
+    assert_that(result[0].message).is_equal_to('missing document start "---"')
+
+
+def test_parse_yamllint_output_colored_format() -> None:
+    """The ``colored`` format parses like ``standard`` once colours are stripped."""
+    result = parse_yamllint_output(_COLORED_OUTPUT)
+
+    assert_that([(i.file, i.line, i.rule) for i in result]).is_equal_to(
+        [("m.yaml", 1, "document-start")],
+    )
+
+
+def test_parse_yamllint_output_github_format() -> None:
+    """The ``github`` format yields every finding, syntax errors included."""
+    result = parse_yamllint_output(_GITHUB_OUTPUT)
+
+    assert_that(
+        [(i.file, i.line, i.column, i.level.value.lower(), i.rule) for i in result],
+    ).is_equal_to(
+        [
+            ("m.yaml", 1, 1, "warning", "document-start"),
+            ("m.yaml", 2, 5, "error", "colons"),
+            ("other.yaml", 7, 3, "error", "syntax"),
+        ],
+    )
+    assert_that(result[2].message).is_equal_to("syntax error: expected ','")

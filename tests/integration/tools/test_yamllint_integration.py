@@ -475,3 +475,46 @@ def test_per_run_config_file_with_extends_relaxed_takes_effect(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
+
+
+@pytest.mark.parametrize(
+    "output_format",
+    ["parsable", "standard", "colored", "github", "auto"],
+)
+@pytest.mark.parametrize(
+    "use_instance_option",
+    [True, False],
+    ids=["set_options", "per_run_option"],
+)
+def test_every_output_format_reports_the_warning(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+    output_format: str,
+    use_instance_option: bool,
+) -> None:
+    """A warning on a passing run is a finding whichever format is shown.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+        output_format: yamllint output format under test.
+        use_instance_option: Whether to set the format on the plugin or per run.
+    """
+    yamllint_plugin = get_plugin("yamllint")
+    yamllint_plugin.set_options(relaxed=True)
+    per_run: dict[str, object] = {}
+    if use_instance_option:
+        yamllint_plugin.set_options(format=output_format)
+    else:
+        per_run["format"] = output_format
+
+    result = yamllint_plugin.check([relaxed_only_file], per_run)
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(1)
+    issue = result.issues[0]
+    assert_that(issue.file).is_equal_to(relaxed_only_file)
+    assert_that((issue.line, issue.column)).is_equal_to((1, 7))
+    assert_that(getattr(issue, "rule", None)).is_equal_to("colons")
+    assert_that(str(getattr(issue, "level", "")).lower()).contains("warning")
+    assert_that(result.output).is_not_none().contains(relaxed_only_file)

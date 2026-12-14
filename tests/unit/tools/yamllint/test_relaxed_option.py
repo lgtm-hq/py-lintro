@@ -159,6 +159,20 @@ def test_relaxed_merges_into_config_data(
     assert_that(argv_log[0]).does_not_contain("--config-data")
 
 
+def test_relaxed_merge_keeps_the_first_merge_source_winning() -> None:
+    """A merge key in ``config_data`` resolves with the earlier source winning."""
+    resolved = YamllintRunOptions.from_mapping(
+        {
+            "relaxed": True,
+            "config_data": "rules: {<<: [{colons: disable}, {colons: enable}]}",
+        },
+    )
+
+    assert_that(yaml.safe_load(resolved.inline_config or "")).is_equal_to(
+        {"extends": "relaxed", "rules": {"colons": "disable"}},
+    )
+
+
 def test_config_data_alone_is_passed_unchanged(
     yamllint_plugin: YamllintPlugin,
     argv_log: list[list[str]],

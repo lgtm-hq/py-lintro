@@ -4055,7 +4055,9 @@ single run are checked when the run starts.
 
 Every yamllint option (`format`, `config_file`, `config_data`, `strict`, `relaxed`,
 `no_warnings`) is read from the options merged for the run, so a value passed for one
-run takes precedence over the plugin's own for that run only.
+run takes precedence over the plugin's own for that run only. `format` only changes how
+the raw output is shown: findings are read from every yamllint format (`parsable`,
+`standard`, `colored`, `github`, `auto`), so none is lost.
 
 ### Markdown Tools
 

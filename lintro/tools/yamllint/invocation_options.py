@@ -29,6 +29,7 @@ import yaml
 
 from lintro.enums.yamllint_format import normalize_yamllint_format
 from lintro.tools.core.option_validators import validate_bool, validate_str
+from lintro.utils.yaml_loader import safe_load
 
 # The name of yamllint's built-in relaxed preset.
 RELAXED_PRESET: str = "relaxed"
@@ -75,7 +76,9 @@ def _inline_config(relaxed: bool, config_data: str | None) -> str | None:
     if not config_data:
         return RELAXED_PRESET
     try:
-        parsed = yaml.safe_load(config_data)
+        # lintro's loader keeps the first merge source winning, which stock
+        # PyYAML gets wrong; the merged data is re-dumped with merges resolved.
+        parsed = safe_load(config_data)
     except yaml.YAMLError as exc:
         raise ValueError(
             "yamllint option relaxed cannot be merged into config_data, which is "
