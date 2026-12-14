@@ -20,7 +20,11 @@ from loguru import logger
 from lintro.exceptions.errors import UnsafeCommandError
 from lintro.models.core.subprocess_result import SubprocessResult as SubprocessResult
 from lintro.plugins.subprocess_failure import format_subprocess_failure
-from lintro.utils.npx_call import npx_child_env, npx_shell_safe_command
+from lintro.utils.npx_call import (
+    child_timeout,
+    npx_child_env,
+    npx_shell_safe_command,
+)
 from lintro.utils.npx_integrity import NpxExit
 
 if TYPE_CHECKING:
@@ -412,15 +416,18 @@ def run_subprocess(
     # The context sees any exception from the run, so a timeout is reported
     # as a timeout rather than checked as a finished install (#3530).
     npx_exit = NpxExit()
+    started = time.monotonic()
     try:
         with npx_shell_safe_command(
             cmd,
             timeout=timeout,
             npx_exit=npx_exit,
         ) as spawn_cmd:
+            # The cache checks counted against the timeout; the child gets
+            # only what is left (#3548).
             result = _run_captured(
                 spawn_cmd,
-                timeout=timeout,
+                timeout=child_timeout(cmd, timeout, started),
                 cwd=cwd,
                 env=effective_env,
                 stdin=stdin,
@@ -540,6 +547,7 @@ def run_subprocess_streaming(
     # npx runs the tool through ``sh -c``; quote its arguments, and keep any
     # script file the long form needs until the process has finished (#3439).
     npx_exit = NpxExit()
+    started = time.monotonic()
     with npx_shell_safe_command(
         cmd,
         timeout=timeout,
@@ -548,7 +556,7 @@ def run_subprocess_streaming(
         result = _stream_subprocess(
             cmd=cmd,
             spawn_cmd=spawn_cmd,
-            timeout=timeout,
+            timeout=child_timeout(cmd, timeout, started),
             cwd=cwd,
             env=effective_env,
             line_handler=line_handler,

@@ -20,7 +20,7 @@ import time
 import types
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from assertpy import assert_that
@@ -37,7 +37,7 @@ from lintro.tools.core.npx_cache import (
     repair_npx_cache,
 )
 from lintro.tools.core.version_parsing import _run_probe, _run_probe_with_retry
-from lintro.utils import file_cache, npx_unfinished
+from lintro.utils import file_cache, npx_integrity, npx_unfinished
 from lintro.utils.npx_call import npx_cache_option, npx_shell_safe_command
 from lintro.utils.npx_integrity import (
     NpxExit,
@@ -75,11 +75,16 @@ _EXECUTORS: dict[str, Callable[[list[str], float], object]] = {
 def _private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the real ``~/.node_modules`` out of the ancestor check.
 
+    The quiet period a cold run waits for after recent writes into ``_npx``
+    (#3548) is shortened too: the tests' one-second timeouts would otherwise
+    run out while a cold run waits out the test's own setup.
+
     Args:
         tmp_path: Temporary directory provided by pytest.
-        monkeypatch: Scoped ``HOME`` override.
+        monkeypatch: Scoped ``HOME`` and quiet-period overrides.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(npx_integrity, "UNFINISHED_QUIET_SECONDS", 0.2)
 
 
 @pytest.fixture
@@ -824,23 +829,22 @@ def _overlapped_a_write(calls: list[str]) -> bool:
 
 
 @pytest.mark.parametrize("writer", list(_WRITERS), ids=list(_WRITERS))
-def test_an_install_script_that_outlives_the_timeout_never_blocks_for_good(
+def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_run(
     cache: Path,
     tmp_path: Path,
     writer: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lintro stops npx only; a process it started may write on (#3548).
+    """Lintro stops npx only; the next run waits out what npx started (#3548).
 
     The process keeps writing into the entry for a few seconds after the
-    timeout and after lintro removed the entry. Runs started while it still
-    writes, each going through the cache repair first as a tool run does,
-    may be refused or reported untrusted, and with the by-absolute-path
-    writer npx may already have run the tool from the new entry by then. What
-    is guaranteed: no run reports a result for an npx call during which a
-    write landed, and a run started after the process stopped succeeds. The
-    fake npx runs the package's entry point, so each call records whether a
-    write landed while it ran.
+    timeout and after lintro removed it; by absolute path it recreates the
+    entry each time. A run started while it still writes goes through the
+    cache repair first, as a tool run does, then waits under the exclusive
+    install lock until the entry stops changing, removes it and installs
+    afresh. It succeeds, and no write lands while its tool runs. The fake npx
+    runs the package's entry point, so each call records whether a write
+    landed while it ran.
 
     Args:
         cache: Per-pin npm cache.
@@ -863,7 +867,7 @@ def test_an_install_script_that_outlives_the_timeout_never_blocks_for_good(
         tmp_path / "bin",
         f"if mkdir '{claimed}' 2>/dev/null; then\n"
         f"{_half_install(cache, bins=True)}"
-        "end=$(( $(date +%s) + 5 ))\n"
+        "end=$(( $(date +%s) + 3 ))\n"
         f"( {script}; touch '{done}' ) </dev/null >/dev/null 2>&1 &\n"
         f"echo $! > '{pid_file}'\nexec sleep 30\n"
         "fi\n"
@@ -880,34 +884,120 @@ def test_an_install_script_that_outlives_the_timeout_never_blocks_for_good(
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             run_subprocess(_command(npx, cache), timeout=1.0)
+        still_writing = not done.exists()
 
-        # Runs while the process still writes, then one after it stopped:
-        # each run's outcome with what its npx call recorded, if it spawned.
-        outcomes: list[tuple[object, list[str]]] = []
-        stopped = False
-        give_up = time.monotonic() + 30.0
-        while time.monotonic() < give_up:
-            stopped = done.exists()
-            seen = len(_lines(calls))
-            outcome = _next_run(_command(npx, cache))
-            outcomes.append((outcome, _lines(calls)[seen:]))
-            if stopped and isinstance(outcome, SubprocessResult):
-                break
-            time.sleep(0.2)
+        outcome = _next_run(_command(npx, cache))
+        recorded = _lines(calls)
+        again = _next_run(_command(npx, cache))
 
-        for outcome, recorded in outcomes:
-            if isinstance(outcome, SubprocessResult):
-                assert_that(_overlapped_a_write(recorded)).is_false()
-            else:
-                # Refused before the spawn, or reported untrusted after it.
-                assert_that(outcome).is_instance_of((NpxIntegrityError, NpxCacheError))
-        last, recorded = outcomes[-1]
-        assert_that(stopped).is_true()
-        assert_that(last).is_instance_of(SubprocessResult)
-        assert isinstance(last, SubprocessResult)
-        assert_that(last.returncode).is_zero()
-        assert_that(recorded).contains("ran")
+        assert_that(still_writing).is_true()
+        for result, calls_made in ((outcome, recorded), (again, _lines(calls))):
+            assert_that(result).is_instance_of(SubprocessResult)
+            assert_that(cast(SubprocessResult, result).returncode).is_zero()
+            assert_that(_overlapped_a_write(calls_made[-3:])).is_false()
         assert_that([e.name for e in cache_entries(cache)]).is_equal_to([_ENTRY])
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("executor", list(_SINGLE_ATTEMPT), ids=list(_SINGLE_ATTEMPT))
+def test_the_cache_wait_and_the_child_share_one_timeout(
+    cache: Path,
+    tmp_path: Path,
+    executor: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait and a child that each fit the timeout still cannot both run.
+
+    The fresh unfinished entry costs a one-second wait, and the fake npx
+    runs for one second; the timeout of 1.6 s fits either alone. The child
+    gets what the wait left, so the run times out near 1.6 s instead of
+    succeeding after two.
+
+    Args:
+        cache: Per-pin npm cache.
+        tmp_path: Temporary directory provided by pytest.
+        executor: Which lintro entry point spawns npx.
+        monkeypatch: Sets a one-second quiet period.
+    """
+    monkeypatch.setattr(npx_integrity, "UNFINISHED_QUIET_SECONDS", 1.0)
+    npx = _fake_npx(tmp_path / "bin", "sleep 1\necho '[]'\n")
+    write_npx_entry(cache, [tool_package()], name=_ENTRY)
+    (cache / "_npx" / _ENTRY / "package-lock.json").unlink()
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _SINGLE_ATTEMPT[executor](_command(npx, cache), 1.6)
+    elapsed = time.monotonic() - started
+
+    assert_that(elapsed).is_greater_than_or_equal_to(1.5).is_less_than(1.95)
+
+
+def _alive(pid: int) -> bool:
+    """Report whether a process exists, without signalling it.
+
+    Args:
+        pid: Process id.
+
+    Returns:
+        True while the process exists.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_lintro_signals_only_npx_and_the_next_run_succeeds_beside_its_child(
+    cache: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a timeout only npx is stopped; a process it started is left alone.
+
+    The fake npx starts a long-running child and then hangs. After lintro's
+    timeout that child still runs: lintro signalled npx and nothing else
+    (#3548). The next run, with the child still running, succeeds.
+
+    Args:
+        cache: Per-pin npm cache.
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Puts the cache under a private lintro cache root.
+    """
+    monkeypatch.setattr(file_cache, "CACHE_DIR", Path(os.path.realpath(tmp_path)))
+    entry = cache / "_npx" / _ENTRY
+    staged = write_npx_entry(cache, [tool_package()], name=_ENTRY)
+    complete = tmp_path / "complete"
+    staged.rename(complete)
+    claimed, pid_file = tmp_path / "first", tmp_path / "child.pid"
+    npx = _fake_npx(
+        tmp_path / "bin",
+        f"if mkdir '{claimed}' 2>/dev/null; then\n"
+        f"{_half_install(cache, bins=True)}"
+        "sleep 60 </dev/null >/dev/null 2>&1 &\n"
+        f"echo $! > '{pid_file}'\nexec sleep 30\n"
+        "fi\n"
+        f"if [ ! -e '{entry}/package-lock.json' ]; then\n"
+        f"rm -rf '{entry}'\ncp -R '{complete}' '{entry}'\nfi\n"
+        "echo '[]'\n",
+    )
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_subprocess(_command(npx, cache), timeout=1.0)
+        child = int(pid_file.read_text(encoding="utf-8"))
+
+        child_survived = _alive(child)
+        outcome = _next_run(_command(npx, cache))
+
+        assert_that(child_survived).is_true()
+        assert_that(_alive(child)).is_true()
+        assert_that(outcome).is_instance_of(SubprocessResult)
+        assert_that(cast(SubprocessResult, outcome).returncode).is_zero()
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError, ValueError):
