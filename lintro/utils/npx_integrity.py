@@ -436,6 +436,8 @@ def entry_fingerprint(entry: Path, *, deadline: float | None = None) -> Fingerpr
         return tuple(rows)
     pending = [(str(entry), "")]
     while pending:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise WalkDeadlineError(entry)
         directory, prefix = pending.pop()
         with os.scandir(directory) as children:
             for child in children:
@@ -449,6 +451,8 @@ def entry_fingerprint(entry: Path, *, deadline: float | None = None) -> Fingerpr
                 rows.append(_stat_row(child.path, rel))
                 if child.is_dir(follow_symlinks=False):
                     pending.append((child.path, f"{rel}/"))
+    if deadline is not None and time.monotonic() >= deadline:
+        raise WalkDeadlineError(entry)
     return tuple(sorted(rows))
 
 

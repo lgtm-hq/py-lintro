@@ -407,6 +407,37 @@ def test_a_walk_given_a_deadline_stops_partway(
     assert_that(reads).is_length(6)
 
 
+def test_a_walk_checks_the_deadline_before_opening_queued_empty_directories(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queued empty subdirectories cannot overrun the deadline unchecked.
+
+    Args:
+        cache: Per-pin npm cache.
+        monkeypatch: Installs the counting clock and counts scandir opens.
+    """
+    npx_root = _wide_tree(cache, 40)
+    reads = _counting_clock(monkeypatch, step=1.0)
+    real_scandir = os.scandir
+    opened: list[str] = []
+
+    def counting_scandir(
+        path: str,
+    ) -> contextlib.AbstractContextManager[Iterator[os.DirEntry[str]]]:
+        opened.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+
+    with pytest.raises(WalkDeadlineError):
+        entry_fingerprint(npx_root, deadline=45.0)
+
+    # Opened _npx, _ENTRY, and only 2 of the 40 queued empty directories.
+    assert_that(opened).is_length(4)
+    assert_that(reads).is_length(46)
+
+
 def test_the_settle_wait_cannot_overrun_its_deadline_inside_the_walk(
     cache: Path,
     monkeypatch: pytest.MonkeyPatch,
