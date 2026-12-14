@@ -32,6 +32,7 @@ ingestion evaluation) and the resulting decision is distilled here.
 | [0010](0010-review-shape-and-protocol.md)                       | AI review shape and protocol                              | Accepted                                |
 | [0011](0011-dogfood-review-lanes-provenance-and-degradation.md) | Dogfood review lanes, endpoint provenance and degradation | Accepted (implementation pending)       |
 | [0012](0012-packaged-semgrep-rules.md)                          | Packaged Semgrep rules and deterministic AST checks       | Accepted (AST tool and gating proposed) |
+| [0013](0013-npx-timeout-orphans.md)                             | Processes npx leaves behind on a timeout                  | Accepted                                |
 
 ## Writing a new ADR
 

@@ -146,7 +146,7 @@ class BoundCache:
         keep: Collection[str],
         *,
         npx_stopped: bool,
-    ) -> None:
+    ) -> set[str]:
         """Remove the entries npx left unfinished, if the cache is unchanged.
 
         Never raises: whatever stops the cleanup is logged, everything is
@@ -158,6 +158,9 @@ class BoundCache:
             npx_stopped: Whether lintro stopped npx before it exited by
                 itself; then any fresh entry without a lockfile goes
                 (:func:`~lintro.utils.npx_integrity.install_unfinished`).
+
+        Returns:
+            The names of the entries removed.
         """
         try:
             unchanged = self._path_identities() == self._ids
@@ -166,14 +169,17 @@ class BoundCache:
             )
         except OSError as exc:
             self._leave(str(exc))
-            return
+            return set()
         if not unchanged:
             self._leave(f"{self._real} or its _npx was replaced during the run")
-            return
-        for name in sorted(names):
-            if name in keep or name.startswith(STALE_PREFIX):
-                continue
-            self._discard(name, npx_stopped=npx_stopped)
+            return set()
+        return {
+            name
+            for name in sorted(names)
+            if name not in keep
+            and not name.startswith(STALE_PREFIX)
+            and self._discard(name, npx_stopped=npx_stopped)
+        }
 
     def _leave(self, reason: str) -> None:
         """Log that nothing was removed, and why.
@@ -186,7 +192,7 @@ class BoundCache:
             f"({reason}); the next lintro run checks it",
         )
 
-    def _discard(self, name: str, *, npx_stopped: bool) -> None:
+    def _discard(self, name: str, *, npx_stopped: bool) -> bool:
         """Remove one entry if npx never finished installing it.
 
         Its npm ``concurrency.lock`` goes with it, so a run waiting for the
@@ -195,13 +201,16 @@ class BoundCache:
         Args:
             name: The entry's name in ``_npx``.
             npx_stopped: Whether lintro stopped npx before it exited.
+
+        Returns:
+            Whether the entry was moved aside.
         """
         if self._fd is not None:
             entry, dir_fd = Path(name), self._fd
         else:
             entry, dir_fd = self._real / "_npx" / name, None
         if not install_unfinished(entry, dir_fd=dir_fd, npx_stopped=npx_stopped):
-            return
+            return False
         try:
             set_aside(entry, dir_fd=dir_fd)
         except OSError as exc:
@@ -210,6 +219,8 @@ class BoundCache:
                 f"{self._real / '_npx' / name} ({exc}); the next lintro run "
                 "removes it",
             )
+            return False
+        return True
 
 
 @contextlib.contextmanager

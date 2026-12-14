@@ -88,16 +88,18 @@ undone while it runs is not seen: npx installs and runs in one process. On Windo
 mtime and inode.
 
 After a cold install that timed out, lintro removes the unfinished entry and
-its lock, so the next run starts cold (:mod:`lintro.utils.npx_unfinished`). If
-a process npx started outlives npx and keeps writing into that entry by
-absolute path, a later run can reinstall the pin there, and npx can run the
-tool while that process writes into the new entry. Only install scripts could
-normally start such a process, and every npx fallback carries
-``--ignore-scripts``, so this takes a process started some other way. The
-post-run check still marks the results of such a run untrusted, but only after
-the tool has run; ``main`` before #3530 instead refused every later run before
-spawning anything, until the entry was repaired. The general problem is
-tracked in #3548.
+its lock, so the next run starts cold (:mod:`lintro.utils.npx_unfinished`).
+lintro stops npx only and never signals anything npx started (#3548). If such
+a process outlives npx and keeps writing into that entry by absolute path, it
+recreates the entry without ``package-lock.json``. Before a spawn, an entry in
+that state is not refused: :func:`verified_cache` lists it as unfinished, and
+the run takes the exclusive install lock, removes it, and before npx
+installs waits until ``_npx`` has gone :data:`UNFINISHED_QUIET_SECONDS`
+without a change (:func:`await_settled`, bounded by the tool's timeout). A process that
+stays quiet for longer than that and then writes into the new entry while the
+tool runs is not seen beforehand; the post-run check marks that run's results
+untrusted. Only install scripts could normally start such a process, and
+every npx fallback carries ``--ignore-scripts``.
 """
 
 from __future__ import annotations
@@ -136,6 +138,11 @@ _STALE_LOCK_SECONDS: float = 60.0
 #: Longest wait for a live npm lock on an entry; the tool's timeout, when
 #: shorter, bounds it too.
 _INSTALL_WAIT_SECONDS: float = 300.0
+
+#: How long an unfinished entry must go unchanged before lintro removes it.
+#: A process npx started can outlive npx and keep writing into the entry
+#: (#3548); lintro never signals it, so it waits for the writes to stop.
+UNFINISHED_QUIET_SECONDS: float = 2.0
 
 #: A lock touched further in the future than this is refused: npm calls a
 #: lock stale only once its mtime is 60 seconds in the past, so it would wait
@@ -351,10 +358,15 @@ class CacheState:
     Attributes:
         entries: Verified fingerprint of each ``_npx`` entry, by name.
         directories: Rows for the per-pin cache directory and ``_npx``.
+        unfinished: Names of entries without ``package-lock.json``, which
+            were not verified: npx never runs the tool from such an entry,
+            so it is an install in progress or one npm never finished
+            (#3548). A run must not spawn npx while any is listed.
     """
 
     entries: Mapping[str, Fingerprint]
     directories: tuple[_Stat, ...]
+    unfinished: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1611,13 +1623,20 @@ def verified_cache(cache: Path, *, timeout: float | None = None) -> CacheState:
     only then are the cache directories recorded: a concurrent first install
     also writes beside ``_npx`` (``_cacache``, ``_logs``).
 
+    An entry that is a real directory without ``package-lock.json`` once its
+    npm lock is free is not verified but listed as unfinished: an install
+    npm never completed, which a process npx started may still be writing
+    (#3548). The caller removes it under the exclusive install lock and
+    waits for the cache to settle (:func:`await_settled`) instead of
+    refusing the run.
+
     Args:
         cache: The ``--cache`` the npx command carries.
         timeout: The tool's timeout in seconds, if known.
 
     Returns:
-        What the cache held: each entry's verified fingerprint and the rows
-        of the cache directory and ``_npx``.
+        What the cache held: each entry's verified fingerprint, the rows of
+        the cache directory and ``_npx``, and the unfinished entries.
 
     Raises:
         NpxIntegrityError: An entry, or its surroundings, cannot be trusted,
@@ -1632,14 +1651,110 @@ def verified_cache(cache: Path, *, timeout: float | None = None) -> CacheState:
     for entry in listed:
         _await_npm(entry, real, deadline)
     directories = _directory_rows(real)
+    unfinished = tuple(
+        entry.name for entry in listed if install_unfinished(entry, npx_stopped=True)
+    )
     entries = {
-        entry.name: _verified(entry, real, cache, fresh=False) for entry in listed
+        entry.name: _verified(entry, real, cache, fresh=False)
+        for entry in listed
+        if entry.name not in unfinished
     }
-    if entries and _directory_rows(real) != directories:
+    # With an unfinished entry still being written, the directories may move
+    # on; the caller verifies again once it is gone, and compares then.
+    if entries and not unfinished and _directory_rows(real) != directories:
         raise NpxIntegrityError(
             _changed_message(f"lintro's npm cache {real}"),
         )
-    return CacheState(entries=entries, directories=directories)
+    return CacheState(entries=entries, directories=directories, unfinished=unfinished)
+
+
+def _newest_change_ns(directory: Path, fingerprint: Fingerprint) -> int:
+    """Return when anything in a directory last changed, in wall-clock ns.
+
+    Args:
+        directory: An ``_npx`` entry, or ``_npx`` itself.
+        fingerprint: Its fingerprint, taken just before.
+
+    Returns:
+        The latest mtime or ctime of the directory and everything in it. An
+        ``OSError`` reading the directory propagates.
+    """
+    top = os.lstat(directory)
+    newest = max(top.st_mtime_ns, top.st_ctime_ns)
+    for row in fingerprint:
+        newest = max(newest, row[4], row[5])
+    return newest
+
+
+def await_settled(
+    directory: Path,
+    deadline: float,
+    *,
+    quiet: float | None = None,
+) -> None:
+    """Wait, until *deadline* at the latest, for nothing to write in *directory*.
+
+    lintro stops npx on a timeout and never signals anything npx started, so
+    a process such as an install script can outlive npx and keep writing into
+    its entry, recreating it after lintro removed it (#3548). Before a cold
+    install, lintro therefore waits for ``_npx`` to settle, treating ongoing
+    writes as an install in progress. It has settled once nothing in it has
+    changed for *quiet* seconds: either its newest mtime or ctime is already
+    that old, which costs a fresh or idle cache nothing, or what lintro sees
+    stays the same for that long while it watches, which also covers
+    timestamps set in the future. A directory that does not exist has
+    settled. npm's own lock inside an entry is a change like any other, so a
+    concurrent npx installing is waited for too.
+
+    A process that pauses for longer than *quiet* and then writes again is
+    not seen here; a run it then overlaps is still reported untrusted by the
+    check after the run.
+
+    Args:
+        directory: ``<cache>/_npx`` (or one entry in it).
+        deadline: :func:`time.monotonic` time when the wait budget runs out.
+        quiet: Seconds without a change that count as settled; defaults to
+            :data:`UNFINISHED_QUIET_SECONDS`.
+
+    Raises:
+        NpxIntegrityError: Something in *directory* was still changing at
+            *deadline*; lintro did not run the tool.
+    """
+    if quiet is None:
+        quiet = UNFINISHED_QUIET_SECONDS
+    quiet_ns = int(quiet * 1e9)
+    started = time.monotonic()
+    seen: tuple[Fingerprint, int] | None = None
+    seen_at = started
+    announced = False
+    while True:
+        try:
+            fingerprint = entry_fingerprint(directory)
+            newest = _newest_change_ns(directory, fingerprint)
+        except FileNotFoundError:
+            return
+        except OSError:
+            return  # The verification that follows reports what is wrong.
+        now = time.monotonic()
+        if (fingerprint, newest) != seen:
+            seen, seen_at = (fingerprint, newest), now
+        if time.time_ns() - newest >= quiet_ns or now - seen_at >= quiet:
+            return
+        if now >= deadline:
+            raise NpxIntegrityError(
+                f"lintro's npm cache {directory} was still being written after "
+                f"{now - started:.0f}s, probably by a process that a stopped "
+                "npx started, so lintro did not run the tool and its findings "
+                "are incomplete. Run lintro again once that process has "
+                "finished, or raise the tool's timeout.",
+            )
+        if not announced:
+            announced = True
+            logger.warning(
+                f"Waiting up to {deadline - now:.0f}s for writes into lintro's "
+                f"npm cache {directory} to stop before npx installs into it.",
+            )
+        time.sleep(min(0.1, deadline - now))
 
 
 def check_unchanged(
