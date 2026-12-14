@@ -336,3 +336,50 @@ def test_console_does_not_call_an_unavailable_tool_clean() -> None:
         "⚠️  hadolint did not run, so nothing was checked. "
         "Reason: hadolint not found on PATH",
     )
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (
+            ToolResult(name="pytest", skipped=True, skip_reason="no tests collected"),
+            "⚠️  pytest was skipped, so nothing was checked. "
+            "Reason: no tests collected",
+        ),
+        (
+            ToolResult(
+                name="pytest",
+                success=True,
+                unavailable_reason="pytest not found on PATH",
+            ),
+            "⚠️  pytest did not run, so nothing was checked. "
+            "Reason: pytest not found on PATH",
+        ),
+    ],
+    ids=["skipped", "unavailable"],
+)
+def test_console_says_a_pytest_that_did_not_run_is_not_clean(
+    result: ToolResult,
+    expected: str,
+) -> None:
+    """The pytest branch prints the statement, not "✓ No issues found.".
+
+    Args:
+        result: A pytest result that was skipped or did not run.
+        expected: The statement the console must print.
+    """
+    lines: list[str] = []
+    successes: list[str] = []
+
+    _display_fix_result(
+        result,
+        output_format="grid",
+        raw_output=False,
+        console_output_func=lambda text="", **_: lines.append(text),
+        success_func=lambda message="", **_: successes.append(message),
+        action=Action.TEST,
+    )
+
+    assert_that(successes).is_empty()
+    assert_that(lines).contains(expected)
+    assert_that("\n".join(lines)).does_not_contain("No issues found")
