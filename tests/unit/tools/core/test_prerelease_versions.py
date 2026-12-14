@@ -5,8 +5,11 @@ minimum, missed a known-bad entry written for ``2.7.0rc1`` and matched one
 written for ``2.7.0``. Extraction now keeps the pre-release suffix a tool
 prints, :func:`parse_version` maps it to PEP 440, and every consumer (the
 minimum gate, the known-bad list, doctor, the installer and the upgrade
-advisory) orders it below its release. Build metadata never orders a version,
-and a hyphenated tag lintro does not know is refused, not read as a release.
+advisory) orders it below its release. Build metadata never orders a version.
+Given a hyphenated tag it does not know, :func:`parse_version` raises rather
+than read the release; extraction from raw output leaves such a tag out, as
+before, but returns no version at all when a pre-release tag it could not keep
+whole follows the release.
 
 The versions here are synthetic (``9.9.9``) so no pin from the manifest is
 repeated; the output shapes are the ones the wrapped tools print.
@@ -62,6 +65,9 @@ _ENTRY = KnownBadVersion(
         ("9.9.9.dev0", "9.9.9.dev0"),
         ("9.9.9-dev.20260101", "9.9.9.dev20260101"),
         ("9.9.9-rc.1+build.5", "9.9.9rc1"),
+        ("9.9.9rc1.dev2", "9.9.9rc1.dev2"),
+        ("9.9.9-rc.1.dev2", "9.9.9rc1.dev2"),
+        ("9.9.9-alpha.1.dev3", "9.9.9a1.dev3"),
     ],
 )
 def test_parse_version_keeps_the_prerelease(text: str, expected: str) -> None:
@@ -138,6 +144,56 @@ def test_prereleases_order_dev_alpha_beta_rc_release() -> None:
 
 
 @pytest.mark.parametrize(
+    "printed",
+    ["9.9.9rc1.dev2", "9.9.9-rc.1.dev2", "9.9.9-rc1.dev2"],
+)
+def test_dev_build_of_a_prerelease_sorts_below_it(printed: str) -> None:
+    """``rc1.dev2`` is below ``rc1`` and is not named by an entry for ``rc1``.
+
+    Args:
+        printed: A dev build of 9.9.9rc1 as a tool prints it.
+    """
+    extracted = extract_version_from_output(f"tool {printed}", "gitleaks")
+
+    assert_that(extracted).is_equal_to(printed)
+    assert_that(compare_versions(printed, "9.9.9rc1")).is_equal_to(-1)
+    assert_that(compare_versions(printed, "9.9.9b9")).is_equal_to(1)
+    assert_that(find_known_bad_version(printed, [_ENTRY])).is_none()
+    assert_that(ToolInstaller._version_meets_minimum(printed, "9.9.9rc1")).is_false()
+    assert_that(
+        tool_status_for_versions(
+            installed=printed,
+            recommended=_RELEASE,
+            minimum="9.9.9rc1",
+        ),
+    ).is_equal_to(ToolStatus.INCOMPATIBLE)
+
+
+@pytest.mark.parametrize(
+    ("tool", "output"),
+    [
+        ("gitleaks", "9.9.9.dev1rc1"),
+        ("gitleaks", "9.9.9rc1.dev2x"),
+        ("ruff", "ruff 9.9.9.dev1rc1"),
+        ("black", "black, 9.9.9.dev1rc1 (compiled: no)"),
+        ("clippy", "rustc 9.9.9.dev1rc1 (abc1234 2026-01-01)"),
+        ("markdownlint", "markdownlint-cli2 v9.9.9.dev1rc1"),
+    ],
+)
+def test_suffix_not_kept_whole_is_no_version_not_the_release(
+    tool: str,
+    output: str,
+) -> None:
+    """A pre-release tag left after the kept text makes the output unreadable.
+
+    Args:
+        tool: Tool whose parser reads the output.
+        output: Version output with a suffix in an order PEP 440 does not allow.
+    """
+    assert_that(extract_version_from_output(output, tool)).is_none()
+
+
+@pytest.mark.parametrize(
     ("left", "right"),
     [
         ("9.9.9+build.5", "9.9.9"),
@@ -210,6 +266,10 @@ def test_unknown_version_text_is_refused_not_read_as_a_release(text: str) -> Non
             "9.9.9-beta.2",
         ),
         ("clippy", "rustc 9.9.9-beta.3 (abc1234 2026-01-01)", "9.9.9-beta.3"),
+        ("gitleaks", "9.9.9rc1.dev2", "9.9.9rc1.dev2"),
+        ("gitleaks", "9.9.9-rc.1.dev2", "9.9.9-rc.1.dev2"),
+        ("ruff", "ruff 9.9.9rc1.dev2", "9.9.9rc1.dev2"),
+        ("black", "black, 9.9.9rc1.dev2 (compiled: no)", "9.9.9rc1.dev2"),
     ],
 )
 def test_extraction_keeps_the_prerelease_suffix(

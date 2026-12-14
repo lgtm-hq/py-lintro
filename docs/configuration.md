@@ -1091,15 +1091,19 @@ post-release, epoch or local parts, and no semver spelling such as `2.7.0-rc.1`.
 
 Lintro keeps a pre-release a tool reports. `2.7.0-rc.1`, `2.7.0-rc1` and `2.7.0rc1` all
 read as the PEP 440 pre-release `2.7.0rc1` (likewise `-beta.2` as `b2`, `-alpha` as
-`a0`, `-dev` as `.dev0`), which sorts below `2.7.0`. So a release candidate of the
-minimum is below the minimum, a known-bad entry `"==2.7.0rc1"` refuses that release
-candidate, and an entry `"==2.7.0"` does not. To name several release candidates use an
-inclusive bound such as `">=2.7.0rc1,<=2.7.0rc3"`: under PEP 440, `"<2.7.0"` leaves out
-the pre-releases of `2.7.0` itself. Build metadata after `+` is ignored. A hyphenated
-tag lintro does not know (for example `-nightly`, or a `git describe` suffix such as
-`-5-gabc123`) is not part of the version lintro reads; lintro reports the version in
-front of it, the same as before. rustfmt's `-stable`, `-beta` and `-nightly` name the
-Rust toolchain channel, not a rustfmt pre-release, so they are ignored.
+`a0`, `-dev` as `.dev0`), which sorts below `2.7.0`. A dev build of a pre-release
+(`2.7.0rc1.dev2` or `2.7.0-rc.1.dev2`) is kept whole and sorts below `2.7.0rc1`, so
+`"==2.7.0rc1"` does not name it. If a pre-release tag follows that lintro cannot read
+whole (`2.7.0.dev1rc1`), lintro reports the version as unreadable rather than read the
+release in front of it. So a release candidate of the minimum is below the minimum, a
+known-bad entry `"==2.7.0rc1"` refuses that release candidate, and an entry `"==2.7.0"`
+does not. To name several release candidates use an inclusive bound such as
+`">=2.7.0rc1,<=2.7.0rc3"`: under PEP 440, `"<2.7.0"` leaves out the pre-releases of
+`2.7.0` itself. Build metadata after `+` is ignored. A hyphenated tag lintro does not
+know (for example `-nightly`, or a `git describe` suffix such as `-5-gabc123`) is not
+part of the version lintro reads; lintro reports the version in front of it, the same as
+before. rustfmt's `-stable`, `-beta` and `-nightly` name the Rust toolchain channel, not
+a rustfmt pre-release, so they are ignored.
 
 The installed version falls into one of three cases:
 

@@ -401,14 +401,16 @@ def test_unlisted_release_between_minimum_and_pin_passes(tmp_path: Path) -> None
     assert_that(info.below_recommended).is_true()
 
 
-def test_prerelease_of_the_minimum_is_below_it(tmp_path: Path) -> None:
-    """A release candidate of the minimum fails it and is shown as printed (#3566).
+@pytest.mark.parametrize("suffix", ["-rc.1", "rc1.dev2"])
+def test_prerelease_of_the_minimum_is_below_it(tmp_path: Path, suffix: str) -> None:
+    """A pre-release of the minimum fails it and is shown as printed (#3566).
 
     Args:
         tmp_path: Directory for the fake binary.
+        suffix: Pre-release suffix the fake binary prints after the minimum.
     """
     minimum = get_minimum_versions()["osv_scanner"]
-    printed = f"{minimum}-rc.1"
+    printed = f"{minimum}{suffix}"
     binary = _fake_osv_scanner(tmp_path, printed)
 
     info = check_tool_version("osv_scanner", [str(binary)])

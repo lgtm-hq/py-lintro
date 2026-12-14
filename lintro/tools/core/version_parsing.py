@@ -53,10 +53,21 @@ VERSION_UNKNOWN: str = "unknown"
 #: that merely starts with a tag (``-device``, ``-prefix``) from counting as
 #: one. A release-channel or build tag such as ``-stable``, ``-nightly`` or
 #: ``-5-gabc123`` is not in the list: extraction leaves it out, and
-#: :func:`parse_version` refuses it.
+#: :func:`parse_version` refuses it. A pre-release may carry a dev part, as
+#: PEP 440 allows (``rc1.dev2``, ``-rc.1.dev2``); it sorts below ``rc1``. The
+#: dev part is tried first, so the longest valid suffix is the one kept.
 PRERELEASE_SUFFIX_PATTERN: str = (
-    r"(?i:[-_.]?(?:alpha|beta|preview|pre|rc|dev)(?:[-_.]?\d+)?"
-    r"|(?:a|b|c)\d+)(?![A-Za-z0-9])"
+    r"(?i:(?:[-_.]?(?:alpha|beta|preview|pre|rc)(?:[-_.]?\d+)?|(?:a|b|c)\d+)"
+    r"(?:[-_.]?dev(?:[-_.]?\d+)?)?"
+    r"|[-_.]?dev(?:[-_.]?\d+)?)(?![A-Za-z0-9])"
+)
+
+#: A pre-release tag with a number, right after the text extraction kept.
+#: When one is there, the suffix was not one extraction understands in full
+#: (``2.7.0.dev1rc1``), and reading the release in front of it would drop the
+#: pre-release; the output is reported as having no readable version instead.
+_DANGLING_PRERELEASE_RE: re.Pattern[str] = re.compile(
+    r"(?i:[-_.]?(?:alpha|beta|preview|pre|rc|dev|a|b|c)[-_.]?\d)",
 )
 
 # Common regex pattern for tools that output simple version numbers
@@ -742,6 +753,25 @@ def check_tool_version(
     return info
 
 
+def _whole_version(match: re.Match[str]) -> str | None:
+    """Return the matched version unless a pre-release tag was left behind.
+
+    The suffix pattern keeps the longest pre-release it understands. When a
+    tag with a number still follows (``2.7.0.dev1rc1``), the kept text would
+    read as an earlier or final release, so no version is returned and the
+    output counts as unreadable (#3566).
+
+    Args:
+        match: A match whose group 1 is the version text.
+
+    Returns:
+        The version text, or None when a pre-release tag follows it.
+    """
+    if _DANGLING_PRERELEASE_RE.match(match.string, match.end(1)):
+        return None
+    return match.group(1)
+
+
 def extract_version_from_output(output: str, tool_name: str | ToolName) -> str | None:
     """Extract version string from tool --version output.
 
@@ -767,7 +797,7 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
         # black: "black, 25.9.0 (compiled: yes)"
         match = re.search(rf"black,\s+(\d+(?:\.\d+)*{suffix})", output, re.IGNORECASE)
         if match:
-            return match.group(1)
+            return _whole_version(match)
 
     elif tool_name in TOOLS_WITH_SIMPLE_VERSION_PATTERN:
         # Tools with simple version output (see TOOLS_WITH_SIMPLE_VERSION_PATTERN)
@@ -778,7 +808,11 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
         )
         match = re.search(pattern, output)
         if match:
-            return match.group(1)
+            return (
+                match.group(1)
+                if tool_name in TOOLS_WITH_CHANNEL_SUFFIX
+                else _whole_version(match)
+            )
 
     elif tool_name == ToolName.MARKDOWNLINT:
         # markdownlint-cli2: "markdownlint-cli2 v0.19.1 (markdownlint v0.39.0)"
@@ -789,11 +823,11 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
             re.IGNORECASE,
         )
         if match:
-            return match.group(1)
+            return _whole_version(match)
         # Fallback: look for any version pattern
         match = re.search(rf"v(\d+(?:\.\d+)+{suffix})", output)
         if match:
-            return match.group(1)
+            return _whole_version(match)
 
     elif tool_name == ToolName.CLIPPY:
         # For clippy, we check Rust version instead (clippy is tied to Rust)
@@ -803,7 +837,7 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
         # "rustc 1.93.0-beta.3", a pre-release of 1.93.0.
         match = re.search(rf"rustc\s+(\d+(?:\.\d+)*{suffix})", output, re.IGNORECASE)
         if match:
-            return match.group(1)
+            return _whole_version(match)
         # Fallback: try clippy version format (0.1.X -> 1.X.0)
         # Clippy uses 0.1.X where X is the Rust minor version
         match = re.search(r"clippy\s+0\.1\.(\d+)", output, re.IGNORECASE)
@@ -814,6 +848,6 @@ def extract_version_from_output(output: str, tool_name: str | ToolName) -> str |
     # Match version numbers that look reasonable: 1.2.3, 0.14, 25.1, etc.
     match = re.search(rf"\b(\d+(?:\.\d+){{0,3}}{suffix})\b", output)
     if match:
-        return match.group(1)
+        return _whole_version(match)
 
     return None
