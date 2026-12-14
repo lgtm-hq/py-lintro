@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote as url_quote
@@ -27,7 +27,7 @@ from lintro.enums.semgrep_enums import (
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
-from lintro.models.core.tool_outcome import Checked, TimedOut, ToolOutcome
+from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.semgrep.semgrep_parser import parse_semgrep_output
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
@@ -41,9 +41,23 @@ from lintro.tools.core.option_validators import (
     validate_str,
 )
 from lintro.tools.core.readable_paths import with_unread_paths
-from lintro.tools.semgrep.batching import BatchRun, run_batches, summarize_batches
+from lintro.tools.semgrep.batching import (
+    BatchedScan,
+    BatchRun,
+    confirmed_scanned,
+    run_batches,
+    summarize_batches,
+)
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
+from lintro.tools.semgrep.symlinks import (
+    SymlinkFilter,
+    classify_links,
+    drop_symlinked_files,
+    only_links_reason,
+    symlink_note,
+)
 from lintro.utils.option_paths import option_path_value
+from lintro.utils.tool_metadata import with_tool_notes
 
 # Constants for Semgrep configuration
 SEMGREP_DEFAULT_TIMEOUT: int = 300  # Semgrep needs more time on larger codebases
@@ -694,9 +708,21 @@ class SemgrepPlugin(BaseToolPlugin):
             execution.set_options(**runtime_options)
             return execution.check(paths=paths, options={})
         # Use shared preparation for version check, path validation, file discovery
-        ctx = self.prepare(paths=paths, options=options)
-        if isinstance(ctx, ToolResult):
-            return ctx
+        prepared = self.prepare(paths=paths, options=options)
+        if isinstance(prepared, ToolResult):
+            return prepared
+
+        # Semgrep refuses a named symlink and then scans nothing (#3654).
+        targets = drop_symlinked_files(prepared.files, prepared.rel_files)
+        if not targets.files:
+            # No file left: an empty target list would make Semgrep scan its
+            # whole working directory instead, so nothing runs.
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=Skipped(only_links_reason(targets))),
+                name=self.definition.name,
+                metadata=self._link_metadata({}, targets, prepared.cwd, None),
+            )
+        ctx = replace(prepared, files=targets.files, rel_files=targets.rel_files)
 
         # Flags only; each batch appends its files (#3655). A ValueError from
         # conflicting options propagates, as it always has.
@@ -708,9 +734,62 @@ class SemgrepPlugin(BaseToolPlugin):
             timeout=ctx.timeout,
             run=lambda cmd, timeout: self._run_semgrep(cmd, timeout, ctx.cwd),
         )
-        if len(runs) == 1:
-            return self._single_result(runs[0], ctx=ctx, paths=paths)
-        return self._batched_result(runs, ctx=ctx, paths=paths)
+        # A single invocation is classified as it always was; the merged
+        # account is needed for batches, and for links' coverage.
+        scan = self._summarize(runs) if len(runs) > 1 or targets.links else None
+        if scan is None or len(runs) == 1:
+            result = self._single_result(runs[0], ctx=ctx, paths=paths)
+        else:
+            result = self._batched_result(scan, ctx=ctx, paths=paths)
+        if scan is None:
+            return result
+        return replace(
+            result,
+            metadata=self._link_metadata(
+                result.metadata,
+                targets,
+                ctx.cwd,
+                confirmed_scanned(scan),
+            ),
+        )
+
+    def _summarize(self, runs: list[BatchRun]) -> BatchedScan:
+        """Fold the invocations into one report and failure account.
+
+        Args:
+            runs: Every invocation, in order.
+
+        Returns:
+            The merged scan.
+        """
+        return summarize_batches(
+            runs,
+            parse=_extract_semgrep_json,
+            # The merged report goes through the same parser, so a batch is
+            # failed for exactly the entries the result will count as dropped.
+            count_dropped=lambda report: self._parse_report(report)[1],
+        )
+
+    @staticmethod
+    def _link_metadata(
+        metadata: dict[str, Any],
+        targets: SymlinkFilter,
+        cwd: str,
+        scanned: list[str] | None,
+    ) -> dict[str, Any]:
+        """Add the note on dropped symlinks, classified after the scan.
+
+        Args:
+            metadata: The result's metadata.
+            targets: The filtered target list.
+            cwd: Directory Semgrep ran from.
+            scanned: Paths clean invocations reported scanning, or None.
+
+        Returns:
+            The metadata, with the note when a link was dropped.
+        """
+        note = symlink_note(classify_links(targets, cwd=cwd, scanned=scanned))
+        return with_tool_notes(metadata, [note] if note is not None else [])
 
     def _run_semgrep(
         self,
@@ -804,18 +883,18 @@ class SemgrepPlugin(BaseToolPlugin):
 
     def _batched_result(
         self,
-        runs: list[BatchRun],
+        scan: BatchedScan,
         *,
         ctx: PreparedExecution,
         paths: list[str],
     ) -> ToolResult:
-        """Merge a scan that ran in several batches into one result.
+        """Turn a scan that ran in several batches into one result.
 
         Any batch that failed, timed out or never started makes the whole scan
         fail; the findings of every batch that produced a report are kept.
 
         Args:
-            runs: Every batch, in order.
+            scan: Every batch, merged by :meth:`_summarize`.
             ctx: Prepared execution context.
             paths: Paths the user asked to scan.
 
@@ -823,13 +902,6 @@ class SemgrepPlugin(BaseToolPlugin):
             The merged ToolResult: timed out when the deadline left files
             unscanned, otherwise checked.
         """
-        scan = summarize_batches(
-            runs,
-            parse=_extract_semgrep_json,
-            # The merged report goes through the same parser, so a batch is
-            # failed for exactly the entries the result will count as dropped.
-            count_dropped=lambda report: self._parse_report(report)[1],
-        )
         if not scan.timed_out:
             return self._result_from_report(
                 scan.report,

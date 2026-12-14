@@ -255,3 +255,97 @@ def test_set_options(
     semgrep_plugin = get_plugin("semgrep")
     semgrep_plugin.set_options(**{option_name: option_value})
     assert_that(semgrep_plugin.options.get(option_name)).is_equal_to(option_value)
+
+
+# --- A symlinked file in the target list (#3654) ---
+
+_EVAL_RULE = """\
+rules:
+  - id: no-eval
+    pattern: eval(...)
+    message: eval is not allowed
+    languages: [python]
+    severity: ERROR
+"""
+
+
+def _symlink_project(tmp_path: Path) -> Path:
+    """Build a project with regular files and every kind of symlink.
+
+    Args:
+        tmp_path: Directory for the project and a file outside it.
+
+    Returns:
+        The project root.
+    """
+    project = tmp_path / "project"
+    src = project / "src"
+    src.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / "rules.yml").write_text(_EVAL_RULE)
+    (src / "app.py").write_text("eval('1')\n")
+    (src / "other.py").write_text("eval('2')\n")
+    (src / "test.js").write_text("eval('4');\n")
+    outside = tmp_path / "outside.py"
+    outside.write_text("eval('3')\n")
+    (src / "link_to_app.py").symlink_to("app.py")
+    (src / "alias.js").symlink_to("test.js")
+    (src / "link_out.py").symlink_to(outside)
+    (src / "dangling.py").symlink_to("missing.py")
+    (project / "linkdir").symlink_to("src", target_is_directory=True)
+    return project
+
+
+def test_symlinked_file_does_not_stop_the_scan(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+) -> None:
+    """A symlinked source file no longer makes Semgrep scan nothing.
+
+    Semgrep 1.189.0 exits 2 with ``Invalid scanning root: ... is a symbolic
+    link`` when a link is named on its command line, so before the fix the
+    regular files' findings were lost. With a Python-only rule Semgrep is
+    handed ``test.js`` but does not scan it, so ``alias.js`` is unconfirmed.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Directory for the project and a file outside it.
+    """
+    project = _symlink_project(tmp_path)
+    semgrep_plugin = get_plugin("semgrep")
+    semgrep_plugin.set_options(config=str(project / "rules.yml"), metrics="off")
+    result = semgrep_plugin.check([str(project)], {})
+
+    assert_that(result.execution_failed).is_false()
+    assert_that(
+        sorted((issue.file, getattr(issue, "check_id", "")) for issue in result.issues),
+    ).is_equal_to([("src/app.py", "no-eval"), ("src/other.py", "no-eval")])
+    notes = result.metadata.get("notes", [])
+    assert_that(notes).is_length(1)
+    assert_that(notes[0]["summary"]).is_equal_to(
+        "symlinks not passed to semgrep: src/alias.js, src/link_out.py, "
+        "src/link_to_app.py; target not scanned: src/link_out.py; "
+        "target scan unconfirmed: src/alias.js",
+    )
+    assert_that(notes[0]["message"]).contains(
+        "Target scanned under its own path (1): src/link_to_app.py.",
+    )
+
+
+def test_only_symlinks_skips_semgrep(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+) -> None:
+    """Scanning a symlinked file alone is a skip that names it, not a pass.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Directory for the project.
+    """
+    project = _symlink_project(tmp_path)
+    semgrep_plugin = get_plugin("semgrep")
+    semgrep_plugin.set_options(config=str(project / "rules.yml"), metrics="off")
+    result = semgrep_plugin.check([str(project / "src" / "link_to_app.py")], {})
+
+    assert_that(result.skipped).is_true()
+    assert_that(result.skip_reason).ends_with("not scanned: src/link_to_app.py")
