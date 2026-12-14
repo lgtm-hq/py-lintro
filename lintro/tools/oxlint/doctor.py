@@ -20,7 +20,10 @@ from pathlib import Path
 from loguru import logger
 
 from lintro.enums.tool_status import ToolStatus
-from lintro.tools.core.version_parsing import compare_versions
+from lintro.tools.core.version_parsing import (
+    PRERELEASE_SUFFIX_PATTERN,
+    compare_versions,
+)
 from lintro.utils.native_parsers import load_native_tool_config
 
 __all__ = [
@@ -124,8 +127,10 @@ def _detect_typescript_version() -> str | None:
                 check=False,
             )
             if result.returncode == 0:
+                # Keep a pre-release suffix ("Version 7.0.0-beta") so a beta
+                # does not pass as the release it precedes (#3566).
                 match = re.search(
-                    r"(\d+\.\d+(?:\.\d+)?)",
+                    rf"(\d+\.\d+(?:\.\d+)?(?:{PRERELEASE_SUFFIX_PATTERN})?)",
                     result.stdout + result.stderr,
                 )
                 if match:

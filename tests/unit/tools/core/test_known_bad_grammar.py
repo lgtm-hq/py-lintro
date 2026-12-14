@@ -38,6 +38,11 @@ ACCEPTED: tuple[str, ...] = (
     "==2.7.*",
     "!=2.*",
     "==10.20.30.40",
+    "==2.7.0rc1",
+    "==2.7.0a1",
+    "!=2.7.0b2",
+    ">=2.7.0rc1,<=2.7.0rc3",
+    "<2.7.0rc1",
 )
 
 #: ``versions`` strings both validators reject.
@@ -48,8 +53,15 @@ REJECTED: tuple[str, ...] = (
     ">=2.*",
     "<=2.7.0.*",
     ">2.7.*",
-    "==2.7.0rc1",
     "==2.7.0rc1rc2",
+    "==2.7.0-rc.1",
+    "==2.7.0-rc1",
+    "==2.7.0rc",
+    "==2.7.0c1",
+    "==2.7.0alpha1",
+    "==2.7.0RC1",
+    "==2.7.0rc1.*",
+    "==2.7.*rc1",
     "==2.7.0.post1",
     "==2.7.0.dev1",
     "==1!2.7.0",
@@ -117,7 +129,8 @@ def test_rejection_states_the_grammar() -> None:
         assert_that(message).contains(
             "'~=2' must be comma-separated clauses, each ==, !=, <, <=, > or >=",
             "trailing .* only after == or !=",
-            "no ~=, pre-release, post-release, epoch or local parts",
+            "optionally with one PEP 440 pre-release part aN, bN or rcN",
+            "no ~=, dev, post-release, epoch or local parts",
         )
 
 

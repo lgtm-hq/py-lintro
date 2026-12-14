@@ -43,6 +43,7 @@ from lintro.tools.core.tool_registry import ManifestRegistry
 from lintro.tools.core.version_parsing import (
     check_tool_version,
     find_known_bad_version,
+    get_minimum_versions,
 )
 from lintro.tools.osv_scanner.definition import OsvScannerPlugin
 from lintro.utils.doctor_report import check_tool
@@ -398,6 +399,57 @@ def test_unlisted_release_between_minimum_and_pin_passes(tmp_path: Path) -> None
     assert_that(info.known_bad).is_none()
     assert_that(info.error_message).is_none()
     assert_that(info.below_recommended).is_true()
+
+
+def test_prerelease_of_the_minimum_is_below_it(tmp_path: Path) -> None:
+    """A release candidate of the minimum fails it and is shown as printed (#3566).
+
+    Args:
+        tmp_path: Directory for the fake binary.
+    """
+    minimum = get_minimum_versions()["osv_scanner"]
+    printed = f"{minimum}-rc.1"
+    binary = _fake_osv_scanner(tmp_path, printed)
+
+    info = check_tool_version("osv_scanner", [str(binary)])
+
+    assert_that(info.version_check_passed).is_false()
+    assert_that(info.current_version).is_equal_to(printed)
+    assert_that(info.known_bad).is_none()
+    assert_that(info.error_message).is_equal_to(
+        f"Version {printed} is below minimum requirement {minimum}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("versions", "refused"),
+    [(f"=={_BAD}rc1", True), (f"=={_BAD}", False)],
+    ids=["entry-for-the-rc", "entry-for-the-release"],
+)
+def test_known_bad_entry_refuses_only_the_release_it_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    versions: str,
+    refused: bool,
+) -> None:
+    """An entry for the rc refuses the rc; one for the final release does not (#3566).
+
+    Args:
+        tmp_path: Directory for the fake binary.
+        monkeypatch: Restores the manifest loader after the test.
+        versions: The known-bad entry's specifier.
+        refused: Whether the rc must be refused.
+    """
+    entry = replace(_ENTRY, versions=versions)
+    _list_osv_known_bad(monkeypatch, (entry,))
+    printed = f"{_BAD}-rc.1"
+    binary = _fake_osv_scanner(tmp_path, printed)
+
+    info = check_tool_version("osv_scanner", [str(binary)])
+
+    assert_that(info.known_bad).is_equal_to(entry if refused else None)
+    assert_that(info.version_check_passed).is_equal_to(not refused)
+    assert_that(info.current_version).is_equal_to(printed)
 
 
 @pytest.mark.usefixtures("osv_known_bad")

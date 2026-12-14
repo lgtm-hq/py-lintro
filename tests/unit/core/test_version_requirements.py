@@ -34,7 +34,7 @@ from lintro.tools.core.version_requirements import get_all_tool_versions
         ("1.2.3", Version("1.2.3")),
         ("0.14.0", Version("0.14.0")),
         ("2.0", Version("2.0")),
-        ("1.0.0-alpha", Version("1.0.0")),  # Pre-release suffix stripped
+        ("1.0.0-alpha", Version("1.0.0a0")),  # Pre-release kept (#3566)
         ("v1.5.0", Version("1.5.0")),  # Handle leading 'v'
     ],
 )
