@@ -407,17 +407,28 @@ def _stat_row(path: str | Path, rel: str) -> _Stat:
     )
 
 
-def entry_fingerprint(entry: Path) -> Fingerprint:
+class WalkDeadlineError(Exception):
+    """A fingerprint walk given a deadline ran past it (#3548)."""
+
+
+def entry_fingerprint(entry: Path, *, deadline: float | None = None) -> Fingerprint:
     """Fingerprint one ``_npx`` entry.
 
     Args:
         entry: ``<cache>/_npx/<hash>``.
+        deadline: :func:`time.monotonic` time after which the walk stops, or
+            None to walk the whole tree. The settle wait passes its own, so a
+            large or growing tree cannot hold the install lock past the
+            tool's timeout.
 
     Returns:
         Sorted rows for everything in the entry. The entry directory itself
         contributes only its type and inode; npm's lock and lintro's lock
         asides at its top are left out. An ``OSError`` reading the entry
         propagates.
+
+    Raises:
+        WalkDeadlineError: *deadline* passed before the walk finished.
     """
     top = os.lstat(entry)
     rows: list[_Stat] = [(".", stat.S_IFMT(top.st_mode), top.st_ino, 0, 0, 0)]
@@ -428,6 +439,8 @@ def entry_fingerprint(entry: Path) -> Fingerprint:
         directory, prefix = pending.pop()
         with os.scandir(directory) as children:
             for child in children:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise WalkDeadlineError(entry)
                 if not prefix and (
                     child.name == NPM_LOCK_NAME or child.name.startswith(STALE_PREFIX)
                 ):
@@ -1713,18 +1726,24 @@ def note_own_change(directory: Path) -> None:
         _OWN_ROOTS[str(directory)] = _root_identity(info)
 
 
-def _settle_view(directory: Path, top: os.stat_result) -> tuple[_SettleView, int]:
+def _settle_view(
+    directory: Path,
+    top: os.stat_result,
+    deadline: float,
+) -> tuple[_SettleView, int]:
     """Read what :func:`await_settled` watches, and when it last changed.
 
     Args:
         directory: ``<cache>/_npx``, resolved.
         top: Its ``lstat``, just taken.
+        deadline: :func:`time.monotonic` time when the wait budget runs out.
 
     Returns:
         The view and its newest mtime or ctime in wall-clock nanoseconds (0
-        when there is nothing to date). ``OSError`` from the scan propagates.
+        when there is nothing to date). ``OSError`` from the scan, and
+        :class:`WalkDeadlineError` once *deadline* passes mid-scan, propagate.
     """
-    rows = entry_fingerprint(directory)
+    rows = entry_fingerprint(directory, deadline=deadline)
     with _OWN_ROOTS_LOCK:
         own = _OWN_ROOTS.get(str(directory)) == _root_identity(top)
     root_times = () if own else (top.st_mtime_ns, top.st_ctime_ns)
@@ -1733,6 +1752,25 @@ def _settle_view(directory: Path, top: os.stat_result) -> tuple[_SettleView, int
         default=0,
     )
     return (rows, root_times), newest
+
+
+def _still_written_message(directory: Path, waited: float) -> str:
+    """Explain a cache that did not settle within the tool's timeout.
+
+    Args:
+        directory: ``<cache>/_npx``.
+        waited: Seconds spent waiting.
+
+    Returns:
+        The message.
+    """
+    return (
+        f"lintro's npm cache {directory} was still being written after "
+        f"{waited:.0f}s, probably by a process that a stopped npx started, so "
+        "lintro did not run the tool and its findings are incomplete. Run "
+        "lintro again once that process has finished, or raise the tool's "
+        "timeout."
+    )
 
 
 def _unreadable_message(directory: Path, exc: OSError) -> str:
@@ -1788,6 +1826,9 @@ def await_settled(
         quiet: Seconds without a change that count as settled; defaults to
             :data:`UNFINISHED_QUIET_SECONDS`.
 
+    The scan of the tree checks *deadline* as it goes, so a large tree, or
+    one a writer keeps growing, cannot keep the install lock past it.
+
     Raises:
         NpxIntegrityError: Something in *directory* was still changing at
             *deadline*, or it cannot be read; lintro did not run the tool.
@@ -1807,7 +1848,12 @@ def await_settled(
         except OSError as exc:
             raise NpxIntegrityError(_unreadable_message(directory, exc)) from exc
         try:
-            view, newest = _settle_view(directory, top)
+            view, newest = _settle_view(directory, top, deadline)
+        except WalkDeadlineError as exc:
+            # The walk itself ran out of time: never scan past the budget.
+            raise NpxIntegrityError(
+                _still_written_message(directory, time.monotonic() - started),
+            ) from exc
         except _CHURN_ERRORS:
             view, newest = None, time.time_ns()  # Moved mid-scan: a write.
         except OSError as exc:
@@ -1820,13 +1866,7 @@ def await_settled(
         ):
             return
         if now >= deadline:
-            raise NpxIntegrityError(
-                f"lintro's npm cache {directory} was still being written after "
-                f"{now - started:.0f}s, probably by a process that a stopped "
-                "npx started, so lintro did not run the tool and its findings "
-                "are incomplete. Run lintro again once that process has "
-                "finished, or raise the tool's timeout.",
-            )
+            raise NpxIntegrityError(_still_written_message(directory, now - started))
         if not announced:
             announced = True
             logger.warning(

@@ -16,6 +16,7 @@ import subprocess  # nosec B404 - TimeoutExpired only; nothing is spawned
 import sys
 import threading
 import time
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,13 +24,15 @@ import pytest
 from assertpy import assert_that
 from loguru import logger
 
-from lintro.utils import npx_integrity
+from lintro.utils import npx_call, npx_integrity
 from lintro.utils.npx_call import child_timeout, npx_shell_safe_command
-from lintro.utils.npx_install_lock import shared_install_lock_now
+from lintro.utils.npx_install_lock import install_lock, shared_install_lock_now
 from lintro.utils.npx_integrity import (
     NpxIntegrityError,
+    WalkDeadlineError,
     await_settled,
     cache_entries,
+    entry_fingerprint,
     note_own_change,
     verified_cache,
 )
@@ -330,6 +333,137 @@ def test_a_cache_the_wait_cannot_read_fails_the_run_as_incomplete(
         "cannot read its npm cache",
         "lintro did not run the tool",
     )
+
+
+def _counting_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    step: float,
+) -> list[float]:
+    """Give :mod:`lintro.utils.npx_integrity` a clock that ticks per read.
+
+    Only that module sees it; wall-clock time and sleeping stay real.
+
+    Args:
+        monkeypatch: Scoped override of the module's ``time``.
+        step: Seconds each read advances the clock.
+
+    Returns:
+        Every value the clock returned, in order.
+    """
+    reads: list[float] = []
+
+    def monotonic() -> float:
+        reads.append(len(reads) * step)
+        return reads[-1]
+
+    monkeypatch.setattr(
+        npx_integrity,
+        "time",
+        types.SimpleNamespace(
+            monotonic=monotonic,
+            time_ns=time.time_ns,
+            time=time.time,
+            sleep=time.sleep,
+        ),
+    )
+    return reads
+
+
+def _wide_tree(cache: Path, count: int) -> Path:
+    """Build an unfinished entry holding *count* directories.
+
+    Args:
+        cache: Per-pin npm cache.
+        count: Directories to create.
+
+    Returns:
+        ``<cache>/_npx``.
+    """
+    entry = cache / "_npx" / _ENTRY
+    for index in range(count):
+        (entry / f"dir{index:03d}").mkdir(parents=True)
+    return cache / "_npx"
+
+
+def test_a_walk_given_a_deadline_stops_partway(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fingerprint walk checks the deadline per item, not at the end.
+
+    Args:
+        cache: Per-pin npm cache.
+        monkeypatch: Installs the counting clock.
+    """
+    npx_root = _wide_tree(cache, 40)
+    whole = entry_fingerprint(npx_root)
+    reads = _counting_clock(monkeypatch, step=1.0)
+
+    with pytest.raises(WalkDeadlineError):
+        entry_fingerprint(npx_root, deadline=5.0)
+
+    assert_that(whole).is_length(42)
+    assert_that(reads).is_length(6)
+
+
+def test_the_settle_wait_cannot_overrun_its_deadline_inside_the_walk(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tree too big for the budget fails the wait mid-walk, as incomplete.
+
+    The clock crosses the deadline a few items into a 40-directory walk;
+    the wait must stop there rather than finish the walk first.
+
+    Args:
+        cache: Per-pin npm cache.
+        monkeypatch: Installs the counting clock.
+    """
+    npx_root = _wide_tree(cache, 40)
+    reads = _counting_clock(monkeypatch, step=1.0)
+
+    with pytest.raises(NpxIntegrityError) as refusal:
+        await_settled(npx_root, 3.0, quiet=100.0)
+
+    assert_that(str(refusal.value)).contains(
+        "still being written",
+        "lintro did not run the tool",
+    )
+    # The walk itself stopped at the deadline, before the pass could end.
+    assert_that(refusal.value.__cause__).is_instance_of(WalkDeadlineError)
+    assert_that(max(reads)).is_less_than(10.0)
+
+
+def test_the_repair_loop_stops_at_the_deadline_between_passes(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass that removed an entry does not start another past the deadline.
+
+    The wait itself is skipped here, so only the loop's own check can end
+    it; without that check the next pass would find the cache clean and
+    return.
+
+    Args:
+        cache: Per-pin npm cache.
+        monkeypatch: Skips the settle wait in the repair loop.
+    """
+    _unfinished_entry(cache)
+    monkeypatch.setattr(npx_call, "await_settled", lambda *_args, **_kwargs: None)
+    before = verified_cache(cache)
+
+    with (
+        install_lock(cache, shared=False, deadline=time.monotonic() + 5.0) as held,
+        pytest.raises(NpxIntegrityError) as refusal,
+    ):
+        npx_call._settle_cold(cache, before, held, time.monotonic() - 1.0)
+
+    assert_that(str(refusal.value)).contains(
+        "kept getting unfinished installs",
+        "lintro did not run the tool",
+    )
+    assert_that(cache_entries(cache)).is_empty()
 
 
 def test_the_child_gets_only_what_the_cache_wait_left(cache: Path) -> None:
