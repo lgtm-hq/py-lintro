@@ -15,7 +15,7 @@ from assertpy import assert_that
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.semgrep.semgrep_parser import parse_semgrep_output
 from lintro.plugins.subprocess_executor import SubprocessResult
-from lintro.tools.core.argv_batching import argv_byte_budget, argv_cost
+from lintro.tools.core.argv_batching import argv_cost
 from lintro.tools.semgrep.batching import (
     BatchRun,
     merge_reports,
@@ -25,6 +25,9 @@ from lintro.tools.semgrep.batching import (
 from lintro.tools.semgrep.definition import SemgrepPlugin, _extract_semgrep_json
 
 FILES = [f"f{index}.py" for index in range(6)]
+# A fixed argv budget the size of macOS's 1 MB ``ARG_MAX``. The oversized-argv
+# test pins it so it behaves the same on a host with a larger limit.
+FIXED_BUDGET = 1_000_000
 Finding = tuple[str, int, str]
 Responder = Callable[[int, list[str]], SubprocessResult]
 
@@ -102,6 +105,19 @@ def tree(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def count_dropped(semgrep_plugin: SemgrepPlugin) -> Callable[[dict[str, Any]], int]:
+    """Give ``summarize_batches`` the plugin's own entry accounting.
+
+    Args:
+        semgrep_plugin: Plugin whose parser judges each entry.
+
+    Returns:
+        Counts the entries of a report the plugin's parser drops.
+    """
+    return lambda report: semgrep_plugin._parse_report(report)[1]
+
+
+@pytest.fixture
 def two_per_batch(semgrep_plugin: SemgrepPlugin, tree: Path) -> Iterator[None]:
     """Shrink the argv budget so a batch holds two of the six files.
 
@@ -171,10 +187,13 @@ def test_unbatched_command_line_exceeds_the_os_limit(
 ) -> None:
     """A large tree needs batches; each batch fits and every file runs once.
 
+    The budget is pinned to ``FIXED_BUDGET`` so the result does not depend on
+    the host's ``ARG_MAX``: about 1.36 MB of paths exceeds a 1 MB limit but
+    fits a Linux host's 2 MB or larger one.
+
     Args:
         semgrep_plugin: Plugin whose real command prefix is measured.
     """
-    # The size measured in the report: 20,000 files, about 2.2 MB of argv.
     files = [
         f"src/application/package_{index // 100}/module_with_a_long_name_{index}.py"
         for index in range(20_000)
@@ -186,9 +205,13 @@ def test_unbatched_command_line_exceeds_the_os_limit(
         seen.append(cmd)
         return 0, json.dumps(_report(cmd[len(prefix) :]))
 
-    runs = run_batches(files, prefix=prefix, timeout=300, run=run)
+    with patch(
+        "lintro.tools.core.argv_batching.argv_byte_budget",
+        return_value=FIXED_BUDGET,
+    ):
+        runs = run_batches(files, prefix=prefix, timeout=300, run=run)
 
-    budget = argv_byte_budget()
+    budget = FIXED_BUDGET
     assert_that(argv_cost([*prefix, *files])).is_greater_than(budget)
     assert_that(seen).is_length(len(runs))
     assert_that(len(seen)).is_greater_than(1)
@@ -525,12 +548,22 @@ def test_merge_keeps_every_fixpoint_timeout() -> None:
     )
 
 
-def test_failed_batch_earns_no_scanned_credit() -> None:
-    """Coverage from a batch without a clean verdict is not merged."""
+def test_failed_batch_earns_no_scanned_credit(
+    count_dropped: Callable[[dict[str, Any]], int],
+) -> None:
+    """Coverage from a batch without a clean verdict is not merged.
+
+    Args:
+        count_dropped: The plugin's entry accounting.
+    """
     clean = BatchRun(files=1, output=json.dumps(_report(["a.py"])), returncode=0)
     failed = BatchRun(files=1, output=json.dumps(_report(["b.py"])), returncode=2)
 
-    scan = summarize_batches([clean, failed], parse=_extract_semgrep_json)
+    scan = summarize_batches(
+        [clean, failed],
+        parse=_extract_semgrep_json,
+        count_dropped=count_dropped,
+    )
 
     assert_that(scan.report["paths"]).is_equal_to({"scanned": ["a.py"]})
     assert_that([result["path"] for result in scan.report["results"]]).is_equal_to(
@@ -541,8 +574,14 @@ def test_failed_batch_earns_no_scanned_credit() -> None:
     )
 
 
-def test_path_with_a_line_separator_stays_one_argument() -> None:
-    """A newline in a path is one argv entry and one JSON path, never split."""
+def test_path_with_a_line_separator_stays_one_argument(
+    count_dropped: Callable[[dict[str, Any]], int],
+) -> None:
+    """A newline in a path is one argv entry and one JSON path, never split.
+
+    Args:
+        count_dropped: The plugin's entry accounting.
+    """
     odd = "odd\nname.py"
     seen: list[list[str]] = []
 
@@ -551,7 +590,11 @@ def test_path_with_a_line_separator_stays_one_argument() -> None:
         return 0, json.dumps(_report(cmd[1:]))
 
     runs = run_batches(["a.py", odd], prefix=["semgrep"], timeout=10, run=run)
-    scan = summarize_batches(runs, parse=_extract_semgrep_json)
+    scan = summarize_batches(
+        runs,
+        parse=_extract_semgrep_json,
+        count_dropped=count_dropped,
+    )
     issues = parse_semgrep_output(output=json.dumps(scan.report))
 
     assert_that(seen).is_equal_to([["semgrep", "a.py", odd]])
@@ -637,8 +680,14 @@ def test_malformed_batch_report_fails_the_scan_and_keeps_sibling_findings(
     )
 
 
-def test_malformed_batch_earns_no_scanned_credit() -> None:
-    """A batch without a results list adds neither coverage nor findings."""
+def test_malformed_batch_earns_no_scanned_credit(
+    count_dropped: Callable[[dict[str, Any]], int],
+) -> None:
+    """A batch without a results list adds neither coverage nor findings.
+
+    Args:
+        count_dropped: The plugin's entry accounting.
+    """
     clean = BatchRun(files=1, output=json.dumps(_report(["a.py"])), returncode=0)
     malformed = BatchRun(
         files=1,
@@ -646,7 +695,11 @@ def test_malformed_batch_earns_no_scanned_credit() -> None:
         returncode=0,
     )
 
-    scan = summarize_batches([clean, malformed], parse=_extract_semgrep_json)
+    scan = summarize_batches(
+        [clean, malformed],
+        parse=_extract_semgrep_json,
+        count_dropped=count_dropped,
+    )
 
     assert_that(scan.report["paths"]).is_equal_to({"scanned": ["a.py"]})
     assert_that(scan.report["results"]).is_length(1)
@@ -714,4 +767,112 @@ def test_launch_failure_before_a_timeout_counts_as_unscanned(
         "6 of 6 file(s) were not scanned",
         "Semgrep batch 1 of 3 (2 file(s)) failed: could not run: exec failed",
         "Semgrep batch 2 of 3 (2 file(s)) timed out",
+    )
+
+
+def test_batch_with_an_unparsable_result_earns_no_scanned_credit(
+    count_dropped: Callable[[dict[str, Any]], int],
+) -> None:
+    """``results: [{}]`` fails its batch before any coverage is credited.
+
+    Args:
+        count_dropped: The plugin's entry accounting.
+    """
+    clean = BatchRun(files=1, output=json.dumps(_report(["a.py"])), returncode=0)
+    bad = BatchRun(
+        files=1,
+        output=json.dumps(
+            {"results": [{}], "errors": [], "paths": {"scanned": ["b.py"]}},
+        ),
+        returncode=0,
+    )
+
+    scan = summarize_batches(
+        [clean, bad],
+        parse=_extract_semgrep_json,
+        count_dropped=count_dropped,
+    )
+
+    assert_that(scan.report["paths"]).is_equal_to({"scanned": ["a.py"]})
+    assert_that(scan.report["results"]).is_length(2)
+    assert_that(scan.unscanned_files).is_equal_to(1)
+    assert_that(scan.other_failures).is_equal_to(1)
+    assert_that(scan.parse_failures).is_equal_to(0)
+    assert_that(scan.failures).is_equal_to(
+        [
+            "Semgrep batch 2 of 2 (1 file(s)) failed: "
+            "lintro could not parse 1 entry(ies) of its report",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("two_per_batch")
+def test_unparsable_result_before_a_timeout_keeps_both_failures(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+) -> None:
+    """A dropped result entry stays an execution failure next to the timeout.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+    """
+
+    def respond(index: int, files: list[str]) -> SubprocessResult:
+        if index == 1:
+            raise subprocess.TimeoutExpired(cmd=["semgrep"], timeout=1)
+        report = _report(files)
+        report["results"].append({})
+        return _answer(report)
+
+    result, calls = _scan(semgrep_plugin, tree, respond)
+
+    assert_that(calls).is_length(2)
+    assert_that(result.timed_out).is_true()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.failure_besides_timeout).is_not_none().contains(
+        "1 Semgrep batch(es) failed besides the timeout",
+    )
+    assert_that(_findings(result)).is_equal_to(
+        [("f0.py", 1, "test.rule"), ("f1.py", 1, "test.rule")],
+    )
+    assert_that(result.parse_failures_count).is_equal_to(1)
+    assert_that(result.output).is_not_none().contains(
+        "6 of 6 file(s) were not scanned",
+        "Semgrep batch 1 of 3 (2 file(s)) failed: "
+        "lintro could not parse 1 entry(ies) of its report",
+        "Semgrep batch 2 of 3 (2 file(s)) timed out",
+    )
+
+
+@pytest.mark.usefixtures("two_per_batch")
+def test_unparsable_result_without_a_timeout_fails_the_scan(
+    semgrep_plugin: SemgrepPlugin,
+    tree: Path,
+) -> None:
+    """A batch whose result is dropped fails the scan and keeps its findings.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tree: Six-file fixture tree.
+    """
+
+    def respond(index: int, files: list[str]) -> SubprocessResult:
+        report = _report(files)
+        if index == 1:
+            report["results"].append({})
+        return _answer(report)
+
+    result, calls = _scan(semgrep_plugin, tree, respond)
+
+    assert_that(calls).is_length(3)
+    assert_that(result.timed_out).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.issues_count).is_equal_to(6)
+    assert_that(result.parse_failures_count).is_equal_to(1)
+    assert_that(result.output).is_not_none().contains(
+        "Semgrep batch 2 of 3 (2 file(s)) failed: "
+        "lintro could not parse 1 entry(ies) of its report",
     )

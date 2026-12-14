@@ -823,7 +823,13 @@ class SemgrepPlugin(BaseToolPlugin):
             The merged ToolResult: timed out when the deadline left files
             unscanned, otherwise checked.
         """
-        scan = summarize_batches(runs, parse=_extract_semgrep_json)
+        scan = summarize_batches(
+            runs,
+            parse=_extract_semgrep_json,
+            # The merged report goes through the same parser, so a batch is
+            # failed for exactly the entries the result will count as dropped.
+            count_dropped=lambda report: self._parse_report(report)[1],
+        )
         if not scan.timed_out:
             return self._result_from_report(
                 scan.report,

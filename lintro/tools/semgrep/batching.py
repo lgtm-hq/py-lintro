@@ -1,11 +1,12 @@
 """Run Semgrep over ARG_MAX-safe batches of files and merge the reports.
 
 Lintro hands Semgrep every discovered file on the command line. A large tree
-(20,000 files is about 2.2 MB of argv) exceeds the OS ``ARG_MAX`` limit and the
-launch fails with ``[Errno 7] Argument list too long`` (#3655). The file list is
-therefore split with :func:`lintro.tools.core.argv_batching.chunk_paths`, the
-helper typos and trufflehog already use, and Semgrep runs once per batch. A list
-that fits runs as a single invocation, exactly as before.
+(10,000 generated files are about 1.06 MB of argv) exceeds a 1 MB ``ARG_MAX``
+and the launch fails with ``[Errno 7] Argument list too long`` (#3655). The
+file list is therefore split with
+:func:`lintro.tools.core.argv_batching.chunk_paths`, the helper typos and
+trufflehog already use, and Semgrep runs once per batch. A list that fits runs
+as a single invocation, exactly as before.
 
 Batching does not change findings. Semgrep's open-source engine analyses each
 file on its own; lintro never passes ``--pro``, so no interfile rule mode can
@@ -341,6 +342,7 @@ def _batch_failure(
     run: BatchRun,
     report: dict[str, Any] | None,
     shape_error: str | None,
+    dropped: int,
 ) -> str | None:
     """Say why a finished batch has no clean verdict, if it has none.
 
@@ -348,10 +350,12 @@ def _batch_failure(
         run: The finished invocation.
         report: Its well-shaped report, or None when it had none.
         shape_error: Why its decoded report was rejected, if it was.
+        dropped: Entries of its report the plugin's parser could not use.
 
     Returns:
         The reason, or None for a clean verdict (exit 0, or exit 1 with
-        findings, as for a single invocation, and no error-level entry).
+        findings, as for a single invocation, no error-level entry and no
+        entry the parser had to drop).
     """
     if run.error is not None:
         return f"could not run: {run.error}"
@@ -363,13 +367,38 @@ def _batch_failure(
         return "its report could not be read"
     if run.returncode == 1 and not report["results"]:
         return "exit status 1 without findings"
-    return _error_failure(report)
+    reason = _error_failure(report)
+    if reason is None and dropped:
+        reason = f"lintro could not parse {dropped} entry(ies) of its report"
+    return reason
+
+
+def _count_dropped(
+    report: dict[str, Any],
+    count_dropped: Callable[[dict[str, Any]], int],
+) -> tuple[int, str | None]:
+    """Count the entries of one well-shaped report the parser would drop.
+
+    Args:
+        report: One batch's report, already checked by :func:`_shape_error`.
+        count_dropped: The plugin's own entry accounting.
+
+    Returns:
+        The number of dropped entries, and why the report could not be read
+        at all when the accounting itself failed.
+    """
+    try:
+        return count_dropped(report), None
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.error(f"Failed to parse semgrep output: {exc}")
+        return 0, "its report's entries could not be read"
 
 
 def summarize_batches(
     runs: Sequence[BatchRun],
     *,
     parse: Callable[[str], dict[str, Any]],
+    count_dropped: Callable[[dict[str, Any]], int],
 ) -> BatchedScan:
     """Fold several batch runs into one merged report and failure account.
 
@@ -378,14 +407,22 @@ def summarize_batches(
     ``failures`` and its own output is kept for diagnosis; any well-shaped
     report it did produce still contributes findings, so a failure never
     hides them. A report without a ``results`` list, or with an ``errors``
-    field that is not a list, is not merged at all. Only a batch with a clean
-    verdict contributes its ``paths`` coverage: a failed batch earns no
-    checked credit, and its files count as unscanned.
+    field that is not a list, is not merged at all. A report whose entries
+    the parser would partly drop is merged, so its usable findings are kept,
+    but its batch fails. Only a batch with a clean verdict contributes its
+    ``paths`` coverage: a failed batch earns no checked credit, and its files
+    count as unscanned.
 
     Args:
         runs: Every batch, in order.
         parse: Extracts the JSON report from one batch's output; raises
             ``ValueError`` (including ``json.JSONDecodeError``) when it cannot.
+        count_dropped: Counts the ``results`` and ``errors`` entries of one
+            well-shaped report the plugin's parser drops. It must apply the
+            same rules as the parser that reads the merged report, so a batch
+            is judged exactly as the scan's findings are. Dropped entries are
+            not added to ``parse_failures``: the merged report's parse counts
+            them once.
 
     Returns:
         The merged scan.
@@ -405,6 +442,7 @@ def summarize_batches(
             continue
         report: dict[str, Any] | None = None
         shape_error: str | None = None
+        dropped = 0
         # A failed exit with no JSON object is a crash, not a bad report, as
         # for a single invocation.
         crashed = run.returncode not in (0, 1) and (
@@ -418,11 +456,14 @@ def summarize_batches(
         if report is not None:
             shape_error = _shape_error(report)
             if shape_error is None:
+                # Judge each entry before any coverage is credited (#3655).
+                dropped, shape_error = _count_dropped(report, count_dropped)
+            if shape_error is None:
                 reports.append(report)
             else:
                 report = None
                 scan.parse_failures += 1
-        reason = _batch_failure(run, report, shape_error)
+        reason = _batch_failure(run, report, shape_error, dropped)
         if reason is None and report is not None:
             clean.append(report)
             continue
