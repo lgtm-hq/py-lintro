@@ -541,6 +541,32 @@ execution error when the command exits non-zero _without_ producing a parseable 
 (leave it `None` when the tool's exit status is a reliable verdict on its own). `label`
 renames the progress bar.
 
+### Batched check runs
+
+A tool that accepts many paths per invocation, names the file on every finding, and
+gives each file the same verdict whichever files share its run should use
+`lintro.tools.core.check_runner.run_batched_check()` instead. It takes the command
+prefix rather than a per-file builder, appends the files in batches that fit the OS argv
+limit and a per-invocation file cap (`max_files`, default 256, so one run stays inside
+the plugin's timeout), and classifies each batch with the same `PerFileCheckPolicy`. A
+batch that crashes, exits with an unexpected status, returns a report the parser
+rejects, cannot be launched or times out is re-run one file at a time, so a batch
+failure costs time but never hides another file's findings. pydoclint uses it:
+
+```python
+return run_batched_check(
+    ctx,
+    plugin=self,
+    command_prefix=self._build_command(),
+    parse=lambda output: parse_pydoclint_output(output=output),
+    policy=PerFileCheckPolicy(issues_imply_failure=True),
+)
+```
+
+Check that the tool reads its configuration the same way for a batch as for one file
+before switching. pydoclint, for example, reads `pyproject.toml` from the working
+directory, not from the paths it is given.
+
 ### Per-file fix runs
 
 Tools that fix one file at a time should not write their own loop. Call

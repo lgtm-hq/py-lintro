@@ -21,7 +21,7 @@ from lintro.parsers.pydoclint.pydoclint_parser import parse_pydoclint_output
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
-from lintro.tools.core.check_runner import PerFileCheckPolicy, run_per_file_check
+from lintro.tools.core.check_runner import PerFileCheckPolicy, run_batched_check
 
 # Constants for Pydoclint configuration
 PYDOCLINT_DEFAULT_TIMEOUT: int = 30
@@ -109,10 +109,14 @@ class PydoclintPlugin(BaseToolPlugin):
         if isinstance(ctx, ToolResult):
             return ctx
 
-        return run_per_file_check(
+        # pydoclint takes many paths per run, names the file above every
+        # finding, and reads its config from the working directory rather
+        # than from the paths, so a batch yields the same findings as one run
+        # per file without paying an interpreter start-up per file (#3689).
+        return run_batched_check(
             ctx,
             plugin=self,
-            command=lambda f: [*self._build_command(), str(f)],
+            command_prefix=self._build_command(),
             parse=lambda output: parse_pydoclint_output(output=output),
             policy=PerFileCheckPolicy(issues_imply_failure=True),
         )

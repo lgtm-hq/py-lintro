@@ -10,6 +10,11 @@ policy choices that actually differ between tools.
 The single-file half is exposed as :func:`check_one_file` because the fix
 runner needs exactly the same step to capture a file's pre-fix issue set.
 
+Tools that accept many paths per invocation and name the file on every finding
+can use :func:`run_batched_check` instead. It hands the files to the tool in
+ARG_MAX-safe batches and re-runs any batch that crashes or times out one file
+at a time, so a batch failure costs speed, never findings (#3689).
+
 Example:
     >>> def parse(output):  # doctest: +SKIP
     ...     issues, failures = parse_shellcheck_output_with_stats(output)
@@ -31,9 +36,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import click
+from loguru import logger
+
 from lintro.models.core.tool_outcome import Checked, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.plugins.file_processor import FileProcessingResult
+from lintro.plugins.file_processor import AggregatedResult, FileProcessingResult
+from lintro.tools.core.argv_batching import argv_cost, chunk_paths
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
@@ -41,10 +50,19 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_CHECK_POLICY",
+    "DEFAULT_MAX_FILES_PER_BATCH",
     "PerFileCheckPolicy",
     "check_one_file",
+    "plan_batches",
+    "run_batched_check",
     "run_per_file_check",
 ]
+
+#: Upper bound on files per batched invocation. The argv limit alone would
+#: allow thousands of files in one process, but the plugin's timeout applies
+#: to each invocation, so a batch must stay small enough to finish inside the
+#: deadline that used to cover a single file.
+DEFAULT_MAX_FILES_PER_BATCH: int = 256
 
 
 @dataclass(frozen=True)
@@ -148,26 +166,25 @@ def check_one_file(
     )
 
 
-def run_per_file_check(
+def _file_processor(
     ctx: PreparedExecution,
     *,
     plugin: BaseToolPlugin,
     command: Callable[[str], list[str]],
     parse: Callable[[str], Sequence[BaseIssue]],
-    policy: PerFileCheckPolicy = DEFAULT_CHECK_POLICY,
-) -> ToolResult:
-    """Check every prepared file one at a time and aggregate the outcome.
+    policy: PerFileCheckPolicy,
+) -> Callable[[str], FileProcessingResult]:
+    """Build the single-file check step shared by both runners.
 
     Args:
         ctx: Prepared execution context from ``BaseToolPlugin.prepare``.
-        plugin: Plugin the command belongs to; supplies subprocess execution,
-            progress reporting and the tool name.
+        plugin: Plugin the command belongs to.
         command: Builds the check command for one file.
         parse: Parser turning command output into issues.
         policy: Per-tool classification and messaging choices.
 
     Returns:
-        ToolResult carrying every issue found across the prepared files.
+        A callable that checks one file and records it when inspected.
     """
 
     def process(file_path: str) -> FileProcessingResult:
@@ -193,13 +210,25 @@ def run_per_file_check(
             plugin._record_checked([file_path])
         return outcome
 
-    result = plugin._process_files_with_progress(
-        files=ctx.files,
-        processor=process,
-        timeout=ctx.timeout,
-        label=policy.label,
-    )
+    return process
 
+
+def _aggregate_result(
+    result: AggregatedResult,
+    *,
+    ctx: PreparedExecution,
+    plugin: BaseToolPlugin,
+) -> ToolResult:
+    """Turn the aggregated file outcomes into the tool's ``ToolResult``.
+
+    Args:
+        result: Aggregated outcomes of every invocation.
+        ctx: Prepared execution context from ``BaseToolPlugin.prepare``.
+        plugin: Plugin the result is reported under.
+
+    Returns:
+        ToolResult carrying every issue found across the prepared files.
+    """
     output = result.build_output(timeout=ctx.timeout)
     return ToolResult.from_outcome(
         ToolOutcome(
@@ -222,3 +251,174 @@ def run_per_file_check(
         output=output,
         issues=result.all_issues,
     )
+
+
+def run_per_file_check(
+    ctx: PreparedExecution,
+    *,
+    plugin: BaseToolPlugin,
+    command: Callable[[str], list[str]],
+    parse: Callable[[str], Sequence[BaseIssue]],
+    policy: PerFileCheckPolicy = DEFAULT_CHECK_POLICY,
+) -> ToolResult:
+    """Check every prepared file one at a time and aggregate the outcome.
+
+    Args:
+        ctx: Prepared execution context from ``BaseToolPlugin.prepare``.
+        plugin: Plugin the command belongs to; supplies subprocess execution,
+            progress reporting and the tool name.
+        command: Builds the check command for one file.
+        parse: Parser turning command output into issues.
+        policy: Per-tool classification and messaging choices.
+
+    Returns:
+        ToolResult carrying every issue found across the prepared files.
+    """
+    result = plugin._process_files_with_progress(
+        files=ctx.files,
+        processor=_file_processor(
+            ctx,
+            plugin=plugin,
+            command=command,
+            parse=parse,
+            policy=policy,
+        ),
+        timeout=ctx.timeout,
+        label=policy.label,
+    )
+    return _aggregate_result(result, ctx=ctx, plugin=plugin)
+
+
+def plan_batches(
+    files: Sequence[str],
+    *,
+    command_prefix: Sequence[str],
+    max_files: int = DEFAULT_MAX_FILES_PER_BATCH,
+    budget: int | None = None,
+) -> list[list[str]]:
+    """Split files into batches that fit the argv limit and the file cap.
+
+    Args:
+        files: Files to hand the tool, in a stable order.
+        command_prefix: Command line every batch starts with.
+        max_files: Most files one batch may hold.
+        budget: Total argv-byte budget per command line. Defaults to
+            :func:`lintro.tools.core.argv_batching.argv_byte_budget`.
+
+    Returns:
+        Batches in input order. Every batch of two or more files fits the
+        budget together with ``command_prefix``.
+
+    Raises:
+        ValueError: ``max_files`` is smaller than one.
+    """
+    if max_files < 1:
+        raise ValueError(f"max_files must be at least 1, got {max_files}")
+    batches: list[list[str]] = []
+    for chunk in chunk_paths(
+        list(files),
+        fixed_arg_bytes=argv_cost(command_prefix),
+        budget=budget,
+    ):
+        batches.extend(
+            chunk[start : start + max_files]
+            for start in range(0, len(chunk), max_files)
+        )
+    return batches
+
+
+def run_batched_check(
+    ctx: PreparedExecution,
+    *,
+    plugin: BaseToolPlugin,
+    command_prefix: Sequence[str],
+    parse: Callable[[str], Sequence[BaseIssue]],
+    policy: PerFileCheckPolicy = DEFAULT_CHECK_POLICY,
+    max_files: int = DEFAULT_MAX_FILES_PER_BATCH,
+    budget: int | None = None,
+) -> ToolResult:
+    """Check the prepared files in batches and aggregate the outcome.
+
+    Only for tools whose output names the file on every finding and whose
+    verdict for one file does not depend on which other files share its
+    invocation. Each batch is classified exactly like one file in
+    :func:`run_per_file_check`. A batch whose invocation did not produce a
+    recognised verdict (a crash, an unexpected exit status, a malformed report,
+    a launch error or a timeout) is re-run one file at a time, so the result is
+    the one the per-file runner would have produced for those files.
+
+    Args:
+        ctx: Prepared execution context from ``BaseToolPlugin.prepare``.
+        plugin: Plugin the command belongs to; supplies subprocess execution
+            and the tool name.
+        command_prefix: Command line without file arguments. Files are
+            appended after it.
+        parse: Parser turning command output into issues.
+        policy: Per-tool classification and messaging choices.
+        max_files: Most files one invocation may hold.
+        budget: Total argv-byte budget per command line. Defaults to the
+            OS-derived budget.
+
+    Returns:
+        ToolResult carrying every issue found across the prepared files.
+    """
+    prefix = list(command_prefix)
+    process_file = _file_processor(
+        ctx,
+        plugin=plugin,
+        command=lambda file_path: [*prefix, file_path],
+        parse=parse,
+        policy=policy,
+    )
+    batches = plan_batches(
+        ctx.files,
+        command_prefix=prefix,
+        max_files=max_files,
+        budget=budget,
+    )
+    aggregated = AggregatedResult()
+
+    def run_batch(batch: list[str]) -> None:
+        """Check one batch, falling back to per-file runs when it fails.
+
+        Args:
+            batch: Files handed to one invocation.
+        """
+        outcome = check_one_file(
+            plugin=plugin,
+            cmd=[*prefix, *batch],
+            parse=parse,
+            timeout=ctx.timeout,
+            failure_message=policy.failure_message,
+            issues_imply_failure=policy.issues_imply_failure,
+            findings_exit_codes=policy.findings_exit_codes,
+        )
+        if outcome.error is None and not outcome.timed_out:
+            if outcome.inspected_files is True:
+                plugin._record_checked(batch)
+            # The path is only used to name skipped or failed entries, which
+            # a recognised verdict never produces.
+            aggregated.add_file_result(batch[0], outcome)
+            return
+        reason = "timed out" if outcome.timed_out else outcome.error
+        logger.debug(
+            f"[{plugin.definition.name}] Batch of {len(batch)} file(s) {reason}; "
+            "re-running it one file at a time",
+        )
+        for file_path in batch:
+            aggregated.add_file_result(file_path, process_file(file_path))
+
+    if len(ctx.files) >= 2:
+        with click.progressbar(
+            length=len(ctx.files),
+            label=policy.label,
+            bar_template="%(label)s  %(info)s",
+        ) as bar:
+            for batch in batches:
+                run_batch(batch)
+                bar.update(len(batch))
+    else:
+        for batch in batches:
+            run_batch(batch)
+
+    return _aggregate_result(aggregated, ctx=ctx, plugin=plugin)
