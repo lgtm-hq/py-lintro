@@ -8,6 +8,7 @@ from assertpy import assert_that
 from click.testing import CliRunner
 
 from lintro.cli import _guard_path_arguments, cli
+from lintro.cli_utils.command_chainer import CommandChainer
 
 
 @pytest.mark.parametrize(
@@ -166,3 +167,64 @@ def test_chain_after_separator_has_actionable_error(
     )
     assert_that(result.exit_code).is_equal_to(2)
     assert_that(result.output).contains("Cannot chain", "Run them separately")
+
+
+@pytest.mark.parametrize(
+    "staged",
+    [
+        [",", "format"],
+        [",", "fmt,chk"],
+    ],
+)
+def test_staged_names_cannot_split_a_hook_into_a_second_command(
+    staged: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file named like chain syntax cannot start another command.
+
+    A hook overriding ``args`` without ``--`` passes staged names after the
+    options. Before any command runs, the chain is refused, so neither
+    ``check`` nor the planted ``format`` touches the unformatted file.
+
+    Args:
+        staged: Planted file names pre-commit appends to the hook.
+        tmp_path: Working directory.
+        monkeypatch: Restores the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    for name in staged:
+        Path(name).touch()
+    source = Path("ok.py")
+    source.write_text("x=1\n")
+    result = CliRunner().invoke(
+        cli,
+        ["check", "--tools", "ruff", *staged, "ok.py"],
+    )
+    assert_that(result.exit_code).is_equal_to(2)
+    assert_that(result.output).contains(
+        f"named {staged[0]!r} exists",
+        "chains another command",
+        f"./{staged[0]}",
+    ).does_not_contain("ruff")
+    assert_that(source.read_text()).is_equal_to("x=1\n")
+
+
+def test_literal_comma_after_separator_stays_a_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a genuine ``--`` an existing comma file is only a path.
+
+    Args:
+        tmp_path: Working directory.
+        monkeypatch: Restores the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path(",").touch()
+    Path("format").touch()
+    args = ["check", "--tools", "ruff", "--", ",", "format"]
+    chainer = CommandChainer(cli)
+    assert_that(chainer.should_chain(args)).is_false()
+    assert_that(chainer.splitting_arguments(args)).is_empty()
+    _guard_path_arguments(args)

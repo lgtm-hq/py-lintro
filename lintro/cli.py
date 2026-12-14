@@ -300,6 +300,33 @@ def _guard_path_arguments(args: list[str]) -> None:
             )
 
 
+def _guard_chain_arguments(splitting: list[str]) -> None:
+    """Reject a chain whose separator could equally be a file name.
+
+    A hook whose ``args`` lack a trailing ``--`` passes staged names straight
+    after the options. Staged files named ``,`` and ``format`` would then
+    split ``lintro check`` and start a second, mutating command. A separator
+    that names a filesystem entry, including a broken symlink, is therefore
+    ambiguous, and nothing in the chain runs.
+
+    Args:
+        splitting: Arguments the chainer reads as chain syntax, from
+            :meth:`CommandChainer.splitting_arguments`.
+
+    Raises:
+        click.UsageError: A chain separator names a filesystem entry.
+    """
+    for argument in splitting:
+        if os.path.lexists(argument):
+            raise click.UsageError(
+                f"A file or directory named {argument!r} exists. "
+                "Lintro cannot tell whether it chains another command or "
+                "names a file. Put -- before filenames (in pre-commit, end the "
+                "hook's args "
+                f'with "--"), or write the path as ./{argument}.',
+            )
+
+
 class LintroGroup(click.Group):
     """Custom Click group with enhanced help rendering and command chaining.
 
@@ -547,6 +574,8 @@ class LintroGroup(click.Group):
             chainer = CommandChainer(self)
 
             chained = chainer.should_chain(all_args)
+            if chained:
+                _guard_chain_arguments(chainer.splitting_arguments(all_args))
             groups = (
                 chainer.group_commands(chainer.normalize_args(all_args))
                 if chained
