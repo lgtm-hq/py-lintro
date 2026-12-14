@@ -67,6 +67,11 @@ class InstallPlan:
         project_pin_notes: Tool name to a note that the project pins the
             tool at another version than lintro's, which lintro keeps
             (#3644). The tool may be planned or already installed.
+        replacement_notes: Tool name to why its planned command replaces an
+            installed release: the release is on the tool's known-bad list
+            (#3567). Execution passes ``--replace`` to ``install-tools.sh``
+            for these tools and refuses to call them installed until the
+            refused release is gone.
     """
 
     to_install: list[tuple[ManifestTool, str]] = field(default_factory=list)
@@ -81,6 +86,7 @@ class InstallPlan:
     )
     companion_notes: dict[str, str] = field(default_factory=dict)
     project_pin_notes: dict[str, str] = field(default_factory=dict)
+    replacement_notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def has_work(self) -> bool:

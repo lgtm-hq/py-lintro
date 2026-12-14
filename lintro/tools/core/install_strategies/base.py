@@ -132,3 +132,28 @@ class InstallStrategy(ABC):
             tool.install_package,
             tool.install_component,
         )
+
+    def pinned_hint(
+        self,
+        _env: InstallEnvironment,
+        tool: ManifestTool,
+    ) -> str:
+        """Generate a command that installs exactly ``tool.version``.
+
+        Used to replace an installed known-bad release and to install a tool
+        that has a known-bad list, where a range or "latest" could resolve to
+        a refused release (#3567). The command must replace whatever version
+        is installed, newer or older. A strategy with no such command returns
+        a manual-action message that names the version.
+
+        Args:
+            _env: The current install environment.
+            tool: Manifest entry of the tool.
+
+        Returns:
+            Shell command string, or a manual-action message.
+        """
+        return (
+            f"Install {tool.name} {tool.version} by hand; lintro has no "
+            f"command that installs exactly that version here"
+        )

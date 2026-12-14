@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from lintro.enums.install_context import PackageManager
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
 from lintro.tools.core.install_strategies.package_names import ecosystem_package_name
 from lintro.tools.core.install_strategies.registry import register_strategy
+
+if TYPE_CHECKING:
+    from lintro.tools.core.manifest_models import ManifestTool
 
 
 class CargoStrategy(InstallStrategy):
@@ -83,6 +88,26 @@ class CargoStrategy(InstallStrategy):
         """
         pkg = ecosystem_package_name(tool_name, install_package)
         return f"cargo install --force {pkg}"
+
+    def pinned_hint(
+        self,
+        _env: InstallEnvironment,
+        tool: ManifestTool,
+    ) -> str:
+        """Generate a cargo command that installs exactly the pinned version.
+
+        ``--force`` replaces an installed binary whether it is older or newer,
+        and ``--locked`` builds from the crate's own lockfile (#3567).
+
+        Args:
+            _env: The current install environment.
+            tool: Manifest entry of the tool.
+
+        Returns:
+            Shell command string.
+        """
+        pkg = ecosystem_package_name(tool.name, tool.install_package)
+        return f"cargo install --locked --force --version {tool.version} {pkg}"
 
 
 register_strategy(CargoStrategy())

@@ -64,6 +64,29 @@ def isolated_install_hint(tool_name: str) -> str | None:
     return ISOLATED_INSTALL_HINTS.get(tool_name)
 
 
+def isolated_pinned_hint(tool_name: str, package: str, version: str) -> str | None:
+    """Name the pinned install for a tool that lives in its own venv.
+
+    semgrep and checkov must never go into lintro's environment (#2104,
+    #422), so their pinned command is a manual step: ``uv tool install
+    --force`` replaces the tool's own venv at exactly the pinned version.
+
+    Args:
+        tool_name: Canonical lintro tool name.
+        package: Its package name.
+        version: The version to install.
+
+    Returns:
+        The manual step, or None for a tool installed into the environment.
+    """
+    if isolated_install_hint(tool_name) is None:
+        return None
+    return (
+        f"Install {package} {version} in its own venv: uv tool install --force "
+        f"'{package}=={version}'"
+    )
+
+
 _MANUAL_HINT_PREFIXES = ("See ", "Install ", "Upgrade ")
 
 

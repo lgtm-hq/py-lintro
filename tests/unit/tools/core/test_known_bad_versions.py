@@ -463,9 +463,8 @@ def test_refused_security_scanner_fails_the_run(
 ) -> None:
     """A known-bad osv-scanner fails; the output names the version to install.
 
-    The install hint's range ("v2.6.0+") includes the refused release, and
-    ``lintro install --upgrade`` cannot replace it yet (#3567), so the message
-    names only the pinned version.
+    The install hint's range ("v2.6.0+") includes the refused release, so
+    the message names only the pinned version.
 
     Args:
         tmp_path: Directory holding the fake binary.

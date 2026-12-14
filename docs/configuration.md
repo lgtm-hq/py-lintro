@@ -1159,12 +1159,12 @@ The installed version falls into one of three cases:
    names the installed version, that it is refused, the reason and reference, and ends
    with `Install <pinned version>, the version lintro tests.`; `lintro versions`,
    `lintro doctor` (which marks the tool `[XX]`) and the MCP `lintro_versions` tool give
-   the same hint. Lintro does not yet replace a known-bad version for you:
-   `lintro install` treats it like any other installed version, so a known-bad release
-   at or above the pin is reported as installed (#3567). Install the pinned version by
-   hand. A refused security scanner (bandit, cargo-audit, cargo-deny, checkov, cppcheck,
-   gitleaks, osv-scanner, pip-audit, semgrep, trufflehog: the tools whose `tool_type`
-   includes `SECURITY`) **fails the run**: its row is `UNAVAIL`, the reason starts with
+   the same hint. `lintro install <tool>` replaces a known-bad version with the pinned
+   one, with or without `--upgrade` and whether it is older or newer than the pin (see
+   [Replacing a known-bad version](#replacing-a-known-bad-version)). A refused security
+   scanner (bandit, cargo-audit, cargo-deny, checkov, cppcheck, gitleaks, osv-scanner,
+   pip-audit, semgrep, trufflehog: the tools whose `tool_type` includes `SECURITY`)
+   **fails the run**: its row is `UNAVAIL`, the reason starts with
    `security scanner did not run`, and the exit code is 1, so a run without the scan
    never reads as a clean one. Any other refused tool is skipped, or fails the run under
    [strict mode](#strict-mode-for-missing-tools). Every report says the scanner did not
@@ -1188,6 +1188,39 @@ The installed version falls into one of three cases:
 A tool that sets no `min_version` uses its pinned version as the minimum, so for those
 tools only the pinned version or newer runs. A test fails if a tool's pinned version is
 below its minimum or on its own known-bad list.
+
+### Replacing a Known-Bad Version
+
+`lintro install <tool>` replaces an installed version on the tool's known-bad list with
+the pinned one. It does so with or without `--upgrade`, and whether the refused version
+is older than the pin, a pre-release of it, or newer than it. The dry run
+(`lintro install --dry-run`) lists it under `To replace a refused version`, with the
+command and the reason the version is refused. Each command installs exactly the pinned
+version:
+
+| Install type | Command                                                                        |
+| ------------ | ------------------------------------------------------------------------------ |
+| pip (uv)     | `uv pip install --reinstall-package <pkg> '<pkg>==<pin>'`                      |
+| pip          | `pip install --force-reinstall '<pkg>==<pin>'`                                 |
+| npm          | `<manager> add/install <pkg>@<pin>`, global or in the project as for installs  |
+| cargo        | `cargo install --locked --force --version <pin> <pkg>`                         |
+| binary       | `install-tools.sh --replace --tools <tool>` (checksum-verified pinned release) |
+
+Homebrew installs whatever version its formula ships, so lintro does not use it to
+replace a known-bad version. Where no command can install the pin (Homebrew only, no
+`install-tools.sh`, a rustup component, or a project `package.json` whose declaration
+allows the refused version, which lintro does not rewrite), the tool is listed under
+manual installation with a step that names the pinned version.
+
+After the command runs, lintro reads the version again. If a refused version is still
+the one found, for example because another install comes first on `PATH`, the action is
+reported as `REFUSED` with the path found and the manual step, and `lintro install`
+exits 1. The same applies when the version cannot be read after a replacement.
+
+`scripts/utils/install-tools.sh --replace --tools <tools>` installs the pinned release
+even when the tool is already on `PATH`; without `--replace` a tool already on `PATH` is
+kept. After any `--tools` run the script checks each tool it finds on `PATH` against the
+minimum and the known-bad list and exits non-zero when one is refused.
 
 ### Strict Mode for Missing Tools
 

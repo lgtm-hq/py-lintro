@@ -176,8 +176,8 @@ def _upgrade_hint(tool: ManifestTool, installed: str, upgrade_hint: str) -> str:
     """Return the upgrade hint, or what to install instead of a known-bad release.
 
     The install strategy's upgrade command can install the newest release,
-    which can be the bad one, and lintro cannot replace a known-bad release
-    yet (#3567), so for one the hint names only the version lintro tests.
+    which can be the bad one, so for one the hint names only the version
+    lintro tests; ``lintro install`` installs exactly that version (#3567).
 
     Args:
         tool: Manifest tool entry.

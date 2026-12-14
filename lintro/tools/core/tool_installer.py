@@ -23,6 +23,7 @@ import os
 import shlex
 import shutil
 import subprocess  # nosec B404 - subprocess is the core mechanism for invoking external tools; all invocations use shell=False
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -55,18 +56,30 @@ from lintro.tools.core.install_strategies.npm_companions import (
 from lintro.tools.core.install_strategies.npm_strategy import (
     NpmStrategy,
     ProjectPin,
+    known_bad_declared_hint,
     project_pin,
     refused_declaration,
     whole_project_install_root,
 )
 from lintro.tools.core.install_strategies.package_names import script_tool_name
+from lintro.tools.core.manifest_models import KnownBadVersion
 from lintro.tools.core.node_fallback import REGISTRY_RUNNERS
 from lintro.tools.core.tool_registry import ManifestRegistry, ManifestTool
 from lintro.tools.core.update_channels import WRAPPER_PROBE_NAMES
 from lintro.tools.core.version_parsing import (
     compare_versions,
     extract_version_from_output,
+    find_known_bad_version,
+    version_refusal,
 )
+
+#: ``install-tools.sh`` flag that replaces an executable already on PATH
+#: instead of keeping it (#3567).
+SCRIPT_REPLACE_FLAG = "--replace"
+
+#: Environment variable telling ``install-tools.sh`` which Python runs its
+#: post-install version check, so the check reads the same lintro.
+SCRIPT_PYTHON_ENV = "LINTRO_PYTHON"
 
 #: Version-probe entrypoints that run a wrapper or host binary rather than the
 #: tool's own executable, so they cannot prove the tool is on PATH.
@@ -82,6 +95,22 @@ __all__ = [
     "is_resolved_command_discoverable",
     "resolve_version_command",
 ]
+
+
+def _script_env() -> dict[str, str]:
+    """Return the environment ``install-tools.sh`` runs with.
+
+    The script's post-install check runs under the Python running lintro,
+    so it reads the same manifest; a frozen build has no such interpreter
+    and the script falls back to its own lookup.
+
+    Returns:
+        A copy of the process environment.
+    """
+    env = dict(os.environ)
+    if not getattr(sys, "frozen", False):
+        env[SCRIPT_PYTHON_ENV] = sys.executable
+    return env
 
 
 def has_path_separator(argv0: str) -> bool:
@@ -486,6 +515,12 @@ class ToolInstaller:
             installed_version: The tool's installed version.
             upgrade: Whether to upgrade if below the recommended version.
         """
+        # A refused release is replaced whatever its version and whether or
+        # not --upgrade was given: `lintro check` will not run it (#3567).
+        entry = find_known_bad_version(installed_version, tool.known_bad_versions)
+        if entry is not None:
+            self._plan_known_bad(plan, tool, installed_version, entry)
+            return
         # The project's own pin is checked before lintro's recommendation: an
         # installed version above the recommendation can still be outside
         # what the project declares (#3644).
@@ -521,6 +556,128 @@ class ToolInstaller:
             hint = f"{SCRIPT_HINT_PREFIX} ({tool.name})"
         plan.to_upgrade.append((tool, installed_version, hint))
         self._note_project_install(plan, tool, hint)
+
+    def _plan_known_bad(
+        self,
+        plan: InstallPlan,
+        tool: ManifestTool,
+        installed_version: str,
+        entry: KnownBadVersion,
+    ) -> None:
+        """Plan replacing an installed known-bad release with the pinned one.
+
+        The release is replaced whether it is older, the same as or newer
+        than the pin, for every install type, with a command that installs
+        exactly ``tool.version`` (#3567). Where no such command can run here
+        the tool goes to the manual list with a step that names the pinned
+        version. A project pin of an npm tool still wins (#3644): when it
+        allows the refused release lintro does not rewrite it, and otherwise
+        the project's declared version is restored.
+
+        Args:
+            plan: Plan to add to.
+            tool: Installed tool.
+            installed_version: The installed, refused version.
+            entry: The known-bad entry that names it.
+        """
+        why = (
+            f"{tool.name} {installed_version} is known to give wrong results: "
+            f"{entry.reason} (see {entry.reference})"
+        )
+        own_entry = find_known_bad_version(tool.version, tool.known_bad_versions)
+        if own_entry is not None:
+            plan.manual.append(
+                (
+                    tool,
+                    f"Install {tool.name} by hand at a release lintro does not "
+                    f"refuse: lintro's pin {tool.version} is itself on the "
+                    f"known-bad list ({own_entry.versions}), so lintro has no "
+                    f"version to replace {installed_version} with\n{why}",
+                ),
+            )
+            return
+        env = self._context.environment
+        pin = project_pin(env, tool)
+        if pin is not None:
+            if pin.admits(installed_version):
+                hint = known_bad_declared_hint(env, tool, pin, installed_version)
+                plan.manual.append((tool, f"{hint}\n{why}"))
+                return
+            plan.replacement_notes[tool.name] = (
+                f"{why}; restoring the version package.json declares"
+            )
+            self._plan_project_pinned(plan, tool, installed_version, pin)
+            return
+        refusal = refused_declaration(env, tool)
+        if refusal is not None:
+            plan.manual.append((tool, f"{refusal}\n{why}"))
+            return
+        command = self._replacement_command(tool)
+        skip_reason = (
+            None
+            if command.startswith(SCRIPT_HINT_PREFIX)
+            else self._check_prerequisites(tool)
+        )
+        if skip_reason is not None or self._is_manual_hint(command):
+            plan.manual.append(
+                (tool, f"{self.manual_pinned_step(tool, skip_reason)}\n{why}"),
+            )
+            return
+        plan.to_upgrade.append((tool, installed_version, command))
+        plan.replacement_notes[tool.name] = f"{why}; replacing it with {tool.version}"
+        self._note_project_install(plan, tool, command)
+
+    def _replacement_command(self, tool: ManifestTool) -> str:
+        """Return the command that replaces an installed release with the pin.
+
+        A binary tool goes through ``install-tools.sh --replace`` when the
+        script ships with this install: it downloads the pinned release and
+        checks its checksum, where Homebrew would install whatever its
+        formula ships.
+
+        Args:
+            tool: Tool to replace.
+
+        Returns:
+            The command, the script marker, or a manual-action message.
+        """
+        if tool.install_type == "binary" and self._has_install_script(tool):
+            return f"{SCRIPT_HINT_PREFIX} {SCRIPT_REPLACE_FLAG} ({tool.name})"
+        return self._pinned_hint(tool)
+
+    def _pinned_hint(self, tool: ManifestTool) -> str:
+        """Return the strategy's command that installs exactly ``tool.version``.
+
+        Args:
+            tool: Tool to install.
+
+        Returns:
+            Shell command string, or a manual-action message.
+        """
+        strategy = get_strategy(tool.install_type)
+        if strategy is None:
+            return f"Install {tool.name} {tool.version} manually"
+        return strategy.pinned_hint(self._context.environment, tool)
+
+    def manual_pinned_step(
+        self,
+        tool: ManifestTool,
+        skip_reason: str | None = None,
+    ) -> str:
+        """Say how to install exactly ``tool.version`` by hand.
+
+        Args:
+            tool: Tool to install.
+            skip_reason: Why lintro cannot run the command here, if it can't.
+
+        Returns:
+            A manual-action message that names the pinned version.
+        """
+        hint = self._pinned_hint(tool)
+        if self._is_manual_hint(hint):
+            return hint if skip_reason is None else f"{hint} ({skip_reason})"
+        because = f" ({skip_reason})" if skip_reason is not None else ""
+        return f"Install {tool.name} {tool.version} by hand{because}: `{hint}`"
 
     def _plan_project_pinned(
         self,
@@ -818,6 +975,15 @@ class ToolInstaller:
                 if upgrade
                 else f"Install {tool.name} manually"
             )
+        if tool.known_bad_versions:
+            # A range, "latest" or a Homebrew formula can resolve to a refused
+            # release, so a tool with a known-bad list installs only its pin
+            # (#3567). npm commands already name the pin, and also restore a
+            # project's own declaration, so only their Homebrew form changes.
+            hint = strategy.tool_hint(env, tool, upgrade=upgrade)
+            if tool.install_type == "npm" and not hint.startswith("brew "):
+                return hint
+            return strategy.pinned_hint(env, tool)
         if upgrade:
             hint = strategy.tool_hint(env, tool, upgrade=True)
             # For brew upgrades, validate that brew actually manages this
@@ -885,7 +1051,11 @@ class ToolInstaller:
 
         for index, (tool, command) in enumerate(actions, start=1):
             logger.info(f"[{index}/{total}] {tool.name}: {command}")
-            result = self._run_install(tool, command)
+            result = self._run_install(
+                tool,
+                command,
+                replacing=tool.name in plan.replacement_notes,
+            )
             result.step = index
             result.total_steps = total
             logger.info(
@@ -959,12 +1129,18 @@ class ToolInstaller:
         self,
         tool: ManifestTool,
         command: str,
+        *,
+        replacing: bool = False,
     ) -> InstallResult:
         """Run an install command for a tool and classify the outcome.
 
         Args:
             tool: Tool being installed.
             command: Shell command string.
+            replacing: Whether the command replaces an installed known-bad
+                release (#3567). The script then runs with ``--replace``,
+                and a version that cannot be read afterwards is not a
+                success, since the refused release may still be there.
 
         Returns:
             InstallResult carrying a classified :class:`InstallOutcome`; this
@@ -976,7 +1152,7 @@ class ToolInstaller:
             # Script-backed installs: the planner sets the script hint prefix
             # when a helper script is available for binary tools
             if command.startswith(SCRIPT_HINT_PREFIX):
-                result = self._install_via_script(tool)
+                result = self._install_via_script(tool, replace=replacing)
                 if result:
                     return result
                 return InstallResult(
@@ -1022,6 +1198,7 @@ class ToolInstaller:
                     command=command,
                     message="Installed successfully",
                     duration=duration,
+                    replacing=replacing,
                 )
             return InstallResult(
                 tool=tool,
@@ -1112,13 +1289,17 @@ class ToolInstaller:
         command: str,
         message: str,
         duration: float,
+        replacing: bool = False,
     ) -> InstallResult:
         """Build the result for a command that exited zero.
 
         After discoverability, the same local-first probe is re-run for
         version. Exit 0 with a version still below ``min_version`` is
         :attr:`InstallOutcome.STILL_OUTDATED`, not success, so the identical
-        command is never re-suggested within this process.
+        command is never re-suggested within this process. A version still
+        on the tool's known-bad list is :attr:`InstallOutcome.REFUSED`, and
+        so is an unreadable version after a replacement: lintro never
+        reports success while a refused release is the one found (#3567).
 
         Args:
             tool: Tool that was installed.
@@ -1126,11 +1307,12 @@ class ToolInstaller:
             message: Success message to use when the tool is discoverable
                 and meets ``min_version``.
             duration: Elapsed seconds for the install.
+            replacing: Whether the command replaced a known-bad release.
 
         Returns:
-            InstallResult with SUCCESS, NOT_DISCOVERABLE, STILL_OUTDATED, or
-            INCOMPLETE when a companion is still not in place or the tool is
-            still outside the project's pin (#3644).
+            InstallResult with SUCCESS, NOT_DISCOVERABLE, REFUSED,
+            STILL_OUTDATED, or INCOMPLETE when a companion is still not in
+            place or the tool is still outside the project's pin (#3644).
         """
         if not self._verify_discoverable(tool):
             return InstallResult(
@@ -1142,6 +1324,15 @@ class ToolInstaller:
             )
 
         installed = self._get_installed_version(tool)
+        refused = self._still_refused_message(tool, installed, replacing=replacing)
+        if refused is not None:
+            return InstallResult(
+                tool=tool,
+                outcome=InstallOutcome.REFUSED,
+                message=refused,
+                duration_seconds=duration,
+                command=command,
+            )
         if (
             installed is not None
             and tool.min_version
@@ -1194,6 +1385,50 @@ class ToolInstaller:
             command=command,
         )
 
+    def _still_refused_message(
+        self,
+        tool: ManifestTool,
+        installed: str | None,
+        *,
+        replacing: bool,
+    ) -> str | None:
+        """Explain why an install that exited zero left a refused release.
+
+        Args:
+            tool: Tool that was installed.
+            installed: The version the post-install probe read, or None.
+            replacing: Whether the install replaced a known-bad release.
+
+        Returns:
+            The message naming the executable found and the pinned manual
+            step, or None when the version found is not refused.
+        """
+        if installed is not None:
+            if find_known_bad_version(installed, tool.known_bad_versions) is None:
+                return None
+            refusal = version_refusal(
+                installed,
+                minimum=tool.min_version,
+                known_bad=tool.known_bad_versions,
+            )
+            state = f"{tool.name} {installed} is still the version found"
+        elif replacing:
+            refusal = (
+                "its version could not be read, so lintro cannot confirm the "
+                "known-bad release is gone"
+            )
+            state = f"{tool.name} is installed"
+        else:
+            return None
+        command = self._resolved_version_command(tool)
+        found = shutil.which(command[0]) if command else None
+        where = f" at {found}" if found else ""
+        return (
+            f"Install command succeeded but {state}{where}, and lintro "
+            f"refuses it: {refusal}. Another install may come first on PATH; "
+            f"remove it. {self.manual_pinned_step(tool)}"
+        )
+
     @staticmethod
     def _has_install_script(tool: ManifestTool) -> bool:
         """Check if an install script exists for a binary tool.
@@ -1206,11 +1441,22 @@ class ToolInstaller:
         """
         return has_install_script(tool)
 
-    def _install_via_script(self, tool: ManifestTool) -> InstallResult | None:
+    def _install_via_script(
+        self,
+        tool: ManifestTool,
+        *,
+        replace: bool = False,
+    ) -> InstallResult | None:
         """Try to install a binary tool via install-tools.sh.
+
+        The script checks the installed version against the minimum and the
+        known-bad list after it installs, with the Python running lintro, so
+        it reads the same manifest.
 
         Args:
             tool: Binary tool to install.
+            replace: Run the script with ``--replace``, so an executable
+                already on PATH is replaced with the pinned release (#3567).
 
         Returns:
             InstallResult if script was found and executed, None otherwise.
@@ -1224,7 +1470,8 @@ class ToolInstaller:
             return None
 
         tool_arg = script_tool_name(tool.name)
-        cmd = ["bash", str(script), "--tools", tool_arg]
+        flags = [SCRIPT_REPLACE_FLAG] if replace else []
+        cmd = ["bash", str(script), *flags, "--tools", tool_arg]
         command = shlex.join(cmd)
 
         start = time.monotonic()
@@ -1235,6 +1482,7 @@ class ToolInstaller:
                 text=True,
                 check=False,
                 timeout=self._INSTALL_TIMEOUT_SECONDS,
+                env=_script_env(),
             )
             duration = time.monotonic() - start
 
@@ -1244,11 +1492,17 @@ class ToolInstaller:
                     command=command,
                     message="Installed via install-tools.sh",
                     duration=duration,
+                    replacing=replace,
                 )
+            message = f"install-tools.sh failed: {proc.stderr[:200]}"
+            if replace:
+                # The script's own refusal can be longer than the excerpt,
+                # so the pinned manual step is always stated here.
+                message = f"{message}. {self.manual_pinned_step(tool)}"
             return InstallResult(
                 tool=tool,
                 outcome=InstallOutcome.FAILED,
-                message=f"install-tools.sh failed: {proc.stderr[:200]}",
+                message=message,
                 duration_seconds=duration,
                 command=command,
             )

@@ -248,9 +248,9 @@ def verify_tool_version(
 
     error = snapshot.probe_error or "version check failed"
     if snapshot.known_bad:
-        # ``lintro install --upgrade`` cannot replace a known-bad release yet
-        # (#3567), and the install hint's range ("v2.6.0+") can include it, so
-        # the hint names only the version lintro tests.
+        # The install hint's range ("v2.6.0+") can include a known-bad
+        # release, so the hint names only the version lintro tests, which
+        # `lintro install` puts in its place (#3567).
         hint = known_bad_install_hint(snapshot.recommended_version)
     elif unknown_scanner:
         hint = (

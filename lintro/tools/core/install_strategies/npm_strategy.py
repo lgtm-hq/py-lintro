@@ -268,6 +268,53 @@ class NpmStrategy(InstallStrategy):
             upgrading=True,
         )
 
+    def pinned_hint(
+        self,
+        env: InstallEnvironment,
+        tool: ManifestTool,
+    ) -> str:
+        """Generate a Node command that installs exactly ``pkg@<pin>``.
+
+        Node package managers replace the installed version with the one a
+        versioned add names, older or newer. Homebrew cannot pin a version,
+        so it is never used here; without a Node package manager the answer
+        is a manual step. A project declaration that lintro may not rewrite
+        is reported as for an upgrade (#2005). The installer handles a
+        project that declares the tool before asking for this (#3567).
+
+        Args:
+            env: The current install environment.
+            tool: Manifest entry of the tool.
+
+        Returns:
+            Shell command string, or a manual-action message.
+        """
+        pkg = ecosystem_package_name(tool.name, tool.install_package)
+        if not _has_node_manager(env):
+            return (
+                f"Install {pkg}@{tool.version} by hand: Homebrew installs "
+                f"whatever version its formula ships and no Node package "
+                f"manager is on PATH; install Node.js, then run "
+                f"`npm install -g {pkg}@{tool.version}`"
+            )
+        companions = _owned_specs(env, tool.companions)
+        conflict = _pin_conflict(
+            env,
+            pkg,
+            tool.version,
+            minimum=tool.min_version or tool.version,
+            upgrading=True,
+            companion_specs=companions,
+        )
+        if conflict is not None:
+            return conflict
+        return _node_add_command(
+            env,
+            pkg,
+            [f"{pkg}@{tool.version}", *companions],
+            upgrading=True,
+        )
+
     def companion_hint(
         self,
         env: InstallEnvironment,
@@ -460,6 +507,45 @@ def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | Non
         f"`{adopt}` to adopt lintro's version."
     )
     return ProjectPin(package=pkg, declared=declared, note=note)
+
+
+def known_bad_declared_hint(
+    env: InstallEnvironment,
+    tool: ManifestTool,
+    pin: ProjectPin,
+    installed: str,
+) -> str:
+    """Explain a project declaration that allows an installed refused release.
+
+    Restoring the project's dependencies would reinstall the refused
+    release, and a versioned add can rewrite the declaration, which lintro
+    never does on its own (#2005). The user gets the exact command that
+    installs lintro's pin instead (#3567).
+
+    Args:
+        env: The current install environment.
+        tool: Manifest entry of the tool.
+        pin: The project's pin, which allows *installed*.
+        installed: The installed known-bad version.
+
+    Returns:
+        A manual-action message.
+    """
+    manager, _source = env.node_manager()
+    adopt = add_dependency_command(
+        manager=manager,
+        spec=" ".join(
+            [f"{pin.package}@{tool.version}", *_owned_specs(env, tool.companions)],
+        ),
+        global_install=False,
+    )
+    return (
+        f"Install {pin.package}@{tool.version} in the project by hand: "
+        f"package.json declares {pin.declared}, which allows the refused "
+        f"{installed}, and lintro does not rewrite a project's declaration. "
+        f"Run `{adopt}` to install {tool.version}, or change the declaration "
+        f"so it excludes {installed}."
+    )
 
 
 def _declared_spec(env: InstallEnvironment, package: str) -> str | None:
