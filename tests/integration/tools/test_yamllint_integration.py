@@ -317,3 +317,161 @@ def test_set_options_format(
     yamllint_plugin = get_plugin("yamllint")
     yamllint_plugin.set_options(format="standard")
     assert_that(yamllint_plugin.options.get("format")).is_equal_to("standard")
+
+
+# --- Relaxed preset against the real yamllint (#3547) ---
+
+# Fails the default rules (colons is an error) but only warns under relaxed.
+_RELAXED_ONLY_DOCUMENT = "key:   value\n"
+
+
+@pytest.fixture
+def relaxed_only_file(tmp_path: Path) -> str:
+    """Create a YAML file the default rules fail and the relaxed preset passes.
+
+    Args:
+        tmp_path: Pytest fixture providing a temporary directory.
+
+    Returns:
+        Path to the created file as a string.
+    """
+    file_path = tmp_path / "relaxed.yaml"
+    file_path.write_text(_RELAXED_ONLY_DOCUMENT)
+    return str(file_path)
+
+
+def test_default_rules_fail_the_relaxed_only_file(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+) -> None:
+    """Without ``relaxed`` the document is rejected, so the next tests mean it.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+    """
+    result = get_plugin("yamllint").check([relaxed_only_file], {})
+
+    assert_that(result.success).is_false()
+
+
+@pytest.mark.parametrize(
+    "use_instance_option",
+    [True, False],
+    ids=["set_options", "per_run_option"],
+)
+def test_relaxed_runs_the_relaxed_preset(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+    use_instance_option: bool,
+) -> None:
+    """``relaxed`` runs yamllint with the preset instead of a usage error.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+        use_instance_option: Whether to set the option on the plugin or per run.
+    """
+    yamllint_plugin = get_plugin("yamllint")
+    per_run: dict[str, object] = {}
+    if use_instance_option:
+        yamllint_plugin.set_options(relaxed=True)
+    else:
+        per_run["relaxed"] = True
+
+    result = yamllint_plugin.check([relaxed_only_file], per_run)
+
+    assert_that(result.output or "").does_not_contain("usage:", "unrecognized")
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(1)
+
+
+def test_relaxed_merges_with_config_data(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+) -> None:
+    """``config_data`` rules apply on top of the relaxed preset.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+    """
+    yamllint_plugin = get_plugin("yamllint")
+    yamllint_plugin.set_options(relaxed=True, config_data="rules: {colons: disable}")
+
+    result = yamllint_plugin.check([relaxed_only_file], {})
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+
+
+def test_relaxed_with_discovered_config_is_refused(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+) -> None:
+    """A project ``.yamllint`` and ``relaxed`` fail with lintro's message.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Pytest fixture providing a temporary directory.
+    """
+    config = tmp_path / ".yamllint"
+    config.write_text("extends: default\n")
+    document = tmp_path / "doc.yaml"
+    document.write_text(_RELAXED_ONLY_DOCUMENT)
+    yamllint_plugin = get_plugin("yamllint")
+    yamllint_plugin.set_options(relaxed=True)
+
+    result = yamllint_plugin.check([str(document)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.output).contains(str(config), "extends: relaxed")
+    assert_that(result.output).does_not_contain("usage:")
+
+
+def test_relaxed_with_explicit_config_is_refused(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+    tmp_path: Path,
+) -> None:
+    """An explicit ``config_file`` and ``relaxed`` fail with lintro's message.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+        tmp_path: Pytest fixture providing a temporary directory.
+    """
+    config = tmp_path / "ci.yaml"
+    config.write_text("extends: default\n")
+    yamllint_plugin = get_plugin("yamllint")
+
+    result = yamllint_plugin.check(
+        [relaxed_only_file],
+        {"config_file": str(config), "relaxed": True},
+    )
+
+    assert_that(result.success).is_false()
+    assert_that(result.output).contains("relaxed", "config_file")
+    assert_that(result.output).does_not_contain("usage:")
+
+
+def test_per_run_config_file_with_extends_relaxed_takes_effect(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    relaxed_only_file: str,
+    tmp_path: Path,
+) -> None:
+    """``extends: relaxed`` in a per-run ``config_file`` is honoured.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        relaxed_only_file: Path to a file only the default rules reject.
+        tmp_path: Pytest fixture providing a temporary directory.
+    """
+    config = tmp_path / "ci.yaml"
+    config.write_text("extends: relaxed\nrules:\n  colons: disable\n")
+    yamllint_plugin = get_plugin("yamllint")
+
+    result = yamllint_plugin.check([relaxed_only_file], {"config_file": str(config)})
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)

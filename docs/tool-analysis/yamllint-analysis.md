@@ -45,7 +45,9 @@ result = subprocess.run(cmd, capture_output=True, text=True)
 - ✅ **Config file**: `config_file` parameter for custom configuration
 - ✅ **Inline config**: `config_data` parameter for YAML configuration string
 - ✅ **Strict mode**: `strict` parameter for treating warnings as errors
-- ✅ **Relaxed mode**: `relaxed` parameter for relaxed configuration
+- ✅ **Relaxed mode**: `relaxed` parameter for the relaxed preset (passed as
+  `-d relaxed`; see `docs/configuration.md` for how it combines with `config_file` and
+  `config_data`)
 - ✅ **No warnings**: `no_warnings` parameter to show only errors
 
 ### ⚠️ Limited/Missing Features
