@@ -166,7 +166,8 @@ The configuration system works in a specific order:
      command line itself. Precedence, highest first: the `--profile` flag (it can only
      turn the profile on), the `LINTRO_PROFILE` environment variable (`1`/`true`/`yes`/
      `on` or `0`/`false`/`no`/`off`; an unrecognised value is ignored with a warning),
-     then this key. A value that is not a boolean fails config validation. The profile
+     then this key. This key must be a real YAML boolean (`true` or `false`); `1`, `"false"`
+     and other non-boolean values fail config validation. The profile
      is diagnostic only: it never changes the exit code, and if building it fails the
      run logs a warning and carries on without it.
 

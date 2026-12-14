@@ -3,7 +3,7 @@
 import os
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 # Supported artifact formats for side-channel output
 ArtifactFormat = Literal["json", "csv", "markdown", "html", "sarif", "plain"]
@@ -91,4 +91,4 @@ class ExecutionConfig(BaseModel):
     strict_missing_tools: bool = False
     exit_code_detail: bool = False
     version_check_timeout: int = Field(default=30, ge=1)
-    profile: bool = False
+    profile: StrictBool = False
