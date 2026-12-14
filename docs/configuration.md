@@ -1212,7 +1212,10 @@ installs Node.js project dependencies, so it does not install a missing tool.
 "No files matched" covers Black too when it runs next to Ruff. Lintro decides whether
 Black or Ruff formats Python before it discovers files, but a Black that is missing or
 below the minimum only fails a strict run when the run has Python files for Black to
-check; otherwise its row reports no files, as it would for any other tool.
+check; otherwise its row reports no files, as it would for any other tool. If lintro
+cannot tell whether Black has files (its file discovery or configuration fails), Black
+is treated as having files, so the strict run still fails, and the failure is named on
+Black's own row: in the Notes column and in the JSON `unavailable_reason` and `output`.
 
 `lintro review --with-lint` reads the same config key (review has no flag). Its
 in-process lint pass over the changed files never fails the review on a missing tool,
