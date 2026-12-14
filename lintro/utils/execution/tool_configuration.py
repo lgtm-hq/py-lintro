@@ -538,8 +538,9 @@ def resolve_run_formatting(
     if decision is None or not _blocks_on_strict_black(decision):
         return decision
     # Scoping runs before any tool executes, so nothing it raises may escape:
-    # that would abort the other tools. A failure keeps the unscoped result,
-    # treating Black as having files; "no files" would be a silent pass.
+    # that would abort the other tools. A failure keeps the strict result,
+    # treating Black as having files ("no files" would be a silent pass), and
+    # names the failure on Black's row.
     try:
         black = configure_tool_for_execution(
             tool=tool_manager.get_tool("black"),
@@ -562,14 +563,16 @@ def resolve_run_formatting(
         # Black's own configuration is bad: report it on Black's row, as the
         # per-tool path would, without dropping the strict failure.
         logger.opt(exception=exc).debug("Could not configure black for scoping")
-        return _with_configuration_error(decision, exc)
+        return _with_scoping_failure(decision, exc, stage="configuration")
     try:
         has_files = bool(_discover_black_files(black, paths))
     except Exception as exc:
         logger.opt(exception=exc).warning(
             f"Could not discover black's files; keeping its result: {exc}",
         )
-        has_files = True
+        # Black is treated as having files, so the strict failure stands; say
+        # on Black's own row why the no-files exemption was not applied.
+        return _with_scoping_failure(decision, exc, stage="file discovery")
     if has_files:
         return decision
     suffixes = [p.removeprefix("*") for p in black.definition.file_patterns]
@@ -582,26 +585,41 @@ def resolve_run_formatting(
     return replace(decision, black_result=no_files)
 
 
-def _with_configuration_error(
+def _with_scoping_failure(
     decision: PythonFormattingDecision,
     exc: Exception,
+    *,
+    stage: str,
 ) -> PythonFormattingDecision:
-    """Add a Black configuration error to Black's blocked result.
+    """Add a failure from scoping Black to Black's blocked result.
+
+    The strict failure stands (Black is treated as having files), so the
+    result stays unavailable; the failure is added to its output, in the text
+    the per-tool path reports a crash with, and to its reason, which is what
+    the summary row and JSON ``unavailable_reason`` show.
 
     Args:
         decision: Decision whose Black result is a strict failure.
-        exc: Error raised while configuring Black.
+        exc: Error raised while configuring Black or discovering its files.
+        stage: What failed, as it reads in the reason (for example
+            ``"file discovery"``).
 
     Returns:
-        The decision, with the error appended to Black's output in the text
-        the per-tool path reports a configuration crash with.
+        The decision, with the failure appended to Black's output and reason.
     """
     result = decision.black_result
     if result is None:
         return decision
     error = f"Tool execution failed: {type(exc).__name__}: {exc}"
     output = f"{result.output}\n{error}" if result.output else error
-    return replace(decision, black_result=replace(result, output=output))
+    fields: dict[str, Any] = {"output": output}
+    if result.unavailable_reason is not None:
+        # One line: the reason fills a table cell and a JSON string.
+        message = " ".join(f"{type(exc).__name__}: {exc}".split())
+        fields["unavailable_reason"] = (
+            f"{result.unavailable_reason}; {stage} failed ({message})"
+        )
+    return replace(decision, black_result=replace(result, **fields))
 
 
 def _discover_black_files(black: BaseToolPlugin, paths: Sequence[str]) -> list[str]:
