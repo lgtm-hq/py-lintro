@@ -20,7 +20,7 @@ import time
 import types
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from assertpy import assert_that
@@ -893,14 +893,46 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
         assert_that(still_writing).is_true()
         for result, calls_made in ((outcome, recorded), (again, _lines(calls))):
             assert_that(result).is_instance_of(SubprocessResult)
-            assert isinstance(result, SubprocessResult)
-            assert_that(result.returncode).is_zero()
+            assert_that(cast(SubprocessResult, result).returncode).is_zero()
             assert_that(_overlapped_a_write(calls_made[-3:])).is_false()
         assert_that([e.name for e in cache_entries(cache)]).is_equal_to([_ENTRY])
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError, ValueError):
                 os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("executor", list(_SINGLE_ATTEMPT), ids=list(_SINGLE_ATTEMPT))
+def test_the_cache_wait_and_the_child_share_one_timeout(
+    cache: Path,
+    tmp_path: Path,
+    executor: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait and a child that each fit the timeout still cannot both run.
+
+    The fresh unfinished entry costs a one-second wait, and the fake npx
+    runs for one second; the timeout of 1.6 s fits either alone. The child
+    gets what the wait left, so the run times out near 1.6 s instead of
+    succeeding after two.
+
+    Args:
+        cache: Per-pin npm cache.
+        tmp_path: Temporary directory provided by pytest.
+        executor: Which lintro entry point spawns npx.
+        monkeypatch: Sets a one-second quiet period.
+    """
+    monkeypatch.setattr(npx_integrity, "UNFINISHED_QUIET_SECONDS", 1.0)
+    npx = _fake_npx(tmp_path / "bin", "sleep 1\necho '[]'\n")
+    write_npx_entry(cache, [tool_package()], name=_ENTRY)
+    (cache / "_npx" / _ENTRY / "package-lock.json").unlink()
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _SINGLE_ATTEMPT[executor](_command(npx, cache), 1.6)
+    elapsed = time.monotonic() - started
+
+    assert_that(elapsed).is_greater_than_or_equal_to(1.5).is_less_than(1.95)
 
 
 def _alive(pid: int) -> bool:
@@ -965,8 +997,7 @@ def test_lintro_signals_only_npx_and_the_next_run_succeeds_beside_its_child(
         assert_that(child_survived).is_true()
         assert_that(_alive(child)).is_true()
         assert_that(outcome).is_instance_of(SubprocessResult)
-        assert isinstance(outcome, SubprocessResult)
-        assert_that(outcome.returncode).is_zero()
+        assert_that(cast(SubprocessResult, outcome).returncode).is_zero()
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError, ValueError):

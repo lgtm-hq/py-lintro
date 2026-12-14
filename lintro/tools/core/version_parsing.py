@@ -35,7 +35,11 @@ from lintro.tools.core.version_checking import (
     get_minimum_versions as _get_minimum_versions_impl,
 )
 from lintro.utils.env import get_subprocess_env
-from lintro.utils.npx_call import npx_child_env, npx_shell_safe_command
+from lintro.utils.npx_call import (
+    child_timeout,
+    npx_child_env,
+    npx_shell_safe_command,
+)
 from lintro.utils.npx_integrity import NpxExit
 from lintro.utils.tool_snapshots import known_bad_install_hint
 
@@ -266,6 +270,7 @@ def _run_probe(
         subprocess.CompletedProcess[str]: The finished probe.
     """
     npx_exit = NpxExit()
+    started = time.monotonic()
     with npx_shell_safe_command(
         cmd,
         timeout=timeout,
@@ -275,7 +280,7 @@ def _run_probe(
             spawn_cmd,
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=child_timeout(cmd, timeout, started),
             env=env,
             cwd=cwd,
         )

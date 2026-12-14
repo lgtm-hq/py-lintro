@@ -1668,22 +1668,89 @@ def verified_cache(cache: Path, *, timeout: float | None = None) -> CacheState:
     return CacheState(entries=entries, directories=directories, unfinished=unfinished)
 
 
-def _newest_change_ns(directory: Path, fingerprint: Fingerprint) -> int:
-    """Return when anything in a directory last changed, in wall-clock ns.
+#: ``_npx`` roots as lintro itself last left them, by path: inode, mtime and
+#: ctime right after lintro created the root or removed a settled entry.
+_OWN_ROOTS: dict[str, tuple[int, int, int]] = {}
+_OWN_ROOTS_LOCK = threading.Lock()
+
+#: Scan errors that mean something in the tree moved while it was read.
+_CHURN_ERRORS: tuple[type[OSError], ...] = (FileNotFoundError, NotADirectoryError)
+
+#: What :func:`await_settled` compares between passes: the rows below the
+#: root, and the root's own times unless lintro made them.
+_SettleView = tuple[Fingerprint, tuple[int, ...]]
+
+
+def _root_identity(info: os.stat_result) -> tuple[int, int, int]:
+    """Return what records a root as lintro left it.
 
     Args:
-        directory: An ``_npx`` entry, or ``_npx`` itself.
-        fingerprint: Its fingerprint, taken just before.
+        info: The root's ``lstat``.
 
     Returns:
-        The latest mtime or ctime of the directory and everything in it. An
-        ``OSError`` reading the directory propagates.
+        Its inode, mtime and ctime.
     """
-    top = os.lstat(directory)
-    newest = max(top.st_mtime_ns, top.st_ctime_ns)
-    for row in fingerprint:
-        newest = max(newest, row[4], row[5])
-    return newest
+    return (info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def note_own_change(directory: Path) -> None:
+    """Record ``_npx`` as lintro left it after changing the root itself.
+
+    Creating the root, or removing an entry that already settled, changes the
+    root's mtime and ctime. :func:`await_settled` does not count those times
+    as writes while the root is still exactly as recorded here, so lintro
+    never waits on its own cleanup (#3548). Entries and everything in them
+    always count, so an entry another process recreates is still seen.
+
+    Args:
+        directory: ``<cache>/_npx``, resolved.
+    """
+    try:
+        info = os.lstat(directory)
+    except OSError:
+        return
+    with _OWN_ROOTS_LOCK:
+        _OWN_ROOTS[str(directory)] = _root_identity(info)
+
+
+def _settle_view(directory: Path, top: os.stat_result) -> tuple[_SettleView, int]:
+    """Read what :func:`await_settled` watches, and when it last changed.
+
+    Args:
+        directory: ``<cache>/_npx``, resolved.
+        top: Its ``lstat``, just taken.
+
+    Returns:
+        The view and its newest mtime or ctime in wall-clock nanoseconds (0
+        when there is nothing to date). ``OSError`` from the scan propagates.
+    """
+    rows = entry_fingerprint(directory)
+    with _OWN_ROOTS_LOCK:
+        own = _OWN_ROOTS.get(str(directory)) == _root_identity(top)
+    root_times = () if own else (top.st_mtime_ns, top.st_ctime_ns)
+    newest = max(
+        [*root_times, *(stamp for row in rows for stamp in row[4:6])],
+        default=0,
+    )
+    return (rows, root_times), newest
+
+
+def _unreadable_message(directory: Path, exc: OSError) -> str:
+    """Explain a cache the settle check cannot read.
+
+    Args:
+        directory: ``<cache>/_npx``.
+        exc: The error.
+
+    Returns:
+        The message.
+    """
+    return (
+        f"lintro cannot read its npm cache {directory} ({exc}) to tell whether "
+        "something is still writing into it, so lintro did not run the tool "
+        "and its findings are incomplete. Make it readable, then run lintro "
+        "again."
+    )
 
 
 def await_settled(
@@ -1700,45 +1767,57 @@ def await_settled(
     install, lintro therefore waits for ``_npx`` to settle, treating ongoing
     writes as an install in progress. It has settled once nothing in it has
     changed for *quiet* seconds: either its newest mtime or ctime is already
-    that old, which costs a fresh or idle cache nothing, or what lintro sees
-    stays the same for that long while it watches, which also covers
-    timestamps set in the future. A directory that does not exist has
-    settled. npm's own lock inside an entry is a change like any other, so a
-    concurrent npx installing is waited for too.
+    that old, which costs an idle cache nothing, or what lintro sees stays
+    the same for that long while it watches, which also covers timestamps
+    set in the future. npm's own lock inside an entry is a change like any
+    other, so a concurrent npx installing is waited for too.
+
+    The root's own times count unless lintro made them
+    (:func:`note_own_change`): creating ``_npx`` or removing a settled entry
+    starts no new wait. A root that does not exist has settled. A file or
+    directory that vanishes mid-scan is a write in progress, never a sign
+    of rest; any other read error fails the run as incomplete.
 
     A process that pauses for longer than *quiet* and then writes again is
     not seen here; a run it then overlaps is still reported untrusted by the
     check after the run.
 
     Args:
-        directory: ``<cache>/_npx`` (or one entry in it).
+        directory: ``<cache>/_npx``, resolved.
         deadline: :func:`time.monotonic` time when the wait budget runs out.
         quiet: Seconds without a change that count as settled; defaults to
             :data:`UNFINISHED_QUIET_SECONDS`.
 
     Raises:
         NpxIntegrityError: Something in *directory* was still changing at
-            *deadline*; lintro did not run the tool.
+            *deadline*, or it cannot be read; lintro did not run the tool.
     """
     if quiet is None:
         quiet = UNFINISHED_QUIET_SECONDS
     quiet_ns = int(quiet * 1e9)
     started = time.monotonic()
-    seen: tuple[Fingerprint, int] | None = None
+    seen: _SettleView | None = None
     seen_at = started
     announced = False
     while True:
         try:
-            fingerprint = entry_fingerprint(directory)
-            newest = _newest_change_ns(directory, fingerprint)
+            top = os.lstat(directory)
         except FileNotFoundError:
             return
-        except OSError:
-            return  # The verification that follows reports what is wrong.
+        except OSError as exc:
+            raise NpxIntegrityError(_unreadable_message(directory, exc)) from exc
+        try:
+            view, newest = _settle_view(directory, top)
+        except _CHURN_ERRORS:
+            view, newest = None, time.time_ns()  # Moved mid-scan: a write.
+        except OSError as exc:
+            raise NpxIntegrityError(_unreadable_message(directory, exc)) from exc
         now = time.monotonic()
-        if (fingerprint, newest) != seen:
-            seen, seen_at = (fingerprint, newest), now
-        if time.time_ns() - newest >= quiet_ns or now - seen_at >= quiet:
+        if view is None or view != seen:
+            seen, seen_at = view, now
+        if view is not None and (
+            time.time_ns() - newest >= quiet_ns or now - seen_at >= quiet
+        ):
             return
         if now >= deadline:
             raise NpxIntegrityError(

@@ -44,8 +44,10 @@ before. A run that is about to install a pin cold holds the exclusive per-pin in
 lock and first waits until `<cache>/_npx` has gone `UNFINISHED_QUIET_SECONDS` (2
 seconds) without a change, within the tool's timeout. Any entry without
 `package-lock.json` counts as an unfinished install and is removed rather than refused;
-then the cache is checked again. Code lives in `await_settled` and `verified_cache`
-(`lintro/utils/npx_integrity.py`) and `_settle_cold` (`lintro/utils/npx_call.py`).
+then the cache is checked again. The wait counts against the tool's timeout, and the npx
+child gets only what is left of it. Code lives in `await_settled` and `verified_cache`
+(`lintro/utils/npx_integrity.py`) and `_settle_cold` and `child_timeout`
+(`lintro/utils/npx_call.py`).
 
 ## Consequences
 
@@ -60,10 +62,21 @@ then the cache is checked again. Code lives in `await_settled` and `verified_cac
   the group at once; neither left a process behind. SIGTERM to lintro alone exited at
   once and left npx running, as it already did on `main`.
 - A cold install pays up to the quiet period when `_npx` changed within the last two
-  seconds, which happens only after a cleanup or a repair. A fresh or idle cache pays
-  nothing, because the newest timestamp is already old enough.
+  seconds, which happens after a timeout's cleanup or a repair. A fresh or idle cache
+  pays nothing. Changes lintro makes to the `_npx` root itself never start a wait:
+  creating the root, or removing an entry that had already settled. Lintro records the
+  root as it left it, and ignores the root's times while they still match that record.
+  Entries and everything in them always count, so an entry another process recreates is
+  still seen.
+- A file or directory that vanishes while lintro scans the cache counts as a write, so
+  churn keeps the wait going. Only a missing `_npx` root ends the wait at once. Any
+  other read error fails the run as incomplete.
+- The wait and the child share one budget: the tool's timeout. The child gets the time
+  that is left, and when none is left it is not started; the run is reported as a
+  timeout. The 300-second ceiling on lock waits still applies.
 - Writes that outlast the tool's timeout fail the run as incomplete ("still being
-  written"), never as a pass or as tampering.
+  written"), never as a pass or as tampering. The repair loop checks the same deadline
+  between passes.
 - Limit: a leftover process that stays quiet for longer than the quiet period and then
   writes into the new entry while the tool runs is not seen in advance. The check after
   the run still reports those results as untrusted. `--ignore-scripts` on every npx

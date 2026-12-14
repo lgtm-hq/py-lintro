@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import subprocess  # nosec B404 - TimeoutExpired only; nothing is spawned
 import sys
 import threading
 import time
@@ -20,14 +21,16 @@ from pathlib import Path
 
 import pytest
 from assertpy import assert_that
+from loguru import logger
 
 from lintro.utils import npx_integrity
-from lintro.utils.npx_call import npx_shell_safe_command
+from lintro.utils.npx_call import child_timeout, npx_shell_safe_command
 from lintro.utils.npx_install_lock import shared_install_lock_now
 from lintro.utils.npx_integrity import (
     NpxIntegrityError,
     await_settled,
     cache_entries,
+    note_own_change,
     verified_cache,
 )
 from tests.npx_entries import tool_package, write_npx_entry
@@ -185,21 +188,180 @@ def test_an_entry_being_written_is_awaited_then_removed_before_npx_starts(
     assert_that(free_at_spawn).is_false()
 
 
-def test_a_settled_unfinished_entry_goes_without_a_long_wait(cache: Path) -> None:
-    """An entry nothing writes into is removed after one quiet period.
+def _waits_logged() -> tuple[list[str], int]:
+    """Collect lintro's "Waiting up to" warnings while a test runs.
+
+    Returns:
+        The list the messages land in, and the loguru sink id to remove.
+    """
+    messages: list[str] = []
+    sink = logger.add(
+        lambda message: messages.append(str(message)),
+        level="WARNING",
+        format="{message}",
+        filter=lambda record: "Waiting up to" in record["message"],
+    )
+    return messages, sink
+
+
+def test_a_settled_unfinished_entry_costs_one_quiet_period_not_two(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removing the entry is lintro's own change and starts no second wait.
+
+    The timeout leaves room for one quiet period but not two, so a second
+    wait after the cleanup fails the run instead of passing slowly.
+
+    Args:
+        cache: Per-pin npm cache.
+        monkeypatch: Sets a one-second quiet period.
+    """
+    monkeypatch.setattr(npx_integrity, "UNFINISHED_QUIET_SECONDS", 1.0)
+    _unfinished_entry(cache)
+    waits, sink = _waits_logged()
+    try:
+        with npx_shell_safe_command(_command(cache), timeout=1.6):
+            entries_at_spawn = [e.name for e in cache_entries(cache)]
+    finally:
+        logger.remove(sink)
+
+    assert_that(entries_at_spawn).is_empty()
+    assert_that(waits).is_length(1)
+
+
+def test_runs_on_a_root_lintro_just_created_do_not_wait(
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two cold runs in a row on a fresh cache never wait on ``_npx`` itself.
+
+    The first run creates ``_npx``; with the production quiet period and a
+    one-second limit, the second would fail if that counted as a write.
+
+    Args:
+        cache: Per-pin npm cache, not created yet.
+        monkeypatch: Restores the production quiet period.
+    """
+    monkeypatch.setattr(npx_integrity, "UNFINISHED_QUIET_SECONDS", 2.0)
+    waits, sink = _waits_logged()
+    try:
+        for _ in range(2):
+            with npx_shell_safe_command(_command(cache), timeout=1.0) as argv:
+                assert_that(argv).contains("--call")
+    finally:
+        logger.remove(sink)
+
+    assert_that(str(cache / "_npx")).is_directory()
+    assert_that(waits).is_empty()
+
+
+def test_an_entry_recreated_after_lintros_own_change_is_still_seen(
+    cache: Path,
+) -> None:
+    """Only the root's times are lintro's; a new entry below it is a write.
 
     Args:
         cache: Per-pin npm cache.
     """
-    _unfinished_entry(cache)
+    npx_root = cache / "_npx"
+    npx_root.mkdir(parents=True)
+    note_own_change(npx_root)
+    (npx_root / _ENTRY / "node_modules").mkdir(parents=True)
+
+    with pytest.raises(NpxIntegrityError, match="still being written"):
+        await_settled(npx_root, time.monotonic() + 0.3, quiet=5.0)
+
+
+def test_files_vanishing_mid_scan_keep_the_wait_going(cache: Path) -> None:
+    """A writer creating and unlinking files is never mistaken for rest.
+
+    Args:
+        cache: Per-pin npm cache.
+    """
+    package = _unfinished_entry(cache) / "node_modules" / "prettier"
+    stop = threading.Event()
+
+    def churn() -> None:
+        while not stop.is_set():
+            names = [package / f"tmp{index}" for index in range(20)]
+            for name in names:
+                name.write_text("x")
+            for name in names:
+                name.unlink()
+
+    writer = threading.Thread(target=churn)
+    writer.start()
     started = time.monotonic()
-
-    with npx_shell_safe_command(_command(cache), timeout=10.0):
-        entries_at_spawn = [e.name for e in cache_entries(cache)]
+    try:
+        with pytest.raises(NpxIntegrityError, match="still being written"):
+            await_settled(cache / "_npx", time.monotonic() + 0.6, quiet=2.0)
         waited = time.monotonic() - started
+    finally:
+        stop.set()
+        writer.join()
 
-    assert_that(entries_at_spawn).is_empty()
-    assert_that(waited).is_less_than(_QUIET + 2.0)
+    assert_that(waited).is_greater_than_or_equal_to(0.55)
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root ignores directory permissions",
+)
+def test_a_cache_the_wait_cannot_read_fails_the_run_as_incomplete(
+    cache: Path,
+) -> None:
+    """A persistent read error is reported at once, never taken as rest.
+
+    Args:
+        cache: Per-pin npm cache.
+    """
+    locked = _unfinished_entry(cache) / "node_modules" / "prettier"
+    locked.chmod(0o000)
+    started = time.monotonic()
+    try:
+        with pytest.raises(NpxIntegrityError) as refusal:
+            await_settled(cache / "_npx", time.monotonic() + 10.0, quiet=2.0)
+    finally:
+        locked.chmod(0o755)
+
+    assert_that(time.monotonic() - started).is_less_than(2.0)
+    assert_that(str(refusal.value)).contains(
+        "cannot read its npm cache",
+        "lintro did not run the tool",
+    )
+
+
+def test_the_child_gets_only_what_the_cache_wait_left(cache: Path) -> None:
+    """The child's timeout is the tool's, less the time already spent.
+
+    Args:
+        cache: Per-pin npm cache.
+    """
+    npx = _command(cache)
+    started = time.monotonic() - 0.4
+
+    left = child_timeout(npx, 1.0, started)
+
+    assert_that(left).is_greater_than(0.0).is_less_than_or_equal_to(0.6)
+    assert_that(child_timeout(["ruff", "check"], 1.0, started)).is_equal_to(1.0)
+
+
+def test_no_child_starts_once_the_cache_wait_spent_the_timeout(
+    cache: Path,
+) -> None:
+    """A spent budget is a timeout, raised before anything is spawned.
+
+    Args:
+        cache: Per-pin npm cache.
+    """
+    npx = _command(cache)
+
+    with pytest.raises(subprocess.TimeoutExpired) as expired:
+        child_timeout(npx, 1.0, time.monotonic() - 1.5)
+
+    assert_that(expired.value.timeout).is_equal_to(1.0)
+    assert_that(expired.value.cmd).is_equal_to(npx)
 
 
 def test_a_broken_entry_with_a_lockfile_is_still_refused(cache: Path) -> None:
@@ -257,7 +419,7 @@ def test_await_settled_returns_once_an_entry_disappears(cache: Path) -> None:
     """
     started = time.monotonic()
 
-    await_settled(cache / "_npx", time.monotonic() + 5.0)
+    await_settled(cache / "_npx", time.monotonic() + 5.0, quiet=2.0)
 
     assert_that(time.monotonic() - started).is_less_than(0.5)
 

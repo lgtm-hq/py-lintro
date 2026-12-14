@@ -34,7 +34,11 @@ from pathlib import Path
 from loguru import logger
 
 from lintro.utils.npx_aside import set_aside
-from lintro.utils.npx_integrity import STALE_PREFIX, install_unfinished
+from lintro.utils.npx_integrity import (
+    STALE_PREFIX,
+    install_unfinished,
+    note_own_change,
+)
 
 #: Whether ``_npx`` can be held open and worked in by descriptor: the calls
 #: :func:`~lintro.utils.npx_aside.set_aside` and :func:`install_unfinished`
@@ -104,7 +108,12 @@ class BoundCache:
         """
         self._cache = cache
         self._real = Path(os.path.realpath(cache))
-        (self._real / "_npx").mkdir(parents=True, exist_ok=True)
+        npx_root = self._real / "_npx"
+        created = not os.path.lexists(npx_root)
+        npx_root.mkdir(parents=True, exist_ok=True)
+        if created:
+            # lintro's own change: the settle check need not wait on it (#3548).
+            note_own_change(npx_root)
         self._fd: int | None = None
         if _DIR_FD_OPS:
             self._fd = os.open(self._real / "_npx", _DIR_FLAGS)

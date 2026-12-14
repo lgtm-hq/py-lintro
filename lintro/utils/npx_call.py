@@ -56,6 +56,7 @@ import contextlib
 import os
 import re
 import shlex
+import subprocess  # nosec B404 - TimeoutExpired only
 import tempfile
 import threading
 import time
@@ -74,6 +75,7 @@ from lintro.utils.npx_integrity import (
     await_settled,
     check_unchanged,
     existing_change,
+    note_own_change,
     verified_cache,
     wait_limit,
 )
@@ -591,6 +593,11 @@ def _settle_cold(
                     keep=after.entries,
                     npx_stopped=True,
                 )
+        if removed:
+            # The entries removed had settled: removing them is lintro's own
+            # change to ``_npx`` and starts no new wait. An entry recreated
+            # after this still shows up as an entry.
+            note_own_change(npx_root)
         if not removed and after.unfinished == before.unfinished:
             left = ", ".join(str(npx_root / name) for name in after.unfinished)
             raise NpxIntegrityError(
@@ -599,7 +606,44 @@ def _settle_cold(
                 "its findings are incomplete. Delete it once no npm or npx "
                 "process is running, then run lintro again.",
             )
+        if time.monotonic() >= deadline:
+            raise NpxIntegrityError(
+                f"lintro's npm cache {npx_root} kept getting unfinished "
+                "installs until the tool's timeout, probably from a process "
+                "that a stopped npx started, so lintro did not run the tool "
+                "and its findings are incomplete. Run lintro again once that "
+                "process has finished, or raise the tool's timeout.",
+            )
         before = after
+
+
+def child_timeout(cmd: Sequence[str], timeout: float, started: float) -> float:
+    """Return what is left of the tool's timeout for the npx child (#3548).
+
+    Waiting for the install lock, for npm's lock and for the cache to settle
+    all happen inside :func:`npx_shell_safe_command` and count against the
+    tool's timeout, so the child gets only what is left of it, never the
+    whole timeout again. Any other command, which waits for nothing first,
+    gets *timeout* unchanged.
+
+    Args:
+        cmd: Command as lintro built it.
+        timeout: The tool's timeout in seconds.
+        started: :func:`time.monotonic` time before the context was entered.
+
+    Returns:
+        Seconds the child may run.
+
+    Raises:
+        subprocess.TimeoutExpired: Nothing is left; the child is not started
+            and the run is reported as a timeout.
+    """
+    if timeout <= 0 or npx_cache_option(cmd) is None:
+        return timeout
+    left = timeout - (time.monotonic() - started)
+    if left <= 0:
+        raise subprocess.TimeoutExpired(cmd=list(cmd), timeout=timeout)
+    return left
 
 
 def _remaining(deadline: float) -> float:
