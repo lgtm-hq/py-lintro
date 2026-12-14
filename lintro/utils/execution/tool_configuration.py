@@ -105,6 +105,9 @@ def tool_option_diagnostics(
         Structured diagnostics for the run and config validate.
     """
     findings: list[dict[str, str]] = []
+    # Two spellings (svelte_check, svelte-check) can name one tool across the
+    # tiers; a retired key is reported once per registered tool.
+    retired_seen: set[tuple[str, str]] = set()
     if toml_options is None:
         toml_options = (
             config._toml_options
@@ -142,9 +145,10 @@ def tool_option_diagnostics(
         tool = tool_manager.get_tool(registered)
         # Report retired keys before option resolution; the loader has already
         # kept them out of the options a plugin can receive.
-        findings.extend(
-            retired_key_finding(tool, key) for key in sorted(block.retired_keys)
-        )
+        for key in sorted(block.retired_keys):
+            if (registered, key) not in retired_seen:
+                retired_seen.add((registered, key))
+                findings.append(retired_key_finding(tool, key))
         if not block.plugin_options and not block.global_options:
             continue
         source = (

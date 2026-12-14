@@ -12,7 +12,7 @@ from assertpy import assert_that
 from click.testing import CliRunner
 
 from lintro.cli import cli
-from lintro.config import load_config
+from lintro.config import clear_config_cache, load_config
 from lintro.enums.action import Action
 from lintro.tools import tool_manager
 from lintro.tools.yamllint.definition import YamllintPlugin
@@ -29,11 +29,11 @@ WARNING = "Configuration warning: tools.{name}.config_source: retired and ignore
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Create an isolated project with an empty home directory.
+    """Create an isolated project whose home holds the global config tier.
 
     Args:
         tmp_path: Temporary project.
-        monkeypatch: Directory and home isolation.
+        monkeypatch: Directory, home and global-config isolation.
 
     Returns:
         Path to the project directory.
@@ -44,8 +44,13 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # The suite disables the global tier; these tests need it read from home.
+    monkeypatch.delenv("LINTRO_GLOBAL_CONFIG", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.chdir(root)
     clear_pyproject_cache()
+    clear_config_cache()
     return root
 
 
@@ -117,7 +122,9 @@ def test_legacy_key_on_tool_without_selector_suggests_none(project: Path) -> Non
 
     finding = tool_option_diagnostics(load_config())[0]
 
-    assert_that(finding["message"]).contains("ruff finds its native config itself")
+    assert_that(finding["message"]).contains(
+        "Remove this key. Use native config discovery where supported.",
+    )
     assert_that(finding["message"]).does_not_contain("--tool-options", "tools.ruff.")
 
 
@@ -242,3 +249,30 @@ def test_suggested_selector_is_a_real_plugin_option(
     )
 
     assert_that(accepted).contains(selector)
+
+
+def test_mixed_tool_spellings_warn_once(project: Path) -> None:
+    """Two spellings of one tool across tiers still produce one warning.
+
+    Args:
+        project: Isolated project directory.
+    """
+    (Path.home() / ".lintro-config.yaml").write_text(
+        "tools:\n  svelte_check:\n    config_source: global.yaml\n",
+    )
+    (project / ".lintro-config.yaml").write_text(
+        "tools:\n  svelte-check:\n    config_source: local.yaml\n",
+    )
+
+    findings = tool_option_diagnostics(load_config())
+    result = CliRunner().invoke(
+        cli,
+        ["chk", "--tools", "svelte-check", "--output-format", "json", "."],
+    )
+
+    assert_that(
+        [item["location"] for item in findings if item["code"] == "deprecated_option"],
+    ).is_equal_to(["tools.svelte-check.config_source"])
+    assert_that(
+        result.stderr.count(WARNING.format(name="svelte-check")),
+    ).is_equal_to(1)

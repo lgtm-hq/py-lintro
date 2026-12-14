@@ -225,7 +225,7 @@ def retired_key_finding(tool: Any, key: str) -> dict[str, str]:
     )
     selector = CONFIG_SELECTORS.get(name)
     if selector is None:
-        message += f" Remove it; {name} finds its native config itself."
+        message += " Remove this key. Use native config discovery where supported."
     elif selector in tool.definition.run_options:
         message += f" To choose a config file, set tools.{name}.{selector}."
     else:

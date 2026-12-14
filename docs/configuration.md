@@ -197,8 +197,9 @@ pick a config file, use the tool's own option instead, for example `config_file`
 yamllint and mypy, `config` for semgrep or stylelint, `configfile` for bandit, `ruleset`
 for spectral and `project` for tsc. Where the tool accepts that option under
 `tools.<name>`, set `tools.<name>.<option>`; otherwise the warning names
-`--tool-options <name>:<option>=<path>` or `[tool.lintro.<name>]`. Tools without such an
-option rely on their native config discovery, so delete the key. Lintro never turns
+`--tool-options <name>:<option>=<path>` or `[tool.lintro.<name>]`. For tools without
+such an option, remove the key and use native config discovery where the tool supports
+it; some, such as pip-audit, have no native config file. Lintro never turns
 `config_source` into the tool's own option, and a selector you set stays as written. The
 top-level `config_source` in `lintro config`, which says where lintro's own settings
 came from, is unchanged.
