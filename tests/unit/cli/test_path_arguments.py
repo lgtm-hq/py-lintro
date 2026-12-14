@@ -65,6 +65,8 @@ def test_ambiguous_raw_token_is_rejected(
         ["-"],
         ["--tools", "ruff", "-vv", "ok.py"],
         ["--output", "./-x"],
+        ["--exclude", "x", "--", "--", "-x"],
+        ["--diff", "--", "--", "-x"],
     ],
 )
 def test_unambiguous_arguments_remain_unchanged(
@@ -228,3 +230,37 @@ def test_literal_comma_after_separator_stays_a_file(
     assert_that(chainer.should_chain(args)).is_false()
     assert_that(chainer.splitting_arguments(args)).is_empty()
     _guard_path_arguments(args)
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["--exclude", "--output", "--tools"],
+)
+def test_separator_consumed_as_option_value_does_not_end_the_guard(
+    option: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``--`` Click reads as an option's value does not end option checks.
+
+    Click hands ``--`` to an option still waiting for its value and goes on
+    parsing ``--tools=hadolint`` as an option, so the planted file must
+    still be refused before any tool runs.
+
+    Args:
+        option: An option that requires a value.
+        tmp_path: Working directory.
+        monkeypatch: Restores the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path("--tools=hadolint").touch()
+    Path("ok.py").write_text("x=1\n")
+    result = CliRunner().invoke(
+        cli,
+        ["check", option, "--", "--tools=hadolint", "ok.py"],
+    )
+    assert_that(result.exit_code).is_equal_to(2)
+    assert_that(result.output).contains(
+        "named '--tools=hadolint' exists",
+        "./--tools=hadolint",
+    )

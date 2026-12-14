@@ -260,13 +260,89 @@ def _maybe_clear_caches() -> None:
     _last_config_fingerprint = fingerprint
 
 
+#: An option no lintro command defines, used to see how Click reads ``--``.
+_END_OF_OPTIONS_PROBE = "--lintro-end-of-options-probe"
+
+
+def _resolve_path_command(args: list[str]) -> tuple[click.Command, int] | None:
+    """Return the Click command ``args`` invokes and where its own tokens start.
+
+    Args:
+        args: One path command including its name, before option parsing.
+
+    Returns:
+        The command and the index of its first option or path, or None when
+        the name does not resolve.
+    """
+    ctx = click.Context(cli)
+    command = cli.get_command(ctx, args[0])
+    if isinstance(command, click.Group):
+        return (
+            None
+            if len(args) < 2 or (sub := command.get_command(ctx, args[1])) is None
+            else (sub, 2)
+        )
+    return None if command is None else (command, 1)
+
+
+def _parses(command: click.Command, info_name: str, tokens: list[str]) -> bool:
+    """Return whether Click's own parser accepts ``tokens`` for ``command``.
+
+    Only the option parser runs: no callback, type conversion or command.
+
+    Args:
+        command: The command whose options apply.
+        info_name: Name the command was invoked as.
+        tokens: Raw arguments after the command name.
+
+    Returns:
+        True when no option is left without its value and none is unknown.
+    """
+    ctx = click.Context(command, info_name=info_name, **command.context_settings)
+    try:
+        command.make_parser(ctx).parse_args(list(tokens))
+    except click.UsageError:
+        return False
+    return True
+
+
+def _ends_options(args: list[str], index: int) -> bool:
+    """Return whether Click reads the ``--`` at ``args[index]`` as end of options.
+
+    Click consumes ``--`` as the value of an option still waiting for one, so
+    in ``check --exclude -- --tools=x`` it is no separator and ``--tools=x``
+    is still parsed as an option. Click's own parser decides: the tokens
+    before ``--`` must parse on their own, so no option is left waiting for
+    a value, and an unknown option placed after the ``--`` must be read as a
+    path, not as an option or a value.
+
+    Args:
+        args: One path command including its name, before option parsing.
+        index: Position of a ``--`` token in ``args``.
+
+    Returns:
+        True when Click treats that ``--`` as the end of options.
+    """
+    resolved = _resolve_path_command(args)
+    if resolved is None:
+        return False
+    command, start = resolved
+    before = args[start:index]
+    return _parses(command, args[0], before) and _parses(
+        command,
+        args[0],
+        [*before, "--", _END_OF_OPTIONS_PROBE],
+    )
+
+
 def _guard_path_arguments(args: list[str]) -> None:
     """Reject ambiguous raw arguments before Click parses a path command.
 
     A token longer than one character starting with a dash is ambiguous if
     it names a filesystem entry, including a broken symlink. Check option
-    values too. Stop at the first ``--`` only if no entry named ``--`` exists
-    or the command contains at least two such tokens. Later paths are literal.
+    values too. Stop at the first ``--`` that Click reads as the end of
+    options, and only if no entry named ``--`` exists or the command contains
+    at least two such tokens. Later paths are literal.
 
     Args:
         args: One command including its name, before option parsing.
@@ -282,7 +358,11 @@ def _guard_path_arguments(args: list[str]) -> None:
         return
 
     for index, argument in enumerate(args):
-        if argument == "--" and (not os.path.lexists("--") or args.count("--") >= 2):
+        if (
+            argument == "--"
+            and (not os.path.lexists("--") or args.count("--") >= 2)
+            and _ends_options(args, index)
+        ):
             # The chainer leaves the entire tail intact. Never execute a
             # second command supplied by a wrapper's list of filenames.
             if "," in args[index + 1 :] and not os.path.lexists(","):
