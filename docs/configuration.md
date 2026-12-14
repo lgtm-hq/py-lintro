@@ -2382,7 +2382,7 @@ rules:
 | `exclude`                | list          | Patterns to exclude from scanning                                                                                                                                                                         |
 | `include`                | list          | Patterns to include in scanning                                                                                                                                                                           |
 | `severity`               | string        | Minimum severity: `INFO`, `WARNING`, `ERROR`                                                                                                                                                              |
-| `timeout`                | int           | Seconds lintro lets the whole Semgrep process run before stopping it (default 300)                                                                                                                        |
+| `timeout`                | int           | Seconds lintro lets the whole Semgrep scan run before stopping it (default 300). One deadline shared by every batch (see below)                                                                           |
 | `rule_timeout`           | int           | Semgrep `--timeout`: seconds one rule may run on one file; `0` means no limit. Unset keeps Semgrep's default (5 seconds) or `SEMGREP_TIMEOUT`                                                             |
 | `rule_timeout_threshold` | int           | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                            |
 | `timeout_threshold`      | int           | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                               |
@@ -2390,6 +2390,16 @@ rules:
 | `max_target_bytes`       | int or string | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                                    |
 | `metrics`                | string        | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` cannot be combined with `config=auto`, which is also the default; lintro fails the run and names the conflict |
 | `jobs`                   | int           | Number of parallel jobs                                                                                                                                                                                   |
+
+**Large trees:** lintro passes each discovered file to Semgrep on the command line. When
+the list does not fit in one command line (the OS `ARG_MAX` limit), lintro runs Semgrep
+once per batch of files, with the same flags each time, and merges the reports.
+Semgrep's open-source engine analyses each file on its own, so the findings are the same
+as one invocation. `timeout` is one deadline for the whole scan: each batch gets only
+the time left, so the worst case is still `timeout`, not `timeout` per batch. If any
+batch fails, times out or is not started before the deadline, the scan fails; findings
+from the batches that finished are still reported. With `config=auto` every batch
+fetches the registry rules again, so lintro keeps batches as large as the limit allows.
 
 **Example Usage:**
 
