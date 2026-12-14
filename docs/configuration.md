@@ -2418,11 +2418,15 @@ fetches the registry rules again, so lintro keeps batches as large as the limit 
 
 **Symlinked files:** Semgrep refuses a symbolic link named on its command line and then
 scans nothing, so lintro leaves symlinked files out of the list, as Semgrep does when it
-scans a directory. A link to a file the run already scans is covered by that file. The
-result carries a note, shown in the summary table and the JSON output, that names the
-links left out and, separately, those whose target the run does not scan (for example a
-link to a file outside the project). Dangling links and links to directories are left
-out by file discovery for every tool.
+scans a directory. A link to a file the run scans is covered by that file. After the
+scan the result carries a note, shown in the summary table and the JSON output, that
+names the links left out (up to five, then a count) and, separately, those whose target
+was not part of the scan (for example a link to a file outside the project) and those
+whose target was handed to Semgrep but is not listed as scanned in a clean Semgrep
+report (no rule for its language, or its batch failed or did not run). When every
+discovered file is a link, Semgrep does not run and the tool is reported as skipped,
+naming the links. Dangling links and links to directories are left out by file discovery
+for every tool.
 
 **Example Usage:**
 

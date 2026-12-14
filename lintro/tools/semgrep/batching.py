@@ -45,6 +45,7 @@ from lintro.tools.core.argv_batching import argv_cost, chunk_paths
 __all__ = [
     "BatchRun",
     "BatchedScan",
+    "confirmed_scanned",
     "merge_reports",
     "run_batches",
     "summarize_batches",
@@ -479,3 +480,25 @@ def summarize_batches(
         [*scan.failures, *(detail for detail in details if detail)],
     )
     return scan
+
+
+def confirmed_scanned(scan: BatchedScan) -> list[str] | None:
+    """Return the files clean invocations reported scanning.
+
+    :func:`summarize_batches` keeps only clean batches' ``paths`` coverage,
+    so a failed, timed-out or never-started batch confirms nothing.
+
+    Args:
+        scan: The merged scan.
+
+    Returns:
+        ``paths.scanned`` of the clean invocations, or None when no clean
+        report says what was scanned or a path in it is not a string.
+    """
+    paths = scan.report.get("paths")
+    scanned = paths.get("scanned") if isinstance(paths, dict) else None
+    if not isinstance(scanned, list) or not all(
+        isinstance(path, str) for path in scanned
+    ):
+        return None
+    return scanned

@@ -15,9 +15,14 @@ what Semgrep does natively, rather than scanning the link's target in its
 place: a link inside the project normally points at a file discovery already
 lists, so the target is scanned once under its own path; a target discovery
 left out was left out by an exclude, the file patterns, ``--diff`` or a
-location outside the scan, and scanning it would override that choice. A link
-is never dropped silently: the result carries a note naming the dropped links
-and, separately, those whose target this run does not scan.
+location outside the scan, and scanning it would override that choice.
+
+A link is never dropped silently. After the scan, each dropped link is sorted
+by what happened to its target, using only the ``paths.scanned`` that clean
+Semgrep invocations reported: scanned, handed to Semgrep but not confirmed
+scanned (Semgrep had no rule for its language, or its batch failed or never
+ran), or not part of the scan at all. The result's note names the links in
+each group.
 
 Only the last path component matters. Semgrep accepts a file reached through
 a symlinked directory (``linkdir/app.py``), and discovery already leaves out
@@ -34,17 +39,18 @@ from lintro.utils.tool_metadata import ToolNote
 
 __all__ = [
     "MAX_NOTE_LINKS",
-    "SYMLINK_NOTE_SUMMARY",
+    "LinkCoverage",
     "SymlinkFilter",
+    "classify_links",
     "drop_symlinked_files",
+    "only_links_reason",
     "symlink_note",
 ]
 
-#: Links named in the note before the rest are counted as ``and N more``.
+#: Links named in a list before the rest are counted as ``and N more``.
 MAX_NOTE_LINKS: int = 5
 
-#: The note's summary-table text.
-SYMLINK_NOTE_SUMMARY: str = "symlinked files not passed to semgrep"
+_REFUSAL = "semgrep refuses a symbolic link as a scan target"
 
 
 @dataclass(frozen=True)
@@ -54,15 +60,40 @@ class SymlinkFilter:
     Attributes:
         files: Absolute paths of the files Semgrep is handed.
         rel_files: The same files relative to Semgrep's working directory.
-        dropped: Dropped links, as relative paths, in discovery order.
-        unscanned: The dropped links whose target is not one of ``files``,
-            so this run checks their content nowhere.
+        links: Each dropped link as its relative path and its fully resolved
+            target, in discovery order.
     """
 
     files: list[str]
     rel_files: list[str]
+    links: list[tuple[str, str]]
+
+    @property
+    def dropped(self) -> list[str]:
+        """Return the dropped links' relative paths.
+
+        Returns:
+            The links, in discovery order.
+        """
+        return [link for link, _ in self.links]
+
+
+@dataclass(frozen=True)
+class LinkCoverage:
+    """What the scan did with each dropped link's target.
+
+    Attributes:
+        dropped: Every dropped link, in discovery order.
+        scanned: Links whose target a clean invocation reported scanning.
+        unconfirmed: Links whose target was handed to Semgrep without a
+            clean report of scanning it.
+        uncovered: Links whose target was not handed to Semgrep at all.
+    """
+
     dropped: list[str]
-    unscanned: list[str]
+    scanned: list[str]
+    unconfirmed: list[str]
+    uncovered: list[str]
 
 
 def drop_symlinked_files(
@@ -77,8 +108,7 @@ def drop_symlinked_files(
             index for index.
 
     Returns:
-        The kept files and the dropped links. A link counts as scanned
-        elsewhere when, fully resolved, it is the same file as a kept entry.
+        The kept files and the dropped links.
 
     Raises:
         ValueError: If the two lists differ in length.
@@ -88,16 +118,48 @@ def drop_symlinked_files(
     kept: list[tuple[str, str]] = []
     links: list[tuple[str, str]] = []
     for absolute, relative in zip(files, rel_files, strict=True):
-        (links if os.path.islink(absolute) else kept).append((absolute, relative))
-    scanned = {os.path.realpath(absolute) for absolute, _ in kept}
+        if os.path.islink(absolute):
+            links.append((relative, os.path.realpath(absolute)))
+        else:
+            kept.append((absolute, relative))
     return SymlinkFilter(
         files=[absolute for absolute, _ in kept],
         rel_files=[relative for _, relative in kept],
-        dropped=[relative for _, relative in links],
-        unscanned=[
-            relative
-            for absolute, relative in links
-            if os.path.realpath(absolute) not in scanned
+        links=links,
+    )
+
+
+def classify_links(
+    filtered: SymlinkFilter,
+    *,
+    cwd: str,
+    scanned: Sequence[str] | None,
+) -> LinkCoverage:
+    """Sort the dropped links by what the finished scan did with their targets.
+
+    Args:
+        filtered: The filtered target list the scan was given.
+        cwd: Directory Semgrep ran from; reported paths are relative to it.
+        scanned: ``paths.scanned`` from the clean invocations only, or None
+            when no clean report says what was scanned. None confirms nothing.
+
+    Returns:
+        The links grouped by their target's coverage.
+    """
+    handed = {os.path.realpath(path) for path in filtered.files}
+    confirmed = {os.path.realpath(os.path.join(cwd, path)) for path in scanned or ()}
+    return LinkCoverage(
+        dropped=filtered.dropped,
+        scanned=[link for link, target in filtered.links if target in confirmed],
+        unconfirmed=[
+            link
+            for link, target in filtered.links
+            if target not in confirmed and target in handed
+        ],
+        uncovered=[
+            link
+            for link, target in filtered.links
+            if target not in confirmed and target not in handed
         ],
     )
 
@@ -116,26 +178,69 @@ def _named(paths: Sequence[str]) -> str:
     return f"{shown} and {rest} more" if rest > 0 else shown
 
 
-def symlink_note(dropped: SymlinkFilter) -> ToolNote | None:
+def _summary(coverage: LinkCoverage) -> str:
+    """Build the summary-table text: the capped links and the gaps.
+
+    Args:
+        coverage: The classified links; at least one was dropped.
+
+    Returns:
+        The dropped links, then those whose target was not scanned and
+        those whose scan is unconfirmed.
+    """
+    parts = [f"symlinks not passed to semgrep: {_named(coverage.dropped)}"]
+    if coverage.uncovered:
+        parts.append(f"target not scanned: {_named(coverage.uncovered)}")
+    if coverage.unconfirmed:
+        parts.append(f"target scan unconfirmed: {_named(coverage.unconfirmed)}")
+    return "; ".join(parts)
+
+
+def symlink_note(coverage: LinkCoverage) -> ToolNote | None:
     """Describe the symlinked files Semgrep was not handed.
 
     Args:
-        dropped: The filtered target list.
+        coverage: The links, classified after the scan.
 
     Returns:
         A note for the result, or None when no link was dropped.
     """
-    if not dropped.dropped:
+    if not coverage.dropped:
         return None
-    message = (
-        f"{len(dropped.dropped)} symlinked file(s) not passed to semgrep, which "
-        f"refuses a symbolic link as a scan target: {_named(dropped.dropped)}."
-    )
-    if dropped.unscanned:
-        message += (
-            " Not checked anywhere in this run, because the target is not "
-            f"scanned ({len(dropped.unscanned)}): {_named(dropped.unscanned)}."
+    sentences = [
+        f"{len(coverage.dropped)} symlinked file(s) not passed to semgrep, "
+        f"because {_REFUSAL}: {_named(coverage.dropped)}.",
+    ]
+    if coverage.scanned:
+        sentences.append(
+            f"Target scanned under its own path ({len(coverage.scanned)}): "
+            f"{_named(coverage.scanned)}.",
         )
-    else:
-        message += " Each one's target is scanned under its own path."
-    return ToolNote(summary=SYMLINK_NOTE_SUMMARY, message=message)
+    if coverage.unconfirmed:
+        sentences.append(
+            "Target handed to semgrep, but no clean semgrep report lists it as "
+            "scanned (no rule for its language, or its batch failed or did not "
+            f"run) ({len(coverage.unconfirmed)}): {_named(coverage.unconfirmed)}.",
+        )
+    if coverage.uncovered:
+        sentences.append(
+            "Not checked anywhere in this run, because the target is not part "
+            f"of the scan ({len(coverage.uncovered)}): "
+            f"{_named(coverage.uncovered)}.",
+        )
+    return ToolNote(summary=_summary(coverage), message=" ".join(sentences))
+
+
+def only_links_reason(filtered: SymlinkFilter) -> str:
+    """Explain a skipped run whose every discovered file is a symlink.
+
+    Args:
+        filtered: The filtered target list; it holds no files.
+
+    Returns:
+        The skip reason, naming the links.
+    """
+    return (
+        f"every discovered file is a symlink and {_REFUSAL}; not scanned: "
+        f"{_named(filtered.dropped)}"
+    )
