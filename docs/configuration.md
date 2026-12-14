@@ -620,6 +620,65 @@ AND `total_issues == 0`**. A run with a real finding still reports a non-zero
 `total_issues`, and a non-timeout tool failure reports `timed_out: false`, so neither is
 ever mistaken for a flake.
 
+### Per-Tool Timing in the JSON Report
+
+Every JSON report records how long each tool took, with or without `--profile`. The
+fields are additive and their names are a stable contract: CI summaries read them.
+
+Per-tool object (`results[]`), in the stdout document and in `--output` / artifact
+files:
+
+- `duration_seconds` — wall-clock seconds the tool ran, rounded to two decimals (the
+  same precision as `--profile`). A timed-out or crashed tool reports the time it spent
+  before it failed. Under parallel execution the clock starts when a worker picks the
+  tool up, so time spent queued behind other tools is not counted.
+- `started_at` — ISO 8601 UTC instant the tool started, sampled together with the start
+  of `duration_seconds`.
+
+Both are `null` for a tool that did not run (`skipped`, `unavailable`, or no files to
+check), for a tool that failed before a worker started it, and for a result nobody
+timed. `null` means "no measurement", never zero seconds. `started_at` is also `null`
+when only a duration is known.
+
+`summary` gains a timing block, built from those same per-tool values:
+
+- `wall_seconds` — first tool start to last tool end. Under parallel execution this is
+  shorter than the sum. `null` when no tool has a start time.
+- `cumulative_tool_seconds` — sum of the per-tool durations. `null` when no tool ran.
+- `slowest_tools` — up to five `[name, seconds]` pairs, slowest first (ties by name).
+  Tools that did not run never appear. Empty when no tool ran.
+
+```json
+{
+  "summary": {
+    "total_issues": 0,
+    "wall_seconds": 92.4,
+    "cumulative_tool_seconds": 122.44,
+    "slowest_tools": [
+      ["pydoclint", 92.0],
+      ["mypy", 30.04],
+      ["ruff", 0.4]
+    ]
+  },
+  "results": [
+    {
+      "tool": "pydoclint",
+      "duration_seconds": 92.0,
+      "started_at": "2026-01-02T03:04:05+00:00"
+    },
+    { "tool": "bandit", "skipped": true, "duration_seconds": null, "started_at": null }
+  ]
+}
+```
+
+The same seconds appear in the other reports: CSV (`--output-format csv`) has a trailing
+`duration_seconds` column, empty for a tool that did not run; the Markdown report's
+summary table has a `Duration (s)` column, `-` for such a tool; and
+`--output-format github` ends with one line such as `Slowest tools: pydoclint 92.00s`.
+When `GITHUB_STEP_SUMMARY` is set, that line is also appended to the job summary file,
+after anything earlier steps wrote; if the file cannot be written lintro logs a warning
+and the run continues. `--profile` output is unchanged.
+
 ### Artifacts Under GitHub Actions
 
 When `GITHUB_ACTIONS=true` is detected, lintro auto-emits two side-channel artifacts

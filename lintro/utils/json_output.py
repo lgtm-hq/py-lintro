@@ -13,6 +13,7 @@ Both build each per-tool object via :func:`serialize_tool_result` so their
 schemas cannot silently drift.
 """
 
+import datetime
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,7 @@ from lintro.models.core.tool_outcome import (
     TimedOut,
     Unavailable,
 )
-from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.tool_result import DURATION_PRECISION, ToolResult
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
 from lintro.utils.result_reason import incomplete_reason
 from lintro.utils.tool_metadata import normalize_tool_metadata, tool_diagnostics
@@ -165,6 +166,35 @@ def _incomplete_fields(result: ToolResult) -> dict[str, Any]:
     return data
 
 
+def _timing_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize when a tool started and how long it ran.
+
+    Both come from the executor's single measurement on the result. A tool
+    that did not run (skipped, unavailable, no files) or was never timed
+    reports ``null`` for both, which cannot be mistaken for a measured run; a
+    crashed or timed-out tool reports its elapsed time.
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``duration_seconds`` (rounded seconds or ``None``) and ``started_at``
+        (ISO 8601 UTC string or ``None``).
+    """
+    duration = result.measured_duration_seconds
+    if duration is None:
+        return {"duration_seconds": None, "started_at": None}
+    started = result.started_at
+    return {
+        "duration_seconds": round(float(duration), DURATION_PRECISION),
+        "started_at": (
+            started.astimezone(datetime.UTC).isoformat()
+            if started is not None
+            else None
+        ),
+    }
+
+
 def serialize_tool_result(
     result: ToolResult,
     *,
@@ -195,7 +225,7 @@ def serialize_tool_result(
 
     Returns:
         The per-tool JSON object: always ``tool``, ``success``,
-        ``issues_count``, ``skipped``, ``skip_reason``, ``timed_out`` and
+        ``issues_count``, ``skipped``, ``skip_reason``, ``timed_out``,
         ``output``; plus ``parse_failures_count`` when set, ``execution_failed``
         and ``residual_unknown`` (with its reason) when set,
         ``fixed``/``remaining`` in FIX mode, ``incomplete`` and
@@ -205,7 +235,9 @@ def serialize_tool_result(
         unavailable results also carry ``unavailable: true`` and
         ``unavailable_reason`` separately from deliberate skip evidence, plus
         ``probe_failure`` (``binary_missing`` or ``probe_timeout``) when the
-        probe knows its cause and ``probe_seconds`` when it timed out.
+        probe knows its cause and ``probe_seconds`` when it timed out. The
+        last two keys are always ``duration_seconds`` and ``started_at``
+        (both ``null`` for a tool that never ran).
     """
     outcome = result.outcome
     execution = outcome.execution
@@ -269,6 +301,8 @@ def serialize_tool_result(
             data["metadata"] = normalized_metadata
     if merged_issues:
         data["issues"] = [serialize_issue(issue) for issue in merged_issues]
+    # Last, so every key an existing consumer reads keeps its position.
+    data.update(_timing_fields(result))
     return data
 
 

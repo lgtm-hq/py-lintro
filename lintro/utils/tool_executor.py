@@ -6,6 +6,7 @@ The execute/render split from issue #1823 keeps execution AI-free while
 
 from __future__ import annotations
 
+import datetime
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -319,6 +320,7 @@ def _execute_tools_sequential(
 
     for tool_name in tools_to_run:
         attempt_started = time.monotonic()
+        attempt_started_at = datetime.datetime.now(datetime.UTC)
         # The instance that ran, read for a refused command after the run.
         attempted: object = None
         try:
@@ -353,6 +355,7 @@ def _execute_tools_sequential(
 
             # Execute the tool
             started = time.monotonic()
+            started_at = datetime.datetime.now(datetime.UTC)
             if ctx.action == Action.FIX:
                 result = _run_fix_with_retry(
                     tool=tool,
@@ -377,7 +380,11 @@ def _execute_tools_sequential(
                 result,
                 record=ctx.action == Action.CHECK,
             )
-            result = replace(result, duration_seconds=time.monotonic() - started)
+            result = replace(
+                result,
+                duration_seconds=time.monotonic() - started,
+                started_at=started_at,
+            )
 
             # Populate doc_url on each issue from the plugin
             _enrich_issues_with_doc_urls(tool, result)
@@ -424,6 +431,7 @@ def _execute_tools_sequential(
                     "tool crashed" if ctx.action == Action.FIX else None
                 ),
                 duration_seconds=time.monotonic() - attempt_started,
+                started_at=attempt_started_at,
             )
         # A command lintro refused to spawn is an execution failure, however
         # the plugin reported it or whether it escaped as an exception (#3486).

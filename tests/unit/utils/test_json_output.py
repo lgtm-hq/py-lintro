@@ -37,7 +37,9 @@ def test_default_collections_preserve_empty_result_json(action: Action) -> None:
     expected += ', "incomplete": true, "incomplete_reason": "failed with no findings"'
 
     serialized = json.dumps(serialize_tool_result(ToolResult(), action=action))
-    assert_that(serialized).is_equal_to(expected + "}")
+    assert_that(serialized).is_equal_to(
+        expected + ', "duration_seconds": null, "started_at": null}',
+    )
 
 
 @dataclass

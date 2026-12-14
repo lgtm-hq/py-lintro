@@ -303,6 +303,7 @@ def _write_artifacts(
     from pathlib import Path
 
     from lintro.enums.output_format import OutputFormat, normalize_output_format
+    from lintro.profiling.report import build_timing_summary
     from lintro.utils.output.file_writer import JsonReportExtras, write_output_file
 
     artifacts: list[str] = [a.lower() for a in lintro_config.execution.artifacts]
@@ -351,6 +352,7 @@ def _write_artifacts(
                         profile_data=profile_data,
                         severity_counts=severity_counts,
                         severity_delta=severity_delta,
+                        timing_summary=build_timing_summary(all_results),
                     )
                     if fmt == OutputFormat.JSON
                     else None
@@ -425,6 +427,9 @@ def _render_stdout_document(
             severity_counts=artifact.severity_counts,
             severity_delta=artifact.severity_delta,
         )
+        from lintro.profiling.report import build_timing_summary
+
+        json_data["summary"].update(build_timing_summary(all_results))
         if artifact.config_diagnostics:
             json_data["diagnostics"] = artifact.config_diagnostics
         if ctx.profile:
@@ -472,6 +477,40 @@ def _render_stdout_document(
         return
 
     _render_console_summary(artifact, ctx=ctx)
+    if fmt == "github":
+        from lintro.profiling.report import render_slowest_tools_line
+
+        slowest_line = render_slowest_tools_line(all_results)
+        if slowest_line:
+            ctx.logger.console_output(text=slowest_line)
+            _append_step_summary(slowest_line)
+
+
+def _append_step_summary(line: str) -> None:
+    """Append one line to the GitHub Actions job summary, if there is one.
+
+    Actions does not copy a step's stdout into ``$GITHUB_STEP_SUMMARY``, so a
+    line meant for the job summary has to be written to that file. Earlier
+    content stays: the file is opened for append, and a leading blank line
+    keeps the text its own Markdown paragraph after whatever came before. A
+    write failure is logged and ignored, because a missing summary line must
+    not fail the run.
+
+    Args:
+        line: The text to append, without a trailing newline.
+    """
+    import os
+
+    from loguru import logger
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write(f"\n{line}\n")
+    except OSError as exc:
+        logger.warning(f"Could not write the GitHub step summary: {exc}")
 
 
 def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:
@@ -637,6 +676,8 @@ def _write_run_files(
                     notifications=execution_notifications(all_results),
                 )
             else:
+                from lintro.profiling.report import build_timing_summary
+
                 file_profile = None
                 if ctx.profile and fmt == OutputFormat.JSON:
                     from lintro.profiling.report import build_profile_data
@@ -654,6 +695,7 @@ def _write_run_files(
                         profile_data=file_profile,
                         severity_counts=artifact.severity_counts,
                         severity_delta=artifact.severity_delta,
+                        timing_summary=build_timing_summary(all_results),
                     ),
                 )
         except (OSError, ValueError, TypeError) as e:

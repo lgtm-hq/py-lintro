@@ -7,6 +7,7 @@ using asyncio and ThreadPoolExecutor for subprocess isolation.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import os
 import time
 from collections.abc import Callable
@@ -24,6 +25,83 @@ from lintro.utils.npx_integrity import NpxIntegrityError
 if TYPE_CHECKING:
     from lintro.enums.action import Action
     from lintro.plugins.base import BaseToolPlugin
+
+
+def _utc_now() -> datetime.datetime:
+    """Return the current timezone-aware UTC instant.
+
+    Returns:
+        ``datetime.now(UTC)``; a module function so tests can fake it.
+    """
+    return datetime.datetime.now(datetime.UTC)
+
+
+@dataclass
+class ToolClock:
+    """Start and end of one tool run, sampled inside the worker thread.
+
+    The clock starts when a pool worker actually picks the tool up, not when
+    the call is submitted, so time spent queued behind other tools never
+    counts as this tool's duration (#2335). ``started_at`` (UTC) and the
+    monotonic start are sampled together; the duration comes only from the
+    monotonic clock, so a wall-clock step cannot change it.
+
+    Attributes:
+        started_at: UTC instant the worker started the tool, or ``None`` if
+            it never started.
+        duration_seconds: Monotonic seconds from worker start to worker end,
+            or ``None`` if the tool never started.
+    """
+
+    started_at: datetime.datetime | None = None
+    duration_seconds: float | None = None
+    _started: float | None = field(default=None, repr=False)
+
+    def start(self) -> None:
+        """Sample the UTC and monotonic start together."""
+        self.started_at = _utc_now()
+        self._started = time.monotonic()
+
+    def stop(self) -> None:
+        """Record the elapsed monotonic time since :meth:`start`."""
+        if self._started is not None:
+            self.duration_seconds = time.monotonic() - self._started
+
+    def elapsed(self) -> float | None:
+        """Return the measured duration, or the running time so far.
+
+        Returns:
+            ``duration_seconds`` once stopped, the time since the start while
+            still running, or ``None`` when the tool never started.
+        """
+        if self._started is None:
+            return None
+        if self.duration_seconds is not None:
+            return self.duration_seconds
+        return time.monotonic() - self._started
+
+
+def _run_timed(
+    clock: ToolClock,
+    func: Callable[..., ToolResult],
+    *args: Any,
+) -> ToolResult:
+    """Run ``func`` in a pool worker, timing it on ``clock``.
+
+    Args:
+        clock: Clock started when the worker begins and stopped when ``func``
+            returns or raises.
+        func: The tool entry point to call.
+        *args: Positional arguments for ``func``.
+
+    Returns:
+        Whatever ``func`` returns.
+    """
+    clock.start()
+    try:
+        return func(*args)
+    finally:
+        clock.stop()
 
 
 def _get_default_max_workers() -> int:
@@ -84,6 +162,8 @@ class AsyncToolExecutor:
         action: Action,
         options: dict[str, Any] | None = None,
         max_fix_retries: int = 3,
+        *,
+        clock: ToolClock | None = None,
     ) -> ToolResult:
         """Run a single tool asynchronously.
 
@@ -93,6 +173,9 @@ class AsyncToolExecutor:
             action: The action to perform (check or fix).
             options: Additional options to pass to the tool.
             max_fix_retries: Maximum fix→verify convergence cycles.
+            clock: Clock the worker starts and stops around the tool call. A
+                caller passes one to read the timing when the call raises;
+                otherwise a private clock is used.
 
         Returns:
             ToolResult: The result of tool execution.
@@ -107,7 +190,7 @@ class AsyncToolExecutor:
 
         loop = asyncio.get_running_loop()
         opts = options or {}
-        started = time.monotonic()
+        clock = clock if clock is not None else ToolClock()
 
         if action == Action.FIX:
             from lintro.utils.tool_executor import _run_fix_with_retry
@@ -115,6 +198,8 @@ class AsyncToolExecutor:
             logger.debug(f"Starting async execution of {tool.definition.name}")
             result = await loop.run_in_executor(
                 self._executor,
+                _run_timed,
+                clock,
                 _run_fix_with_retry,
                 tool,
                 paths,
@@ -125,6 +210,8 @@ class AsyncToolExecutor:
             logger.debug(f"Starting async execution of {tool.definition.name}")
             result = await loop.run_in_executor(
                 self._executor,
+                _run_timed,
+                clock,
                 tool.check,
                 paths,
                 opts,
@@ -145,7 +232,11 @@ class AsyncToolExecutor:
         # Recorded only once the result is known (#3578). A raised or
         # cancelled run never resumes here, so it records nothing.
         result = finish_incremental_run(tool, result, record=action == Action.CHECK)
-        return replace(result, duration_seconds=time.monotonic() - started)
+        return replace(
+            result,
+            duration_seconds=clock.duration_seconds,
+            started_at=clock.started_at,
+        )
 
     async def run_tools_parallel(
         self,
@@ -185,7 +276,7 @@ class AsyncToolExecutor:
             name: str,
             message: str,
             *,
-            duration_seconds: float,
+            clock: ToolClock,
             execution_failed: bool = False,
         ) -> tuple[str, ToolResult]:
             """Build a failed ``ToolResult`` entry for the given tool.
@@ -193,8 +284,10 @@ class AsyncToolExecutor:
             Args:
                 name: Name of the tool the result belongs to.
                 message: Human-readable failure description.
-                duration_seconds: Elapsed time before the failure, so crashed
-                    tools still appear in the ``--profile`` table/JSON.
+                clock: The tool's worker clock. Its start time and elapsed
+                    time are reported, so a crashed tool still appears in the
+                    ``--profile`` table and JSON. A tool whose worker never
+                    started reports ``None`` for both, never its queue time.
                 execution_failed: Mark the result as an execution failure
                     with incomplete findings.
 
@@ -212,22 +305,24 @@ class AsyncToolExecutor:
                     residual_unknown_reason=(
                         "tool crashed" if action == Action.FIX else None
                     ),
-                    duration_seconds=duration_seconds,
+                    duration_seconds=clock.elapsed(),
+                    started_at=clock.started_at,
                     execution_failed=execution_failed,
                 ),
             )
 
-        started_at: dict[str, float] = {}
-
         async def run_with_name(
             name: str,
             tool: BaseToolPlugin,
+            clock: ToolClock,
         ) -> tuple[str, ToolResult]:
             """Run tool and return result with name.
 
             Args:
                 name: Name of the tool.
                 tool: Tool plugin instance to run.
+                clock: The tool's worker clock, started only when a pool
+                    worker picks the tool up.
 
             Returns:
                 Tuple of (tool_name, ToolResult).
@@ -238,7 +333,6 @@ class AsyncToolExecutor:
                 asyncio.CancelledError: Re-raised so task cancellation is not
                     treated as a tool failure.
             """
-            started_at[name] = time.monotonic()
             tool_opts = options.get(name, {})
             try:
                 result = await self.run_tool_async(
@@ -247,6 +341,7 @@ class AsyncToolExecutor:
                     action,
                     tool_opts,
                     max_fix_retries=max_fix_retries,
+                    clock=clock,
                 )
                 # Validate inside the per-tool exception boundary, before
                 # progress callbacks or aggregation see a mutable plugin result.
@@ -273,7 +368,7 @@ class AsyncToolExecutor:
                         if command_refusal(tool) is exc
                         else f"Parallel execution failed: {type(exc).__name__}: {exc}"
                     ),
-                    duration_seconds=time.monotonic() - started_at[name],
+                    clock=clock,
                     # The npx cache failed its integrity check (#3406).
                     execution_failed=isinstance(exc, NpxIntegrityError),
                 )
@@ -287,14 +382,12 @@ class AsyncToolExecutor:
                 on_result(name, result)
             return (name, result)
 
-        tasks = [run_with_name(name, tool) for name, tool in tools]
+        clocks = [ToolClock() for _ in tools]
+        tasks = [
+            run_with_name(name, tool, clock)
+            for (name, tool), clock in zip(tools, clocks, strict=True)
+        ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        def _elapsed(name: str) -> float:
-            started = started_at.get(name)
-            if started is None:
-                return 0.0
-            return time.monotonic() - started
 
         # ``asyncio.gather(return_exceptions=True)`` aggregates *any* raised
         # value, including ``BaseException`` subclasses that are not
@@ -328,7 +421,7 @@ class AsyncToolExecutor:
                     _make_failed_result(
                         name=tool_name,
                         message=f"Parallel execution failed: {result}",
-                        duration_seconds=_elapsed(tool_name),
+                        clock=clocks[i],
                     ),
                 )
                 continue
@@ -352,7 +445,7 @@ class AsyncToolExecutor:
                             "Parallel execution produced a malformed result: "
                             f"{result!r}"
                         ),
-                        duration_seconds=_elapsed(tool_name),
+                        clock=clocks[i],
                     ),
                 )
 

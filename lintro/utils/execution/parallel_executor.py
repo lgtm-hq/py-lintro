@@ -14,6 +14,7 @@ not the dispatch.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -186,6 +187,7 @@ def run_tools_parallel(
                     # and an unresolvable tool never reached here; now every
                     # selected tool stays in one list and this path is live.
                     attempt_started = time.monotonic()
+                    attempt_started_at = datetime.datetime.now(datetime.UTC)
                     try:
                         tool = tool_manager.get_tool(tool_name)
 
@@ -243,6 +245,7 @@ def run_tools_parallel(
                                     f"{type(exc).__name__}: {exc}"
                                 ),
                                 duration_seconds=time.monotonic() - attempt_started,
+                                started_at=attempt_started_at,
                             ),
                         )
                         completed_count += 1
