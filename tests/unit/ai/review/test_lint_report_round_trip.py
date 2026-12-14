@@ -21,8 +21,14 @@ from lintro.ai.review.lint_bridge import (
 )
 from lintro.ai.review.lint_completeness import count_lint_results
 from lintro.enums.action import Action
+from lintro.enums.semgrep_enums import SemgrepIncompleteMode
 from lintro.models.core.tool_outcome import ToolOutcome, Unavailable
 from lintro.models.core.tool_result import ToolResult
+from lintro.tools.semgrep.coverage import (
+    FixpointTimeouts,
+    apply_coverage,
+    parse_semgrep_error,
+)
 from lintro.utils.json_output import serialize_tool_result
 
 _CHANGED = "src/app.py"
@@ -46,7 +52,8 @@ def _live_results() -> list[ToolResult]:
 
     Returns:
         Refused, timed out, partially parsed (with a finding on a changed
-        file, and with findings only elsewhere), unknown residual, skipped,
+        file, and with findings only elsewhere), unknown residual, a Semgrep
+        scan with a file it could not fully analyse (#3613), skipped,
         unavailable and clean results.
     """
     return [
@@ -79,6 +86,29 @@ def _live_results() -> list[ToolResult]:
             issues_count=1,
             residual_unknown=True,
             residual_unknown_reason="mypy crashed on b.py",
+        ),
+        apply_coverage(
+            ToolResult(
+                name="semgrep",
+                success=False,
+                issues=[_issue(_CHANGED, "scanned finding")],
+                issues_count=1,
+                inspected_files=True,
+                findings_complete=True,
+            ),
+            errors=[
+                parse_semgrep_error(
+                    {
+                        "level": "warn",
+                        "type": "Timeout",
+                        "rule_id": "slow-rule",
+                        "path": "src/big.py",
+                        "message": "Timeout when running slow-rule on src/big.py",
+                    },
+                ),
+            ],
+            fixpoints=FixpointTimeouts(),
+            mode=SemgrepIncompleteMode.FAIL,
         ),
         ToolResult(
             name="black",
@@ -138,8 +168,8 @@ def test_report_round_trip_keeps_every_completeness_state(tmp_path: Path) -> Non
 
     live_counts = count_lint_results(live)
     report_counts = count_lint_results(reloaded)
-    assert_that((live_counts.ran, live_counts.incomplete)).is_equal_to((1, 5))
-    assert_that((report_counts.ran, report_counts.incomplete)).is_equal_to((1, 5))
+    assert_that((live_counts.ran, live_counts.incomplete)).is_equal_to((1, 6))
+    assert_that((report_counts.ran, report_counts.incomplete)).is_equal_to((1, 6))
     report_digest = format_lint_results_for_prompt(results=reloaded)
     assert_that(_notes(report_digest)).is_equal_to(
         _notes(format_lint_results_for_prompt(results=live)),
@@ -155,11 +185,14 @@ def test_report_round_trip_keeps_every_completeness_state(tmp_path: Path) -> Non
             "output could not be parsed; its findings are partial",
             "Tool: mypy | did not run / incomplete: remaining issues unknown "
             "(mypy crashed on b.py)",
+            "Tool: semgrep | did not run / incomplete: Semgrep could not fully "
+            "analyse 1 file(s): 1 timeout",
             "Tool: hadolint | unavailable: binary missing",
         ],
     )
     assert_that(report_digest).contains("Message: kept finding")
     assert_that(report_digest).contains("Message: typed finding")
+    assert_that(report_digest).contains("Message: scanned finding")
     assert_that(report_digest).does_not_contain("elsewhere")
 
 
