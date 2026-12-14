@@ -4341,12 +4341,16 @@ alternation in a Python regex, and the pattern stopped matching (#3581). By defa
 
 - **Written:** Markdown (`.md`, `.markdown`), reStructuredText (`.rst`), AsciiDoc
   (`.adoc`, `.asciidoc`) and plain text (`.txt`, `.text`). `CMakeLists.txt`,
-  `requirements*.txt` and `constraints*.txt` are not prose and are not written. Code
-  inside a fenced block of a prose file is still prose to typos and can be corrected.
+  `requirements*.txt` and `constraints*.txt` are not prose and are not written. Suffixes
+  and these names match regardless of case, so `README.MD` is prose and
+  `Requirements-dev.txt` is not. Code inside a fenced block of a prose file is still
+  prose to typos and can be corrected.
 - **Reported, not written:** every other file, including all source code, `.mdx`,
-  configuration files and files without a suffix. String literals and regular
-  expressions in those files are never rewritten. The finding stays in the results as
-  remaining (the verify pass counts it the same way), the summary says
+  configuration files and files without a suffix. A prose-named path that is a symbolic
+  link, has more than one hard link, or cannot be inspected is also only reported: it
+  may be another name for a source file (`alias.md -> repro.py`). String literals and
+  regular expressions in those files are never rewritten. The finding stays in the
+  results as remaining (the verify pass counts it the same way), the summary says
   `N typo(s) in source code reported, not written (...)`, and `lintro format` exits
   non-zero, just as `lintro check` would. The file stays byte-identical, and
   `--write-changes` never receives it.

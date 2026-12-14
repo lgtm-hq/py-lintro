@@ -287,6 +287,13 @@ def test_fix_code_is_a_yaml_run_option_and_off_by_default(
         ("requirements.txt", False),
         ("requirements-dev.txt", False),
         ("constraints.txt", False),
+        ("notes.Txt", True),
+        ("docs/Guide.Md", True),
+        ("cmakelists.TXT", False),
+        ("CMAKELISTS.txt", False),
+        ("Requirements-dev.txt", False),
+        ("REQUIREMENTS.TXT", False),
+        ("Constraints-ci.Txt", False),
     ],
 )
 def test_is_prose_file_classifies_paths(path: str, expected: bool) -> None:
@@ -297,3 +304,38 @@ def test_is_prose_file_classifies_paths(path: str, expected: bool) -> None:
         expected: Whether ``fix`` may write it without ``fix_code``.
     """
     assert_that(is_prose_file(path)).is_equal_to(expected)
+
+
+def test_fix_reports_but_never_writes_a_path_it_cannot_inspect(
+    typos_plugin: TyposPlugin,
+    tmp_path: Path,
+) -> None:
+    """A prose path whose ``lstat`` fails stays out of the write pass.
+
+    Args:
+        typos_plugin: Plugin fixture with version checking mocked out.
+        tmp_path: Pytest temporary directory fixture.
+    """
+    notes = _write(tmp_path, "notes.md", "teh notes\n")
+    commands: list[list[str]] = []
+    real_lstat = Path.lstat
+
+    def _failing_lstat(self: Path) -> object:
+        if self.name == "notes.md":
+            raise PermissionError("lstat denied")
+        return real_lstat(self)
+
+    with (
+        patch.object(
+            typos_plugin,
+            "_run_subprocess_result",
+            side_effect=_fake_typos(commands),
+        ),
+        patch.object(Path, "lstat", _failing_lstat),
+    ):
+        result = typos_plugin.fix([str(notes)], {})
+
+    assert_that(_write_calls(commands)).is_empty()
+    assert_that(notes.read_text(encoding="utf-8")).is_equal_to("teh notes\n")
+    assert_that(result.remaining_issues_count).is_equal_to(1)
+    assert_that(result.success).is_false()

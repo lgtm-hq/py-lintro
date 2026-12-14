@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import stat
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,7 +103,9 @@ TYPOS_PROSE_SUFFIXES: frozenset[str] = frozenset(
     {".adoc", ".asciidoc", ".markdown", ".md", ".rst", ".text", ".txt"},
 )
 # File names that carry a prose suffix but hold code or package lists, so a
-# spelling "fix" there changes behaviour too. Matched against the base name.
+# spelling "fix" there changes behaviour too. Matched against the base name
+# without regard to case, like the suffixes: on a case-insensitive volume
+# ``cmakelists.TXT`` is the same file as ``CMakeLists.txt``.
 TYPOS_NON_PROSE_NAMES: tuple[str, ...] = (
     "CMakeLists.txt",
     "constraints*.txt",
@@ -487,10 +490,11 @@ class TyposPlugin(BaseToolPlugin):
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Auto-correct typos with ``typos --write-changes``.
 
-        Only prose files (:func:`is_prose_file`) are written unless
-        ``fix_code`` is set. typos cannot tell comments from string literals
-        or regular expressions, so findings in source code are reported as
-        remaining and their files are left byte-identical (#3581).
+        Only prose files (:func:`is_prose_file`) that are neither symbolic
+        links nor multiply linked are written unless ``fix_code`` is set.
+        typos cannot tell comments from string literals or regular
+        expressions, so findings in source code are reported as remaining and
+        their files are left byte-identical (#3581).
 
         Args:
             paths: List of file or directory paths to fix.
@@ -535,7 +539,13 @@ class TyposPlugin(BaseToolPlugin):
         # Source code is report-only unless ``fix_code`` is set: typos would
         # rewrite string literals and regular expressions as readily as
         # comments (#3581).
-        writable = files if fix_code else [f for f in files if is_prose_file(f)]
+        writable = (
+            files
+            if fix_code
+            else [
+                f for f in files if is_prose_file(f) and _has_one_name(f, cwd=ctx.cwd)
+            ]
+        )
         if not writable:
             # Every file is report-only: skip --write-changes entirely, so
             # none of them is ever opened for writing.
@@ -754,12 +764,39 @@ def is_prose_file(path: str) -> bool:
         True for documentation formats (Markdown, reStructuredText, AsciiDoc,
         plain text) other than the known code or package-list names in
         :data:`TYPOS_NON_PROSE_NAMES`; False for everything else, source
-        code included.
+        code included. Suffixes and names match regardless of case.
     """
-    name = Path(path).name
-    if Path(name).suffix.lower() not in TYPOS_PROSE_SUFFIXES:
+    name = Path(path).name.casefold()
+    if Path(name).suffix not in TYPOS_PROSE_SUFFIXES:
         return False
-    return not any(fnmatch.fnmatchcase(name, p) for p in TYPOS_NON_PROSE_NAMES)
+    return not any(
+        fnmatch.fnmatchcase(name, pattern.casefold())
+        for pattern in TYPOS_NON_PROSE_NAMES
+    )
+
+
+def _has_one_name(path: str, cwd: str | None) -> bool:
+    """Tell whether ``path`` is a plain file reachable under this name only.
+
+    A prose file name says nothing about the bytes behind it: ``alias.md``
+    can be a symbolic link to ``repro.py``, or a second hard link to it, and
+    typos writes through either one (#3581). Such a path is kept out of the
+    default write pass, and so is one that cannot be inspected.
+
+    Args:
+        path: Candidate path, relative to ``cwd`` when it is set.
+        cwd: Working directory the path is relative to.
+
+    Returns:
+        True only for a path that is not a symbolic link and has exactly one
+        hard link; False for anything else, including an ``lstat`` failure.
+    """
+    base = Path(cwd) if cwd else Path.cwd()
+    try:
+        info = (base / path).lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and info.st_nlink == 1
 
 
 def _single_candidate_findings(

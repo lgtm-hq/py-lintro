@@ -46,11 +46,14 @@ parser-selection decision.
   run. Convergence retries carry earlier passes' entries into the merged output.
 - **Fix scope (#3581)**: the write pass is handed prose files only (Markdown,
   reStructuredText, AsciiDoc, plain text; `is_prose_file` in the definition) unless the
-  `fix_code` option is `true`. typos has no notion of comments versus string literals or
-  regular expressions, so in source code a correction can change behaviour. Findings in
-  the other files are reported as remaining and those files are never passed to
-  `--write-changes`; when no file is writable, the write pass and re-check are skipped.
-  The fix summary counts them separately:
+  `fix_code` option is `true`. Names and suffixes match case-insensitively. A path that
+  is a symbolic link or has more than one hard link (checked with `lstat` relative to
+  the run's cwd; a failed `lstat` counts as unsafe) is never written by default, because
+  typos writes through it to whatever file it names. typos has no notion of comments
+  versus string literals or regular expressions, so in source code a correction can
+  change behaviour. Findings in the other files are reported as remaining and those
+  files are never passed to `--write-changes`; when no file is writable, the write pass
+  and re-check are skipped. The fix summary counts them separately:
   `N typo(s) in source code reported, not written (...)`. See the reproduction below.
 - **Explicit-path safeguards**: Lintro always passes a resolved file list, and typos
   (like ripgrep) skips its ignore rules for paths given as arguments. `--force-exclude`

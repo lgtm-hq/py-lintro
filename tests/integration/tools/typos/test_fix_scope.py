@@ -7,6 +7,7 @@ longer matches "vulnerability". Source files are report-only by default.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -104,3 +105,90 @@ def test_fmt_fix_code_option_rewrites_source(
         "# the answer\nANSWER = 42\n",
     )
     assert_that(result.exit_code).is_equal_to(0)
+
+
+@pytest.mark.parametrize(
+    "discovered",
+    [False, True],
+    ids=["explicit", "discovered"],
+)
+def test_fmt_never_writes_through_a_prose_named_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    discovered: bool,
+) -> None:
+    """``alias.md -> repro.py`` must not let typos rewrite the regex.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+        monkeypatch: Pytest monkeypatch fixture used to isolate the cwd.
+        discovered: Pass the directory instead of naming the alias.
+    """
+    monkeypatch.chdir(tmp_path)
+    Path("pkg").mkdir()
+    Path("pkg/repro.py").write_text(_REGEX_SOURCE, encoding="utf-8")
+    Path("pkg/alias.md").symlink_to("repro.py")
+    target = "pkg" if discovered else "pkg/alias.md"
+
+    result = CliRunner().invoke(format_command, ["--tools", "typos", target])
+
+    assert_that(Path("pkg/repro.py").read_bytes()).is_equal_to(
+        _REGEX_SOURCE.encode(),
+    )
+    assert_that(Path("pkg/alias.md").is_symlink()).is_true()
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that(result.output).contains("reported, not written")
+
+
+def test_fix_never_writes_through_a_prose_named_hard_link(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+) -> None:
+    """A second hard link named ``alias.md`` is reported, not written.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Pytest temporary directory fixture.
+    """
+    source = tmp_path / "repro.py"
+    source.write_text(_REGEX_SOURCE, encoding="utf-8")
+    alias = tmp_path / "alias.md"
+    os.link(source, alias)
+    plugin = get_plugin("typos")
+
+    result = plugin.fix([str(alias)], {})
+
+    assert_that(source.read_bytes()).is_equal_to(_REGEX_SOURCE.encode())
+    assert_that(result.fixed_issues_count).is_equal_to(0)
+    assert_that(result.remaining_issues_count).is_equal_to(1)
+    assert_that([getattr(i, "typo", None) for i in result.issues or []]).is_equal_to(
+        ["vulnerabilit"],
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["cmakelists.TXT", "Requirements-dev.txt", "CONSTRAINTS.txt"],
+)
+def test_fix_never_writes_a_mixed_case_excluded_name(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+    name: str,
+) -> None:
+    """Case variants of the code-like ``.txt`` names stay report-only.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Pytest temporary directory fixture.
+        name: Mixed-case file name.
+    """
+    sample = tmp_path / name
+    sample.write_text("teh-package==1.0\n", encoding="utf-8")
+    plugin = get_plugin("typos")
+
+    result = plugin.fix([str(sample)], {})
+
+    assert_that(sample.read_text(encoding="utf-8")).is_equal_to(
+        "teh-package==1.0\n",
+    )
+    assert_that(result.remaining_issues_count).is_equal_to(1)
