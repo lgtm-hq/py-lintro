@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote as url_quote
@@ -27,7 +27,7 @@ from lintro.enums.semgrep_enums import (
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
-from lintro.models.core.tool_outcome import Checked, TimedOut, ToolOutcome
+from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.semgrep.semgrep_parser import parse_semgrep_output
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
@@ -43,7 +43,9 @@ from lintro.tools.core.option_validators import (
 from lintro.tools.core.readable_paths import with_unread_paths
 from lintro.tools.semgrep.batching import BatchRun, run_batches, summarize_batches
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
+from lintro.tools.semgrep.symlinks import drop_symlinked_files, symlink_note
 from lintro.utils.option_paths import option_path_value
+from lintro.utils.tool_metadata import with_tool_notes
 
 # Constants for Semgrep configuration
 SEMGREP_DEFAULT_TIMEOUT: int = 300  # Semgrep needs more time on larger codebases
@@ -694,9 +696,24 @@ class SemgrepPlugin(BaseToolPlugin):
             execution.set_options(**runtime_options)
             return execution.check(paths=paths, options={})
         # Use shared preparation for version check, path validation, file discovery
-        ctx = self.prepare(paths=paths, options=options)
-        if isinstance(ctx, ToolResult):
-            return ctx
+        prepared = self.prepare(paths=paths, options=options)
+        if isinstance(prepared, ToolResult):
+            return prepared
+
+        # Semgrep refuses a named symlink and then scans nothing (#3654).
+        targets = drop_symlinked_files(prepared.files, prepared.rel_files)
+        note = symlink_note(targets)
+        notes = [note] if note is not None else []
+        if not targets.files:
+            # No file left: an empty target list would make Semgrep scan its
+            # whole working directory instead.
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=NoFiles()),
+                name=self.definition.name,
+                output="No files to check: every discovered file is a symlink.",
+                metadata=with_tool_notes({}, notes),
+            )
+        ctx = replace(prepared, files=targets.files, rel_files=targets.rel_files)
 
         # Flags only; each batch appends its files (#3655). A ValueError from
         # conflicting options propagates, as it always has.
@@ -709,8 +726,12 @@ class SemgrepPlugin(BaseToolPlugin):
             run=lambda cmd, timeout: self._run_semgrep(cmd, timeout, ctx.cwd),
         )
         if len(runs) == 1:
-            return self._single_result(runs[0], ctx=ctx, paths=paths)
-        return self._batched_result(runs, ctx=ctx, paths=paths)
+            result = self._single_result(runs[0], ctx=ctx, paths=paths)
+        else:
+            result = self._batched_result(runs, ctx=ctx, paths=paths)
+        if not notes:
+            return result
+        return replace(result, metadata=with_tool_notes(result.metadata, notes))
 
     def _run_semgrep(
         self,
