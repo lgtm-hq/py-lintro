@@ -195,10 +195,10 @@ def test_pill_counts_only_the_deciding_severity(
     assert_that(body).contains("## 🔎 Lintro Review — ⛔ Blocked")
 
 
-# --- delta line --------------------------------------------------------------
+# --- round delta --------------------------------------------------------------
 
 
-def test_round_one_renders_no_delta_line(
+def test_round_one_renders_no_round_over_round_delta(
     sample_review_result: ReviewResult,
 ) -> None:
     """There is nothing to compare against on the first round."""
@@ -210,7 +210,7 @@ def test_round_one_renders_no_delta_line(
     assert_that(body).contains("Round 1")
 
 
-def test_delta_line_counts_resolved_new_and_unchanged(
+def test_round_delta_counts_resolved_new_and_unchanged(
     sample_review_result: ReviewResult,
 ) -> None:
     """Round two reports what changed since round one."""
@@ -244,12 +244,12 @@ def test_delta_line_counts_resolved_new_and_unchanged(
     assert_that(body).contains("| ✔ fixed |")
 
 
-def test_delta_line_reports_regressions_separately(
+def test_round_delta_reports_regressions_separately(
     sample_review_result: ReviewResult,
 ) -> None:
     """A regressed finding is not unchanged — it was fixed and came back.
 
-    Counting it as unchanged made the delta line contradict the ``↩ regressed``
+    Counting it as unchanged made the round delta contradict the ``↩ regressed``
     cell the open table shows immediately below it.
     """
     first_result = _with(
@@ -291,7 +291,7 @@ def test_delta_line_reports_regressions_separately(
     assert_that(third).contains("| ↩ regressed | 🔴 P1 | Leak |")
 
 
-def test_delta_line_omits_the_regressed_clause_when_there_are_none(
+def test_round_delta_omits_the_regressed_clause_when_there_are_none(
     sample_review_result: ReviewResult,
 ) -> None:
     """The common case stays short — no "0 regressed" noise."""

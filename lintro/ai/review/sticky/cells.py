@@ -16,7 +16,6 @@ from lintro.ai.review.lifecycle.markers import inline_comment_url
 from lintro.ai.review.models.finding_match_result import FindingMatchResult
 from lintro.ai.review.models.finding_record import FindingRecord
 from lintro.ai.review.models.review_finding import ReviewFinding
-from lintro.ai.review.models.run_record import RunRecord
 from lintro.ai.review.sticky.constants import (
     _DETAILS_TAG_RE,
     _QUESTION_EMOJI,
@@ -88,28 +87,6 @@ def _open_prompt_findings(
         review_finding_from_record(record=record)
         for record in _sorted_open_records(records=records, limit=limit)
     )
-
-
-def _sorted_resolved_records(
-    *,
-    records: tuple[FindingRecord, ...],
-    limit: int | None,
-) -> list[FindingRecord]:
-    """Return resolved records newest-first, optionally truncated.
-
-    Args:
-        records: Every tracked finding record.
-        limit: Maximum number to return, or ``None`` for all.
-
-    Returns:
-        Resolved records, most recently fixed first so pruning drops the
-        oldest history.
-    """
-    ordered = sorted(
-        (record for record in records if record.status is FindingStatus.RESOLVED),
-        key=lambda record: (-record.resolved_round, *_record_sort_key(record)),
-    )
-    return ordered if limit is None else ordered[:limit]
 
 
 def _delta_cell(*, record: FindingRecord, match: FindingMatchResult) -> str:
@@ -247,22 +224,6 @@ def _transport_label(*, transport: str, auth_mode: str) -> str:
         if part.strip()
     ]
     return " · ".join(parts) if parts else "unknown"
-
-
-def _model_counts(*, runs: list[RunRecord]) -> list[tuple[str, int]]:
-    """Count runs per model, sorted by model name.
-
-    Args:
-        runs: Run records to count over.
-
-    Returns:
-        ``(model, count)`` pairs in stable alphabetical order.
-    """
-    counts: dict[str, int] = {}
-    for run in runs:
-        model = run.identity.model or "unknown"
-        counts[model] = counts.get(model, 0) + 1
-    return sorted(counts.items())
 
 
 def _fmt_compact(*, value: int) -> str:

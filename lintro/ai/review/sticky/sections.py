@@ -1,9 +1,9 @@
 """Mission-control section renderers for the sticky board.
 
-One function per block of the board a reviewer scans: the header and its
-readiness pill, the banners and one-line rows, the summary, and the model's
-reasoning. Each returns Markdown or ``""`` to opt out, and the assembler
-decides the order they appear in.
+One function per block of the board a reviewer scans: the header, the
+banners and one-line rows, and the summary. The model's reasoning has its own
+module, ``reasoning``. Each returns Markdown or ``""`` to opt out, and the
+assembler decides the order they appear in.
 """
 
 from __future__ import annotations
@@ -20,21 +20,15 @@ from lintro.ai.review.github_notes import (
     format_inline_post_note,
 )
 from lintro.ai.review.github_render import sanitize_comment_text
-from lintro.ai.review.models.finding_match_result import FindingMatchResult
 from lintro.ai.review.models.finding_record import FindingRecord
 from lintro.ai.review.models.inline_post_failure import InlinePostFailure
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.patch_validation import describe_suggestion_drops
-from lintro.ai.review.sticky.cells import _plural
 from lintro.ai.review.sticky.constants import (
-    _REASONING_HEADINGS,
-    _VERDICT_NOUNS,
-    _VERDICT_SEVERITY,
     VERDICT_EMOJI,
 )
 from lintro.ai.review.verdict import (
-    VERDICT_RUBRIC_FINE_PRINT,
     resolve_bullet_finding,
     verdict_label,
 )
@@ -146,77 +140,6 @@ def _coverage_section(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
     )
 
 
-def _readiness_pill(
-    *,
-    verdict: ReviewVerdict,
-    records: tuple[FindingRecord, ...],
-) -> str:
-    """Render the derived readiness verdict and what decided it.
-
-    Args:
-        verdict: Readiness verdict derived from the open findings.
-        records: Every tracked finding record.
-
-    Returns:
-        A single bold line, for example ``**⛔ Blocked** — 1 open blocker``.
-    """
-    label = f"**{VERDICT_EMOJI[verdict]} {verdict_label(verdict=verdict)}**"
-    if verdict is ReviewVerdict.READY:
-        return f"{label} — no open findings"
-    severity = _VERDICT_SEVERITY[verdict]
-    count = sum(
-        1
-        for record in records
-        if record.status is FindingStatus.OPEN
-        and not record.is_question
-        and record.severity is severity
-    )
-    noun = _plural(count=count, noun=_VERDICT_NOUNS[verdict])
-    return f"{label} — {count} open {noun}"
-
-
-def _verdict_explainer() -> str:
-    """Render the verdict-derivation rubric as fine-print under the pill.
-
-    It sits directly under the readiness verdict, not inside the reasoning
-    section: the rubric explains the *pill*, and a reader who wants to know how
-    "Blocked" was decided should not have to find it three sections later. It is
-    rendered on every round, including a clean ``READY`` one — that is precisely
-    the round where a reader most needs to know the verdict was derived from
-    open findings rather than asked of the model.
-
-    Returns:
-        The ``<sub>``-wrapped rubric line.
-    """
-    return f"<sub>{VERDICT_RUBRIC_FINE_PRINT}</sub>"
-
-
-def _delta_line(*, match: FindingMatchResult, round_number: int) -> str:
-    """Render the round-over-round finding delta.
-
-    Args:
-        match: Cross-round matching outcome for this round.
-        round_number: 1-based round number for this run.
-
-    Returns:
-        The delta line, or an empty string on round 1 where there is nothing
-        to compare against.
-    """
-    if round_number <= 1:
-        return ""
-    parts = [
-        f"✔ {len(match.resolved)} resolved",
-        f"**{len(match.new)} new**",
-    ]
-    # A regressed finding was resolved and came back, so it is emphatically not
-    # unchanged — and the open table already labels it "↩ regressed". Folding it
-    # into the unchanged count made the two contradict each other.
-    if match.regressed:
-        parts.append(f"↩ {len(match.regressed)} regressed")
-    parts.append(f"{len(match.carried)} unchanged since round {round_number - 1}")
-    return " · ".join(parts)
-
-
 def _summary_section(*, result: ReviewResult) -> str:
     """Render the one-line summary plus severity-marked walkthrough bullets.
 
@@ -275,40 +198,6 @@ def _summary_bullet(*, text: str, finding_ref: str, result: ReviewResult) -> str
     if finding is None or finding.severity not in {Severity.P1, Severity.P2}:
         return f"- {safe}"
     return f"- {_SEVERITY_EMOJI[finding.severity]} **{safe}**"
-
-
-def _reasoning_section(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
-    """Render the model's verdict reasoning and the files it points at.
-
-    The derivation rubric is deliberately *not* here: it explains the readiness
-    pill and is rendered directly under it by :func:`_verdict_explainer`.
-
-    Args:
-        result: Current review result.
-        verdict: Readiness verdict derived from the open findings.
-
-    Returns:
-        The reasoning section, or an empty string when there is nothing to
-        explain (no reasoning and nothing open).
-    """
-    reasoning = result.verdict_reasoning
-    has_reasoning = reasoning is not None and not reasoning.is_empty
-    if not has_reasoning and verdict is ReviewVerdict.READY:
-        return ""
-
-    lines = [f"### {_REASONING_HEADINGS[verdict]}"]
-    if reasoning is not None:
-        for paragraph in (reasoning.deciding_factor, reasoning.failure_mechanism):
-            text = sanitize_comment_text(paragraph, limit=2000).strip()
-            if text:
-                lines.extend(["", text])
-    if reasoning is not None and reasoning.files_needing_attention:
-        files = " · ".join(
-            f"`{sanitize_comment_text(path, limit=200)}`"
-            for path in reasoning.files_needing_attention
-        )
-        lines.extend(["", f"**Files needing attention:** {files}"])
-    return "\n".join(lines)
 
 
 def _tiles_section(*, records: tuple[FindingRecord, ...]) -> str:

@@ -10,6 +10,9 @@ Two blocking issues remain; the session fix landed.
 
 ### Why it's blocked
 
+> [!NOTE]
+> **No reasoning was returned for this verdict.** It is derived from 1 open 🔴 P1 blocker: `src/auth/session.py:31` Unknown session status grants access. <sub>Verdict is derived: open 🔴 P1 → Blocked · else open 🟠 P2 → Changes requested · else 🟡 P3 → Nits only · else ✅ Ready.</sub>
+
 ### Findings · Round 3 · `0d15ea5` · coverage n/a · 2 open · 0 fixed this round
 
 <sub>Convergence score 14.80</sub>

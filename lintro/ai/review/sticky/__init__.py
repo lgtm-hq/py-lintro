@@ -14,7 +14,9 @@ it:
 3. ``Summary`` — headline plus walkthrough bullets, severity-marked when a
    bullet is tied to an open P1/P2
 4. ``Why it's blocked`` — the model's reasoning and the files needing
-   attention
+   attention. When that reasoning is missing, or names nothing blocking
+   under a blocking verdict, a notice names the open findings that decided
+   the verdict instead (#3692, ADR-0010)
 5. the one-line rows: degraded inline posting, dropped suggestions, limited
    coverage, cross-chunk contradictions
 6. ``Findings · Round N`` — the delta table, one row per open finding and per
@@ -31,12 +33,8 @@ A state-only re-render (``body.state_sections``) is the same list minus every
 section that describes a run that did not happen: summary, reasoning, the
 prompt panel and the *This run* badges.
 
-Some renderers in ``sections`` and ``findings`` are not on either list —
-``_readiness_pill``, ``_verdict_explainer``, ``_delta_line`` and
-``_open_findings_section``, whose content the ``Findings`` table and the
-header absorbed in the #2157 redesign. They are left where the split found
-them: reviving or deleting a section is a comment-design decision (#1905), and
-this package's job is to render whichever set that design settles on.
+No section renderer is kept off both lists: the sections the #2157 redesign
+folded into the ``Findings`` table and the header were deleted in #3692.
 
 One invariant the renderer enforces, not implemented here:
 
@@ -52,8 +50,9 @@ Collapsibles are *not* flat. ``🕘 Run history`` is one top-level
 flat is the degraded fold-in, which inlines finding detail rather than adding
 a second collapsible layer of its own.
 
-The modules underneath are layered: ``cells`` formats one value, ``sections`` /
-``findings`` / ``history`` render one block, ``body`` orders those blocks into
+The modules underneath are layered: ``cells`` formats one value,
+``sections`` / ``reasoning`` / ``findings`` / ``history`` render one block,
+``body`` orders those blocks into
 :class:`~lintro.ai.review.github_render.Section` lists, and ``assembly`` hands
 them to the shared ``assemble`` pipeline (#2304).
 """
