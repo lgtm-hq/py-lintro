@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import pytest
 from assertpy import assert_that
@@ -354,3 +354,43 @@ def test_configured_named_home_expands() -> None:
     assert_that(option_path_value(f"~{account.pw_name}/x")).is_equal_to(
         str(Path(account.pw_dir) / "x"),
     )
+
+
+@pytest.mark.parametrize(
+    ("flavour", "path", "expected"),
+    [
+        (PureWindowsPath, "/abs/@b.ts", "/abs/@b.ts"),
+        (PureWindowsPath, "\\abs\\-e.py", "\\abs\\-e.py"),
+        (PureWindowsPath, "C:@b.ts", "C:@b.ts"),
+        (PureWindowsPath, "C:\\abs\\-e.py", "C:\\abs\\-e.py"),
+        (PureWindowsPath, "\\\\server\\share\\@b.ts", "\\\\server\\share\\@b.ts"),
+        (PureWindowsPath, "//server/share/-e.py", "//server/share/-e.py"),
+        (PureWindowsPath, "\\\\-e.py", "\\\\-e.py"),
+        (PureWindowsPath, "@b.ts", "./@b.ts"),
+        (PureWindowsPath, "-e.py", "./-e.py"),
+        (PurePosixPath, "/abs/@b.ts", "/abs/@b.ts"),
+        (PurePosixPath, "\\abs\\-e.py", "./\\abs\\-e.py"),
+        (PurePosixPath, "C:@b.ts", "C:@b.ts"),
+        (PurePosixPath, "@b.ts", "./@b.ts"),
+    ],
+)
+def test_anchored_paths_keep_their_target_on_either_os(
+    flavour: type[PurePath],
+    path: str,
+    expected: str,
+) -> None:
+    r"""A drive or root is never moved under the working directory.
+
+    On Windows a single leading slash or backslash is drive-rooted and
+    ``os.path.isabs`` rejects it from Python 3.13; ``C:x`` is drive-relative
+    and ``\\\\server`` is UNC. A ``./`` would point any of them at another file.
+    On POSIX a backslash is a file-name character, so the name is guarded.
+
+    Args:
+        flavour: Path rules of the OS under test.
+        path: Candidate argument.
+        expected: Argument lintro hands to the tool.
+    """
+    assert_that(option_safe_path(path, flavour=flavour)).is_equal_to(expected)
+    assert_that(option_safe_paths([path], flavour=flavour)).is_equal_to([expected])
+    assert_that(option_path_value(path, flavour=flavour)).is_equal_to(expected)
