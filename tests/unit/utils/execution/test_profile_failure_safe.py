@@ -37,7 +37,8 @@ def _context(tmp_path: Path, fake_logger: Any, *, output_format: str) -> RunCont
         selection_action=Action.CHECK,
         dry_run_preview=False,
         output_manager=MagicMock(
-            run_dir=tmp_path, results_file=tmp_path / "results.json"
+            run_dir=tmp_path,
+            results_file=tmp_path / "results.json",
         ),
         logger=fake_logger,
         lintro_config=get_config(),

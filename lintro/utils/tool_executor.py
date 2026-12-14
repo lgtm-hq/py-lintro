@@ -152,8 +152,8 @@ def build_run_context(
     setup_execution_logging(output_manager.run_dir, debug=debug)
 
     from lintro.config.config_loader import get_config
-    from lintro.config.profile_setting import resolve_profile
     from lintro.utils.console import create_logger
+    from lintro.utils.profile_setting import resolve_profile
 
     # Explicit non-grid formats that must emit a single clean, parseable
     # document on stdout. For these we route all decorative console UI to

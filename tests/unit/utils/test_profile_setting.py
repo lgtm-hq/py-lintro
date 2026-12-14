@@ -10,10 +10,10 @@ from assertpy import assert_that
 from loguru import logger
 from pydantic import ValidationError
 
-from lintro.config import profile_setting
 from lintro.config.config_loader import _parse_execution_config, clear_config_cache
 from lintro.config.execution_config import ExecutionConfig
-from lintro.config.profile_setting import (
+from lintro.utils import profile_setting
+from lintro.utils.profile_setting import (
     PROFILE_ENV_VAR,
     profile_from_env,
     resolve_profile,
