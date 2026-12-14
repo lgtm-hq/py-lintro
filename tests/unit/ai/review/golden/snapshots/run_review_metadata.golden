@@ -69,6 +69,7 @@
   "verification": {
     "enabled": false,
     "selected": 0,
+    "cut": [],
     "confirmed": 0,
     "refuted": 0,
     "downgraded": 0,

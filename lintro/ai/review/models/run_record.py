@@ -129,6 +129,7 @@ class RunRecord:
             ("downgraded_p2", outcome.downgraded_p2),
             ("refuted", outcome.refuted),
             ("verified", outcome.verified),
+            ("verification_cut", list(outcome.verification_cut)),
             ("dropped_outside_diff", outcome.dropped_outside_diff),
             ("cost_basis", usage.cost_basis),
             ("context", usage.context),
@@ -317,6 +318,13 @@ def _reported_models(value: Any) -> tuple[ReportedModel, ...]:
     return tuple(parsed)
 
 
+def _string_tuple(value: Any) -> tuple[str, ...]:
+    """Parse a stored list of labels, dropping anything that is not a string."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
+
+
 def _unreported_models(value: Any) -> tuple[str, ...]:
     """Keep silent requests; malformed claims stay disallowed, never disappear."""
     if not isinstance(value, list):
@@ -429,6 +437,7 @@ def _outcome_from_payload(*, payload: dict[str, Any]) -> RunOutcome:
         downgraded_p2=coerce_int(payload.get("downgraded_p2")),
         refuted=coerce_int(payload.get("refuted")),
         verified=coerce_int(payload.get("verified")),
+        verification_cut=_string_tuple(payload.get("verification_cut")),
         dropped_outside_diff=coerce_int(payload.get("dropped_outside_diff")),
         resolved=_optional_count(payload.get("resolved")),
         open_after=_optional_count(payload.get("open_after")),

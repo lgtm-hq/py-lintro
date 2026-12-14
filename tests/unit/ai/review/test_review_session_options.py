@@ -68,7 +68,7 @@ EXPECTED_SESSION_DEFAULTS: dict[str, object] = {
     "state_pr": None,
     "stop": None,
     "synthesis": None,
-    "verify": ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+    "verify": ReviewVerifyMode.P1_AND_INLINE_P2,
     "verify_moved_findings": True,
 }
 

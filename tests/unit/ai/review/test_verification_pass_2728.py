@@ -2,7 +2,8 @@
 
 One provider call per round, after synthesis and before the severity gates,
 asks the model to *refute* the findings that decide the verdict: every P1
-and, by default, every low-confidence finding. Refuted findings leave the
+and, by default, every P2 that posts inline, then low-confidence findings
+while slots remain (#3698). Refuted findings leave the
 round with their evidence recorded; a P1 whose failure scenario did not hold
 becomes P2 with its own downgrade reason; everything else is kept and marked
 verified. The pass is fail-soft and never touches custom-agent findings.
@@ -172,7 +173,7 @@ async def _pass(
     findings: list[ReviewFinding],
     content: str | None = None,
     error: Exception | None = None,
-    mode: ReviewVerifyMode = ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+    mode: ReviewVerifyMode = ReviewVerifyMode.P1_AND_INLINE_P2,
     stop: asyncio.Event | None = None,
     prompts: list[str] | None = None,
 ) -> tuple[Any, AsyncMock]:
@@ -218,8 +219,8 @@ async def _pass(
 # --- selection ----------------------------------------------------------------
 
 
-def test_selection_takes_p1s_first_then_low_confidence_by_band() -> None:
-    """P1s lead regardless of confidence; low-confidence P2s precede P3s."""
+def test_selection_takes_p1s_first_then_inline_p2s_then_low_confidence() -> None:
+    """P1s lead regardless of confidence; inline P2s precede low-confidence rows."""
     findings = [
         _finding(severity=Severity.P3, confidence="low"),
         _finding(severity=Severity.P2, confidence="low"),
@@ -230,10 +231,10 @@ def test_selection_takes_p1s_first_then_low_confidence_by_band() -> None:
 
     indices = select_for_verification(
         findings=findings,
-        mode=ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+        mode=ReviewVerifyMode.P1_AND_INLINE_P2,
     )
 
-    assert_that(indices).is_equal_to((3, 4, 1, 0))
+    assert_that(indices).is_equal_to((3, 4, 2, 1, 0))
 
 
 def test_p1_mode_selects_only_p1s_and_off_selects_nothing() -> None:
@@ -258,7 +259,7 @@ def test_questions_are_never_selected() -> None:
     assert_that(
         select_for_verification(
             findings=findings,
-            mode=ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+            mode=ReviewVerifyMode.P1_AND_INLINE_P2,
         ),
     ).is_empty()
 
@@ -271,7 +272,7 @@ def test_selection_is_capped_with_the_least_consequential_cut_first() -> None:
 
     indices = select_for_verification(
         findings=findings,
-        mode=ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+        mode=ReviewVerifyMode.P1_AND_INLINE_P2,
     )
 
     assert_that(indices).is_length(MAX_VERIFICATION_FINDINGS)
@@ -708,9 +709,9 @@ async def test_a_finding_without_a_verdict_stays_unverified() -> None:
 
 
 async def test_unselected_findings_pass_through_untouched() -> None:
-    """A high-confidence P2 is neither sent nor changed."""
+    """A high-confidence P3 is neither sent nor changed."""
     prompts: list[str] = []
-    untouched = _finding(severity=Severity.P2, title="Untouched")
+    untouched = _finding(severity=Severity.P3, title="Untouched")
     result, _call = await _pass(
         findings=[untouched, _finding()],
         content=_answer((1, "unrefuted", "")),
@@ -726,9 +727,9 @@ async def test_unselected_findings_pass_through_untouched() -> None:
 
 
 async def test_nothing_selected_makes_no_call() -> None:
-    """A round with no P1 and no low-confidence finding costs nothing."""
+    """A round with no P1, inline P2 or low-confidence finding costs nothing."""
     result, call = await _pass(
-        findings=[_finding(severity=Severity.P2)],
+        findings=[_finding(severity=Severity.P3)],
     )
 
     call.assert_not_awaited()
@@ -856,7 +857,7 @@ def _run(
     *,
     chunk: str,
     verification: str | None = None,
-    verify: ReviewVerifyMode = ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+    verify: ReviewVerifyMode = ReviewVerifyMode.P1_AND_INLINE_P2,
     verification_prompts: list[str] | None = None,
 ) -> Any:
     """Run a one-chunk review with the verification call answered apart.
@@ -1268,14 +1269,7 @@ async def test_the_depth_3_sweep_parses_ungated_like_the_chunk_pass() -> None:
 # --- config -------------------------------------------------------------------
 
 
-def test_verify_defaults_to_p1_and_low_confidence() -> None:
-    """The default re-checks every P1 and every low-confidence finding."""
-    assert_that(ReviewConfig().verify).is_equal_to(
-        ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
-    )
-
-
-@pytest.mark.parametrize("value", ["off", "p1", "p1+low-confidence"])
+@pytest.mark.parametrize("value", ["off", "p1", "p1+inline-p2"])
 def test_verify_accepts_each_documented_value(value: str) -> None:
     """Every documented mode parses from its config spelling.
 
