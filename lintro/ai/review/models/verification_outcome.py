@@ -50,8 +50,11 @@ class VerificationSummary:
 
     Attributes:
         enabled: Whether the pass was configured to run.
-        selected: Findings put to the verifier (P1s and low-confidence ones,
-            per ``review.verify``).
+        selected: Findings put to the verifier (P1s, inline P2s and
+            low-confidence ones, per ``review.verify``).
+        cut: Eligible findings the per-call cap left unverified, each named
+            as ``"<severity> <file>:<line>"`` (#3698), so a cut is never read
+            as a pass.
         confirmed: Findings the verifier could not refute.
         refuted: Findings the verifier refuted, dropped from the round.
         downgraded: P1s whose failure scenario did not hold, moved to P2.
@@ -67,6 +70,7 @@ class VerificationSummary:
 
     enabled: bool = False
     selected: int = 0
+    cut: tuple[str, ...] = field(default_factory=tuple)
     confirmed: int = 0
     refuted: int = 0
     downgraded: int = 0
@@ -81,9 +85,10 @@ class VerificationSummary:
         """Serialize for the JSON output.
 
         Returns:
-            JSON-serializable mapping.
+            JSON-serializable mapping. ``cut`` is written only when the cap
+            left a finding out, so an uncut round serializes as before.
         """
-        return {
+        payload: dict[str, Any] = {
             "enabled": self.enabled,
             "selected": self.selected,
             "confirmed": self.confirmed,
@@ -96,3 +101,6 @@ class VerificationSummary:
             "output_tokens": self.output_tokens,
             "cost_estimate": self.cost_estimate,
         }
+        if self.cut:
+            payload["cut"] = list(self.cut)
+        return payload
