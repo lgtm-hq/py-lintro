@@ -203,6 +203,70 @@ class _FakeTool(BaseToolPlugin):
         )
 
 
+class _InertTool(BaseToolPlugin):
+    """A second, independent tool that finds nothing to check.
+
+    Selecting it next to the fake tool makes the executor take the parallel
+    dispatcher, which a run of a single tool never does.
+    """
+
+    @property
+    def definition(self) -> ToolDefinition:
+        """Return the inert tool's definition.
+
+        Returns:
+            A checker for a file type the project does not contain.
+        """
+        return ToolDefinition(
+            name="inert",
+            description="inert checker",
+            file_patterns=["*.inert"],
+            claims=[Claim(patterns=["*.inert"], capabilities={Cap.CHECK})],
+            partitionable=True,
+        )
+
+    def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Report that no file matched.
+
+        Args:
+            paths: Ignored.
+            options: Ignored.
+
+        Returns:
+            A no-files result.
+        """
+        return ToolResult.from_outcome(ToolOutcome(execution=NoFiles()), name="inert")
+
+    def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Report that no file matched.
+
+        Args:
+            paths: Ignored.
+            options: Ignored.
+
+        Returns:
+            A no-files result.
+        """
+        return self.check(paths, options)
+
+
+#: The real parallel dispatcher, captured before any test wraps it.
+_DISPATCH_PARALLEL = te._execute_tools_parallel
+
+
+def _fake(artifact: RunArtifact) -> ToolResult:
+    """Return the fake tool's result from a run that may hold other tools.
+
+    Args:
+        artifact: The run artifact.
+
+    Returns:
+        The result reported under the fake tool's name.
+    """
+    (result,) = [r for r in artifact.tool_results if r.name == "fake"]
+    return result
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Create a project with one clean and one flagged file, and a cache.
@@ -241,6 +305,10 @@ def _run(
 ) -> RunArtifact:
     """Run the fake tool once through ``execute_run``.
 
+    A parallel run also selects an inert second tool, since the executor
+    dispatches a single tool sequentially, and checks that the parallel
+    dispatcher ran both.
+
     Args:
         monkeypatch: Isolates the executor's tool boundaries.
         project: Project directory to check.
@@ -254,14 +322,22 @@ def _run(
     Returns:
         The run artifact.
     """
-    tool = _FakeTool(**fake)
+    tools: dict[str, BaseToolPlugin] = {"fake": _FakeTool(**fake)}
+    if parallel:
+        tools["inert"] = _InertTool()
+    dispatched: list[list[str]] = []
 
     def configure(*, tool: Any, **_kwargs: Any) -> Any:
         clone = tool.copy_for_execution()
         clone.set_options(incremental=incremental)
         return clone
 
-    monkeypatch.setattr(tool_manager, "get_tool", lambda _name: tool)
+    def dispatch_parallel(**kwargs: Any) -> list[ToolResult]:
+        dispatched.append(sorted(kwargs["tools_to_run"]))
+        return _DISPATCH_PARALLEL(**kwargs)
+
+    monkeypatch.setattr(tool_manager, "get_tool", tools.__getitem__)
+    monkeypatch.setattr(te, "_execute_tools_parallel", dispatch_parallel)
     monkeypatch.setattr(
         tool_manager,
         "get_parallel_batches",
@@ -272,7 +348,7 @@ def _run(
     monkeypatch.setattr(
         te,
         "get_tools_to_run",
-        lambda *_args, **_kwargs: ToolsToRunResult(to_run=["fake"]),
+        lambda *_args, **_kwargs: ToolsToRunResult(to_run=list(tools)),
     )
     config = LintroConfig()
     config.execution.parallel = parallel
@@ -287,10 +363,10 @@ def _run(
         lintro_config=config,
         clean_stdout_output=True,
     )
-    return te.execute_run(
+    artifact = te.execute_run(
         ctx=ctx,
         paths=[str(project)],
-        tools="fake",
+        tools=",".join(tools),
         tool_options=None,
         exclude=None,
         include_venv=False,
@@ -300,6 +376,8 @@ def _run(
         run_gates=False,
         incremental=incremental,
     )
+    assert_that(dispatched).is_equal_to([sorted(tools)] if parallel else [])
+    return artifact
 
 
 PARALLEL = pytest.mark.parametrize(
@@ -349,7 +427,7 @@ def test_files_are_checked_once_the_tool_runs_after_an_early_result(
 
     _run(monkeypatch, project, behaviour=_clean, parallel=parallel, handed=handed)
 
-    assert_that(first.tool_results[0].unavailable_reason).is_equal_to(refusal.reason)
+    assert_that(_fake(first).unavailable_reason).is_equal_to(refusal.reason)
     assert_that(handed).is_equal_to([BOTH])
 
 
@@ -422,7 +500,7 @@ def test_an_exception_mid_run_records_nothing(
 
     _run(monkeypatch, project, behaviour=_clean, parallel=parallel, handed=handed)
 
-    assert_that(first.tool_results[0].success).is_false()
+    assert_that(_fake(first).success).is_false()
     assert_that(handed).is_equal_to([BOTH, BOTH])
 
 
@@ -476,7 +554,7 @@ def test_a_clean_run_is_not_repeated_while_files_are_unchanged(
     (project / "good.txt").write_text("good, and longer\n")
     _run(monkeypatch, project, behaviour=_clean, parallel=parallel, handed=handed)
 
-    assert_that(second.tool_results[0].no_files).is_true()
+    assert_that(_fake(second).no_files).is_true()
     assert_that(second.exit_code).is_equal_to(0)
     assert_that(handed).is_equal_to([BOTH, ["good.txt"]])
 
@@ -507,7 +585,7 @@ def test_an_unchanged_file_with_a_finding_is_reported_again(
     )
 
     assert_that(handed).is_equal_to([BOTH, ["bad.txt"]])
-    assert_that(again.tool_results[0].issues_count).is_equal_to(1)
+    assert_that(_fake(again).issues_count).is_equal_to(1)
     assert_that(again.exit_code).is_equal_to(1)
 
 
@@ -538,7 +616,7 @@ def test_a_tool_that_is_not_incremental_cacheable_checks_everything(
     ]
 
     assert_that(handed).is_equal_to([BOTH, BOTH])
-    assert_that(runs[1].tool_results[0].output).is_equal_to(incremental_note("fake"))
+    assert_that(_fake(runs[1]).output).is_equal_to(incremental_note("fake"))
 
 
 @PARALLEL
@@ -1052,14 +1130,14 @@ def test_a_tool_the_version_gate_stops_is_checked_once_it_can_run(
     upgraded = _run(monkeypatch, project, parallel=parallel, handed=handed)
     again = _run(monkeypatch, project, parallel=parallel, handed=handed)
 
-    stopped_result = first.tool_results[0]
+    stopped_result = _fake(first)
     assert_that(stopped_result.skipped or stopped_result.unavailable).is_true()
     assert_that(stopped_result.no_files).is_false()
-    assert_that(strict.tool_results[0].unavailable).is_true()
-    assert_that(strict.tool_results[0].no_files).is_false()
+    assert_that(_fake(strict).unavailable).is_true()
+    assert_that(_fake(strict).no_files).is_false()
     assert_that(strict.exit_code).is_equal_to(1)
     assert_that(upgraded.exit_code).is_equal_to(0)
-    assert_that(again.tool_results[0].no_files).is_true()
+    assert_that(_fake(again).no_files).is_true()
     assert_that(handed).is_equal_to([BOTH])
 
 
