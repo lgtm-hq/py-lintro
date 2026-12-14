@@ -105,5 +105,10 @@ def parse_pydoclint_output(output: str | None) -> list[PydoclintIssue]:
                 )
         else:
             logger.debug(f"Line did not match pydoclint pattern: {line}")
+            if not line[0].isspace():
+                # An unrecognised unindented line is a header this parser
+                # cannot read, such as a file name split by a line separator.
+                # Findings after it must not land on the previous file.
+                current_file = None
 
     return issues
