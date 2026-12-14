@@ -54,7 +54,8 @@ from lintro.tools.core.install_strategies.npm_companions import (
 )
 from lintro.tools.core.install_strategies.npm_strategy import (
     NpmStrategy,
-    project_pin_note,
+    ProjectPin,
+    project_pin,
     whole_project_install_root,
 )
 from lintro.tools.core.install_strategies.package_names import script_tool_name
@@ -166,7 +167,11 @@ def resolve_version_command(
     if _is_wrapper_probe(command):
         return command
     if probes_global_target(tool, context=context):
-        found = _which_outside_node_modules(command[0])
+        project = context.environment.node_project
+        found = _which_outside_node_modules(
+            command[0],
+            project_root=project.root if project is not None else None,
+        )
         return [found, *command[1:]] if found is not None else command
 
     from lintro.plugins.execution_preparation import get_executable_command
@@ -207,39 +212,98 @@ def probes_global_target(tool: ManifestTool, *, context: RuntimeContext) -> bool
     )
 
 
-def _which_outside_node_modules(binary: str) -> str | None:
+def _which_outside_node_modules(
+    binary: str,
+    *,
+    project_root: Path | None,
+) -> str | None:
     """Find *binary* on PATH, skipping every ``node_modules/.bin`` directory.
 
     No Node package manager installs globally into a ``node_modules/.bin``
     (npm uses ``<prefix>/bin``, bun ``~/.bun/bin``, pnpm ``PNPM_HOME``,
     yarn its own bin directory). Such a directory is on PATH only inside a
-    package script, where it is the project's.
+    package script, where it is the project's. A PATH entry is skipped when
+    either its spelling or the directory it resolves to is one, so a
+    symlinked alias of the project's ``node_modules/.bin`` does not count
+    (#3644). An executable that resolves into the project's own
+    ``node_modules`` is skipped too, whichever directory links to it. The
+    search goes on through later entries, so a global install behind a
+    skipped one is still found; a global executable that is itself a
+    symlink into the global package directory, a Homebrew formula or a
+    launcher script outside the project all count.
 
     Args:
         binary: Executable name.
+        project_root: Root of the enclosing Node project, when there is one.
 
     Returns:
-        The executable's path, or None when only a ``node_modules/.bin``
-        has it, or nothing does.
+        The executable's path, or None when nothing outside the project's
+        ``node_modules`` has it.
     """
-    entries = os.environ.get("PATH", "").split(os.pathsep)
-    kept = [entry for entry in entries if entry and not _is_node_modules_bin_dir(entry)]
-    if not kept:
-        return None
-    return shutil.which(binary, path=os.pathsep.join(kept))
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or _is_node_modules_bin_dir(Path(entry)):
+            continue
+        canonical = _canonical(Path(entry))
+        if canonical is None or _is_node_modules_bin_dir(canonical):
+            continue
+        found = shutil.which(binary, path=entry)
+        if found is None:
+            continue
+        target = _canonical(Path(found))
+        if target is None or _inside_project_node_modules(target, project_root):
+            continue
+        return found
+    return None
 
 
-def _is_node_modules_bin_dir(entry: str) -> bool:
-    """Return whether a PATH entry is a ``node_modules/.bin`` directory.
+def _canonical(path: Path) -> Path | None:
+    """Resolve every symlink in *path*.
 
     Args:
-        entry: One PATH entry.
+        path: A PATH entry or an executable found in one.
 
     Returns:
-        True when the entry ends in ``node_modules/.bin``.
+        The canonical path, or None when it cannot be resolved: a broken
+        link, a symlink loop, or a component that cannot be read. Nothing
+        runs from such an entry, so callers skip it.
     """
-    path = Path(entry)
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+
+def _is_node_modules_bin_dir(path: Path) -> bool:
+    """Return whether a directory is a ``node_modules/.bin`` directory.
+
+    Args:
+        path: A PATH entry, as written or resolved.
+
+    Returns:
+        True when the path ends in ``node_modules/.bin``.
+    """
     return path.name == ".bin" and path.parent.name == "node_modules"
+
+
+def _inside_project_node_modules(target: Path, project_root: Path | None) -> bool:
+    """Return whether a resolved executable lives in the project's packages.
+
+    Args:
+        target: Canonical path of an executable.
+        project_root: Root of the enclosing Node project, or None.
+
+    Returns:
+        True when *target* is under a ``node_modules`` directory inside the
+        project, including a nested workspace package's.
+    """
+    root = _canonical(project_root) if project_root is not None else None
+    if root is None:
+        return False
+    try:
+        relative = target.relative_to(root)
+    except ValueError:
+        return False
+    return "node_modules" in relative.parts
 
 
 def is_resolved_command_discoverable(command: Sequence[str]) -> bool:
@@ -419,12 +483,17 @@ class ToolInstaller:
             installed_version: The tool's installed version.
             upgrade: Whether to upgrade if below the recommended version.
         """
+        # The project's own pin is checked before lintro's recommendation: an
+        # installed version above the recommendation can still be outside
+        # what the project declares (#3644).
+        pin = project_pin(self._context.environment, tool)
+        if pin is not None:
+            self._plan_project_pinned(plan, tool, installed_version, pin)
+            return
         meets_min = self._version_meets_minimum(installed_version, tool.min_version)
         if self._version_meets_minimum(installed_version, tool.version):
             if not self._plan_companions(plan, tool, installed_version):
                 plan.already_ok.append(tool)
-            return
-        if meets_min and self._keeps_project_pin(plan, tool, installed_version):
             return
         if not upgrade and (meets_min or tool.min_version == tool.version):
             plan.outdated.append((tool, installed_version))
@@ -442,40 +511,49 @@ class ToolInstaller:
         plan.to_upgrade.append((tool, installed_version, hint))
         self._note_project_install(plan, tool, hint)
 
-    def _keeps_project_pin(
+    def _plan_project_pinned(
         self,
         plan: InstallPlan,
         tool: ManifestTool,
         installed_version: str,
-    ) -> bool:
-        """Plan a tool installed at the project's own pin, not lintro's.
+        pin: ProjectPin,
+    ) -> None:
+        """Plan an installed tool whose project pin wins over lintro's.
 
-        The project declares the tool at another version than lintro's, at
-        or above lintro's minimum, and the installed version is one the
-        declaration allows. The project's pin wins (#3644): the tool counts
-        as installed, its companions are still brought into place, and the
-        plan notes the difference. ``lintro install`` and ``--upgrade``
-        plan it alike.
+        When the installed version is one the declaration allows, the tool
+        counts as installed and its companions are still brought into place.
+        Otherwise, whether the installed version is newer or older than the
+        pin, the project's dependencies are restored exactly as for a
+        declared tool that is missing, with each undeclared companion added
+        at lintro's pin (#3644). Either way the plan notes the difference,
+        and ``lintro install`` and ``--upgrade`` plan it alike.
 
         Args:
             plan: Plan to add to.
-            tool: Installed tool, below lintro's recommended version.
+            tool: Installed tool.
             installed_version: The tool's installed version.
-
-        Returns:
-            True when the rule applied and the tool is planned.
+            pin: The project's pin of the tool.
         """
-        note = project_pin_note(
-            self._context.environment,
-            tool,
-            installed=installed_version,
+        plan.project_pin_notes[tool.name] = pin.note
+        if pin.admits(installed_version):
+            if not self._plan_companions(plan, tool, installed_version):
+                plan.already_ok.append(tool)
+            return
+        skip_reason = self._check_prerequisites(tool)
+        if skip_reason:
+            plan.manual.append((tool, skip_reason))
+            return
+        hint = self._get_install_command(tool)
+        if self._is_manual_hint(hint):
+            plan.manual.append((tool, hint))
+            return
+        plan.to_install.append((tool, hint))
+        self._note_project_install(plan, tool, hint)
+        plan.project_pin_notes[tool.name] = (
+            f"{pin.package} {installed_version} is installed but package.json "
+            f"declares {pin.declared}; `{hint}` restores the declared version, "
+            f"and {pin.note}"
         )
-        if note is None:
-            return False
-        plan.project_pin_notes[tool.name] = note
-        if not self._plan_companions(plan, tool, installed_version):
-            plan.already_ok.append(tool)
-        return True
 
     def _plan_companions(
         self,
@@ -600,9 +678,9 @@ class ToolInstaller:
         if added and env.node_project is not None:
             plan.package_json_additions[tool.name] = (env.node_project.root, added)
         if root is not None or added:
-            note = project_pin_note(env, tool)
-            if note is not None:
-                plan.project_pin_notes[tool.name] = note
+            pin = project_pin(env, tool)
+            if pin is not None:
+                plan.project_pin_notes[tool.name] = pin.note
 
     def _check_prerequisites(self, tool: ManifestTool) -> str | None:
         """Check if prerequisites for installing a tool are met.
@@ -1036,7 +1114,8 @@ class ToolInstaller:
 
         Returns:
             InstallResult with SUCCESS, NOT_DISCOVERABLE, STILL_OUTDATED, or
-            INCOMPLETE when a companion is still not in place (#3644).
+            INCOMPLETE when a companion is still not in place or the tool is
+            still outside the project's pin (#3644).
         """
         if not self._verify_discoverable(tool):
             return InstallResult(
@@ -1059,6 +1138,20 @@ class ToolInstaller:
                 message=(
                     f"Install command succeeded but {tool.name} {installed} "
                     f"is still below minimum {tool.min_version}"
+                ),
+                duration_seconds=duration,
+                command=command,
+            )
+
+        pin = project_pin(self._context.environment, tool)
+        if pin is not None and installed is not None and not pin.admits(installed):
+            return InstallResult(
+                tool=tool,
+                outcome=InstallOutcome.INCOMPLETE,
+                message=(
+                    f"Install command succeeded but {tool.name} {installed} "
+                    f"is still outside the project's declaration "
+                    f"{pin.declared}"
                 ),
                 duration_seconds=duration,
                 command=command,

@@ -1298,10 +1298,13 @@ collect your tools.
 that differs from lintro's recommendation but meets the tool's minimum, the project's
 pin wins: `lintro install` and `lintro install --upgrade` restore the declared version
 (and add any companion the project does not declare), count a tool installed at that
-version as installed, and print the difference as a note rather than a failure:
+version as installed, and print the difference as a note rather than a failure. The
+declaration is checked before lintro's own recommendation, so an installed version
+outside it, newer or older, is restored the same way as a missing one, and an install
+that still leaves it outside is reported as `PARTIAL`:
 
 ```console
-$ lintro install html-validate --upgrade
+$ lintro install html_validate --upgrade
   Node package manager: npm (from lockfile) → project dev dependency
   …
   Already installed: 1 tools
@@ -1442,11 +1445,14 @@ present at this release's pins. The one exception is a package the project's
 
 **`--global` looks only at the global target.** Under `--global` inside a Node project,
 an npm tool counts as installed only when it resolves from `PATH` outside every
-`node_modules/.bin` directory, as a run outside the project would find it. A tool the
-project's `node_modules` holds is therefore installed globally too, with its companions,
-instead of being reported as already installed. This applies to every npm-managed tool
-(prettier, markdownlint-cli2 and the others), not only tools with companions; an install
-from Homebrew or another prefix on `PATH` still counts.
+`node_modules/.bin` directory, as a run outside the project would find it. A `PATH`
+entry that is a symlink to such a directory is skipped too, as is an executable that
+resolves into the project's own `node_modules`; entries that cannot be resolved (a
+broken link, a symlink loop) are skipped, and the search continues with the next entry.
+A tool the project's `node_modules` holds is therefore installed globally too, with its
+companions, instead of being reported as already installed. This applies to every
+npm-managed tool (prettier, markdownlint-cli2 and the others), not only tools with
+companions; an install from Homebrew or another prefix on `PATH` still counts.
 
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary

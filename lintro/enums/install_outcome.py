@@ -22,9 +22,10 @@ class InstallOutcome(StrEnum):
             ``node_modules/.bin`` binary).
         STILL_OUTDATED: Command succeeded and the tool is discoverable, but
             the probed version is still below ``min_version``.
-        INCOMPLETE: Command succeeded and the tool is in place, but a
+        INCOMPLETE: Command succeeded and the tool is discoverable, but a
             companion package is still missing or at a version the target
-            does not allow (#3644).
+            does not allow, or the tool is still outside the project's own
+            pin (#3644).
         FAILED: Command ran and exited non-zero (or could not be launched).
         TIMED_OUT: Command exceeded the install timeout.
         MANUAL_BLOCKED: No executable command exists in this environment.

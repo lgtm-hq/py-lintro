@@ -88,7 +88,11 @@ for spec in specs:
         json.dumps({"name": name, "version": version}),
         encoding="utf-8",
     )
-    binary = {"@commitlint/cli": "commitlint", "prettier": "prettier"}.get(name)
+    binary = {
+        "@commitlint/cli": "commitlint",
+        "prettier": "prettier",
+        "html-validate": "html-validate",
+    }.get(name)
     if binary is not None:
         cli = package / "cli.js"
         cli.write_text(f"#!/bin/sh\\necho {version}\\n", encoding="utf-8")
@@ -286,19 +290,19 @@ def _installed(modules: Path, package: str) -> str | None:
 
 def _lower_minimum(
     monkeypatch: pytest.MonkeyPatch,
-    sandbox: _Sandbox,
     minimum: str,
+    tool_name: str = "commitlint",
 ) -> None:
-    """Make the registry the CLI loads accept commitlint from *minimum* up.
+    """Make the registry the CLI loads accept a tool from *minimum* up.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
-        sandbox: The sandbox.
         minimum: The minimum version to set.
+        tool_name: Manifest name of the tool.
     """
     real = ManifestRegistry.load()
     tools = {tool.name: tool for tool in real.all_tools(include_dev=True)}
-    tools["commitlint"] = replace(sandbox.tool, min_version=minimum)
+    tools[tool_name] = replace(real.get(tool_name), min_version=minimum)
     patched = ManifestRegistry(
         tools=tools,
         language_map=real.language_map,
@@ -714,7 +718,7 @@ def test_stale_declared_cli_is_restored_not_repinned(
     """
     sandbox.run_manager("npm", *_DEV_ADD["npm"], f"{_CLI}@1.0.0")
     sandbox.declare({_CLI: f"^{sandbox.tool.version}"})
-    _lower_minimum(monkeypatch, sandbox, "2.0.0")
+    _lower_minimum(monkeypatch, "2.0.0")
 
     code, output = _install("npm", *flags)
 
@@ -834,7 +838,7 @@ def test_cli_declared_at_another_version_keeps_it_and_gets_the_preset(
         flags: Extra CLI flags.
         cli_installed: Whether the declared CLI was restored beforehand.
     """
-    _lower_minimum(monkeypatch, sandbox, "1.0.0")
+    _lower_minimum(monkeypatch, "1.0.0")
     sandbox.declare({_CLI: "2.0.0"})
     if cli_installed:
         sandbox.run_manager(manager, "install")
@@ -981,3 +985,234 @@ def test_install_that_leaves_the_preset_out_is_reported_partial(
         f"{_DEV_ADD[manager][0]} {_DEV_ADD[manager][1]} {sandbox.preset_spec}",
     )
     assert_that(output).does_not_contain("All 1 tools installed")
+
+
+# ---------------------------------------------------------------------------
+# Review round 2 of PR #3721
+# ---------------------------------------------------------------------------
+
+
+_DRIFT = pytest.mark.parametrize(
+    "drift",
+    ["newer", "older"],
+    ids=["installed-newer", "installed-older"],
+)
+
+
+@_MANAGERS
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+@_DRIFT
+def test_cli_installed_outside_the_project_pin_is_restored(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    manager: str,
+    flags: tuple[str, ...],
+    drift: str,
+) -> None:
+    """A CLI newer or older than the project's pin is restored to the pin.
+
+    The newer case is the CLI and preset at lintro's own pins, which used to
+    count as installed although the project declares another version.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        manager: Package manager under test.
+        flags: Extra CLI flags.
+        drift: Whether the installed CLI is newer or older than the pin.
+    """
+    _lower_minimum(monkeypatch, "1.0.0")
+    installed = sandbox.tool.version if drift == "newer" else "1.5.0"
+    sandbox.run_manager(
+        manager,
+        *_DEV_ADD[manager],
+        f"{_CLI}@{installed}",
+        sandbox.preset_spec,
+    )
+    sandbox.declare({_CLI: "2.0.0"})
+
+    code, output = _install(manager, *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.project),
+                "argv": [*_DEV_ADD[manager], sandbox.preset_spec],
+            },
+        ],
+    )
+    assert_that(_flat(output)).contains(
+        f"{_CLI} {installed} is installed but package.json declares 2.0.0",
+        "the project's pin is kept",
+    )
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, _CLI)).is_equal_to("2.0.0")
+    assert_that(sandbox.package_json()["devDependencies"]).is_equal_to(
+        {_CLI: "2.0.0", _PRESET: sandbox.preset_pin},
+    )
+    rerun_code, rerun = _install(manager, *flags)
+    assert_that(rerun_code).described_as(rerun).is_equal_to(0)
+    assert_that(rerun).contains("All tools are already installed")
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+@_DRIFT
+def test_tool_without_companions_outside_the_project_pin_is_restored(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    drift: str,
+) -> None:
+    """html-validate drifted either way from its declaration gets ``npm install``.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        flags: Extra CLI flags.
+        drift: Whether the installed version is newer or older than the pin.
+    """
+    _lower_minimum(monkeypatch, "1.0.0", tool_name="html_validate")
+    pin = ManifestRegistry.load().get("html_validate").version
+    installed = pin if drift == "newer" else "1.5.0"
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], f"html-validate@{installed}")
+    sandbox.declare({"html-validate": "2.0.0"})
+
+    result = CliRunner().invoke(
+        install_command,
+        ["html_validate", "--yes", "--node-package-manager", "npm", *flags],
+    )
+
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [{"manager": "npm", "cwd": str(sandbox.project), "argv": ["install"]}],
+    )
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, "html-validate")).is_equal_to("2.0.0")
+    assert_that(_flat(result.output)).contains(
+        f"html-validate {installed} is installed but package.json declares 2.0.0",
+    )
+
+
+def _prepend_path(monkeypatch: pytest.MonkeyPatch, *entries: Path) -> None:
+    """Put *entries* in front of PATH.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        *entries: Directories to search first.
+    """
+    path = os.pathsep.join([*map(str, entries), os.environ["PATH"]])
+    monkeypatch.setenv("PATH", path)
+
+
+@_MANAGERS
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+def test_symlinked_alias_of_the_project_bin_is_not_a_global_install(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    manager: str,
+    flags: tuple[str, ...],
+) -> None:
+    """A PATH alias of ``node_modules/.bin`` does not hide a missing global CLI.
+
+    A broken link and a symlink loop ahead of it are skipped, not fatal.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Temporary directory provided by pytest.
+        manager: Package manager under test.
+        flags: Extra CLI flags.
+    """
+    sandbox.run_manager(
+        manager,
+        *_DEV_ADD[manager],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+    alias = sandbox.project / "tools"
+    alias.symlink_to(sandbox.project / "node_modules" / ".bin")
+    broken = tmp_path / "broken"
+    broken.symlink_to(tmp_path / "nowhere")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    _prepend_path(monkeypatch, broken, loop, alias)
+
+    code, output = _install(manager, "--global", *flags)
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(sandbox.calls()).is_equal_to(
+        [
+            {
+                "manager": manager,
+                "cwd": str(sandbox.workdir),
+                "argv": [*_GLOBAL_ADD[manager], sandbox.cli_spec, sandbox.preset_spec],
+            },
+        ],
+    )
+    modules = _global_modules(sandbox, manager)
+    assert_that(_installed(modules, _CLI)).is_equal_to(sandbox.tool.version)
+
+
+@_MANAGERS
+def test_global_cli_behind_a_symlinked_alias_still_counts(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    manager: str,
+) -> None:
+    """The search goes past the alias and finds the real global install.
+
+    The global executable is itself a symlink into the global package
+    directory, as npm and bun write it, and that still counts.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        manager: Package manager under test.
+    """
+    sandbox.run_manager(manager, *_DEV_ADD[manager], sandbox.cli_spec)
+    sandbox.run_manager(
+        manager,
+        *_GLOBAL_ADD[manager],
+        sandbox.cli_spec,
+        sandbox.preset_spec,
+    )
+    alias = sandbox.project / "tools"
+    alias.symlink_to(sandbox.project / "node_modules" / ".bin")
+    _prepend_path(monkeypatch, alias)
+
+    code, output = _install(manager, "--global")
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that(output).contains("All tools are already installed")
+    assert_that(sandbox.calls()).is_empty()
+
+
+def test_executable_linked_into_the_project_is_not_a_global_install(
+    sandbox: _Sandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A PATH executable that resolves into the project's packages is local.
+
+    Args:
+        sandbox: The sandbox.
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Temporary directory provided by pytest.
+    """
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], sandbox.cli_spec)
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "commitlint").symlink_to(
+        sandbox.project / "node_modules" / ".bin" / "commitlint",
+    )
+    _prepend_path(monkeypatch, links)
+
+    code, output = _install("npm", "--global")
+
+    assert_that(code).described_as(output).is_equal_to(0)
+    assert_that([call["argv"] for call in sandbox.calls()]).is_equal_to(
+        [[*_GLOBAL_ADD["npm"], sandbox.cli_spec, sandbox.preset_spec]],
+    )

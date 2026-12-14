@@ -346,27 +346,49 @@ class NpmStrategy(InstallStrategy):
         return CompanionRepair(command=command, upgrading=upgrading, notes=notes)
 
 
-def project_pin_note(
-    env: InstallEnvironment,
-    tool: ManifestTool,
-    *,
-    installed: str | None = None,
-) -> str | None:
-    """Describe a project pin of the tool that lintro keeps instead of its own.
+@dataclass(frozen=True)
+class ProjectPin:
+    """A project pin of an npm tool that lintro keeps instead of its own.
+
+    Attributes:
+        package: npm package name of the tool.
+        declared: The spec the project's ``package.json`` declares.
+        note: What the plan prints about the kept pin.
+    """
+
+    package: str
+    declared: str
+    note: str
+
+    def admits(self, version: str) -> bool:
+        """Report whether an installed version is one the declaration allows.
+
+        Args:
+            version: The installed version.
+
+        Returns:
+            True only when the declaration is known to allow *version*; an
+            answer lintro cannot read counts as outside the declaration.
+        """
+        return declared_spec_admits(self.declared, version) is True
+
+
+def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | None:
+    """Return the project's pin of the tool when that pin wins over lintro's.
 
     The project declares the tool at an exact-compatible spec naming another
     version that is still at or above lintro's minimum, so the project's pin
-    wins (#3644): lintro restores it rather than stopping, and the plan
-    states the difference as a note.
+    wins (#3644): lintro restores it rather than stopping, whatever version
+    is installed, and the plan states the difference as a note.
 
     Args:
         env: The current install environment.
         tool: Manifest entry of the tool.
-        installed: The installed version, when the tool is installed. The
-            note then applies only if the declaration allows that version.
 
     Returns:
-        The note, or None when the rule does not apply.
+        The pin, or None when the rule does not apply (no Node project, a
+        global install, no declaration, a declaration naming lintro's own
+        version, a range or opaque spec, or a pin below the minimum).
     """
     if tool.install_type != "npm":
         return None
@@ -379,8 +401,6 @@ def project_pin_note(
     )
     if declared is None:
         return None
-    if installed is not None and declared_spec_admits(declared, installed) is not True:
-        return None
     manager, _source = env.node_manager()
     adopt = add_dependency_command(
         manager=manager,
@@ -389,11 +409,12 @@ def project_pin_note(
         ),
         global_install=False,
     )
-    return (
+    note = (
         f"this project declares {pkg} {declared} in package.json and lintro "
         f"recommends {tool.version}; the project's pin is kept. Run "
         f"`{adopt}` to adopt lintro's version."
     )
+    return ProjectPin(package=pkg, declared=declared, note=note)
 
 
 def _declared_spec(env: InstallEnvironment, package: str) -> str | None:
@@ -602,8 +623,8 @@ def _pin_conflict(
       A different version at or above *minimum* is the project's pin and
       wins (#3644): on the install path the manager's install-all command
       restores it and the plan notes the difference
-      (:func:`project_pin_note`). An installed tool at that pin is kept by
-      the installer before any upgrade is planned, so the upgrade path
+      (:func:`project_pin`). An installed tool is checked against that pin
+      by the installer before any upgrade is planned, so the upgrade path
       still explains the difference instead of offering a restore that
       would change nothing (``lintro doctor`` shows this hint). A version
       below *minimum* is a conflict that needs an explicit decision,
