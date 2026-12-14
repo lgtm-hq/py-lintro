@@ -16,7 +16,7 @@ is a projection of the same extraction rules.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +24,7 @@ from lintro.enums.action import Action
 from lintro.enums.severity_level import SeverityLevel
 from lintro.enums.tool_run_status import ToolRunStatus, tool_run_status
 from lintro.formatters.formatter import merge_detected_and_remaining
+from lintro.utils.json_output import verdict_gap_fields
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -129,6 +130,11 @@ class ToolRunSummary:
             fix-incapable tools. Not any one tool's reported fix count: a
             finding one tool fixed and another reintroduced nets out (#1743).
         skip_reason: Why the tool was skipped or unavailable, or ``None``.
+        verdict_gap: Structured keys that stop the tool reading as a plain
+            pass, shared with the JSON report (see
+            :func:`~lintro.utils.json_output.verdict_gap_fields`): ``skipped``,
+            ``unavailable`` and its reason, ``incomplete`` and its reason,
+            ``diagnostics`` and ``notes``. Empty for a clean, complete run.
     """
 
     tool: str
@@ -137,6 +143,7 @@ class ToolRunSummary:
     duration: float | None
     net_resolved: int | None = None
     skip_reason: str | None = None
+    verdict_gap: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the summary to a JSON-compatible dict.
@@ -157,6 +164,9 @@ class ToolRunSummary:
             data["fixed_count"] = self.net_resolved
         if self.skip_reason:
             data["skip_reason"] = self.skip_reason
+        # Additions only: a key above is never overwritten.
+        for key, value in self.verdict_gap.items():
+            data.setdefault(key, value)
         return data
 
 
@@ -301,13 +311,20 @@ def tool_summary_from_result(
         ToolRunSummary: The per-tool summary.
     """
     issue_count = len(issues_for_result(result=result, action=action, scope=scope))
+    status = tool_run_status(result=result, issue_count=issue_count)
+    verdict_gap = verdict_gap_fields(result)
+    if status == ToolRunStatus.PASSED and verdict_gap.get("incomplete"):
+        # An incomplete run (unparsed output, unknown residual) never
+        # inspected everything, so it must not read as a clean pass.
+        status = ToolRunStatus.ERRORED
     return ToolRunSummary(
         tool=str(result.name or ""),
-        status=tool_run_status(result=result, issue_count=issue_count),
+        status=status,
         issue_count=issue_count,
         duration=result.duration_seconds,
         net_resolved=result.fixed_issues_count if action == Action.FIX else None,
         skip_reason=result.unavailable_reason or result.skip_reason,
+        verdict_gap=verdict_gap,
     )
 
 

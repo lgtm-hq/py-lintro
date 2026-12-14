@@ -82,7 +82,11 @@ _FORMAT_INPUT_SCHEMA: Final[dict[str, Any]] = {
 _CHECK_DESCRIPTION: Final[str] = (
     "Run lintro's deterministic linters over the workspace and return "
     "structured findings (file, line, column, rule, severity, message, "
-    "fixable) plus a per-tool summary. Read-only: no file is modified."
+    "fixable) plus a per-tool summary. A tool that did not run, skipped "
+    "inputs or could not finish says so in its summary entry (status, "
+    "skip_reason, unavailable_reason, incomplete_reason, notes), so an "
+    "empty findings list is not proof of a clean run. Read-only: no file is "
+    "modified."
 )
 
 _FORMAT_DESCRIPTION: Final[str] = (
