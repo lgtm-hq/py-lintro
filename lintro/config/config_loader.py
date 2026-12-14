@@ -688,6 +688,8 @@ def _parse_execution_config(data: dict[str, Any]) -> ExecutionConfig:
         optional_fields["exit_code_detail"] = data["exit_code_detail"]
     if "version_check_timeout" in data:
         optional_fields["version_check_timeout"] = data["version_check_timeout"]
+    if "profile" in data:
+        optional_fields["profile"] = data["profile"]
 
     return ExecutionConfig(
         enabled_tools=enabled_tools,

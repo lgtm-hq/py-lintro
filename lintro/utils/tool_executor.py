@@ -153,6 +153,7 @@ def build_run_context(
 
     from lintro.config.config_loader import get_config
     from lintro.utils.console import create_logger
+    from lintro.utils.profile_setting import resolve_profile
 
     # Explicit non-grid formats that must emit a single clean, parseable
     # document on stdout. For these we route all decorative console UI to
@@ -182,7 +183,10 @@ def build_run_context(
         lintro_config=lintro_config,
         clean_stdout_output=clean_stdout_output,
         group_by=group_by,
-        profile=profile,
+        profile=resolve_profile(
+            flag=profile,
+            configured=lintro_config.execution.profile is True,
+        ),
         # Only ``lintro check`` honours the detailed contract; a dry-run
         # preview selects with FIX, so it keeps fmt's 0/1 contract.
         exit_code_detail=(

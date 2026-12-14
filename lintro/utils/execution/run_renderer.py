@@ -15,6 +15,8 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from lintro.enums.action import Action
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
@@ -42,6 +44,45 @@ _ARTIFACT_EXTENSIONS: dict[str, str] = {
     "sarif": "results.sarif.json",
     "plain": "results.txt",
 }
+
+
+def _safe_profile_data(results: list[ToolResult]) -> ProfileData | None:
+    """Build the JSON profile payload without letting a failure reach the run.
+
+    Profiling is diagnostic. It can be switched on by config or environment for
+    a run nobody is watching, so a bug in it must not replace the lint verdict.
+
+    Args:
+        results: Tool results to profile.
+
+    Returns:
+        The profile payload, or None when it could not be built.
+    """
+    from lintro.profiling.report import build_profile_data
+
+    try:
+        return build_profile_data(results)
+    except Exception as exc:
+        logger.warning(f"Skipping performance profile: {exc}")
+        return None
+
+
+def _safe_profile_report(results: list[ToolResult]) -> str:
+    """Render the human profile without letting a failure reach the run.
+
+    Args:
+        results: Tool results to profile.
+
+    Returns:
+        The rendered report, or an empty string when it could not be built.
+    """
+    from lintro.profiling.report import render_profile_report
+
+    try:
+        return render_profile_report(results)
+    except Exception as exc:
+        logger.warning(f"Skipping performance profile: {exc}")
+        return ""
 
 
 def _write_stdout_verbatim(payload: str) -> None:
@@ -433,9 +474,9 @@ def _render_stdout_document(
         if artifact.config_diagnostics:
             json_data["diagnostics"] = artifact.config_diagnostics
         if ctx.profile:
-            from lintro.profiling.report import build_profile_data
-
-            json_data["profile"] = build_profile_data(all_results)
+            stdout_profile = _safe_profile_data(all_results)
+            if stdout_profile is not None:
+                json_data["profile"] = stdout_profile
         print(json.dumps(json_data, indent=2))
         return
 
@@ -531,9 +572,7 @@ def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:
         )
 
     if ctx.profile:
-        from lintro.profiling.report import render_profile_report
-
-        profile_report = render_profile_report(artifact.tool_results)
+        profile_report = _safe_profile_report(artifact.tool_results)
         if profile_report:
             logger.console_output(text="")
             logger.console_output(text=profile_report)
@@ -680,9 +719,7 @@ def _write_run_files(
 
                 file_profile = None
                 if ctx.profile and fmt == OutputFormat.JSON:
-                    from lintro.profiling.report import build_profile_data
-
-                    file_profile = build_profile_data(all_results)
+                    file_profile = _safe_profile_data(all_results)
                 write_output_file(
                     output_path=output_file,
                     output_format=fmt,
@@ -705,9 +742,7 @@ def _write_run_files(
     # GitHub Actions (SARIF auto-emit for Code Scanning).
     artifact_profile = None
     if ctx.profile:
-        from lintro.profiling.report import build_profile_data
-
-        artifact_profile = build_profile_data(all_results)
+        artifact_profile = _safe_profile_data(all_results)
 
     _write_artifacts(
         all_results,

@@ -370,6 +370,8 @@ _DOCUMENTED_LINTRO_ENV_VARS = {
     "LINTRO_CONFIG",
     "LINTRO_ENABLE_EXTERNAL_PLUGINS",
     "LINTRO_NO_CACHE",
+    # Turns on per-tool profiling for chk and fmt (#3691).
+    "LINTRO_PROFILE",
     "LINTRO_GLOBAL_CONFIG",
     "LINTRO_AI_PROVIDER",
     "LINTRO_AI_MODEL",

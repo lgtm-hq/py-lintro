@@ -160,6 +160,16 @@ The configuration system works in a specific order:
      `probe_seconds`, the wall-clock time both attempts took. That is distinct from
      `probe_failure: binary_missing`, which is reported only when launching the probe
      fails with "file not found" (or a tool without a version probe is not on PATH).
+   - `profile`: When `true`, `chk` and `fmt` render the per-tool performance profile and
+     add the `profile` block to JSON output, exactly as `--profile` does (default:
+     `false`). Use it where you cannot add a flag, such as a CI wrapper that builds the
+     command line itself. Precedence, highest first: the `--profile` flag (it can only
+     turn the profile on), the `LINTRO_PROFILE` environment variable (`1`/`true`/`yes`/
+     `on` or `0`/`false`/`no`/`off`; an unrecognised value is ignored with a warning),
+     then this key. This key must be a real YAML boolean (`true` or `false`); `1`,
+     `"false"` and other non-boolean values fail config validation. The profile is
+     diagnostic only: it never changes the exit code, and if building it fails the run
+     logs a warning and carries on without it.
 
 2. **Enforce Tier** - Cross-cutting settings injected as CLI flags
    - These settings override native configs via CLI arguments
@@ -928,6 +938,10 @@ export LINTRO_LOG_DIR=/tmp/lintro-runs
 # execution.version_check_timeout (default: 30)
 export LINTRO_VERSION_TIMEOUT=60
 
+# Render the per-tool performance profile without --profile; overrides
+# execution.profile. 1/true/yes/on enable it, 0/false/no/off disable it.
+export LINTRO_PROFILE=1
+
 # Force Docker install-context detection (set to 1)
 export LINTRO_DOCKER=1
 
@@ -953,6 +967,7 @@ export LINTRO_AI_PROVIDERS__CURSOR__TRUST_WORKSPACE=false # one ai.providers.<na
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `LINTRO_LOG_DIR`                           | Base directory for run logs and artifacts                                                                                                                                                                                                       | `.lintro` |
 | `LINTRO_VERSION_TIMEOUT`                   | Timeout in seconds for tool version checks (must be `>= 1`)                                                                                                                                                                                     | `30`      |
+| `LINTRO_PROFILE`                           | Render the per-tool performance profile (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). Overrides `execution.profile`; `--profile` still wins. An unrecognised value is ignored with a warning                                               | -         |
 | `LINTRO_DOCKER`                            | Force Docker install-context detection when set to `1`                                                                                                                                                                                          | -         |
 | `LINTRO_CONFIG`                            | Shown in the `lintro` environment report; informational only                                                                                                                                                                                    | -         |
 | `LINTRO_ENABLE_EXTERNAL_PLUGINS`           | Opt in to loading external (third-party) plugins (`1`/`0`)                                                                                                                                                                                      | `0`       |

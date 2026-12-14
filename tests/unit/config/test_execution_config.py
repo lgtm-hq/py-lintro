@@ -230,3 +230,23 @@ def test_parse_execution_config_forwards_version_check_timeout() -> None:
     config = _parse_execution_config({"version_check_timeout": 120})
 
     assert_that(config.version_check_timeout).is_equal_to(120)
+
+
+@pytest.mark.parametrize("value", [1, "false"])
+def test_parse_execution_config_rejects_non_boolean_profile(value: object) -> None:
+    """The profile key must be a real boolean, not a coercible value."""
+    from pydantic import ValidationError
+
+    from lintro.config.config_loader import _parse_execution_config
+
+    assert_that(_parse_execution_config).raises(ValidationError).when_called_with(
+        {"profile": value},
+    )
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_parse_execution_config_accepts_boolean_profile(value: bool) -> None:
+    """True and False still parse for the profile key."""
+    from lintro.config.config_loader import _parse_execution_config
+
+    assert_that(_parse_execution_config({"profile": value}).profile).is_equal_to(value)
