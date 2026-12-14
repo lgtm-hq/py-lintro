@@ -70,6 +70,11 @@ class ExecutionConfig(BaseModel):
             (default: 30, minimum 1). A probe that times out is retried once
             with double the budget, capped at 120 seconds. The
             ``LINTRO_VERSION_TIMEOUT`` environment variable takes precedence.
+        profile: When True, ``chk`` and ``fmt`` render the per-tool performance
+            profile and add it to JSON output, as ``--profile`` does (default:
+            False). The ``--profile`` flag wins, then the ``LINTRO_PROFILE``
+            environment variable, then this key. Profiling never changes the
+            exit code.
     """
 
     model_config = ConfigDict(frozen=False, extra="forbid")
@@ -86,3 +91,4 @@ class ExecutionConfig(BaseModel):
     strict_missing_tools: bool = False
     exit_code_detail: bool = False
     version_check_timeout: int = Field(default=30, ge=1)
+    profile: bool = False
