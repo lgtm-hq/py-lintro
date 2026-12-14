@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import cast
 
 import pytest
 from assertpy import assert_that
@@ -105,8 +106,7 @@ def _prepare(plugin: PydoclintPlugin, root: Path) -> PreparedExecution:
     """
     ctx = plugin.prepare(paths=[str(root)], options={})
     assert_that(ctx).is_instance_of(PreparedExecution)
-    assert isinstance(ctx, PreparedExecution)
-    return ctx
+    return cast(PreparedExecution, ctx)
 
 
 def _findings(result: ToolResult) -> list[Finding]:

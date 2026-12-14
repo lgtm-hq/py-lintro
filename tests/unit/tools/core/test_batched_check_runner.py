@@ -9,20 +9,36 @@ never hides another file's findings or reads as clean.
 from __future__ import annotations
 
 import subprocess  # nosec B404 - only TimeoutExpired is constructed here
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import pytest
 from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
+from lintro.parsers.pydoclint.pydoclint_parser import parse_pydoclint_output
+from lintro.plugins.base import PreparedExecution
 from lintro.tools.core.argv_batching import argv_cost
-from lintro.tools.core.check_runner import plan_batches
-from lintro.tools.pydoclint.definition import PydoclintPlugin, pydoclint_crashed
+from lintro.tools.core.check_runner import (
+    LINE_SEPARATORS,
+    has_line_separator,
+    plan_batches,
+    run_batched_check,
+)
+from lintro.tools.pydoclint.definition import (
+    PYDOCLINT_CHECK_POLICY,
+    PydoclintPlugin,
+    pydoclint_crashed,
+)
 
 #: Command prefix the pydoclint plugin builds with its default options.
 PREFIX: list[str] = ["pydoclint", "--quiet"]
+
+#: Total argv budget large enough that no test's files are split by it.
+GENEROUS_BUDGET: int = 1_000_000
 
 #: Paths exercising multi-byte encodings and embedded spaces.
 AWKWARD_PATHS: list[str] = [
@@ -90,11 +106,12 @@ def _fake_pydoclint(
         A ``_run_subprocess_result`` replacement.
     """
 
-    def run(*, cmd: list[str], **_: object) -> SubprocessResult:
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
         """Answer one invocation.
 
         Args:
             cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
 
         Returns:
             The canned result for this invocation.
@@ -111,6 +128,253 @@ def _fake_pydoclint(
         return SubprocessResult(1, report, "", report)
 
     return run
+
+
+def _prepare(plugin: PydoclintPlugin, paths: list[Path]) -> PreparedExecution:
+    """Prepare a pydoclint run over the given files.
+
+    Args:
+        plugin: Plugin to prepare.
+        paths: Files to check.
+
+    Returns:
+        The prepared execution context.
+    """
+    ctx = plugin.prepare(paths=[str(path) for path in paths], options={})
+    assert_that(ctx).is_instance_of(PreparedExecution)
+    return cast(PreparedExecution, ctx)
+
+
+def _scripted(
+    answers: dict[str, list[SubprocessResult | None]],
+    calls: list[list[str]],
+) -> Callable[..., SubprocessResult]:
+    """Build a fake subprocess that answers each file from a script.
+
+    A multi-file invocation is answered clean. A single file pops its next
+    scripted answer, where ``None`` means the run times out.
+
+    Args:
+        answers: Answers per file, consumed in order.
+        calls: Receives the file arguments of every invocation.
+
+    Returns:
+        A ``_run_subprocess_result`` replacement.
+    """
+
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
+        """Answer one invocation.
+
+        Args:
+            cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
+
+        Returns:
+            The scripted result for this invocation.
+
+        Raises:
+            subprocess.TimeoutExpired: When the scripted answer is ``None``.
+        """
+        files = cmd[len(PREFIX) :]
+        calls.append(files)
+        if len(files) > 1:
+            return SubprocessResult(0, "", "", "")
+        answer = answers[files[0]].pop(0)
+        if answer is None:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return answer
+
+    return run
+
+
+CLEAN_RUN = SubprocessResult(0, "", "", "")
+CRASH = "Traceback (most recent call last):\nRuntimeError: boom\n"
+CRASHED_RUN = SubprocessResult(2, CRASH, "", CRASH)
+
+
+@pytest.mark.parametrize(
+    ("first", "timed_out"),
+    [(None, True), (CRASHED_RUN, False)],
+    ids=["timeout", "crash"],
+)
+def test_a_lone_file_runs_once_and_its_failure_stands(
+    modules: list[Path],
+    first: SubprocessResult | None,
+    timed_out: bool,
+) -> None:
+    """A one-file run is never retried, so a failure cannot turn into a pass.
+
+    Args:
+        modules: Modules the runner is pointed at.
+        first: The file's only expected answer; ``None`` times out.
+        timed_out: Expected ``timed_out`` verdict.
+    """
+    plugin = PydoclintPlugin()
+    lone = str(modules[0])
+    calls: list[list[str]] = []
+    fake = _scripted({lone: [first, CLEAN_RUN]}, calls)
+
+    with patch.object(plugin, "_run_subprocess_result", side_effect=fake):
+        result = plugin.check([lone], {})
+
+    assert_that(calls).is_equal_to([[lone]])
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_equal_to(timed_out)
+    assert_that(result.execution_failed).is_true()
+
+
+def test_a_one_file_tail_runs_once_and_keeps_its_timeout(
+    modules: list[Path],
+) -> None:
+    """The last batch holding one file is not retried after timing out.
+
+    Args:
+        modules: Modules the runner is pointed at.
+    """
+    plugin = PydoclintPlugin()
+    ctx = _prepare(plugin, modules)
+    tail = ctx.files[-1]
+    calls: list[list[str]] = []
+    fake = _scripted({tail: [None, CLEAN_RUN]}, calls)
+
+    with patch.object(plugin, "_run_subprocess_result", side_effect=fake):
+        result = run_batched_check(
+            ctx,
+            plugin=plugin,
+            command_prefix=PREFIX,
+            parse=lambda output: parse_pydoclint_output(output=output),
+            policy=PYDOCLINT_CHECK_POLICY,
+            max_files=2,
+            budget=GENEROUS_BUDGET,
+        )
+
+    assert_that(calls).is_equal_to([ctx.files[:2], [tail]])
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_true()
+
+
+def test_a_collapsed_argv_budget_runs_each_file_once(
+    modules: list[Path],
+) -> None:
+    """A budget too small for two paths gives every file one invocation.
+
+    Args:
+        modules: Modules the runner is pointed at.
+    """
+    plugin = PydoclintPlugin()
+    ctx = _prepare(plugin, modules)
+    first, *rest = ctx.files
+    calls: list[list[str]] = []
+    answers: dict[str, list[SubprocessResult | None]] = {
+        first: [None, CLEAN_RUN],
+        **{path: [CLEAN_RUN] for path in rest},
+    }
+
+    with patch.object(
+        plugin,
+        "_run_subprocess_result",
+        side_effect=_scripted(answers, calls),
+    ):
+        result = run_batched_check(
+            ctx,
+            plugin=plugin,
+            command_prefix=PREFIX,
+            parse=lambda output: parse_pydoclint_output(output=output),
+            policy=PYDOCLINT_CHECK_POLICY,
+            budget=1,
+        )
+
+    assert_that(calls).is_equal_to([[path] for path in ctx.files])
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_true()
+
+
+@pytest.mark.parametrize("separator", sorted(LINE_SEPARATORS))
+def test_a_path_with_a_line_separator_gets_its_own_batch(separator: str) -> None:
+    """Such a path is split out without reordering the files around it.
+
+    Args:
+        separator: Line separator embedded in one path.
+    """
+    odd = f"src/b{separator} bad.py"
+    files = ["src/a.py", "src/c.py", odd, "src/d.py", "src/e.py"]
+
+    batches = plan_batches(files, command_prefix=PREFIX, budget=GENEROUS_BUDGET)
+
+    assert_that(batches).is_equal_to(
+        [["src/a.py", "src/c.py"], [odd], ["src/d.py", "src/e.py"]],
+    )
+
+
+def test_line_separators_are_exactly_what_splitlines_splits_on() -> None:
+    """The isolation set matches ``str.splitlines()`` for every BMP character."""
+    splitting = {
+        chr(code)
+        for code in range(0x10000)
+        if not 0xD800 <= code <= 0xDFFF and len(f"a{chr(code)}b".splitlines()) > 1
+    }
+
+    assert_that(splitting).is_equal_to(set(LINE_SEPARATORS))
+    assert_that(has_line_separator("src/plain name.py")).is_false()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows file names cannot contain a newline",
+)
+def test_a_newline_file_name_runs_alone_and_fails_explicitly(
+    modules: list[Path],
+    tmp_path: Path,
+) -> None:
+    """A file name split by a newline cannot hand its findings to a neighbour.
+
+    The odd file's report splits its own header, so its finding cannot be
+    attributed. It must surface as an execution error, while the ordinary
+    files are still checked together.
+
+    Args:
+        modules: Modules the runner is pointed at.
+        tmp_path: Directory holding the modules.
+    """
+    odd = tmp_path / "b\n bad.py"
+    odd.write_text('"""Module."""\n')
+    plugin = PydoclintPlugin()
+    calls: list[list[str]] = []
+
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
+        """Report one finding for every file handed over.
+
+        Args:
+            cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
+
+        Returns:
+            pydoclint's report for those files.
+        """
+        files = cmd[len(PREFIX) :]
+        calls.append(files)
+        report = "".join(_finding(path) for path in files)
+        return SubprocessResult(1, report, "", report)
+
+    with (
+        patch(
+            "lintro.tools.core.argv_batching.argv_byte_budget",
+            return_value=GENEROUS_BUDGET,
+        ),
+        patch.object(plugin, "_run_subprocess_result", side_effect=run),
+    ):
+        result = plugin.check([str(path) for path in [*modules, odd]], {})
+
+    # Discovery sorts the files: a.py, the odd name, then the other two.
+    assert_that(calls).is_equal_to(
+        [[str(modules[0])], [str(odd)], [str(modules[1]), str(modules[2])]],
+    )
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).is_not_none().contains(str(odd))
+    assert_that(sorted(issue.file for issue in result.issues)).is_equal_to(
+        sorted(str(path) for path in modules),
+    )
 
 
 @pytest.mark.parametrize("budget", [60, 120, 400, 10_000])
@@ -160,11 +424,12 @@ def test_a_clean_batch_is_one_invocation_with_every_file(
     plugin = PydoclintPlugin()
     commands: list[list[str]] = []
 
-    def run(*, cmd: list[str], **_: object) -> SubprocessResult:
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
         """Record the command and answer clean.
 
         Args:
             cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
 
         Returns:
             A clean result.
@@ -172,7 +437,13 @@ def test_a_clean_batch_is_one_invocation_with_every_file(
         commands.append(cmd)
         return SubprocessResult(0, "", "", "")
 
-    with patch.object(plugin, "_run_subprocess_result", side_effect=run):
+    with (
+        patch(
+            "lintro.tools.core.argv_batching.argv_byte_budget",
+            return_value=GENEROUS_BUDGET,
+        ),
+        patch.object(plugin, "_run_subprocess_result", side_effect=run),
+    ):
         result = plugin.check([str(path) for path in modules], {})
 
     assert_that(result.success).is_true()
@@ -291,11 +562,12 @@ def test_a_launch_error_on_a_batch_falls_back(modules: list[Path]) -> None:
     """
     plugin = PydoclintPlugin()
 
-    def run(*, cmd: list[str], **_: object) -> SubprocessResult:
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
         """Refuse batches, answer single files.
 
         Args:
             cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
 
         Returns:
             A finding for the single file.
@@ -348,3 +620,55 @@ def test_pydoclint_crash_detection_ignores_ordinary_findings() -> None:
     assert_that(
         pydoclint_crashed(findings + "Traceback (most recent call last):\n"),
     ).is_true()
+
+
+def test_a_fallback_run_that_crashed_after_reporting_is_an_execution_error(
+    modules: list[Path],
+) -> None:
+    """A lone file's findings followed by a traceback do not read as a verdict.
+
+    The batch crashes after printing findings, so it falls back. One file then
+    does the same on its own: its findings are kept, but the run is an
+    execution error rather than a complete check.
+
+    Args:
+        modules: Modules the runner is pointed at.
+    """
+    plugin = PydoclintPlugin()
+    crasher = str(modules[1])
+    traceback = "Traceback (most recent call last):\nBrokenPipeError: [Errno 32]\n"
+    calls: list[list[str]] = []
+
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
+        """Crash after the findings for batches and for the crasher.
+
+        Args:
+            cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
+
+        Returns:
+            pydoclint's report for those files.
+        """
+        files = cmd[len(PREFIX) :]
+        calls.append(files)
+        report = "".join(_finding(path) for path in files)
+        if len(files) > 1 or files == [crasher]:
+            report += traceback
+        return SubprocessResult(1, report, "", report)
+
+    with (
+        patch(
+            "lintro.tools.core.argv_batching.argv_byte_budget",
+            return_value=GENEROUS_BUDGET,
+        ),
+        patch.object(plugin, "_run_subprocess_result", side_effect=run),
+    ):
+        result = plugin.check([str(path) for path in modules], {})
+
+    assert_that(calls.count([crasher])).is_equal_to(1)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).is_not_none().contains(crasher)
+    assert_that(sorted(issue.file for issue in result.issues)).is_equal_to(
+        sorted(str(path) for path in modules),
+    )

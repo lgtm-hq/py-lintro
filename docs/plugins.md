@@ -551,7 +551,13 @@ limit and a per-invocation file cap (`max_files`, default 256, so one run stays 
 the plugin's timeout), and classifies each batch with the same `PerFileCheckPolicy`. A
 batch that crashes, exits with an unexpected status, returns a report the parser
 rejects, cannot be launched or times out is re-run one file at a time, so a batch
-failure costs time but never hides another file's findings. pydoclint uses it:
+failure costs time but never hides another file's findings. A batch of one file runs
+exactly once: its timeout or crash stands, as it would in the per-file runner. A path
+containing a line separator (any character `str.splitlines()` splits on) always runs
+alone, so a line-oriented report cannot attribute its findings to another file. In the
+worst case, a batch of `N` files that times out and whose files then each time out alone
+costs `(N + 1) * timeout`, one deadline more than the per-file runner. pydoclint uses
+it:
 
 ```python
 return run_batched_check(

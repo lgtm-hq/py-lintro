@@ -52,7 +52,9 @@ __all__ = [
     "DEFAULT_CHECK_POLICY",
     "DEFAULT_MAX_FILES_PER_BATCH",
     "PerFileCheckPolicy",
+    "LINE_SEPARATORS",
     "check_one_file",
+    "has_line_separator",
     "plan_batches",
     "run_batched_check",
     "run_per_file_check",
@@ -66,6 +68,26 @@ __all__ = [
 #: full batch takes about 1.3 s against its 30 s timeout. A batch that still
 #: times out is re-run per file, each run with the full per-file deadline.
 DEFAULT_MAX_FILES_PER_BATCH: int = 256
+
+#: Every character ``str.splitlines()`` breaks a line on. A path holding one
+#: would split its own file header in a text report, so a line-oriented parser
+#: could attribute its findings to the file named above it. Such a path is
+#: always given an invocation of its own.
+LINE_SEPARATORS: frozenset[str] = frozenset(
+    "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029",
+)
+
+
+def has_line_separator(path: str) -> bool:
+    """Tell whether a path holds a character ``str.splitlines()`` splits on.
+
+    Args:
+        path: Path to inspect.
+
+    Returns:
+        Whether the path contains any of :data:`LINE_SEPARATORS`.
+    """
+    return not LINE_SEPARATORS.isdisjoint(path)
 
 
 @dataclass(frozen=True)
@@ -176,6 +198,7 @@ def _file_processor(
     command: Callable[[str], list[str]],
     parse: Callable[[str], Sequence[BaseIssue]],
     policy: PerFileCheckPolicy,
+    crashed: Callable[[str], bool] | None = None,
 ) -> Callable[[str], FileProcessingResult]:
     """Build the single-file check step shared by both runners.
 
@@ -185,6 +208,9 @@ def _file_processor(
         command: Builds the check command for one file.
         parse: Parser turning command output into issues.
         policy: Per-tool classification and messaging choices.
+        crashed: Recognises a crash in output whose exit status and findings
+            look like a verdict. Such a run becomes an execution error that
+            keeps the findings it printed and is not recorded as checked.
 
     Returns:
         A callable that checks one file and records it when inspected.
@@ -208,6 +234,19 @@ def _file_processor(
             issues_imply_failure=policy.issues_imply_failure,
             findings_exit_codes=policy.findings_exit_codes,
         )
+        if (
+            crashed is not None
+            and outcome.error is None
+            and not outcome.timed_out
+            and crashed(outcome.output)
+        ):
+            outcome = FileProcessingResult(
+                success=False,
+                output=outcome.output,
+                issues=outcome.issues,
+                error="Check crashed after reporting findings",
+                inspected_files=None,
+            )
         # The invocation was handed exactly this discovered path (#3578).
         if outcome.inspected_files is True and outcome.error is None:
             plugin._record_checked([file_path])
@@ -301,6 +340,10 @@ def plan_batches(
 ) -> list[list[str]]:
     """Split files into batches that fit the argv limit and the file cap.
 
+    A path containing a line separator (see :func:`has_line_separator`) always
+    gets a batch of its own, so its findings can never be read under another
+    file's header. Batches keep the input order across those splits.
+
     Args:
         files: Files to hand the tool, in a stable order.
         command_prefix: Command line every batch starts with.
@@ -317,16 +360,30 @@ def plan_batches(
     """
     if max_files < 1:
         raise ValueError(f"max_files must be at least 1, got {max_files}")
+    fixed_arg_bytes = argv_cost(command_prefix)
     batches: list[list[str]] = []
-    for chunk in chunk_paths(
-        list(files),
-        fixed_arg_bytes=argv_cost(command_prefix),
-        budget=budget,
-    ):
-        batches.extend(
-            chunk[start : start + max_files]
-            for start in range(0, len(chunk), max_files)
-        )
+
+    def flush(run: list[str]) -> None:
+        """Chunk one run of ordinary paths onto ``batches``.
+
+        Args:
+            run: Consecutive paths without a line separator.
+        """
+        for chunk in chunk_paths(run, fixed_arg_bytes=fixed_arg_bytes, budget=budget):
+            batches.extend(
+                chunk[start : start + max_files]
+                for start in range(0, len(chunk), max_files)
+            )
+
+    run: list[str] = []
+    for path in files:
+        if has_line_separator(path):
+            flush(run)
+            run = []
+            batches.append([path])
+        else:
+            run.append(path)
+    flush(run)
     return batches
 
 
@@ -349,7 +406,17 @@ def run_batched_check(
     :func:`run_per_file_check`. A batch whose invocation did not produce a
     recognised verdict (a crash, an unexpected exit status, a malformed report,
     a launch error or a timeout) is re-run one file at a time, so the result is
-    the one the per-file runner would have produced for those files.
+    the one the per-file runner would have produced for those files. A batch of
+    one file (a lone file, a one-file tail, a path isolated for a line
+    separator or a path the argv budget forces alone) is already that per-file
+    run, so it runs exactly once and its failure stands.
+
+    Worst case, a batch of ``N`` files that times out and whose files then each
+    time out alone costs ``(N + 1) * timeout``: one deadline for the batch and
+    one per file. That is a single deadline more than the per-file runner's
+    ``N * timeout`` for the same files. With the default cap of 256 and
+    pydoclint's 30 s timeout the bound is 257 x 30 s, about 128.5 minutes,
+    reached only if every file hangs.
 
     The batch verdict comes from the exit status and the parsed findings, so a
     run that reported some findings and then died with a findings exit status
@@ -367,9 +434,10 @@ def run_batched_check(
         max_files: Most files one invocation may hold.
         budget: Total argv-byte budget per command line. Defaults to the
             OS-derived budget.
-        crashed: Recognises a batch's output as a crash even when its exit
+        crashed: Recognises a run's output as a crash even when its exit
             status and findings look like a verdict. Such a batch is re-run
-            one file at a time.
+            one file at a time; such a one-file run is an execution error
+            that keeps the findings it printed.
 
     Returns:
         ToolResult carrying every issue found across the prepared files.
@@ -381,6 +449,7 @@ def run_batched_check(
         command=lambda file_path: [*prefix, file_path],
         parse=parse,
         policy=policy,
+        crashed=crashed,
     )
     batches = plan_batches(
         ctx.files,
@@ -396,6 +465,11 @@ def run_batched_check(
         Args:
             batch: Files handed to one invocation.
         """
+        if len(batch) == 1:
+            # A one-file batch is the per-file run. Retrying it would give a
+            # timeout or a crash a second chance to read as clean.
+            aggregated.add_file_result(batch[0], process_file(batch[0]))
+            return
         outcome = check_one_file(
             plugin=plugin,
             cmd=[*prefix, *batch],
