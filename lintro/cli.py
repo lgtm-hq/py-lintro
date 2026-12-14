@@ -401,7 +401,8 @@ def _guard_chain_arguments(splitting: list[str]) -> None:
             raise click.UsageError(
                 f"A file or directory named {argument!r} exists. "
                 "Lintro cannot tell whether it chains another command or "
-                "names a file. Put -- before filenames (in pre-commit, end the "
+                "names a file. To chain, run the commands separately. "
+                "Otherwise put -- before filenames (in pre-commit, end the "
                 "hook's args "
                 f'with "--"), or write the path as ./{argument}.',
             )

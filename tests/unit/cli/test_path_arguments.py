@@ -207,6 +207,7 @@ def test_staged_names_cannot_split_a_hook_into_a_second_command(
     assert_that(result.output).contains(
         f"named {staged[0]!r} exists",
         "chains another command",
+        "run the commands separately",
         f"./{staged[0]}",
     ).does_not_contain("ruff")
     assert_that(source.read_text()).is_equal_to("x=1\n")
