@@ -14,6 +14,7 @@ from loguru import logger
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.models.core.tool_outcome import NoFiles
+from lintro.utils.result_reason import verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -339,6 +340,10 @@ def print_tool_result(
             console_output_func(
                 text=("⚠️  No files processed (excluded by patterns)"),
             )
+        elif result is not None and (gap := verdict_gap(result)) is not None:
+            # A skipped, unavailable or incomplete tool made no clean claim, so
+            # the line that says why replaces "No issues found." (#3544).
+            console_output_func(text=f"⚠️  {gap[0]} {gap[1]}", color="yellow")
         else:
             # For format operations, check if there are remaining issues that
             # couldn't be auto-fixed

@@ -72,6 +72,9 @@ def note_messages(result: ToolResult) -> list[str]:
 #: Shown in place of an issue count for a tool that did not run.
 NOT_RUN: str = "did not run"
 
+#: Shown in place of an issue count for a tool that was skipped (#3544).
+SKIPPED: str = "skipped"
+
 
 def says_no_issues(result: ToolResult) -> bool:
     """Whether a report may say "No issues found" for a result without issues.
@@ -80,8 +83,8 @@ def says_no_issues(result: ToolResult) -> bool:
         result: The tool result.
 
     Returns:
-        False when the tool did not run or did not complete: its silence is
-        no clean verdict (:func:`verdict_gap`).
+        False when the tool was skipped, did not run or did not complete: its
+        silence is no clean verdict (:func:`verdict_gap`).
     """
     return verdict_gap(result) is None
 

@@ -50,13 +50,13 @@ def standard_issues_from_results(
 
 
 def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any]]:
-    """Build SARIF notifications for tools that gave no complete verdict.
+    """Build SARIF notifications for tools that were skipped or gave no verdict.
 
-    A tool that did not run or did not complete has no findings to report,
-    and an empty ``results`` array reads as a clean scan. Each such tool is
-    reported as an invocation-level ``toolExecutionNotifications`` entry
-    instead of a synthetic finding (#3556). The text is the same statement
-    the other report formats print (:func:`verdict_gap`).
+    A tool that was skipped, did not run or did not complete has no findings
+    to report, and an empty ``results`` array reads as a clean scan. Each such
+    tool is reported as an invocation-level ``toolExecutionNotifications``
+    entry instead of a synthetic finding (#3556, #3544). The text is the same
+    statement the other report formats print (:func:`verdict_gap`).
 
     Args:
         all_results: The run's tool results.

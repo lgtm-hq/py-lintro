@@ -301,16 +301,19 @@ def test_json_file_summary_carries_timing_block(
 def test_csv_report_appends_duration_column(
     mixed_results: list[ToolResult],
 ) -> None:
-    """The CSV gains a trailing ``duration_seconds`` column, empty if unrun.
+    """The CSV has a ``duration_seconds`` column after ``notes``, empty if unrun.
+
+    The skip columns (#3544) follow it, so the column is found by name.
 
     Args:
         mixed_results: Mixed results fixture.
     """
     rows = list(csv.reader(io.StringIO(render_csv_report(mixed_results))))
     header, body = rows[0], rows[1:]
-    by_tool = {row[0]: row[-1] for row in body}
+    duration_at = header.index("duration_seconds")
+    by_tool = {row[0]: row[duration_at] for row in body}
 
-    assert_that(header[-1]).is_equal_to("duration_seconds")
+    assert_that(duration_at).is_equal_to(8)
     assert_that(header[:8]).is_equal_to(
         ["tool", "issues_count", "file", "line", "code", "message", "doc_url", "notes"],
     )

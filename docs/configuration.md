@@ -703,6 +703,26 @@ When `GITHUB_STEP_SUMMARY` is set, that line is also appended to the job summary
 after anything earlier steps wrote; if the file cannot be written lintro logs a warning
 and the run continues. `--profile` output is unchanged.
 
+### A Skipped Tool In Every Format
+
+A tool that was skipped (disabled in config, filtered out, or skipping what it could
+have checked) never reads as a clean result. JSON has `skipped: true` and `skip_reason`;
+the other formats say it too:
+
+- The Markdown and HTML reports label the tool `skipped` in the summary table and the
+  section heading, and print `<tool> was skipped, so nothing was checked. Reason: ...`
+  instead of "No issues found."; the plain-text report prints the same line.
+- CSV (`--output-format csv`, `--output <file>.csv` and the run directory's
+  `summary.csv`) has two more columns after the existing ones: `skipped` (`true` or
+  `false`) and `skip_reason` (empty unless skipped). No existing column moved or was
+  renamed. The `notes` column carries the same statement.
+- SARIF adds an invocation with a `warning` `toolExecutionNotifications` entry carrying
+  the statement, and no synthetic finding. `executionSuccessful` is `false` only when a
+  tool that fails the run (a refused security scanner, a timeout) is also reported, and
+  `true` when every entry is a skip, since a skipped tool does not fail the run.
+- The console prints the same statement in place of `✓ No issues found.` for a tool that
+  was skipped, did not run, or did not complete.
+
 ### Artifacts Under GitHub Actions
 
 When `GITHUB_ACTIONS=true` is detected, lintro auto-emits two side-channel artifacts
@@ -1122,14 +1142,14 @@ The installed version falls into one of three cases:
    run and why, never "No issues found": the Markdown, HTML and plain-text reports and
    the CSV `notes` column print it, JSON carries `status: unavailable` with
    `unavailable_reason`, and SARIF adds an invocation with `executionSuccessful: false`
-   and a `toolExecutionNotifications` entry instead of a finding. The same applies to
-   any tool reported `UNAVAIL`, and to a tool that ran without a complete result. A
-   security scanner whose version lintro cannot read (it runs, but prints no version
-   lintro can parse, such as a source build that reports `dev`) is refused the same way,
-   because neither the minimum nor the known-bad list can be checked: the run fails, and
-   the reason quotes what the tool printed, on one line, trimmed and escaped. Install
-   the pinned version to proceed. Any other tool whose version cannot be read still
-   runs.
+   (a refused scanner fails the run) and a `toolExecutionNotifications` entry instead of
+   a finding. The same applies to any tool reported `UNAVAIL`, and to a tool that ran
+   without a complete result. A security scanner whose version lintro cannot read (it
+   runs, but prints no version lintro can parse, such as a source build that reports
+   `dev`) is refused the same way, because neither the minimum nor the known-bad list
+   can be checked: the run fails, and the reason quotes what the tool printed, on one
+   line, trimmed and escaped. Install the pinned version to proceed. Any other tool
+   whose version cannot be read still runs.
 2. **Older than the pin**: the tool runs as usual, and lintro prints one suggestion per
    tool per run, saying the installed version works, which version lintro tests, and the
    upgrade command (`lintro install --upgrade <tool>`). This is not a failure and does

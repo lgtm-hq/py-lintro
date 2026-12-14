@@ -26,6 +26,7 @@ A skipped or unavailable tool is not incomplete: it made no claim either way.
 
 from __future__ import annotations
 
+from lintro.models.core.tool_outcome import Skipped
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
 
@@ -33,6 +34,7 @@ __all__ = [
     "INCOMPLETE_NOTE_PREFIX",
     "incomplete_note",
     "incomplete_reason",
+    "skipped_reason",
     "unavailable_reason",
     "verdict_gap",
 ]
@@ -152,21 +154,39 @@ def unavailable_reason(result: ToolResult) -> str | None:
 _REPORT_QUOTE_LIMIT: int = 1000
 
 
-def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
-    """Say that *result* is no clean verdict, for a report to print.
-
-    A report that printed "No issues found" for a tool that never ran, or ran
-    without a complete result, read as a clean pass (#3556). Every report
-    format prints this statement instead.
+def skipped_reason(result: ToolResult) -> str | None:
+    """Return why a tool was skipped, read from its outcome like the JSON report.
 
     Args:
         result: One tool's result.
 
     Returns:
-        ``(headline, reason)``: the headline says the tool did not run or did
-        not complete; the reason is the unavailable reason in full, or
-        :func:`incomplete_reason`. None for a complete or skipped result.
+        The skip reason, or None when the tool was not skipped.
     """
+    execution = result.outcome.execution
+    return execution.reason if isinstance(execution, Skipped) else None
+
+
+def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
+    """Say that *result* is no clean verdict, for a report to print.
+
+    A report that printed "No issues found" for a tool that never ran, was
+    skipped, or ran without a complete result, read as a clean pass (#3556,
+    #3544). Every report format prints this statement instead.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        ``(headline, reason)``: the headline says the tool was skipped, did
+        not run or did not complete; the reason is the skip reason, the
+        unavailable reason in full, or :func:`incomplete_reason`. None for a
+        complete result.
+    """
+    skipped = skipped_reason(result)
+    if skipped is not None:
+        why = quote_first_line(skipped, limit=_REPORT_QUOTE_LIMIT)
+        return f"{result.name} was skipped, so nothing was checked.", f"Reason: {why}"
     if result.unavailable:
         why = quote_first_line(result.unavailable_reason, limit=_REPORT_QUOTE_LIMIT)
         headline = f"{result.name} did not run, so nothing was checked."
