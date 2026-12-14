@@ -125,6 +125,7 @@ from pathlib import Path, PurePosixPath
 from loguru import logger
 
 from lintro.exceptions.errors import UnsafeCommandError
+from lintro.utils.wait_cancel import pause
 
 #: Prefix lintro gives entries and locks it has set aside before deletion.
 STALE_PREFIX: str = ".lintro-stale-"
@@ -1526,6 +1527,22 @@ def wait_limit(timeout: float | None) -> float:
     return min(timeout, _INSTALL_WAIT_SECONDS)
 
 
+def interrupted_message(subject: str, waited: float) -> str:
+    """Explain a wait that an interrupted parallel run cancelled (#3543).
+
+    Args:
+        subject: What lintro was waiting for, completing "waiting for".
+        waited: Seconds waited before the interruption.
+
+    Returns:
+        The message.
+    """
+    return (
+        f"lintro was interrupted after waiting {waited:.1f}s for {subject}, "
+        "so lintro did not run the tool and its findings are incomplete."
+    )
+
+
 def _await_npm(entry: Path, cache: Path, deadline: float) -> None:
     """Wait, until *deadline* at the latest, while npm holds an entry's lock.
 
@@ -1546,8 +1563,8 @@ def _await_npm(entry: Path, cache: Path, deadline: float) -> None:
             runs out.
 
     Raises:
-        NpxIntegrityError: The lock was still held at *deadline*, or is dated
-            in the future.
+        NpxIntegrityError: The lock was still held at *deadline*, is dated
+            in the future, or the run was interrupted while waiting.
     """
     lock = entry / NPM_LOCK_NAME
     started = time.monotonic()
@@ -1582,7 +1599,10 @@ def _await_npm(entry: Path, cache: Path, deadline: float) -> None:
                 "another npm or npx process is installing or checking this "
                 "pinned package.",
             )
-        time.sleep(min(0.1, deadline - now))
+        if pause(min(0.1, deadline - now)):
+            raise NpxIntegrityError(
+                interrupted_message(f"npm's lock {lock}", time.monotonic() - started),
+            )
 
 
 def _verified(
@@ -1835,7 +1855,8 @@ def await_settled(
 
     Raises:
         NpxIntegrityError: Something in *directory* was still changing at
-            *deadline*, or it cannot be read; lintro did not run the tool.
+            *deadline*, it cannot be read, or the run was interrupted while
+            waiting (#3543); lintro did not run the tool.
     """
     if quiet is None:
         quiet = UNFINISHED_QUIET_SECONDS
@@ -1877,7 +1898,13 @@ def await_settled(
                 f"Waiting up to {deadline - now:.0f}s for writes into lintro's "
                 f"npm cache {directory} to stop before npx installs into it.",
             )
-        time.sleep(min(0.1, deadline - now))
+        if pause(min(0.1, deadline - now)):
+            raise NpxIntegrityError(
+                interrupted_message(
+                    f"writes into lintro's npm cache {directory} to stop",
+                    time.monotonic() - started,
+                ),
+            )
 
 
 def check_unchanged(
