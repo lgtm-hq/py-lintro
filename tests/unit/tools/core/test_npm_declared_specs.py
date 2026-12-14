@@ -29,6 +29,7 @@ from lintro.tools.core.install_strategies.declared_spec import (
     exact_version,
 )
 from lintro.tools.core.install_strategies.node_project import detect_node_project
+from lintro.tools.core.install_strategies.npm_strategy import NpmStrategy
 from lintro.tools.core.tool_installer import ToolInstaller
 from lintro.tools.core.tool_registry import ManifestRegistry
 
@@ -425,6 +426,52 @@ def test_differing_exact_pin_is_still_a_conflict(tmp_path: Path) -> None:
 
     assert_that(hint).starts_with("Install prettier from the project")
     assert_that(hint).contains("declares ^3.1.0", "recommends 3.9.4")
+
+
+def test_differing_exact_pin_above_the_minimum_is_restored(tmp_path: Path) -> None:
+    """A declared pin at or above the minimum is the project's to keep (#3644).
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+    """
+    env = _env(_project(tmp_path, declared="^3.5.0"))
+
+    hint = NpmStrategy().install_hint(
+        env,
+        "prettier",
+        "3.9.4",
+        "prettier",
+        None,
+        min_version="3.2.0",
+    )
+
+    assert_that(hint).is_equal_to("npm install")
+
+
+def test_differing_exact_pin_above_the_minimum_is_explained_on_upgrade(
+    tmp_path: Path,
+) -> None:
+    """The upgrade hint explains the pin instead of offering a no-op restore.
+
+    ``lintro doctor`` shows this hint for a tool installed at the project's
+    pin; ``npm install`` there would change nothing (#3644).
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+    """
+    env = _env(_project(tmp_path, declared="^3.5.0"))
+
+    hint = NpmStrategy().upgrade_hint(
+        env,
+        "prettier",
+        "3.9.4",
+        "prettier",
+        None,
+        min_version="3.2.0",
+    )
+
+    assert_that(hint).starts_with("Upgrade prettier explicitly")
+    assert_that(hint).contains("declares ^3.5.0", "keep the project pin")
 
 
 # ---------------------------------------------------------------------------

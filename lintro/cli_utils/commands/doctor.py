@@ -993,11 +993,18 @@ def _run_fix(
         r.status in (ToolStatus.OUTDATED, ToolStatus.INCOMPATIBLE) for r in fixable
     )
     plan = installer.plan(tools=tool_names, upgrade=has_outdated)
-    for tool, command in plan.to_install:
+    # Upgrade entries can add companions to package.json or keep a project
+    # pin too, so they are announced like installs (#3644).
+    planned = [
+        *plan.to_install,
+        *((tool, command) for tool, _current, command in plan.to_upgrade),
+    ]
+    for tool, command in planned:
         if (
             tool.name in plan.project_installs
             or tool.name in plan.package_json_additions
             or tool.name in plan.companion_notes
+            or tool.name in plan.project_pin_notes
         ):
             render_planned_install(console, plan, tool, command)
     install_results = installer.execute(plan)

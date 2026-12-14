@@ -21,6 +21,7 @@ from lintro.enums.declared_spec_kind import DeclaredSpecKind
 from lintro.tools.core.install_strategies.declared_range import (
     COMPARATOR,
     DETACHED_OPERATOR,
+    range_admits_version,
 )
 
 #: Operators an exact-compatible spec may carry. At most one is stripped
@@ -95,6 +96,25 @@ def exact_version(spec: str) -> str | None:
     if _FULL_VERSION.fullmatch(candidate) is None:
         return None
     return candidate.split("+", 1)[0]
+
+
+def declared_spec_admits(spec: str, version: str) -> bool | None:
+    """Decide whether an installed version satisfies a declared spec.
+
+    Args:
+        spec: The spec exactly as written in ``package.json``.
+        version: The version installed in ``node_modules``.
+
+    Returns:
+        True or False for an exact-compatible spec or a range. None for an
+        opaque spec (``workspace:``, a git URL, a dist-tag), whose allowed
+        versions lintro cannot read, and whenever
+        :func:`~lintro.tools.core.install_strategies.declared_range.range_admits_version`
+        cannot tell.
+    """
+    if classify_declared_spec(spec) is DeclaredSpecKind.OPAQUE:
+        return None
+    return range_admits_version(spec.strip(), version)
 
 
 def describe_opaque_spec(spec: str) -> str:

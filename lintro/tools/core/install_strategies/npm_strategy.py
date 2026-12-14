@@ -13,6 +13,8 @@ This deliberately mirrors runtime resolution (#1811), where a project-local
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,9 +23,11 @@ from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.declared_range import (
     range_admits_at_least,
+    range_admits_version,
 )
 from lintro.tools.core.install_strategies.declared_spec import (
     classify_declared_spec,
+    declared_spec_admits,
     describe_opaque_spec,
     exact_version,
 )
@@ -46,6 +50,24 @@ from lintro.tools.core.install_strategies.registry import register_strategy
 
 if TYPE_CHECKING:
     from lintro.tools.core.manifest_models import CompanionPackage, ManifestTool
+
+
+@dataclass(frozen=True)
+class CompanionRepair:
+    """The command that brings an installed tool's companions into place.
+
+    Attributes:
+        command: Shell command, or a manual-action message.
+        upgrading: Whether a companion is present at another version, so
+            the action is an upgrade rather than a first install.
+        notes: Why the command runs when that is not plain from it, such as
+            a declared companion installed at a version its declaration
+            does not allow (#3644).
+    """
+
+    command: str
+    upgrading: bool
+    notes: tuple[str, ...] = ()
 
 
 class NpmStrategy(InstallStrategy):
@@ -162,6 +184,7 @@ class NpmStrategy(InstallStrategy):
             tool_version,
             minimum=min_version or tool_version,
             upgrading=False,
+            companion_specs=_owned_specs(env, companions),
         )
         if conflict is not None:
             return _restore_with_companions(env, conflict, companions)
@@ -216,6 +239,7 @@ class NpmStrategy(InstallStrategy):
             tool_version,
             minimum=min_version or tool_version,
             upgrading=True,
+            companion_specs=_owned_specs(env, companions),
         )
         if conflict is not None:
             return conflict
@@ -250,14 +274,18 @@ class NpmStrategy(InstallStrategy):
         tool: ManifestTool,
         *,
         root: Path | None,
-    ) -> tuple[str, bool] | None:
+    ) -> CompanionRepair | None:
         """Plan the command that brings an installed tool's companions to pin.
 
-        The tool itself is already at lintro's version. Each companion lintro
-        owns in this target (see
+        The tool itself is at the version this target should hold. Each
+        companion lintro owns in this target (see
         :func:`~lintro.tools.core.install_strategies.npm_companions.undeclared_companions`)
-        must be installed at its pin; a companion the project declares only
-        has to be installed, at whatever version the project pins (#3621).
+        must be installed at its pin. A companion the project declares must
+        be installed at a version its declaration allows; when it is missing
+        or outside the declaration, the project's dependencies are restored,
+        which never rewrites the declaration (#3621, #3644). A declaration
+        whose allowed versions lintro cannot read (``workspace:``, a git URL,
+        a dist-tag) is checked for presence only.
         Companion state is read only from *root*, the requested target's
         ``node_modules``. When that is not known every companion lintro owns
         is planned at its pin, which is safe because the add is idempotent.
@@ -269,11 +297,10 @@ class NpmStrategy(InstallStrategy):
                 when it could not be determined.
 
         Returns:
-            None when every companion is in place. Otherwise the command and
-            whether any companion is present at another version (an upgrade
-            rather than a first install). The command adds the companions
-            lintro owns, or restores the project's dependencies when only a
-            declared companion is missing; it may be a manual-action message.
+            None when every companion is in place. Otherwise the planned
+            repair: the command adds the companions lintro owns, or restores
+            the project's dependencies when only a declared companion needs
+            it; it may be a manual-action message.
         """
         if not tool.companions:
             return None
@@ -281,6 +308,7 @@ class NpmStrategy(InstallStrategy):
         to_add: list[str] = []
         restore = False
         upgrading = False
+        drifted: list[str] = []
         for companion in tool.companions:
             found = (
                 installed_companion_version(companion.package, root)
@@ -288,7 +316,17 @@ class NpmStrategy(InstallStrategy):
                 else None
             )
             if companion.package not in owned:
-                restore = restore or found is None
+                declared = _declared_spec(env, companion.package)
+                if found is None:
+                    restore = True
+                elif declared is not None and (
+                    declared_spec_admits(declared, found) is False
+                ):
+                    restore = upgrading = True
+                    drifted.append(
+                        f"{companion.package} {found} is installed but "
+                        f"package.json declares {declared}",
+                    )
                 continue
             if found == companion.version:
                 continue
@@ -297,11 +335,206 @@ class NpmStrategy(InstallStrategy):
         if to_add:
             pkg = ecosystem_package_name(tool.name, tool.install_package)
             command = _node_add_command(env, pkg, to_add, upgrading=upgrading)
-            return command, upgrading
-        if restore:
+        elif restore:
             manager, _source = env.node_manager()
-            return NODE_MANAGER_COMMANDS[manager].install_all, False
+            command = NODE_MANAGER_COMMANDS[manager].install_all
+        else:
+            return None
+        notes = tuple(
+            f"{why}; `{command}` restores the declared version" for why in drifted
+        )
+        return CompanionRepair(command=command, upgrading=upgrading, notes=notes)
+
+
+@dataclass(frozen=True)
+class ProjectPin:
+    """A project's exact-compatible pin of an npm tool, which lintro keeps.
+
+    Attributes:
+        package: npm package name of the tool.
+        declared: The spec the project's ``package.json`` declares.
+        note: What the plan prints when the pin differs from lintro's
+            version, or None when it names lintro's version. The note is
+            only about that difference; the installed version is checked
+            against the declaration either way (#3644).
+    """
+
+    package: str
+    declared: str
+    note: str | None
+
+    def admits(self, version: str) -> bool:
+        """Report whether an installed version is one the declaration allows.
+
+        Args:
+            version: The installed version.
+
+        Returns:
+            True only when the declaration is known to allow *version*; an
+            answer lintro cannot read counts as outside the declaration.
+        """
+        return declared_spec_admits(self.declared, version) is True
+
+
+def refused_declaration(env: InstallEnvironment, tool: ManifestTool) -> str | None:
+    """Return the refusal for a project declaration lintro will not restore.
+
+    :func:`_pin_conflict` stops a first install when the project declares
+    the tool at an exact-compatible version below lintro's minimum, or at a
+    range that cannot be shown to reach it. The same declaration has to
+    stop an installed tool too, before its installed version is compared
+    with lintro's recommendation; otherwise an executable that happens to be
+    newer counts as installed and its companions are added to a project
+    whose declaration lintro refuses (#3644). The hint is the install-path
+    wording, so the outcome does not depend on whether the tool is
+    installed or on ``--upgrade``. An opaque declaration (``workspace:``, a
+    git URL) is the project's own way to manage the tool and is not refused.
+
+    Args:
+        env: The current install environment.
+        tool: Manifest entry of the tool.
+
+    Returns:
+        The manual-action message, or None when the project does not
+        declare the tool, the install is global, or the declaration is one
+        lintro restores or leaves to the project.
+    """
+    if tool.install_type != "npm":
         return None
+    pkg = ecosystem_package_name(tool.name, tool.install_package)
+    declared = _declared_spec(env, pkg)
+    if declared is None or classify_declared_spec(declared) is DeclaredSpecKind.OPAQUE:
+        return None
+    hint = _pin_conflict(
+        env,
+        pkg,
+        tool.version,
+        minimum=tool.min_version or tool.version,
+        upgrading=False,
+        companion_specs=_owned_specs(env, tool.companions),
+    )
+    manager, _source = env.node_manager()
+    if hint is None or hint == NODE_MANAGER_COMMANDS[manager].install_all:
+        return None
+    return hint
+
+
+def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | None:
+    """Return the project's pin of the tool, which the installed tool must match.
+
+    The project declares the tool at an exact-compatible spec at or above
+    lintro's minimum, so the project's pin wins (#3644): an installed version
+    the declaration does not allow is restored, whether it is newer or older
+    and whether or not the pin names lintro's own version. When the pin
+    names another version than lintro's, the plan also states the
+    difference as a note.
+
+    Args:
+        env: The current install environment.
+        tool: Manifest entry of the tool.
+
+    Returns:
+        The pin, or None when the rule does not apply (no Node project, a
+        global install, no declaration, a range or opaque spec, or a pin
+        below the minimum).
+    """
+    if tool.install_type != "npm":
+        return None
+    pkg = ecosystem_package_name(tool.name, tool.install_package)
+    declared = _supported_pin(env, pkg, minimum=tool.min_version or tool.version)
+    if declared is None:
+        return None
+    if exact_version(declared) == tool.version:
+        return ProjectPin(package=pkg, declared=declared, note=None)
+    manager, _source = env.node_manager()
+    adopt = add_dependency_command(
+        manager=manager,
+        spec=" ".join(
+            [f"{pkg}@{tool.version}", *_owned_specs(env, tool.companions)],
+        ),
+        global_install=False,
+    )
+    note = (
+        f"this project declares {pkg} {declared} in package.json and lintro "
+        f"recommends {tool.version}; the project's pin is kept. Run "
+        f"`{adopt}` to adopt lintro's version."
+    )
+    return ProjectPin(package=pkg, declared=declared, note=note)
+
+
+def _declared_spec(env: InstallEnvironment, package: str) -> str | None:
+    """Return the spec the enclosing project declares for *package*.
+
+    Args:
+        env: The current install environment.
+        package: npm package name.
+
+    Returns:
+        The declared spec, or None for a global install or no declaration.
+    """
+    project = env.node_project
+    if project is None or env.installs_globally():
+        return None
+    return project.declared_spec(package)
+
+
+def _project_pin(
+    env: InstallEnvironment,
+    package: str,
+    version: str,
+    *,
+    minimum: str,
+) -> str | None:
+    """Return a declared exact pin that lintro keeps although it differs.
+
+    A project install whose ``package.json`` names *package* at an
+    exact-compatible spec (``2.0.0``, ``^2.0.0``) for another version than
+    *version* keeps that pin when the version is at or above *minimum*
+    (#3644). A pin below the minimum is still a conflict: restoring it would
+    only end with a version lintro refuses to run, as with a range that
+    cannot reach the minimum (#2045).
+
+    Args:
+        env: The current install environment.
+        package: npm package name.
+        version: Version lintro recommends.
+        minimum: Lowest version lintro accepts.
+
+    Returns:
+        The declared spec, or None when the rule does not apply.
+    """
+    declared = _supported_pin(env, package, minimum=minimum)
+    if declared is None or exact_version(declared) == version:
+        return None
+    return declared
+
+
+def _supported_pin(
+    env: InstallEnvironment,
+    package: str,
+    *,
+    minimum: str,
+) -> str | None:
+    """Return a declared exact-compatible pin at or above *minimum*.
+
+    Args:
+        env: The current install environment.
+        package: npm package name.
+        minimum: Lowest version lintro accepts.
+
+    Returns:
+        The declared spec, or None for no project install, no declaration,
+        a range or opaque spec, or a pin below *minimum*.
+    """
+    declared = _declared_spec(env, package)
+    if declared is None:
+        return None
+    pinned = exact_version(declared)
+    if pinned is None:
+        return None
+    if range_admits_version(f">={minimum}", pinned) is not True:
+        return None
+    return declared
 
 
 def _owned_specs(
@@ -444,6 +677,7 @@ def _pin_conflict(
     *,
     minimum: str,
     upgrading: bool,
+    companion_specs: Sequence[str] = (),
 ) -> str | None:
     """Protect the spec a project declares from being rewritten by lintro.
 
@@ -454,7 +688,15 @@ def _pin_conflict(
     - **Exact-compatible** (``3.9.4``, ``^3.9.4``, ``~3.9.4``, ``=3.9.4``,
       ``v3.9.4``, ``^v3.9.4``, ``3.9.4+build``; one operator and one ``v``
       stripped, build metadata dropped) is compared with lintro's version.
-      A different version is a conflict that needs an explicit decision.
+      A different version at or above *minimum* is the project's pin and
+      wins (#3644): on the install path the manager's install-all command
+      restores it and the plan notes the difference
+      (:func:`project_pin`). An installed tool is checked against that pin
+      by the installer before any upgrade is planned, so the upgrade path
+      still explains the difference instead of offering a restore that
+      would change nothing (``lintro doctor`` shows this hint). A version
+      below *minimum* is a conflict that needs an explicit decision,
+      because restoring it would end with a version lintro refuses to run.
     - **Range** (``>=3.9.4``, ``3.9.x``, ``*``, ``||`` unions) that can
       resolve to *minimum* or later is not a conflict: the project's range
       governs. The install path installs the project's dependencies and lets
@@ -484,6 +726,8 @@ def _pin_conflict(
         minimum: Lowest version lintro accepts.
         upgrading: Whether the caller is planning an upgrade of an already
             installed tool rather than a first install.
+        companion_specs: Specs of the companions lintro adds in this
+            project, offered in the adopt command with the tool's own.
 
     Returns:
         A manual-action message, the manager's install-all command, or None
@@ -500,7 +744,7 @@ def _pin_conflict(
     restore = NODE_MANAGER_COMMANDS[manager].install_all
     adopt = add_dependency_command(
         manager=manager,
-        spec=f"{package}@{version}",
+        spec=" ".join([f"{package}@{version}", *companion_specs]),
         global_install=False,
     )
     kind = classify_declared_spec(declared)
@@ -533,6 +777,8 @@ def _pin_conflict(
         )
     if exact_version(declared) == version:
         return None if upgrading else restore
+    if not upgrading and _project_pin(env, package, version, minimum=minimum):
+        return restore
     difference = (
         f"this project declares {declared} in package.json but lintro "
         f"recommends {version}."

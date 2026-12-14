@@ -1295,17 +1295,31 @@ root unless that is where you ran the command — a stray `~/package.json` must 
 collect your tools.
 
 **Project pins are never replaced implicitly.** If `package.json` declares a version
-that differs from lintro's recommendation, `--upgrade` reports the difference and asks
-for an explicit decision instead of rewriting your manifest:
+that differs from lintro's recommendation but meets the tool's minimum, the project's
+pin wins: `lintro install` and `lintro install --upgrade` restore the declared version
+(and add any companion the project does not declare), count a tool installed at that
+version as installed, and print the difference as a note rather than a failure. The
+declaration is checked before lintro's own recommendation, so an installed version
+outside it, newer or older, is restored the same way as a missing one, and an install
+that still leaves it outside is reported as `PARTIAL`:
 
 ```console
-$ lintro install prettier --upgrade
+$ lintro install html_validate --upgrade
   Node package manager: npm (from lockfile) → project dev dependency
   …
-  prettier   Upgrade prettier explicitly: this project pins 3.1.0 in package.json but
-             lintro recommends 3.9.4. Run `npm install -D prettier@3.9.4` to adopt
-             lintro's version, or keep the project pin.
+  Already installed: 1 tools
+    html_validate
+      this project declares html-validate 11.10.0 in package.json and lintro recommends
+      11.27.0; the project's pin is kept. Run `npm install -D html-validate@11.27.0` to
+      adopt lintro's version.
 ```
+
+A declared version below the tool's minimum still stops the run, because restoring it
+would only end with a version lintro refuses to run. lintro reports the difference and
+asks for an explicit decision instead of rewriting your manifest; the adopt command it
+offers includes any companion the project does not declare. The same holds when an
+installed copy of the tool already meets lintro's version: the declaration still stops
+the run, and no companion is added to the project.
 
 lintro sorts the declared spec into one of three classes by its shape alone. It does not
 resolve semver ranges against the registry; the project's package manager does that.
@@ -1315,7 +1329,8 @@ resolve semver ranges against the registry; the project's package manager does t
   (`+build`) is ignored, as npm ignores it. One that names the recommended version —
   `3.9.4`, `^3.9.4`, `~3.9.4`, `=3.9.4`, `v3.9.4`, `^v3.9.4`, `3.9.4+build` — is not a
   conflict and upgrades normally. A different version, including `^3.9.0` that a
-  resolver _would_ satisfy with 3.9.4, is reported so you decide.
+  resolver _would_ satisfy with 3.9.4, is the project's pin: kept with a note when it
+  meets the tool's minimum, reported so you decide when it does not.
 - **Range** — `>=3.9.4`, `3.9.x`, `3`, `*`, `1.2.3 - 2.0.0`, `||` unions. When the range
   can reach lintro's minimum version for the tool, it is not a conflict: your range
   governs. A first install of a declared-but-missing package runs the project install
@@ -1336,9 +1351,9 @@ resolve semver ranges against the registry; the project's package manager does t
   prettier via the workspace protocol (`workspace:*`) in package.json; lintro will not
   override it") and leaves it to you.
 
-Why `^3.1.0` is a conflict while `>=3.1.0` is not, although both admit 3.9.4: a caret or
-tilde on a full version is how npm records the version a project actually adopted, so
-lintro compares that version with its own, and a difference is a decision for you. A
+Why `^3.1.0` is read as a pin of 3.1.0 while `>=3.1.0` is not, although both admit
+3.9.4: a caret or tilde on a full version is how npm records the version a project
+actually adopted, so lintro compares that version with its own and keeps it, while a
 comparator range such as `>=3.1.0` states only a floor, and lintro leaves the choice
 within it to your package manager.
 
@@ -1418,8 +1433,28 @@ present at this release's pins. The one exception is a package the project's
   and only for a tool that has companions. Packages in the other target never count, and
   neither does where the tool's executable lives, so a launcher script on `PATH` does
   not matter. When the manager does not report its global directory, lintro plans the
-  companions at their pins again and says why. A companion the project declares is
-  checked for presence only, not for the declared version.
+  companions at their pins again and says why.
+- **A declared companion is checked against its declaration.** When the version in
+  `node_modules` is one the declaration does not allow (`1.0.0` declared, `2.0.0`
+  installed), lintro plans the manager's restore (`npm install`, `bun install`, …) and
+  says why; the declaration itself is never rewritten. A declaration whose allowed
+  versions lintro cannot read (`workspace:`, a git URL, a dist-tag), or an installed
+  prerelease, is checked for presence only.
+- **An install that leaves a companion out is not a success.** After the command exits,
+  lintro reads the target again; when a companion is still missing or outside its
+  declaration, the result is reported as `PARTIAL` ("companions not in place") and the
+  run exits non-zero.
+
+**`--global` looks only at the global target.** Under `--global` inside a Node project,
+an npm tool counts as installed only when it resolves from `PATH` outside every
+`node_modules/.bin` directory, as a run outside the project would find it. A `PATH`
+entry that is a symlink to such a directory is skipped too, as is an executable that
+resolves into the project's own `node_modules`; entries that cannot be resolved (a
+broken link, a symlink loop) are skipped, and the search continues with the next entry.
+A tool the project's `node_modules` holds is therefore installed globally too, with its
+companions, instead of being reported as already installed. This applies to every
+npm-managed tool (prettier, markdownlint-cli2 and the others), not only tools with
+companions; an install from Homebrew or another prefix on `PATH` still counts.
 
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary
