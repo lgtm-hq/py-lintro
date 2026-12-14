@@ -199,6 +199,7 @@ def _file_processor(
     parse: Callable[[str], Sequence[BaseIssue]],
     policy: PerFileCheckPolicy,
     crashed: Callable[[str], bool] | None = None,
+    reject_split_headers: bool = False,
 ) -> Callable[[str], FileProcessingResult]:
     """Build the single-file check step shared by both runners.
 
@@ -211,6 +212,12 @@ def _file_processor(
         crashed: Recognises a crash in output whose exit status and findings
             look like a verdict. Such a run becomes an execution error that
             keeps the findings it printed and is not recorded as checked.
+        reject_split_headers: Treat findings for a path holding a line
+            separator as unattributable. The tool prints that path as a
+            header, the parser splits it into fragments, and a fragment that
+            looks like a path can name a different file. Such a run becomes
+            an execution error with no findings and is not recorded as
+            checked.
 
     Returns:
         A callable that checks one file and records it when inspected.
@@ -245,6 +252,19 @@ def _file_processor(
                 output=outcome.output,
                 issues=outcome.issues,
                 error="Check crashed after reporting findings",
+                inspected_files=None,
+            )
+        if reject_split_headers and outcome.issues and has_line_separator(file_path):
+            # Any finding here was read from a fragment of the split header,
+            # so its file is a guess that may name a real neighbour (#3689).
+            outcome = FileProcessingResult(
+                success=False,
+                output=outcome.output,
+                issues=[],
+                error=(
+                    "Findings cannot be attributed: the file name contains a "
+                    "line separator"
+                ),
                 inspected_files=None,
             )
         # The invocation was handed exactly this discovered path (#3578).
@@ -409,7 +429,9 @@ def run_batched_check(
     the one the per-file runner would have produced for those files. A batch of
     one file (a lone file, a one-file tail, a path isolated for a line
     separator or a path the argv budget forces alone) is already that per-file
-    run, so it runs exactly once and its failure stands.
+    run, so it runs exactly once and its failure stands. A path with a line
+    separator that reports findings is an execution error with no findings:
+    its split header could hand them to another file.
 
     Worst case, a batch of ``N`` files that times out and whose files then each
     time out alone costs ``(N + 1) * timeout``: one deadline for the batch and
@@ -450,6 +472,7 @@ def run_batched_check(
         parse=parse,
         policy=policy,
         crashed=crashed,
+        reject_split_headers=True,
     )
     batches = plan_batches(
         ctx.files,

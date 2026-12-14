@@ -377,6 +377,109 @@ def test_a_newline_file_name_runs_alone_and_fails_explicitly(
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows file names cannot contain a newline",
+)
+@pytest.mark.parametrize(
+    "odd_name",
+    ["a.py\n bad.py", "b\na.py"],
+    ids=["path-prefix-fragment", "bare-name-fragment"],
+)
+def test_a_split_header_cannot_hand_findings_to_a_real_neighbour(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    odd_name: str,
+) -> None:
+    """A header fragment that reads as a path never names the real ``a.py``.
+
+    The odd file's header splits into fragments, and one fragment matches the
+    header pattern: ``<dir>/a.py`` for the first name, ``a.py`` for the
+    second. Run from the files' directory, either fragment names the real
+    neighbour ``a.py``. The odd file's findings must be dropped and the file
+    reported as an execution error, while the neighbour keeps exactly its own
+    finding. Only the neighbour is recorded as checked.
+
+    Args:
+        tmp_path: Directory holding both files.
+        monkeypatch: Changes into ``tmp_path`` so ``a.py`` is the neighbour.
+        odd_name: File name holding a line separator.
+    """
+    monkeypatch.chdir(tmp_path)
+    neighbour = tmp_path / "a.py"
+    odd = tmp_path / odd_name
+    for path in (neighbour, odd):
+        path.write_text('"""Module."""\n')
+    plugin = PydoclintPlugin()
+    calls: list[list[str]] = []
+
+    def run(*, cmd: list[str], **kwargs: object) -> SubprocessResult:
+        """Report one finding per file, on line 3 for the odd file, else 7.
+
+        Args:
+            cmd: Command line the runner built.
+            **kwargs: Remaining subprocess options, unused.
+
+        Returns:
+            pydoclint's report for those files.
+        """
+        files = cmd[len(PREFIX) :]
+        calls.append(files)
+        report = "".join(
+            f"{path}\n    {3 if path == str(odd) else 7}: DOC201: Missing return\n"
+            for path in files
+        )
+        return SubprocessResult(1, report, "", report)
+
+    # The odd report on its own really does yield a finding on a fragment.
+    stray = parse_pydoclint_output(f"{odd}\n    3: DOC201: Missing return\n")
+    assert_that([issue.file for issue in stray]).is_length(1).does_not_contain(
+        str(odd),
+    )
+
+    with (
+        patch(
+            "lintro.tools.core.argv_batching.argv_byte_budget",
+            return_value=GENEROUS_BUDGET,
+        ),
+        patch.object(plugin, "_run_subprocess_result", side_effect=run),
+    ):
+        result = plugin.check([str(neighbour), str(odd)], {})
+
+    assert_that(sorted(calls)).is_equal_to(sorted([[str(neighbour)], [str(odd)]]))
+    assert_that([(issue.file, issue.line) for issue in result.issues]).is_equal_to(
+        [(str(neighbour), 7)],
+    )
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).is_not_none().contains(
+        f"Error processing {odd}: Findings cannot be attributed",
+    )
+    assert_that(plugin.incremental_checked).is_equal_to({str(neighbour)})
+
+
+def test_a_line_separator_path_that_runs_clean_is_checked(
+    tmp_path: Path,
+) -> None:
+    """A clean run needs no attribution, so the odd file is still checked.
+
+    Args:
+        tmp_path: Directory holding the file.
+    """
+    odd = tmp_path / "b\u2028a.py"
+    odd.write_text('"""Module."""\n')
+    plugin = PydoclintPlugin()
+
+    with patch.object(plugin, "_run_subprocess_result", return_value=CLEAN_RUN):
+        result = plugin.check([str(odd)], {})
+
+    assert_that(result.success).is_true()
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.issues).is_empty()
+    assert_that(plugin.incremental_checked).is_equal_to({str(odd)})
+
+
 @pytest.mark.parametrize("budget", [60, 120, 400, 10_000])
 def test_batches_never_exceed_the_argv_budget(budget: int) -> None:
     """Every multi-file batch fits the budget, measured in encoded bytes.
