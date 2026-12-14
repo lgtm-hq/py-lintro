@@ -10,6 +10,7 @@ from assertpy import assert_that
 
 from lintro.tools.taplo.definition import TaploPlugin
 from tests.test_samples_helpers import copy_sample
+from tests.unit.tools.taplo.taplo_runs import taplo_run
 
 # Tests for timeout handling in check method
 
@@ -35,7 +36,7 @@ def test_check_with_timeout(
 
     with patch.object(
         taplo_plugin,
-        "_run_subprocess",
+        "_run_subprocess_result",
         side_effect=subprocess.TimeoutExpired(cmd=["taplo"], timeout=30),
     ):
         result = taplo_plugin.check([str(test_file)], {})
@@ -68,9 +69,9 @@ def test_check_with_timeout_on_format_check(
 
     with patch.object(
         taplo_plugin,
-        "_run_subprocess",
+        "_run_subprocess_result",
         side_effect=[
-            (True, ""),  # lint succeeds
+            taplo_run(True, ""),  # lint succeeds
             subprocess.TimeoutExpired(cmd=["taplo"], timeout=30),  # fmt times out
         ],
     ):
@@ -104,7 +105,7 @@ def test_fix_with_timeout(
 
     with patch.object(
         taplo_plugin,
-        "_run_subprocess",
+        "_run_subprocess_result",
         side_effect=subprocess.TimeoutExpired(cmd=["taplo"], timeout=30),
     ):
         result = taplo_plugin.fix([str(test_file)], {})
@@ -141,10 +142,10 @@ def test_fix_with_timeout_during_fix_command(
 
     with patch.object(
         taplo_plugin,
-        "_run_subprocess",
+        "_run_subprocess_result",
         side_effect=[
-            (False, format_issue),  # initial format check
-            (True, ""),  # initial lint check
+            taplo_run(False, format_issue),  # initial format check
+            taplo_run(True, ""),  # initial lint check
             subprocess.TimeoutExpired(cmd=["taplo"], timeout=30),  # fix times out
         ],
     ):

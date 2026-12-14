@@ -45,9 +45,7 @@
         "pip_setup",
         "pipenv",
         "poetry",
-        "setup-cfg",
-        "setup-py",
-        "uv"
+        "setup-cfg"
       ],
       "matchPackageNames": ["python"],
       "rangeStrategy": "widen"

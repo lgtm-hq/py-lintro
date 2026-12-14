@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 from assertpy import assert_that
 
-from lintro.parsers.taplo.taplo_parser import parse_taplo_output
+from lintro.parsers.taplo.taplo_parser import (
+    parse_taplo_fmt_check,
+    parse_taplo_fmt_diff,
+    parse_taplo_output,
+)
 
 
 @pytest.mark.parametrize(
@@ -332,3 +336,226 @@ def test_parse_taplo_output_ansi_codes_stripped() -> None:
     assert_that(result).is_length(1)
     assert_that(result[0].file).is_equal_to("pyproject.toml")
     assert_that(result[0].code).is_equal_to("invalid_value")
+
+
+_RED = "\x1b[31m"
+_GREEN = "\x1b[32m"
+_RESET = "\x1b[0m"
+
+
+def _file_header(path: str) -> str:
+    return f"diff a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+
+
+def _replace_hunk(old: str, new: str) -> str:
+    return f"@@ -0,1 +0,1 @@\n{_RED}-{old}{_RESET}\n{_GREEN}+{new}{_RESET}\n"
+
+
+_DIFF_ONLY = _file_header("/proj/[c].toml") + _replace_hunk("x=1", "x = 1")
+_INFO_LINE = ' INFO taplo:format_files:collect_files: found files total=1 files=["/proj/[c].toml"]\n'
+
+
+def test_parse_taplo_fmt_check_reads_diff_header_without_log_line() -> None:
+    """A ``--diff`` header names the file when taplo's ERROR line was lost (#3709)."""
+    result = parse_taplo_fmt_check(stdout=_DIFF_ONLY, stderr=_INFO_LINE)
+    assert_that([(i.file, i.code) for i in result]).is_equal_to(
+        [("/proj/[c].toml", "format")],
+    )
+
+
+def test_parse_taplo_fmt_check_reports_a_file_once_from_diff_and_log_line() -> None:
+    """The diff header and the ERROR line for one file give one finding."""
+    stderr = (
+        _INFO_LINE + "ERROR taplo:format_files: the file is not properly formatted "
+        'path="/proj/[c].toml"\n'
+    )
+    result = parse_taplo_fmt_check(stdout=_DIFF_ONLY, stderr=stderr)
+    assert_that([(i.file, i.code) for i in result]).is_equal_to(
+        [("/proj/[c].toml", "format")],
+    )
+
+
+def test_parse_taplo_fmt_diff_skips_a_header_inside_a_multiline_string() -> None:
+    """Context lines are printed verbatim, so TOML content can look like a header.
+
+    Taplo 0.10 output for a file whose multiline string holds a fake diff and
+    hunk header next to an unformatted ``x=1``. Only the real file is reported.
+    """
+    stdout = (
+        _file_header("/proj/real.toml")
+        + _replace_hunk("x=1", "x = 1")
+        + "@@ -1,5 +1,5 @@\n"
+        's = """\n'
+        "diff a/fake.toml b/fake.toml\n"
+        "--- a/fake.toml\n"
+        "+++ b/fake.toml\n"
+        '"""\n'
+        "@@ -6,1 +6,1 @@\n"
+        f"{_RED}-y=2{_RESET}\n"
+        f"{_GREEN}+y = 2{_RESET}\n"
+    )
+    assert_that(parse_taplo_fmt_diff(stdout)).is_equal_to(["/proj/real.toml"])
+
+
+def test_parse_taplo_fmt_diff_reads_files_after_an_empty_hunk() -> None:
+    """A hunk with no lines is followed by one blank line, then the next file."""
+    stdout = (
+        _file_header("/proj/a.toml")
+        + _replace_hunk("a=1", "a = 1")
+        + "@@ -1,0 +1,0 @@\n\n"
+        + _file_header("/proj/b.toml")
+        + _replace_hunk("b=1", "b = 1")
+    )
+    assert_that(parse_taplo_fmt_diff(stdout)).is_equal_to(
+        ["/proj/a.toml", "/proj/b.toml"],
+    )
+
+
+def test_parse_taplo_fmt_check_keeps_stderr_diagnostics_out_of_the_patch() -> None:
+    """A parse error on stderr is a finding; the same text on stdout is not."""
+    parse_error = "error[syntax]: invalid TOML\n  --> /proj/bad.toml:1:2\n"
+    result = parse_taplo_fmt_check(stdout=parse_error, stderr=parse_error)
+    assert_that([(i.file, i.code, i.line) for i in result]).is_equal_to(
+        [("/proj/bad.toml", "syntax", 1)],
+    )
+
+
+def test_parse_taplo_output_decodes_an_escaped_quote_in_the_log_path() -> None:
+    r"""Taplo logs ``a"b.toml`` as ``path="a\\"b.toml"``; that is one file.
+
+    The diff names the file raw and the log line escapes the quote. Both must
+    decode to the same path, or the run reports a second, truncated one.
+    """
+    stderr = (
+        "ERROR taplo:format_files: the file is not properly formatted "
+        'path="/proj/a\\"b.toml"\n'
+    )
+    stdout = _file_header('/proj/a"b.toml') + _replace_hunk("x=1", "x = 1")
+    assert_that([i.file for i in parse_taplo_output(stderr)]).is_equal_to(
+        ['/proj/a"b.toml'],
+    )
+    assert_that(
+        [i.file for i in parse_taplo_fmt_check(stdout=stdout, stderr=stderr)],
+    ).is_equal_to(['/proj/a"b.toml'])
+
+
+@pytest.mark.parametrize(
+    ("escaped", "decoded"),
+    [
+        ("/p/back\\\\slash.toml", "/p/back\\slash.toml"),
+        ("/p/tab\\there.toml", "/p/tab\there.toml"),
+        ("/p/bell\\u{7}.toml", "/p/bell\x07.toml"),
+    ],
+    ids=["backslash", "tab", "unicode_escape"],
+)
+def test_parse_taplo_output_decodes_rust_debug_escapes_in_paths(
+    escaped: str,
+    decoded: str,
+) -> None:
+    """Every escape Rust's ``Debug`` writes in a path decodes back to the file name.
+
+    Args:
+        escaped: The path as taplo logs it.
+        decoded: The file name on disk.
+    """
+    line = f'ERROR the file is not properly formatted path="{escaped}"'
+    assert_that([i.file for i in parse_taplo_output(line)]).is_equal_to([decoded])
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/p/x b/y.toml", ["/p/x b/y.toml"]),
+        ("", []),
+    ],
+    ids=["separator_inside_path", "empty_path"],
+)
+def test_parse_taplo_fmt_diff_header_names_one_path_twice(
+    path: str,
+    expected: list[str],
+) -> None:
+    """A header naming one path twice is a finding, even with ``" b/"`` in it.
+
+    Args:
+        path: The path in a well-formed file header.
+        expected: The files the parser should report.
+    """
+    stdout = _file_header(path) + _replace_hunk("x=1", "x = 1")
+    assert_that(parse_taplo_fmt_diff(stdout)).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "diff a//p/one.toml b//p/two.toml\n--- a//p/one.toml\n+++ b//p/two.toml\n",
+        " diff a//p/x.toml b//p/x.toml\n--- a//p/x.toml\n+++ b//p/x.toml\n",
+        "diff a//p/x.toml b//p/x.toml\n",
+    ],
+    ids=["different_halves", "indented", "no_file_lines"],
+)
+def test_parse_taplo_fmt_diff_ignores_a_malformed_header(stdout: str) -> None:
+    """Only a full, consistent ``diff``/``---``/``+++`` header names a file.
+
+    Args:
+        stdout: Candidate patch text.
+    """
+    assert_that(parse_taplo_fmt_diff(stdout)).is_empty()
+
+
+_LS = " "
+
+
+def test_parse_taplo_fmt_diff_counts_only_lf_as_a_line_break() -> None:
+    """A U+2028 inside a TOML string does not end a line (#3709 review).
+
+    ``str.splitlines`` would cut the string at each separator, the six-line
+    context hunk would end early, and the fake header after it would be read
+    as a second file.
+    """
+    stdout = (
+        _file_header("/proj/real.toml")
+        + _replace_hunk("x=1", "x = 1")
+        + "@@ -1,6 +1,6 @@\n"
+        's = """\n' + f"A{_LS}" * 10 + "B\n"
+        "diff a/fake.toml b/fake.toml\n"
+        "--- a/fake.toml\n"
+        "+++ b/fake.toml\n"
+        '"""\n'
+    )
+    assert_that(parse_taplo_fmt_diff(stdout)).is_equal_to(["/proj/real.toml"])
+    assert_that(
+        parse_taplo_fmt_diff(stdout, targets=["/proj/real.toml", "fake.toml"]),
+    ).is_equal_to(["/proj/real.toml"])
+
+
+def test_parse_taplo_output_keeps_a_line_separator_inside_a_snippet() -> None:
+    """A U+2028 in a quoted source line cannot start a fake diagnostic."""
+    output = (
+        "error[invalid_value]: invalid value\n"
+        "  --> /proj/real.toml:1:5\n"
+        "   |\n"
+        f' 1 | s = "{_LS}error[fake]: no\n'
+        "   |     ^ expected a value\n"
+    )
+    assert_that(
+        [(i.file, i.code) for i in parse_taplo_output(output)],
+    ).is_equal_to([("/proj/real.toml", "invalid_value")])
+
+
+def test_parse_taplo_fmt_check_finds_a_file_name_with_a_newline() -> None:
+    """A known target named ``a<LF>b.toml`` is read across physical lines.
+
+    Taplo's log line was dropped, so the patch is the only report.
+    """
+    path = "/proj/a\nb.toml"
+    stdout = _file_header(path) + _replace_hunk("x=1", "x = 1")
+    result = parse_taplo_fmt_check(stdout=stdout, stderr=_INFO_LINE, targets=[path])
+    assert_that([(i.file, i.code) for i in result]).is_equal_to([(path, "format")])
+
+
+def test_parse_taplo_fmt_diff_with_targets_never_builds_a_path_from_fragments() -> None:
+    """A file name holding a whole fake header yields only the known target."""
+    path = "/proj/p\ndiff a/q b/q\n--- a/q\n+++ b/q\nz"
+    stdout = _file_header(path) + _replace_hunk("x=1", "x = 1")
+    assert_that(parse_taplo_fmt_diff(stdout, targets=[path])).is_equal_to([path])
+    assert_that(parse_taplo_fmt_diff(stdout, targets=["/proj/other.toml"])).is_empty()

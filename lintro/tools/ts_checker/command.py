@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from lintro.enums.doc_url_template import DocUrlTemplate
+from lintro.utils.option_paths import option_path_value
 from lintro.utils.tsconfig import create_temp_tsconfig
 
 if TYPE_CHECKING:
@@ -137,7 +138,7 @@ def _build_command(
 
     # Project flag (uses tsconfig.json - temp, explicit, or auto-discovered)
     if project_path:
-        cmd.extend(["--project", str(project_path)])
+        cmd.extend(["--project", option_path_value(str(project_path))])
 
     # Strict mode override (--strict is off by default)
     if options.get("strict") is True:
