@@ -1317,7 +1317,9 @@ $ lintro install html_validate --upgrade
 A declared version below the tool's minimum still stops the run, because restoring it
 would only end with a version lintro refuses to run. lintro reports the difference and
 asks for an explicit decision instead of rewriting your manifest; the adopt command it
-offers includes any companion the project does not declare.
+offers includes any companion the project does not declare. The same holds when an
+installed copy of the tool already meets lintro's version: the declaration still stops
+the run, and no companion is added to the project.
 
 lintro sorts the declared spec into one of three classes by its shape alone. It does not
 resolve semver ranges against the registry; the project's package manager does that.

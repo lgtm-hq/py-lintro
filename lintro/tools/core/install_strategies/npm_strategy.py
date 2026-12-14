@@ -376,6 +376,49 @@ class ProjectPin:
         return declared_spec_admits(self.declared, version) is True
 
 
+def refused_declaration(env: InstallEnvironment, tool: ManifestTool) -> str | None:
+    """Return the refusal for a project declaration lintro will not restore.
+
+    :func:`_pin_conflict` stops a first install when the project declares
+    the tool at an exact-compatible version below lintro's minimum, or at a
+    range that cannot be shown to reach it. The same declaration has to
+    stop an installed tool too, before its installed version is compared
+    with lintro's recommendation; otherwise an executable that happens to be
+    newer counts as installed and its companions are added to a project
+    whose declaration lintro refuses (#3644). The hint is the install-path
+    wording, so the outcome does not depend on whether the tool is
+    installed or on ``--upgrade``. An opaque declaration (``workspace:``, a
+    git URL) is the project's own way to manage the tool and is not refused.
+
+    Args:
+        env: The current install environment.
+        tool: Manifest entry of the tool.
+
+    Returns:
+        The manual-action message, or None when the project does not
+        declare the tool, the install is global, or the declaration is one
+        lintro restores or leaves to the project.
+    """
+    if tool.install_type != "npm":
+        return None
+    pkg = ecosystem_package_name(tool.name, tool.install_package)
+    declared = _declared_spec(env, pkg)
+    if declared is None or classify_declared_spec(declared) is DeclaredSpecKind.OPAQUE:
+        return None
+    hint = _pin_conflict(
+        env,
+        pkg,
+        tool.version,
+        minimum=tool.min_version or tool.version,
+        upgrading=False,
+        companion_specs=_owned_specs(env, tool.companions),
+    )
+    manager, _source = env.node_manager()
+    if hint is None or hint == NODE_MANAGER_COMMANDS[manager].install_all:
+        return None
+    return hint
+
+
 def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | None:
     """Return the project's pin of the tool, which the installed tool must match.
 

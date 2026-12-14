@@ -56,6 +56,7 @@ from lintro.tools.core.install_strategies.npm_strategy import (
     NpmStrategy,
     ProjectPin,
     project_pin,
+    refused_declaration,
     whole_project_install_root,
 )
 from lintro.tools.core.install_strategies.package_names import script_tool_name
@@ -488,9 +489,17 @@ class ToolInstaller:
         # The project's own pin is checked before lintro's recommendation: an
         # installed version above the recommendation can still be outside
         # what the project declares (#3644).
-        pin = project_pin(self._context.environment, tool)
+        env = self._context.environment
+        pin = project_pin(env, tool)
         if pin is not None:
             self._plan_project_pinned(plan, tool, installed_version, pin)
+            return
+        # A declaration lintro refuses to restore (below the minimum, or a
+        # range that cannot reach it) stops an installed tool exactly as it
+        # stops a missing one, and nothing is planned for its companions.
+        refusal = refused_declaration(env, tool)
+        if refusal is not None:
+            plan.manual.append((tool, refusal))
             return
         meets_min = self._version_meets_minimum(installed_version, tool.min_version)
         if self._version_meets_minimum(installed_version, tool.version):

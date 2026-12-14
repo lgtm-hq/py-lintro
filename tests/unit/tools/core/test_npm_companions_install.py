@@ -1338,3 +1338,54 @@ def test_restore_that_leaves_the_tool_off_its_pin_is_reported_partial(
         "PARTIAL",
         f"prettier {newer} is still outside the project's declaration {pin}",
     )
+
+
+# ---------------------------------------------------------------------------
+# Review round 4 of PR #3721
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flags", [(), ("--upgrade",)], ids=["install", "upgrade"])
+@pytest.mark.parametrize("declared", ["1.0.0", "1.x"], ids=["exact", "range"])
+@pytest.mark.parametrize(
+    "preset",
+    [False, True],
+    ids=["preset-missing", "preset-present"],
+)
+def test_installed_cli_does_not_bypass_a_declaration_below_the_minimum(
+    sandbox: _Sandbox,
+    flags: tuple[str, ...],
+    declared: str,
+    preset: bool,
+) -> None:
+    """A refused declaration stops the run even with lintro's CLI installed.
+
+    The outcome matches a missing CLI under the same declaration: the hint
+    is reported, nothing runs, and no companion is added to the project.
+
+    Args:
+        sandbox: The sandbox.
+        flags: Extra CLI flags.
+        declared: The project's declaration, below lintro's minimum.
+        preset: Whether the preset is installed beforehand.
+    """
+    specs = [sandbox.cli_spec, sandbox.preset_spec] if preset else [sandbox.cli_spec]
+    sandbox.run_manager("npm", *_DEV_ADD["npm"], *specs)
+    sandbox.declare({_CLI: declared})
+    before = (sandbox.project / "package.json").read_bytes()
+
+    code, output = _install("npm", *flags)
+
+    assert_that(code).is_equal_to(1)
+    assert_that(sandbox.calls()).is_empty()
+    assert_that(output).does_not_contain("already installed")
+    assert_that(_flat(output)).contains(
+        "Manual installation required",
+        f"`{declared}`" if declared == "1.x" else f"declares {declared}",
+        f"npm install -D {sandbox.cli_spec} {sandbox.preset_spec}",
+    )
+    assert_that((sandbox.project / "package.json").read_bytes()).is_equal_to(before)
+    modules = sandbox.project / "node_modules"
+    assert_that(_installed(modules, _PRESET)).is_equal_to(
+        sandbox.preset_pin if preset else None,
+    )
