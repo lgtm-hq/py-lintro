@@ -189,7 +189,7 @@ if [[ "$MAP_HOST_USER" == "true" ]]; then
 fi
 docker_args+=("$LINTRO_IMAGE")
 
-declare -a lintro_args=(chk)
+declare -a lintro_args=(chk --profile)
 if [[ -n "$TOOL_OPTIONS" ]]; then
 	lintro_args+=(--tool-options "$TOOL_OPTIONS")
 fi
