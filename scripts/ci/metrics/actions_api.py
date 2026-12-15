@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+"""Read paginated GitHub Actions data through the runner's authenticated gh CLI."""
+
+from __future__ import annotations
+
+import json
+import subprocess  # nosec B404 - fixed gh executable and read-only routes
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from io import BytesIO
+from typing import Any
+from urllib.parse import urlencode
+from zipfile import ZipFile
+
+Payload = dict[str, Any]
+_SECOND = timedelta(seconds=1)
+
+
+class Actions:
+    """Read one repository serially, counting calls against the backfill budget."""
+
+    def __init__(self, repository: str) -> None:
+        """Scope all requests to the current repository."""
+        self.root = f"repos/{repository}/actions"
+        self.calls = 0
+
+    def get(self, path: str, *, optional: bool = False) -> bytes:
+        """Keep logs and signed download URLs out of error messages."""
+        self.calls += 1
+        result = subprocess.run(  # nosec B603 B607 - no shell, fixed gh subcommand
+            ["gh", "api", f"{self.root}/{path}"],
+            capture_output=True,
+            timeout=90,
+            check=False,
+        )
+        if result.returncode:
+            if optional and any(
+                code in result.stderr for code in (b"HTTP 404", b"HTTP 410")
+            ):
+                return b""
+            raise RuntimeError(f"GitHub Actions API request failed for {path}")
+        return result.stdout
+
+    def pages(self, path: str, key: str, **filters: str) -> Iterator[Payload]:
+        """Page a listing, also supporting early termination by the caller."""
+        page = 1
+        while True:
+            query = urlencode(dict(filters, page=page, per_page=100))
+            data = json.loads(self.get(f"{path}?{query}"))
+            yield from data[key]
+            if page * 100 >= data["total_count"]:
+                return
+            page += 1
+
+    def runs(self, start: datetime, end: datetime) -> Iterator[Payload]:
+        """Split half-open intervals at GitHub's 1,000-result filtered search cap."""
+        created = f"{start.isoformat()}..{(end - _SECOND).isoformat()}"
+        query = urlencode(
+            {"created": created, "per_page": 100, "exclude_pull_requests": "true"},
+        )
+        path = f"runs?{query}"
+        first = json.loads(self.get(path))
+        count = first["total_count"]
+        if count > 1000:
+            middle = start + _SECOND * ((end - start) // _SECOND // 2)
+            if middle == start:
+                raise RuntimeError("Too many workflow runs in one second")
+            yield from self.runs(start, middle)
+            yield from self.runs(middle, end)
+            return
+        yield from first["workflow_runs"]
+        for page in range(2, (count + 99) // 100 + 1):
+            yield from json.loads(self.get(f"{path}&page={page}"))["workflow_runs"]
+
+    def log(self, job_id: int) -> str:
+        """Job lists contain step names, while diagnostic messages live in logs."""
+        return self.get(f"jobs/{job_id}/logs", optional=True).decode(errors="replace")
+
+    def history(self, branch: str) -> tuple[bytes, Payload]:
+        """Only restore history published by this workflow on the default branch."""
+        runs = self.pages(
+            "workflows/ci-metrics.yml/runs",
+            "workflow_runs",
+            branch=branch,
+            status="success",
+        )
+        for run in runs:
+            if run["event"] not in {"schedule", "workflow_dispatch"}:
+                continue
+            for item in self.pages(f"runs/{run['id']}/artifacts", "artifacts"):
+                if item["name"] != "ci-metrics" or item["expired"]:
+                    continue
+                archive = self.get(f"artifacts/{item['id']}/zip")
+                with ZipFile(BytesIO(archive)) as bundle:
+                    return bundle.read("history.csv"), json.loads(
+                        bundle.read("metrics.json"),
+                    )
+        return b"", {}
+
+    def timings(self, run_ids: set[int], start: datetime) -> tuple[int, bytes] | None:
+        """Sample the latest available timing artifact belonging to this window."""
+        for item in self.pages("artifacts", "artifacts", name="lint-timings"):
+            if datetime.fromisoformat(item["created_at"]) < start:
+                break
+            run_id = int(item["workflow_run"]["id"])
+            if (
+                item["expired"]
+                or run_id not in run_ids
+                or item["size_in_bytes"] > 100_000
+            ):
+                continue
+            data = self.get(f"artifacts/{item['id']}/zip", optional=True)
+            if data:
+                with (
+                    ZipFile(BytesIO(data)) as bundle,
+                    bundle.open("lint-timings.json") as report,
+                ):
+                    return run_id, report.read(100_000)
+        return None
