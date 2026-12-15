@@ -1641,9 +1641,26 @@ reverse:
 When `enforce.line_length` or the `line_length` option sets a value, Black resolves it
 once per run and uses it for formatting and for its E501 line-length check, which runs
 `ruff check --select E501` with that explicit `--line-length`. When neither sets one,
-lintro passes no `--line-length`: Black reads its own configuration and the E501 check
-lets Ruff read its own (`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested
-ones). `ruff format` and `ruff check` receive the same `--line-length`.
+lintro passes no `--line-length`: Black reads its own configuration. For the project's
+own `pyproject.toml`, the one lintro loads, the E501 check lets Ruff read its own
+(`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested ones), as it always
+has. For a nested project, Black reads one configuration per invocation: it takes the
+common parent of the files, walks up to the first directory with `.git`, `.hg` or a
+`pyproject.toml` that has `[tool.black]`, and reads that `pyproject.toml` (or the
+user-level file when there is none). Lintro applies the same rules to each file and runs
+Black, and its E501 check, once per distinct configuration. A nested project's
+`[tool.black] line-length` then governs its own files, in Black and in the E501 check,
+and sibling projects with different lengths each keep theirs. Repositories with no
+`pyproject.toml` of their own are separated by their root, so one never inherits a
+parent's table. Files that share a configuration stay in one batch. A Black
+configuration that cannot be parsed, or whose `line-length` is not an integer, fails the
+run and names the file; set `enforce.line_length` or the `line_length` option to give
+Black one explicit length instead. A `line_length` that config loading only copied from
+the loaded `[tool.black]` is not an explicit length: a nested project's own value still
+governs its files, while files under the loaded configuration keep that copy. When a
+nested configuration sets no `line-length`, the E501 check lets Ruff read its own
+(`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested ones). `ruff format`
+and `ruff check` receive the same `--line-length`.
 
 When `enforce.line_length` differs from a tool's own `line-length`, the tool's result
 carries one note naming both values and where each came from. It shows in the summary
@@ -1652,7 +1669,10 @@ next to the `pyproject.toml` lintro loads from the working directory: `[tool.bla
 Black, and for Ruff `.ruff.toml`, then `ruff.toml`, then `[tool.ruff]`, in Ruff's own
 precedence. Configs in subdirectories, which Black or Ruff discover from the target
 files (for example a package's own `pyproject.toml` in a monorepo), are not read, so an
-override of a nested value produces no note.
+override of a nested value produces no note. Neither is a Ruff `extend` chain: with
+`ruff.toml` holding `extend = "base.toml"` and `base.toml` setting `line-length`, an
+override of that inherited value produces no note either. Both are known limits of the
+note; Black's and Ruff's own runs still use the enforced value.
 
 **Tools without CLI support:**
 

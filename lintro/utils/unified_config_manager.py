@@ -6,7 +6,7 @@ loading, merging, and applying configurations from multiple sources.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,7 +18,11 @@ from lintro.utils.config import (
     load_lintro_tool_config,
 )
 from lintro.utils.config_constants import ToolConfigInfo
-from lintro.utils.config_priority import get_effective_line_length
+from lintro.utils.config_priority import (
+    get_effective_line_length,
+    get_effective_line_length_origin,
+    mark_inherited_line_length,
+)
 from lintro.utils.config_validation import (
     get_tool_config_summary,
     is_tool_injectable,  # Used in get_tool_config() fallback
@@ -53,6 +57,49 @@ def _explicit_toml_options(
             if type(value) is int and value > 0:
                 return {**result, "line_length": value}
     return result
+
+
+def _native_only_length(tool_name: str, line_length: int | None) -> int | None:
+    """Return the effective length when only the tool's native config gave it.
+
+    Args:
+        tool_name: Name of the tool.
+        line_length: The effective line length, or None.
+
+    Returns:
+        ``line_length`` when nothing but the tool's own native configuration
+        supplied it, else None.
+    """
+    if line_length is None:
+        return None
+    origin = get_effective_line_length_origin(tool_name)
+    return line_length if origin == (line_length, True) else None
+
+
+def _mark_if_inherited(
+    tool: Any,
+    effective: Mapping[str, Any],
+    inherited: int | None,
+    *,
+    explicit_sources: Sequence[Mapping[str, object]],
+) -> None:
+    """Mark the tool's ``line_length`` as inherited when it still is.
+
+    Args:
+        tool: Tool plugin whose options were just applied.
+        effective: The options that were applied.
+        inherited: The value taken only from the tool's native configuration.
+        explicit_sources: Option mappings a user wrote for this tool.
+    """
+    if (
+        inherited is not None
+        and effective.get("line_length") == inherited
+        and not any(
+            "line_length" in source or "line-length" in source
+            for source in explicit_sources
+        )
+    ):
+        mark_inherited_line_length(tool)
 
 
 @dataclass
@@ -149,6 +196,7 @@ class UnifiedConfigManager:
 
         # Start with global settings
         effective_opts: dict[str, Any] = {}
+        inherited_length: int | None = None
 
         # Get cached tool config to avoid repeated file reads
         tool_config = self.get_tool_config(tool_name)
@@ -158,6 +206,7 @@ class UnifiedConfigManager:
             line_length = self.get_effective_line_length(tool_name)
             if line_length is not None:
                 effective_opts["line_length"] = line_length
+            inherited_length = _native_only_length(tool_name, line_length)
 
         source = (
             toml_options
@@ -200,6 +249,17 @@ class UnifiedConfigManager:
         if effective_opts:
             try:
                 tool.set_options(**effective_opts)
+                _mark_if_inherited(
+                    tool,
+                    effective_opts,
+                    inherited_length,
+                    explicit_sources=(
+                        normalized,
+                        cli_overrides or {},
+                        yaml_options or {},
+                        global_options or {},
+                    ),
+                )
                 logger.debug(f"Applied config to {tool_name}: {effective_opts}")
             except (ValueError, TypeError) as e:
                 # Configuration errors should be visible and re-raised

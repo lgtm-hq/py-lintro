@@ -68,6 +68,16 @@ invalid Ruff configuration (exit code 2), even when Black's own configuration is
 A file Ruff could not read (Ruff warns `Failed to lint` and still exits 0) is an E501
 failure too, not a clean measurement.
 
+In a nested project the E501 check runs at the length Black itself uses (#3079). Without
+`enforce.line_length` or a `line_length` option, lintro finds each file's Black
+configuration by Black's rules (nearest `.git`, `.hg` or `pyproject.toml` with
+`[tool.black]`, walking up) and runs Black and the E501 check once per distinct
+configuration. The `pyproject.toml` lintro itself loads keeps its earlier behaviour: the
+E501 check reads Ruff's own configuration. A configuration Black cannot parse fails the
+result instead of falling back to a default length. If Ruff did not run for part of a
+fix run's verification, E501 findings from before the fix stay in the remaining count
+rather than counting as fixed.
+
 During formatting, a failed initial E501 check stops the operation before Black writes
 changes. If the final E501 check is unavailable, earlier E501 findings are retained and
 only the measured reduction in Black formatting issues counts as fixed.

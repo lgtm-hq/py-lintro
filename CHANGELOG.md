@@ -19,6 +19,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Black: its E501 line-length check now follows the config Black itself uses in nested
+  projects. A package whose own `pyproject.toml` sets `[tool.black] line-length` is
+  checked at that length instead of Ruff's default, and sibling projects with different
+  lengths are each checked at their own. With `enforce.line_length` or the `line_length`
+  option set, or with only the project's own `pyproject.toml`, nothing changes; a length
+  copied from the root `[tool.black]` no longer overrides a nested project. A Black
+  configuration that cannot be parsed now fails the run and names the file. A verify
+  pass whose E501 check did not run no longer counts earlier E501 findings as fixed
+  (#3079).
+
 ### Security
 
 ## [0.189.0] - 2026-12-12
