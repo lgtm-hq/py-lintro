@@ -32,9 +32,14 @@ jobs:
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
-          # Runner-provided GitHub domains cover checkout and Actions storage.
           allowed-endpoints: >
             api.github.com:443
+            github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
       - name: Checkout collector
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +48,8 @@ jobs:
       - name: Collect CI efficiency metrics
         env:
           GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEFAULT_BRANCH: >-
+            ${{ github.event.repository.default_branch || github.ref_name }}
           DAYS: ${{ inputs.days || 1 }}
         run: python3 -m scripts.ci.metrics.collect_ci_metrics --days "$DAYS"
       - name: Upload metrics and rolling history

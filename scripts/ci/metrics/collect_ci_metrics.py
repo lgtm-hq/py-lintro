@@ -20,6 +20,7 @@ from scripts.ci.metrics.workflow_stats import summarize
 
 _BASELINE = date(2026, 9, 4)
 _DAY = timedelta(days=1)
+_BASELINE_END = _BASELINE + 2 * _DAY
 _HISTORY_DAYS = 365
 # Leave room for the rest of the repository's 1,000 requests/hour. Finish a
 # window once started so a partial day's counts never replace a complete row.
@@ -102,9 +103,9 @@ def collect(
         # A skipped or failed schedule leaves a gap after the last daily report.
         cursor = min(cursor, date.fromisoformat(previous["windows"][0]["end"]))
     if dispatch and not previous.get("baseline_collected"):
-        windows.append(window(api, _BASELINE, _BASELINE + 2 * _DAY))
-        cursor = min(cursor, _BASELINE + 2 * _DAY)
-    cursor = min(cursor, today - days * _DAY)
+        windows.append(window(api, _BASELINE, _BASELINE_END))
+        cursor = _BASELINE_END
+    cursor = max(_BASELINE_END, min(cursor, today - days * _DAY))
     while cursor < today - _DAY and api.calls < _BACKFILL_BUDGET:
         windows.append(window(api, cursor, cursor + _DAY))
         cursor += _DAY
@@ -191,8 +192,11 @@ def main() -> None:
     args = parser.parse_args()
     if not 1 <= args.days <= _HISTORY_DAYS:
         parser.error("--days must be between 1 and 365")
+    branch = os.getenv("DEFAULT_BRANCH", "").strip()
+    if not branch:
+        parser.error("DEFAULT_BRANCH is required to restore CI metrics history")
     api = Actions(os.environ["GITHUB_REPOSITORY"])
-    history, previous = api.history(os.environ["DEFAULT_BRANCH"])
+    history, previous = api.history(branch)
     today = datetime.now(UTC).date()
     report = collect(
         api,

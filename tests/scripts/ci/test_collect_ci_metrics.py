@@ -8,6 +8,7 @@ import csv
 import json
 import subprocess  # nosec B404 - construct fixture results only
 import sys
+import time
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -68,8 +69,11 @@ def responses(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         path = urlsplit(args[2]).path.removeprefix("repos/org/repo/actions/")
         payload = routes[path]
         if isinstance(payload, bytes) and payload.startswith(b"HTTP "):
-            return subprocess.CompletedProcess(args, 1, b"", payload)
+            error = b"HTTP/2.0 " + payload[5:] + b" Error\nX-Test: ok\r\n\r\n"
+            return subprocess.CompletedProcess(args, 1, error, payload)
         output = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        if "--include" in args:
+            output = b"HTTP/2.0 200 OK\nX-Test: ok\r\n\r\n" + output
         return subprocess.CompletedProcess(args, 0, output, b"")
 
     monkeypatch.setattr(subprocess, "run", request)
@@ -334,8 +338,16 @@ def test_daily_workflow_contract() -> None:
     assert_that(workflow["permissions"]).is_equal_to({"actions": "read"})
     steps = workflow["jobs"]["collect"]["steps"]
     assert_that(steps[0]["with"]["egress-policy"]).is_equal_to("block")
-    assert_that(steps[0]["with"]["allowed-endpoints"].split()).is_equal_to(
-        ["api.github.com:443"],
+    assert_that(set(steps[0]["with"]["allowed-endpoints"].split())).is_equal_to(
+        {
+            "api.github.com:443",
+            "github.com:443",
+            "codeload.github.com:443",
+            "objects.githubusercontent.com:443",
+            "pipelines.actions.githubusercontent.com:443",
+            "results-receiver.actions.githubusercontent.com:443",
+            "*.blob.core.windows.net:443",
+        },
     )
     for step in steps:
         if "uses" in step:
@@ -379,3 +391,135 @@ def test_requested_lookback_and_empty_samples(responses: dict[str, Any]) -> None
         ["2026-12-12", "2026-12-13", "2026-12-14"],
     )
     assert_that(report["windows"][0]["workflows"]).is_empty()
+
+
+def test_scheduled_branch_fallback() -> None:
+    """Cron runs can lack repository metadata and run on the default ref."""
+    path = Path(__file__).resolve().parents[3] / ".github/workflows/ci-metrics.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["collect"]["steps"]
+    env = next(step["env"] for step in steps if "run" in step)
+    assert_that(env["DEFAULT_BRANCH"]).is_equal_to(
+        "${{ github.event.repository.default_branch || github.ref_name }}",
+    )
+
+
+def test_empty_branch_stops_before_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    responses: dict[str, Any],
+) -> None:
+    """No branch means no API requests and no replacement CSV."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["collect_ci_metrics"])
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("DEFAULT_BRANCH", "")
+    responses.clear()
+    with pytest.raises(SystemExit) as error:
+        collector.main()
+    assert_that(error.value.code).is_equal_to(2)
+    assert_that((tmp_path / "ci-metrics").exists()).is_false()
+
+
+def test_long_backfill_does_not_duplicate_baseline(responses: dict[str, Any]) -> None:
+    """A long lookback keeps Sep 4 and 5 together in the single baseline."""
+    report = collector.collect(Actions("org/repo"), date(2026, 9, 9), {}, 14, True)
+    assert_that(sorted((w["start"], w["end"]) for w in report["windows"])).is_equal_to(
+        [
+            ("2026-09-04", "2026-09-06"),
+            ("2026-09-06", "2026-09-07"),
+            ("2026-09-07", "2026-09-08"),
+            ("2026-09-08", "2026-09-09"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "log"),
+    [
+        ("cancelled", b"The runner has received a shutdown signal. exit 143"),
+        ("failure", b"exit 1430"),
+        ("failure", b"preexit 143"),
+        ("failure", b"exit code: 143x"),
+    ],
+)
+def test_shutdown_false_positives(
+    responses: dict[str, Any],
+    conclusion: str,
+    log: bytes,
+) -> None:
+    """Ignore cancelled siblings and partial exit codes in a failed run."""
+    responses["runs/33956917523/jobs"]["jobs"] = [
+        dict(_JOB, name="Build", conclusion=conclusion),
+    ]
+    responses["jobs/101295953301/logs"] = log
+    row = summarize(Actions("org/repo"), [_RUN])[0]
+    assert_that(row["shutdown_kills"]).is_zero()
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "message", "delays"),
+    [
+        (503, b"", b"Unavailable", [1, 2]),
+        (403, b"Retry-After: 7\r\n", b"secondary rate limit", [7, 7]),
+        (403, b"", b"You have exceeded a secondary rate limit", [60, 120]),
+        (429, b"retry-after: 15\r\n", b"Too many requests", [15, 15]),
+    ],
+)
+def test_transient_api_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    header: bytes,
+    message: bytes,
+    delays: list[int],
+) -> None:
+    """Charge retries to the budget and preserve binary payloads after headers."""
+    api = Actions("org/repo")
+    pauses: list[float] = []
+    data = b"PK\x03\x04\r\n\r\n\x00\xff"
+
+    def request(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if api.calls < 3:
+            response = (
+                f"HTTP/2.0 {status} Error\n".encode()
+                + header
+                + b"X-Test: ok\r\n\r\n"
+                + message
+            )
+            return subprocess.CompletedProcess(args, 1, response, b"gh: request failed")
+        output = (
+            b"HTTP/2.0 200 OK\nX-Test: ok\r\n\r\n" + data
+            if "--include" in args
+            else data
+        )
+        return subprocess.CompletedProcess(args, 0, output, b"")
+
+    monkeypatch.setattr(subprocess, "run", request)
+    monkeypatch.setattr(time, "sleep", pauses.append)
+    assert_that(api.get("artifacts/1/zip")).is_equal_to(data)
+    assert_that(pauses).is_equal_to(delays)
+    assert_that(api.calls).is_equal_to(3)
+
+
+def test_api_retry_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop after three attempts without exposing the failed response body."""
+    api = Actions("org/repo")
+    pauses: list[float] = []
+
+    def unavailable(
+        args: list[str],
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess[bytes]:
+        if api.calls > 3:
+            pytest.fail("retry limit exceeded")
+        response = b"HTTP/2.0 502 Bad Gateway\nX-Test: ok\r\n\r\nprivate log data"
+        return subprocess.CompletedProcess(args, 1, response, b"gh: HTTP 502")
+
+    monkeypatch.setattr(subprocess, "run", unavailable)
+    monkeypatch.setattr(time, "sleep", pauses.append)
+    with pytest.raises(RuntimeError) as error:
+        api.get("runs")
+    assert_that(str(error.value)).contains("502", "runs").does_not_contain(
+        "private log data",
+    )
+    assert_that(pauses).is_equal_to([1, 2])
+    assert_that(api.calls).is_equal_to(3)

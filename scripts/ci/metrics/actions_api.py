@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess  # nosec B404 - fixed gh executable and read-only routes
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -15,6 +17,22 @@ from zipfile import ZipFile
 
 Payload = dict[str, Any]
 _SECOND = timedelta(seconds=1)
+_ATTEMPTS = 3
+
+
+def _retry_delay(status: int, headers: bytes, body: bytes, attempt: int) -> int | None:
+    """GitHub specifies Retry-After in seconds and a minute for unhinted limits."""
+    retry = re.search(rb"^retry-after:[ \t]*(\d+)\s*$", headers, re.I | re.M)
+    limited = status == 429 or (
+        status == 403 and (retry is not None or b"secondary rate limit" in body.lower())
+    )
+    if not limited and not 500 <= status < 600:
+        return None
+    if retry:
+        seconds = int(retry[1])
+        # Fail instead of retrying early or consuming the entire job timeout.
+        return seconds if seconds <= 300 else None
+    return (60 if limited else 1) * int(2**attempt)
 
 
 class Actions:
@@ -27,20 +45,35 @@ class Actions:
 
     def get(self, path: str, *, optional: bool = False) -> bytes:
         """Keep logs and signed download URLs out of error messages."""
-        self.calls += 1
-        result = subprocess.run(  # nosec B603 B607 - no shell, fixed gh subcommand
-            ["gh", "api", f"{self.root}/{path}"],
-            capture_output=True,
-            timeout=90,
-            check=False,
-        )
-        if result.returncode:
-            if optional and any(
-                code in result.stderr for code in (b"HTTP 404", b"HTTP 410")
-            ):
+        attempt = 0
+        while True:
+            self.calls += 1
+            result = subprocess.run(  # nosec B603 B607 - fixed gh subcommand
+                ["gh", "api", f"{self.root}/{path}", "--include"],
+                capture_output=True,
+                timeout=90,
+                check=False,
+            )
+            # gh writes a status line and headers before the raw (possibly ZIP)
+            # body. Split only once and never decode or normalize binary data.
+            parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+            match = re.match(rb"HTTP/\S+ (\d{3})\b", parts[0])
+            if not match or len(parts) != 2:
+                raise RuntimeError(f"GitHub Actions API request failed for {path}")
+            status = int(match[1])
+            headers, body = parts
+            if not result.returncode and 200 <= status < 300:
+                return body
+            if optional and status in {404, 410}:
                 return b""
-            raise RuntimeError(f"GitHub Actions API request failed for {path}")
-        return result.stdout
+            delay = _retry_delay(status, headers, body, attempt)
+            if delay is None or attempt == _ATTEMPTS - 1:
+                break
+            time.sleep(delay)
+            attempt += 1
+        raise RuntimeError(
+            f"GitHub Actions API request failed for {path} (HTTP {status})",
+        )
 
     def pages(self, path: str, key: str, **filters: str) -> Iterator[Payload]:
         """Page a listing, also supporting early termination by the caller."""

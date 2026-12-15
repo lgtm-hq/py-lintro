@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -13,12 +14,8 @@ from statistics import median
 
 from scripts.ci.metrics.actions_api import Actions, Payload
 
-_SHUTDOWN = (
-    "The runner has received a shutdown signal",
-    "exit code 143",
-    "exit code: 143",
-    "exit 143",
-)
+_SHUTDOWN = "The runner has received a shutdown signal"
+_EXIT_143 = re.compile(r"\bexit(?: code:?)? 143\b")
 _RATE_LIMIT = "API rate limit exceeded for installation"
 _DOWNLOAD = "Unable to download artifact"
 # Changed-files lint, full lint, and the original September drain-window cap.
@@ -47,8 +44,10 @@ class Signatures:
         )
         if job["conclusion"] == "timed_out" or at_cap:
             self.cap_timeouts += 1
-        elif any(marker in log for marker in _SHUTDOWN) or (
-            failed and lint and seconds is not None and 660 <= seconds <= 1200
+        elif failed and (
+            _SHUTDOWN in log
+            or _EXIT_143.search(log)
+            or (lint and seconds is not None and 660 <= seconds <= 1200)
         ):
             self.shutdown_kills += 1
         self.installation_403s += _RATE_LIMIT in log
