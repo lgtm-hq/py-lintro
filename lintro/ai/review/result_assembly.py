@@ -44,6 +44,7 @@ from lintro.ai.review.models.coverage_degradation import (
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.pr_head import no_tree_degradations
+from lintro.ai.review.prompt_redaction import scrubbed_files
 from lintro.ai.review.question_pass import question_pass_degradations
 from lintro.ai.review.resume import carried_truncated_paths, records_for_reviewed
 from lintro.ai.review.severity_gate import apply_cross_chunk_guard
@@ -218,6 +219,7 @@ def assemble_review_result(
         ],
     )
     questions = outcome.questions
+    completed_files = {path for item in outcome.partials for path in item.files}
     metadata = ReviewMetadata(
         model=options.provider.model_name,
         provider=options.provider.name,
@@ -290,9 +292,14 @@ def assemble_review_result(
         synthesis=synthesis.outcome if synthesis is not None else None,
         verification=outcome.verification,
         lint_facts_note=options.lint_note,
+        # #3485: which reviewed files reached the model with scrubbed values,
+        # counted on the same text the chunk prompts embedded.
+        scrubbed_files=scrubbed_files(
+            diffs=(chunk.read_diff or chunk.diff for chunk in plan.chunks),
+            paths=completed_files,
+        ),
     )
 
-    completed_files = {path for item in outcome.partials for path in item.files}
     agent_files = {path for item in outcome.custom_results for path in item.files}
     actually_reviewed = tuple(
         path
