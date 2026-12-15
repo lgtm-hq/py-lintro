@@ -9,6 +9,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.ai.review.enums.suggestion_drop_reason import SuggestionDropReason
+from lintro.ai.review.inline_fix import plan_inline_fix
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
 from lintro.ai.review.models.suggested_change import SuggestedChange
 from lintro.ai.review.patch_validation import (
@@ -166,6 +167,134 @@ def test_drifted_but_unique_block_is_reanchored() -> None:
     assert_that(validated[0].line).is_equal_to(6)
     # Surfaces that only read suggested_code (MCP) still see the patch.
     assert_that(validated[0].suggested_code).is_equal_to(change.replacement)
+
+
+# --- same-start re-anchor narrows the range (#2921) ----------------------------
+
+#: Six one-letter lines: a ``before`` of ``b``/``c`` occurs once, at lines 2-3.
+_LETTERS = "a\nb\nc\nd\ne\nf\n"
+
+
+def _letters_finding(*, line: int, start_line: int, end_line: int) -> ReviewFinding:
+    """Build a finding whose change replaces ``b``/``c`` over a named span.
+
+    Args:
+        line: The finding's own line.
+        start_line: First line the model named for the change.
+        end_line: Last line the model named for the change.
+
+    Returns:
+        The constructed finding.
+    """
+    return _finding(
+        file="src/letters.py",
+        line=line,
+        suggested_change=SuggestedChange(
+            start_line=start_line,
+            end_line=end_line,
+            replacement="B\nC",
+            before="b\nc",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("named", "finding_line", "expected_span", "expected_line"),
+    [
+        pytest.param((2, 3), 2, (2, 3), 2, id="exact_match_keeps_the_range"),
+        pytest.param((2, 5), 2, (2, 3), 2, id="same_start_too_wide_narrows"),
+        pytest.param((4, 5), 4, (2, 3), 2, id="drifted_unique_moves_the_start"),
+        pytest.param((3, 6), 3, (2, 3), 2, id="drifted_and_too_wide_moves_and_narrows"),
+    ],
+)
+def test_validated_range_matches_the_before_block(
+    named: tuple[int, int],
+    finding_line: int,
+    expected_span: tuple[int, int],
+    expected_line: int,
+) -> None:
+    """The posted range covers exactly the matched block, wherever it started.
+
+    Before #2921 a block found once at the model's own ``start_line`` kept the
+    model's wider ``end_line`` (here 2-5), so accepting the suggestion deleted
+    ``d`` and ``e``.
+
+    Args:
+        named: Line span the model named for the change.
+        finding_line: The finding's own line as reported.
+        expected_span: Span the validated change must cover.
+        expected_line: The finding's line after validation.
+    """
+    finding = _letters_finding(
+        line=finding_line,
+        start_line=named[0],
+        end_line=named[1],
+    )
+
+    validated = validate_suggested_patches(
+        findings=(finding,),
+        read_head_file=_reader({"src/letters.py": _LETTERS}),
+    )[0]
+
+    assert_that(validated.suggestion_dropped).is_none()
+    change = _require_change(finding=validated)
+    assert_that((change.start_line, change.end_line)).is_equal_to(expected_span)
+    assert_that(change.replacement).is_equal_to("B\nC")
+    assert_that(validated.line).is_equal_to(expected_line)
+    # The GitHub suggestion is built from this change, so its range is the one
+    # a one-click commit would replace.
+    plan = plan_inline_fix(
+        finding=validated,
+        round_diff_lines={"src/letters.py": set(range(1, 7))},
+    )
+    posted = plan.committable_change
+    assert_that(posted).is_not_none()
+    assert_that(posted.line_span if posted else None).is_equal_to(range(2, 4))
+
+
+def test_same_start_narrowing_keeps_suggested_code_in_step() -> None:
+    """A narrowed change rewrites ``suggested_code``, which MCP serializes."""
+    validated = validate_suggested_patches(
+        findings=(_letters_finding(line=2, start_line=2, end_line=5),),
+        read_head_file=_reader({"src/letters.py": _LETTERS}),
+    )[0]
+
+    assert_that(validated.suggested_code).is_equal_to("B\nC")
+    assert_that(_require_change(finding=validated).end_line).is_equal_to(3)
+
+
+def test_same_start_narrowing_keeps_an_unanchored_line() -> None:
+    """Narrowing without a moved start never rewrites the finding's line."""
+    validated = validate_suggested_patches(
+        findings=(_letters_finding(line=0, start_line=2, end_line=5),),
+        read_head_file=_reader({"src/letters.py": _LETTERS}),
+    )[0]
+
+    assert_that(validated.line).is_equal_to(0)
+    assert_that(_require_change(finding=validated).end_line).is_equal_to(3)
+
+
+def test_same_start_too_wide_with_a_repeated_block_drops_the_suggestion() -> None:
+    """A too-wide range whose block also occurs elsewhere is never posted.
+
+    The narrowed range cannot be told apart from the second occurrence, so
+    the suggestion is stripped rather than posted over the model's wide span,
+    and the finding's prose survives.
+    """
+    content = "a\nb\nc\nd\nb\nc\n"
+
+    validated = validate_suggested_patches(
+        findings=(_letters_finding(line=2, start_line=2, end_line=5),),
+        read_head_file=_reader({"src/letters.py": content}),
+    )[0]
+
+    assert_that(validated.suggestion_dropped).is_equal_to(
+        SuggestionDropReason.AMBIGUOUS_ANCHOR,
+    )
+    assert_that(validated.suggested_change).is_none()
+    assert_that(validated.suggested_code).is_empty()
+    assert_that(validated.line).is_equal_to(2)
+    assert_that(validated.description).is_equal_to("d")
 
 
 @pytest.mark.parametrize(

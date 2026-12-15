@@ -31,6 +31,7 @@ from mcp.types import CallToolResult, Tool
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_result import ReviewResult
+from lintro.ai.review.models.suggested_change import SuggestedChange
 from lintro.ai.review.session import ReviewSessionOptions
 from lintro.mcp.enums.mcp_error_code import McpErrorCode
 from lintro.mcp.toolkits.review import (
@@ -1215,3 +1216,42 @@ def test_review_payload_findings_carry_a_stable_finding_id(
         fingerprint, _, ordinal = finding_id.partition("#")
         assert_that(fingerprint).is_length(16)
         assert_that(int(ordinal)).is_greater_than_or_equal_to(1)
+
+
+def test_review_payload_narrows_a_too_wide_suggestion_to_its_block(
+    repo: Path,
+    stub_ai: Callable[..., list[Any]],
+) -> None:
+    """A same-start, too-wide change reaches the payload narrowed (#2921).
+
+    ``app.py`` at head is ``x = 1`` / ``y = 2``. The model names lines 1-2 but
+    its ``before`` block is ``x = 1`` alone, so validation against the real
+    file at head narrows the change to line 1 and serializes its replacement
+    as ``suggested_code``. Before the fix the wide range was kept untouched and
+    the payload carried no patch at all.
+    """
+    finding = ReviewFinding(
+        severity=Severity.P2,
+        category="correctness",
+        file="app.py",
+        line=1,
+        title="Wrong initial value",
+        description="x starts too low.",
+        cause="Off by nine.",
+        fix="Start x at 10.",
+        confidence="high",
+        suggested_change=SuggestedChange(
+            start_line=1,
+            end_line=2,
+            replacement="x = 10",
+            before="x = 1",
+        ),
+    )
+    stub_ai(result=replace(_result(), findings=(finding,)))
+
+    _result_obj, payload = _call(workspace=repo, arguments={"base": "main"})
+
+    emitted = payload["findings"][0]
+    assert_that(emitted["line"]).is_equal_to(1)
+    assert_that(emitted["suggested_code"]).is_equal_to("x = 10")
+    assert_that(emitted["suggestion_dropped"]).is_equal_to("")

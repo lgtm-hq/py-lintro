@@ -13,7 +13,9 @@ The check has exactly three outcomes:
 * the named lines still hold the change's ``before`` block — the suggestion
   passes untouched;
 * the block sits elsewhere in the file at a **single** position — the change is
-  re-anchored to it once, and the finding's own line moves with it;
+  re-anchored to it once, and the finding's own line moves with it. A block
+  found only at the named start, but shorter than the named span, counts too:
+  the range is narrowed to the block, never kept wider than it (#2921);
 * anything else — the suggestion is stripped, the finding's prose kept, and the
   reason recorded on :attr:`ReviewFinding.suggestion_dropped` so the drop is
   visible on every surface instead of being a silent cap.
@@ -63,9 +65,11 @@ class AnchorResolution:
         change: The change to keep, already re-anchored when the block moved.
             ``None`` when the suggestion must be dropped.
         reason: Why the suggestion was dropped, or ``None`` when it survived.
-        line_delta: Number of lines the change moved during re-anchoring. Zero
-            when the anchor was exact; the finding's own line is shifted by the
-            same amount so the comment stays on the code it describes.
+        line_delta: Number of lines the change's start moved during
+            re-anchoring. Zero when the anchor was exact, and also when the
+            block matched at the named start over a shorter span (the change
+            is then narrowed, not moved); the finding's own line is shifted by
+            the same amount so the comment stays on the code it describes.
     """
 
     change: SuggestedChange | None = None
@@ -246,15 +250,24 @@ def _validate_one(
             finding=finding,
             reason=resolution.reason or SuggestionDropReason.STALE_ANCHOR,
         )
-    if not resolution.line_delta:
+    if resolution.change == change:
         return finding
-    line = finding.line + resolution.line_delta
+    # A re-anchor can narrow the range without moving its start (#2921): the
+    # block matched once at the model's own ``start_line`` but is shorter than
+    # the named span. ``line_delta`` is then zero, yet the rebuilt change is the
+    # only one safe to post; keeping the model's wider range would let the
+    # one-click suggestion delete the lines past the block.
+    # The finding's own line follows only a moved start, so a narrowed range
+    # leaves it (and an unanchored ``0``) exactly where the model put it.
+    line = finding.line
+    if resolution.line_delta:
+        line = max(line + resolution.line_delta, 1)
     # ``suggested_code`` is kept in step with the re-anchored change: the MCP
     # payload serializes only that field, so clearing it would hide a patch
     # that just passed validation.
     return replace(
         finding,
-        line=max(line, 1),
+        line=line,
         suggested_change=resolution.change,
         suggested_code=resolution.change.replacement,
     )

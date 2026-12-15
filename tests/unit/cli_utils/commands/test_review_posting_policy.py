@@ -29,6 +29,7 @@ from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.sticky_request import StickyRequest
+from lintro.ai.review.models.suggested_change import SuggestedChange
 from lintro.ai.review.sticky.assembly import advance_review_state
 from lintro.cli_utils.commands import review as review_command
 from lintro.enums.confidence_level import ConfidenceLevel
@@ -505,3 +506,50 @@ def test_a_state_load_that_raises_removes_the_prepared_tree(
         )
 
     assert_that(tree.exists()).is_false()
+
+
+# --- suggested-patch validation (#2921) ---------------------------------------
+
+
+def test_the_cli_emits_a_too_wide_suggestion_narrowed_to_its_block(
+    emitted: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real validation pass narrows a same-start, too-wide change.
+
+    The model names lines 2-5 but its ``before`` block is ``b``/``c``, found
+    once at line 2. Every surface ``lintro review`` renders (terminal, JSON,
+    ``--post``) reads the result handed to ``_emit_output``, so the change
+    there must cover 2-3; the model's 2-5 would delete ``d`` and ``e``.
+
+    Args:
+        emitted: Captured output of the stubbed render step.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    from lintro.ai.review import patch_validation
+
+    monkeypatch.setattr(
+        review_command,
+        "validate_result_suggested_patches",
+        patch_validation.validate_result_suggested_patches,
+    )
+    monkeypatch.setattr(
+        "lintro.ai.review.context.collection.make_head_file_reader",
+        lambda *, context: {"src/app.py": "a\nb\nc\nd\ne\nf\n"}.get,
+    )
+    finding = _finding(
+        line=2,
+        suggested_change=SuggestedChange(
+            start_line=2,
+            end_line=5,
+            replacement="B\nC",
+            before="b\nc",
+        ),
+    )
+
+    _run(result=_result(finding))
+
+    change = emitted["result"].findings[0].suggested_change
+    span = (change.start_line, change.end_line) if change is not None else None
+    assert_that(span).is_equal_to((2, 3))
+    assert_that(emitted["result"].findings[0].suggested_code).is_equal_to("B\nC")
