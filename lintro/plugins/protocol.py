@@ -36,7 +36,6 @@ Example:
 
 from __future__ import annotations
 
-import weakref
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -229,28 +228,6 @@ class _OptionKinds(Mapping[str, OptionSpec]):
         return type(self), (self._data,)
 
 
-#: Each ``run_options`` set a definition derived from its ``option_kinds``,
-#: by identity, to that definition. ``dataclasses.replace`` hands that exact
-#: object back to the constructor; this lets ``__post_init__`` recognise it
-#: without marking the public value (#3676).
-_DERIVED_BY: weakref.WeakValueDictionary[int, ToolDefinition] = (
-    weakref.WeakValueDictionary()
-)
-
-
-def _derived_by_live_definition(run_options: frozenset[str]) -> bool:
-    """Tell whether a value is the derived run_options of a live definition.
-
-    Args:
-        run_options: Value passed to the constructor.
-
-    Returns:
-        True when a definition still alive derived this exact object.
-    """
-    owner = _DERIVED_BY.get(id(run_options))
-    return owner is not None and owner.run_options is run_options
-
-
 @dataclass(frozen=True)
 class ToolDefinition:
     """Metadata describing a Lintro tool.
@@ -340,6 +317,15 @@ class ToolDefinition:
         default_factory=dict,
         kw_only=True,
     )
+    # The run_options this definition derived, carried by dataclasses.replace
+    # so a copy can tell its own inherited value from an explicit one. Private:
+    # plugins never pass it, and it is not part of equality or repr (#3676).
+    _derived_run_options: frozenset[str] | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         """Validate tool definition and derive its YAML run options.
@@ -351,12 +337,13 @@ class ToolDefinition:
         kept as given, including a value copied from another definition, and
         an omitted one becomes ``COMMON_RUN_OPTIONS``.
 
-        ``dataclasses.replace`` passes the old derived ``run_options`` back in.
-        When the classification itself is replaced, that value is recognised
-        (it is the derived set of a live definition) and derived again. That
-        call is indistinguishable from constructing a definition with a fresh
-        ``option_kinds`` and another definition's derived ``run_options``, which
-        is treated the same way.
+        ``dataclasses.replace`` passes the old ``run_options`` back in together
+        with the private ``_derived_run_options`` it was derived as. A value
+        equal to that carried set is this definition's own derived value, so it
+        is derived again from the (possibly replaced) ``option_kinds``; an
+        empty classification then resets it to ``COMMON_RUN_OPTIONS``. Any
+        other value is explicit and validated, whatever the mapping type and
+        however long other definitions live.
 
         Raises:
             ValueError: If name is empty, or an explicit ``run_options``
@@ -365,36 +352,26 @@ class ToolDefinition:
         """
         if not self.name:
             raise ValueError("Tool name cannot be empty")
-        carried = isinstance(self.option_kinds, _OptionKinds)
         kinds = _OptionKinds(self.option_kinds)
         object.__setattr__(self, "option_kinds", kinds)
-        omitted = self.run_options is _OMITTED_RUN_OPTIONS
+        inherited = self._derived_run_options
+        derive = self.run_options is _OMITTED_RUN_OPTIONS or (
+            inherited is not None and self.run_options == inherited
+        )
         if not kinds:
-            if omitted:
+            if derive:
                 object.__setattr__(self, "run_options", COMMON_RUN_OPTIONS)
+            object.__setattr__(self, "_derived_run_options", None)
             return
         derived = frozenset(
             name for name, spec in kinds.items() if spec.applies_from_yaml
         )
-        agrees = omitted or self.run_options == derived
-        stale = not carried and _derived_by_live_definition(self.run_options)
-        if not (agrees or stale):
+        if not derive and self.run_options != derived:
             raise ValueError(
                 f"{self.name}: declare run options in option_kinds, not run_options",
             )
         object.__setattr__(self, "run_options", derived)
-        _DERIVED_BY[id(derived)] = self
-
-    def __setstate__(self, state: dict[str, object]) -> None:
-        """Restore a pickled or deep-copied definition.
-
-        Args:
-            state: The instance fields.
-        """
-        for name, value in state.items():
-            object.__setattr__(self, name, value)
-        if self.option_kinds:
-            _DERIVED_BY[id(self.run_options)] = self
+        object.__setattr__(self, "_derived_run_options", derived)
 
     @property
     def is_advisory(self) -> bool:

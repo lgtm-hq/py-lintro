@@ -2,6 +2,7 @@
 
 import copy
 import dataclasses
+import gc
 import inspect
 from typing import Any
 
@@ -204,6 +205,76 @@ def test_explicit_default_run_options_must_agree() -> None:
             run_options=frozenset({"timeout"}),
             option_kinds={"timeout": RUN, "jobs": RUN},
         )
+
+
+def _verbose_only() -> ToolDefinition:
+    """Build a definition whose only run option is verbose.
+
+    Returns:
+        A classified probe definition.
+    """
+    return ToolDefinition(name="c", description="C", option_kinds={"verbose": RUN})
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        (lambda: _verbose_only().option_kinds, ["verbose"]),
+        (lambda: {}, ["timeout"]),
+    ],
+    ids=["other-definitions-snapshot", "empty"],
+)
+def test_replace_classification_rederives_for_any_mapping(
+    kinds: Any,
+    expected: list[str],
+) -> None:
+    """Derive again from another definition's snapshot, or reset when empty.
+
+    Args:
+        kinds: Factory for the replacement classification.
+        expected: Run options the replacement derives.
+    """
+    copy = dataclasses.replace(_classified(), option_kinds=kinds())
+    assert_that(sorted(copy.run_options)).is_equal_to(expected)
+
+
+def test_replace_does_not_depend_on_other_copies_living() -> None:
+    """Keep replace working after a shallow copy of the source is collected."""
+    source = _classified()
+    clone = copy.copy(source)
+    del clone
+    gc.collect()
+    replaced = dataclasses.replace(source, option_kinds={"verbose": RUN})
+    assert_that(sorted(replaced.run_options)).is_equal_to(["verbose"])
+
+
+def _with_verbose_only(run_options: frozenset[str]) -> ToolDefinition:
+    """Declare run_options next to a classification that disagrees.
+
+    Args:
+        run_options: Explicit run options.
+
+    Returns:
+        Never returns for a disagreeing set.
+    """
+    return ToolDefinition(
+        name="b",
+        description="B",
+        run_options=run_options,
+        option_kinds={"verbose": RUN},
+    )
+
+
+def test_foreign_run_options_with_a_classification_always_raise() -> None:
+    """Reject another definition's set whether or not that definition lives."""
+    source = _classified()
+    reused = source.run_options
+    with pytest.raises(ValueError, match="declare run options in option_kinds"):
+        _with_verbose_only(reused)
+    del source
+    gc.collect()
+    with pytest.raises(ValueError, match="declare run options in option_kinds"):
+        _with_verbose_only(reused)
 
 
 def test_option_kinds_is_a_read_only_snapshot() -> None:
