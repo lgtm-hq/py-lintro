@@ -34,7 +34,7 @@ from lintro.parsers.import_linter.import_linter_parser import (
     parse_import_linter_report,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
 
@@ -224,6 +224,9 @@ class ImportLinterPlugin(BaseToolPlugin):
                 "timeout": IMPORT_LINTER_DEFAULT_TIMEOUT,
             },
             default_timeout=IMPORT_LINTER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def _build_command(self, config_path: Path) -> list[str]:

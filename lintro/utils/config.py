@@ -11,6 +11,7 @@ Allows tool-specific defaults via `[tool.lintro.<tool>]` (e.g., `[tool.lintro.ru
 from __future__ import annotations
 
 import configparser
+import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -328,20 +329,66 @@ def load_black_config() -> dict[str, Any]:
     return load_tool_config_from_pyproject("black")
 
 
+def _read_selected_mypy_config(path: Path) -> dict[str, Any]:
+    """Read the mypy section of an explicitly selected config file.
+
+    Args:
+        path: A ``pyproject.toml``-style TOML file or an INI-style file such
+            as ``mypy.ini`` or ``setup.cfg``.
+
+    Returns:
+        The file's mypy settings, empty when it has none or cannot be read.
+    """
+    try:
+        if path.suffix == ".toml":
+            with path.open("rb") as handle:
+                section = tomllib.load(handle).get("tool", {}).get("mypy", {})
+            return section if isinstance(section, dict) else {}
+        parser = configparser.ConfigParser()
+        parser.read(path)
+        section = dict(parser["mypy"]) if "mypy" in parser else {}
+        if isinstance(section.get("files"), str):
+            # mypy reads an INI ``files`` as a comma- or newline-separated
+            # list; discovery needs one path per entry.
+            section["files"] = [
+                entry.strip()
+                for entry in section["files"].replace("\n", ",").split(",")
+                if entry.strip()
+            ]
+        return section
+    except (OSError, configparser.Error, tomllib.TOMLDecodeError) as e:
+        logger.warning(f"Failed to load mypy config from {path}: {e}")
+        return {}
+
+
 def load_mypy_config(
     base_dir: Path | None = None,
+    config_file: str | None = None,
 ) -> tuple[dict[str, Any], Path | None]:
     """Load mypy configuration from pyproject.toml or mypy.ini files.
 
     Args:
         base_dir: Directory to search for mypy configuration files.
             Defaults to the current working directory.
+        config_file: The config file the run selects (mypy's
+            ``config_file`` option), as configured. When given it is the only
+            file read, so its ``files`` and ``exclude`` decide the scope rather
+            than a discovered config mypy is told to ignore (#3676). ``~`` is
+            expanded on the raw string, exactly as ``option_path_value`` does
+            for mypy's ``--config-file``: ``./~/mypy.ini`` is a project file,
+            ``~/mypy.ini`` a home one.
 
     Returns:
         tuple[dict[str, Any], Path | None]: Parsed configuration data and the
             path to the config file if found.
     """
     root = base_dir or Path.cwd()
+    if config_file is not None:
+        # Expand before Path() normalises "./~/x" to "~/x", which would then
+        # expand to the home directory while mypy itself reads ./~/x.
+        expanded = Path(os.path.expanduser(config_file))
+        selected = expanded if expanded.is_absolute() else root / expanded
+        return _read_selected_mypy_config(selected), selected
 
     # Try pyproject.toml first
     pyproject = root / "pyproject.toml"
@@ -356,8 +403,8 @@ def load_mypy_config(
             logger.warning(f"Failed to load mypy config from pyproject.toml: {e}")
 
     # Fallback to mypy.ini or .mypy.ini
-    for config_file in ["mypy.ini", ".mypy.ini"]:
-        config_path = root / config_file
+    for ini_name in ["mypy.ini", ".mypy.ini"]:
+        config_path = root / ini_name
         if config_path.exists():
             try:
                 parser = configparser.ConfigParser()
@@ -366,7 +413,7 @@ def load_mypy_config(
                     config_dict = dict(parser["mypy"])
                     return config_dict, config_path
             except (OSError, configparser.Error) as e:
-                logger.warning(f"Failed to load mypy config from {config_file}: {e}")
+                logger.warning(f"Failed to load mypy config from {ini_name}: {e}")
 
     return {}, None
 

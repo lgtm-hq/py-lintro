@@ -195,14 +195,12 @@ The configuration system works in a specific order:
    it, never passes it to the tool, and prints one warning per affected tool on stderr.
    To pick a config file, use the tool's own option instead, for example `config_file`
    for yamllint and mypy, `config` for semgrep or stylelint, `configfile` for bandit,
-   `ruleset` for spectral and `project` for tsc. Where the tool accepts that option
-   under `tools.<name>`, set `tools.<name>.<option>`; otherwise the warning names
-   `--tool-options <name>:<option>=<path>` or `[tool.lintro.<name>]`. For tools without
-   such an option, remove the key and use native config discovery where the tool
-   supports it; some, such as pip-audit, have no native config file. Lintro never turns
-   `config_source` into the tool's own option, and a selector you set stays as written.
-   The top-level `config_source` in `lintro config`, which says where lintro's own
-   settings came from, is unchanged.
+   `ruleset` for spectral and `project` for tsc. Each of these is a run option, so set
+   it as `tools.<name>.<option>`. For tools without such an option, remove the key and
+   use native config discovery where the tool supports it; some, such as pip-audit, have
+   no native config file. Lintro never turns `config_source` into the tool's own option,
+   and a selector you set stays as written. The top-level `config_source` in
+   `lintro config`, which says where lintro's own settings came from, is unchanged.
 
 5. **AI Tier** - AI-powered summaries and fix suggestions (opt-in)
    - `enabled`: Master switch (default: `false`); `lint` and `review` are separate
@@ -375,21 +373,63 @@ boolean (`ruff: true` / `ruff: false`). A bare `tools.ruff:` is YAML null and is
 rejected by `check`, `format`, and `config show` with exit 1. Use
 `lintro config validate` for a structured report.
 
-Every tool except pytest accepts a process `timeout` from 1 to 86,400 seconds (24 hours)
-in YAML. pytest is excluded because its timeout also controls individual tests when
-pytest-timeout is installed. These bounds apply only to YAML.
+### Run options and rules
 
-Semgrep also accepts `jobs`, `rule_timeout`, `rule_timeout_threshold`,
-`max_target_bytes`, `verbose` and `quiet`. The example above passes `--jobs 2` and gives
-the process 120 seconds to finish. Use `rule_timeout` for the limit per rule per file.
-Semgrep's `config` option is not read from YAML yet; set it with `--tool-options` or
-`[tool.lintro.semgrep]`, or let lintro pick the rules (see
-[Semgrep Configuration](#semgrep-configuration)). `metrics: off` fails the run whenever
-the registry `auto` ruleset is in effect, because Semgrep fetches it only with metrics
-enabled.
+Every option a tool plugin accepts is classified, and the classification decides where
+it belongs. The per-tool tables in [Per-Tool Options](tool-options.md) are generated
+from it.
 
-typos also accepts `fix_code`; see
-[what `lintro format` writes](#what-lintro-format-writes).
+| Kind                     | What it is                                       | Where it goes              |
+| ------------------------ | ------------------------------------------------ | -------------------------- |
+| run                      | Whether and how Lintro runs the tool             | `tools.<name>` in YAML     |
+| rule                     | What the tool checks or formats                  | The tool's own config file |
+| rule-without-native-home | A rule the tool cannot read from any config file | `tools.<name>` in YAML     |
+
+Run options include timeouts, parallelism, file scope, output, the rule source to load
+(`config`, `config_file`, `configfile`, `ruleset`, `project`, `tsconfig`, semgrep's
+`rule_packs`) and failure policy. A severity or confidence threshold that decides which
+findings are reported is Lintro's gating policy, so it is a run option too (`severity`
+for semgrep, bandit and shellcheck, `min_alert_level` for vale). A rule list such as
+ruff's `select` or hadolint's `ignore` is a rule. pip-audit's `ignore_vulns`, cppcheck's
+options, dotenv-linter's `skip_checks` and semgrep's `exclude_rule` are rules without a
+native home.
+
+Every tool accepts a process `timeout` from 1 to 86,400 seconds (24 hours) in YAML,
+except pytest.
+
+Some run options are not read from `tools.<name>`, because a value there would be
+overwritten, ignored or unsafe. A key set there anyway produces a warning that says why
+and what to use instead. [Per-Tool Options](tool-options.md) marks each one "Not
+`tools.<name>`":
+
+- pytest's `timeout` also sets pytest-timeout's limit for each test; pass
+  `--tool-options pytest:timeout=N`.
+- pytest's inspection modes (`collect_only`, `list_plugins`, `check_plugins`,
+  `list_fixtures`, `fixture_info`, `list_markers`, `parametrize_help`) replace the test
+  run. A checked-in value would make every `lintro test` exit 0 without running a test,
+  so use the `lintro test` flags such as `--collect-only`. `required_plugins` is read
+  only by `--check-plugins`.
+- pytest's `capture`, `markers`, `keywords`, `exitfirst` and `last_failed` are accepted
+  but never passed to pytest.
+- `include_venv` for oxlint and oxfmt is set for every tool by `--include-venv`, which
+  overwrites a per-tool value.
+- hadolint's `format` stays `tty`, the only output Lintro parses.
+- hadolint's `failure_threshold` and `no_fail`, and yamllint's `strict`, only change the
+  tool's exit code. Lintro fails the run on any finding it parses, so they change
+  nothing.
+- commitlint's `message_from`: Lintro reads stdin before it loads `.lintro-config.yaml`.
+- bandit's `quiet`: Lintro passes `-q` unless `verbose` is set.
+- idiom-review's `enabled`: `tools.idiom-review.enabled` is Lintro's own switch for
+  running the tool. Opt in with `--tool-options idiom-review:enabled=true`.
+
+Semgrep's `rule_packs` has the same name as the reserved key, and
+`tools.semgrep.rule_packs` sets it.
+
+The example above passes `--jobs 2` to Semgrep and gives the process 120 seconds to
+finish. Use `rule_timeout` for the limit per rule per file. `metrics: off` fails the run
+whenever the registry `auto` ruleset is in effect, because Semgrep fetches it only with
+metrics enabled; set `config` to a ruleset or rule file next to it. For typos'
+`fix_code`, see [what `lintro format` writes](#what-lintro-format-writes).
 
 For each run option, Lintro uses the first valid setting in this order.
 
@@ -404,8 +444,9 @@ An invalid YAML value warns and falls back to the next tier. For example, global
 `[tool.lintro.semgrep]` uses three workers, and adding `jobs: 2` under `tools.semgrep`
 in its project YAML selects two.
 
-Keep rules in the tool's own config file. For other plugin options, use `--tool-options`
-or `[tool.lintro.<name>]` for now. On each run, `chk` and `fmt` group warnings about
+A rule under `tools.<name>` is not applied. The warning names the tool's own config
+file. `--tool-options` and `[tool.lintro.<name>]` still apply rules until #1745 removes
+them from Lintro's configuration. On each run, `chk` and `fmt` group warnings about
 ignored, unknown, deprecated and invalid settings for selected tools into one line. The
 warnings identify the source file and leave the exit code unchanged. JSON output lists
 findings under `diagnostics`. Run `lintro config validate` to check all configured
@@ -2592,12 +2633,12 @@ rules:
 **Which rules run.** lintro resolves the rule source once per scan, from the directory
 Semgrep runs in, and every batch uses the same one. The first source that is set wins:
 
-| Precedence | Source                                                                         | What lintro passes                                                |
-| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| 1          | `config` option (`--tool-options` or `[tool.lintro.semgrep]`)                  | One `--config` per entry; an explicit `auto` stays `auto`         |
-| 2          | `SEMGREP_RULES` environment variable, when it holds at least one entry         | No `--config`; Semgrep reads the variable itself                  |
-| 3          | `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/` in Semgrep's working directory | One `--config` per file or directory found; no `auto`             |
-| 4          | Nothing set                                                                    | No `--config`; Semgrep's own default, the registry `auto` ruleset |
+| Precedence | Source                                                                                | What lintro passes                                                |
+| ---------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 1          | `config` option (`tools.semgrep.config`, `--tool-options` or `[tool.lintro.semgrep]`) | One `--config` per entry; an explicit `auto` stays `auto`         |
+| 2          | `SEMGREP_RULES` environment variable, when it holds at least one entry                | No `--config`; Semgrep reads the variable itself                  |
+| 3          | `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/` in Semgrep's working directory        | One `--config` per file or directory found; no `auto`             |
+| 4          | Nothing set                                                                           | No `--config`; Semgrep's own default, the registry `auto` ruleset |
 
 Tiers 1, 2 and 4 follow Semgrep's own rules. Tier 3 is lintro policy: Semgrep stopped
 reading these files by itself in 1.38.0 and now aborts when one is present and no
@@ -5398,8 +5439,9 @@ printf '%s' "$TITLE" | lintro check --tools commitlint \
 - `message_from` is meant for the command line. Setting `message_from = "stdin"` in
   `[tool.lintro.commitlint]` puts every `lintro check` in stdin mode, so a plain run
   that selects other tools stops with a usage error naming that setting as the cause;
-  remove it and pass the option on the command line. `.lintro-config.yaml` does not
-  carry tool options: `message_from` under `tools.commitlint` is ignored there.
+  remove it and pass the option on the command line. Under `tools.commitlint` in
+  `.lintro-config.yaml`, `message_from` is not applied and draws a warning, because
+  Lintro reads stdin before it loads that file.
 - Lintro reads its stdin once and pipes the bytes to `commitlint` unchanged: multiline
   messages, CRLF line endings, a trailing newline and lines starting with `#` all reach
   commitlint as given. No `--last`, no file discovery and no git repository are

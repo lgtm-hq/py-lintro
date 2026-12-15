@@ -22,7 +22,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
 from lintro.parsers.ruff.ruff_issue import RuffIssue
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.line_length_resolution import (
     with_line_length_conflict_note,
@@ -101,6 +101,23 @@ class RuffPlugin(BaseToolPlugin):
                 "lint_fix": True,
             },
             default_timeout=RUFF_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "select": RULE,
+                "ignore": RULE,
+                "extend_select": RULE,
+                "extend_ignore": RULE,
+                "line_length": RULE,
+                "target_version": RULE,
+                "fix_only": RUN,
+                "unsafe_fixes": RUN.because(
+                    "fix policy for lintro fmt; unset defers to ruff's unsafe-fixes",
+                ),
+                "show_fixes": RUN,
+                "format_check": RUN,
+                "format": RUN,
+                "lint_fix": RUN,
+            },
         )
 
     def __post_init__(self) -> None:

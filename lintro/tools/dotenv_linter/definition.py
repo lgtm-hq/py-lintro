@@ -22,7 +22,7 @@ from lintro.parsers.dotenv_linter.dotenv_linter_parser import (
     parse_dotenv_linter_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import PerFileCheckPolicy, run_per_file_check
 from lintro.tools.core.fix_runner import (
@@ -93,6 +93,13 @@ class DotenvLinterPlugin(BaseToolPlugin):
                 "schema": None,
             },
             default_timeout=DOTENV_LINTER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "recursive": RUN.because("scopes the files lintro hands the tool"),
+                "exclude": RUN.because("scopes the files lintro hands the tool"),
+                "skip_checks": no_native_home("dotenv-linter reads no config file"),
+                "schema": RUN.because("selects the schema file, the rule source"),
+            },
         )
 
     def set_options(

@@ -105,8 +105,7 @@ def test_legacy_key_alone_is_reported_and_not_forwarded(project: Path) -> None:
     )
     assert_that(findings[0]["message"]).contains(
         "never changed which config file yamllint loads",
-        "--tool-options yamllint:config_file=<path>",
-        "[tool.lintro.yamllint] config_file",
+        "set tools.yamllint.config_file",
     )
 
 

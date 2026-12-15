@@ -22,7 +22,7 @@ from lintro.parsers.shellcheck.shellcheck_parser import (
     parse_shellcheck_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import run_per_file_check
 from lintro.tools.core.option_validators import (
@@ -130,6 +130,16 @@ class ShellcheckPlugin(BaseToolPlugin):
                 "source_paths": None,
             },
             default_timeout=SHELLCHECK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "severity": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+                "exclude": RULE,
+                "shell": RULE,
+                "external_sources": RULE,
+                "source_paths": RULE,
+            },
         )
 
     def set_options(

@@ -28,7 +28,7 @@ from lintro.parsers.cargo_audit.cargo_audit_parser import (
     parse_cargo_audit_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -501,6 +501,10 @@ class CargoAuditPlugin(BaseToolPlugin):
                 "include_vendored": False,
             },
             default_timeout=CARGO_AUDIT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "include_vendored": RUN.because("scopes the lockfiles lintro audits"),
+            },
         )
 
     def set_options(

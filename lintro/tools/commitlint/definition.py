@@ -52,7 +52,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.commitlint.commitlint_issue import CommitlintIssue
 from lintro.parsers.commitlint.commitlint_parser import parse_commitlint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.commitlint.stdin_report import (
     EMPTY_RULES_EXIT,
@@ -152,6 +152,14 @@ class CommitlintPlugin(BaseToolPlugin):
                 MESSAGE_FROM_OPTION: CommitlintMessageSource.LAST.value,
             },
             default_timeout=COMMITLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "message_from": RUN.because(
+                    "lintro reads stdin before it loads .lintro-config.yaml; "
+                    "pass --tool-options commitlint:message_from=stdin",
+                    cli_only=True,
+                ),
+            },
         )
 
     def set_options(

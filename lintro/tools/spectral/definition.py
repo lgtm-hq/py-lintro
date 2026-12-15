@@ -30,7 +30,7 @@ from lintro.parsers.spectral.spectral_parser import (
     parse_spectral_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.option_validators import (
@@ -128,6 +128,10 @@ class SpectralPlugin(BaseToolPlugin):
                 "ruleset": None,
             },
             default_timeout=SPECTRAL_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "ruleset": RUN.because("selects the ruleset, the rule source"),
+            },
         )
 
     def set_options(

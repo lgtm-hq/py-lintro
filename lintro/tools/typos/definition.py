@@ -34,7 +34,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.typos.typos_issue import TyposIssue
 from lintro.parsers.typos.typos_parser import parse_typos_report
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import COMMON_RUN_OPTIONS, ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.argv_batching import argv_cost, chunk_paths
 from lintro.tools.core.option_validators import validate_bool
@@ -219,7 +219,12 @@ class TyposPlugin(BaseToolPlugin):
                 "fix_code": False,
             },
             default_timeout=TYPOS_DEFAULT_TIMEOUT,
-            run_options=COMMON_RUN_OPTIONS | {"fix_code"},
+            option_kinds={
+                "timeout": RUN,
+                "fix_code": RUN.because(
+                    "decides which files lintro fmt rewrites, not what is found",
+                ),
+            },
         )
 
     def set_options(self, fix_code: bool | None = None, **kwargs: Any) -> None:

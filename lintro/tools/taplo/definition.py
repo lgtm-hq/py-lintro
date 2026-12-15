@@ -35,7 +35,7 @@ from lintro.parsers.taplo.taplo_parser import (
     parse_taplo_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -205,6 +205,15 @@ class TaploPlugin(BaseToolPlugin):
                 "reorder_keys": None,
             },
             default_timeout=TAPLO_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "schema": RUN.because("selects the JSON schema, the rule source"),
+                "aligned_arrays": RULE,
+                "aligned_entries": RULE,
+                "array_trailing_comma": RULE,
+                "indent_string": RULE,
+                "reorder_keys": RULE,
+            },
         )
 
     def set_options(

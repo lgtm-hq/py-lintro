@@ -33,7 +33,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.astro_check.astro_check_parser import parse_astro_check_output
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.node_modules import ensure_node_modules
@@ -151,6 +151,10 @@ class AstroCheckPlugin(BaseToolPlugin):
                 "root": None,
             },
             default_timeout=ASTRO_CHECK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "root": RUN.because("selects the Astro project lintro checks"),
+            },
         )
 
     def set_options(

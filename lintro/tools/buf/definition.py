@@ -41,7 +41,7 @@ from lintro.parsers.buf.buf_parser import (
     parse_buf_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.plugins.subprocess_executor import SubprocessResult
 from lintro.tools.core.option_validators import (
@@ -99,6 +99,13 @@ class BufPlugin(BaseToolPlugin):
                 "disable_symlinks": None,
             },
             default_timeout=BUF_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+                "disable_symlinks": RUN.because(
+                    "decides which sources buf reads, a scope setting",
+                ),
+            },
         )
 
     def set_options(

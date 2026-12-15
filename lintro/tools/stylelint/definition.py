@@ -37,7 +37,7 @@ from lintro.parsers.stylelint.stylelint_parser import (
     stylelint_report_lints_no_file,
 )
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import (
     incomplete_run_result,
@@ -166,6 +166,11 @@ class StylelintPlugin(BaseToolPlugin):
                 "config": None,
             },
             default_timeout=STYLELINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "verbose_fix_output": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+            },
         )
 
     def set_options(

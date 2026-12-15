@@ -31,7 +31,7 @@ from lintro.parsers.black.black_parser import (
     parse_black_output,
 )
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.black.check_parts import (
     GroupCheck,
@@ -116,6 +116,16 @@ class BlackPlugin(BaseToolPlugin):
                 "diff": False,
             },
             default_timeout=BLACK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "line_length": RULE,
+                "target_version": RULE,
+                "fast": RUN.because(
+                    "skips black's safety check: how it runs, not the style",
+                ),
+                "preview": RULE,
+                "diff": RUN,
+            },
         )
 
     def set_options(

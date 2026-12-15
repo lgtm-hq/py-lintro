@@ -45,7 +45,7 @@ from lintro.parsers.golangci_lint.golangci_lint_parser import (
     parse_golangci_lint_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_fix_timeout_result
 from lintro.tools.core.option_validators import (
@@ -343,6 +343,9 @@ class GolangciLintPlugin(BaseToolPlugin):
                 "timeout": GOLANGCI_LINT_DEFAULT_TIMEOUT,
             },
             default_timeout=GOLANGCI_LINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def set_options(

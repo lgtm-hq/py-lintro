@@ -30,7 +30,7 @@ from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.checkov.checkov_parser import parse_checkov_output_with_stats
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -110,6 +110,12 @@ class CheckovPlugin(BaseToolPlugin):
                 "compact": True,
             },
             default_timeout=CHECKOV_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "checks": RULE,
+                "skip_checks": RULE,
+                "compact": RUN,
+            },
         )
 
     def set_options(

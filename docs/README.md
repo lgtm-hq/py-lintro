@@ -14,6 +14,8 @@ configuring, and contributing to Lintro.
 
 - **[Getting Started](getting-started.md)** - Installation, first steps, and basic usage
 - **[Configuration Guide](configuration.md)** - Tool configuration and customization
+- **[Per-Tool Options](tool-options.md)** - Every tool option, and whether it belongs in
+  `.lintro-config.yaml` or the tool's own config
 - **[Watch Mode](watch-mode.md)** - Continuous linting on file changes
 - **[AI Features](ai-features.md)** - AI-powered summaries, explanations, and fix
   suggestions

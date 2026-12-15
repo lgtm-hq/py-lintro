@@ -23,7 +23,7 @@ from lintro.parsers.cargo_deny.cargo_deny_parser import (
     parse_cargo_deny_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.cargo import resolve_cargo_root
 from lintro.tools.core.option_validators import (
@@ -97,6 +97,9 @@ class CargoDenyPlugin(BaseToolPlugin):
                 "timeout": CARGO_DENY_DEFAULT_TIMEOUT,
             },
             default_timeout=CARGO_DENY_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def set_options(

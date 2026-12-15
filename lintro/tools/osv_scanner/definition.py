@@ -36,7 +36,7 @@ from lintro.plugins.execution_preparation import (
     get_effective_timeout,
     verify_tool_version,
 )
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import (
     incomplete_run_result,
@@ -167,6 +167,12 @@ class OsvScannerPlugin(BaseToolPlugin):
                 "check_suppressions": True,
             },
             default_timeout=OSV_SCANNER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "check_suppressions": RUN.because(
+                    "lintro's own audit of the suppressions in .osv-scanner.toml",
+                ),
+            },
         )
 
     def set_options(self, **kwargs: Any) -> None:

@@ -30,7 +30,7 @@ from lintro.parsers.pip_audit.pip_audit_parser import (
 )
 from lintro.plugins import execution_preparation
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
 
 # Constants for pip-audit configuration
@@ -221,6 +221,10 @@ class PipAuditPlugin(BaseToolPlugin):
                 "timeout": PIP_AUDIT_DEFAULT_TIMEOUT,
             },
             default_timeout=PIP_AUDIT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "ignore_vulns": no_native_home("pip-audit has no config file"),
+            },
         )
 
     def set_options(self, **kwargs: Any) -> None:

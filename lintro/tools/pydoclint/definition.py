@@ -20,7 +20,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pydoclint.pydoclint_parser import parse_pydoclint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import PerFileCheckPolicy, run_batched_check
 
@@ -89,6 +89,10 @@ class PydoclintPlugin(BaseToolPlugin):
                 "quiet": True,
             },
             default_timeout=PYDOCLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "quiet": RUN,
+            },
         )
 
     def _build_command(self) -> list[str]:

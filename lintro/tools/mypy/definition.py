@@ -24,7 +24,7 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.mypy.mypy_parser import parse_mypy_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.option_validators import (
@@ -162,6 +162,16 @@ class MypyPlugin(BaseToolPlugin):
                 "cache_dir": None,
             },
             default_timeout=MYPY_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "strict": RULE,
+                "ignore_missing_imports": RULE,
+                "python_version": RULE,
+                "config_file": RUN.because(
+                    "selects the native config file the tool loads",
+                ),
+                "cache_dir": RUN,
+            },
         )
 
     def set_options(
@@ -379,7 +389,11 @@ class MypyPlugin(BaseToolPlugin):
 
         # Load mypy config first (needed to determine paths and excludes)
         base_dir = Path.cwd()
-        config_data, config_path = load_mypy_config(base_dir=base_dir)
+        selected = merged_options.get("config_file")
+        config_data, config_path = load_mypy_config(
+            base_dir=base_dir,
+            config_file=str(selected) if selected else None,
+        )
         self._config_data, self._config_path = config_data, config_path
         if config_path:
             logger.debug("Discovered mypy config at {}", config_path)

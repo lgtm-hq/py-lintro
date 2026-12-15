@@ -24,7 +24,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.sqlfluff.sqlfluff_issue import SqlfluffIssue
 from lintro.parsers.sqlfluff.sqlfluff_parser import parse_sqlfluff_output_with_stats
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import PerFileCheckPolicy, run_per_file_check
 from lintro.tools.core.fix_runner import (
@@ -192,6 +192,13 @@ class SqlfluffPlugin(BaseToolPlugin):
                 "templater": None,
             },
             default_timeout=SQLFLUFF_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "dialect": RULE,
+                "exclude_rules": RULE,
+                "rules": RULE,
+                "templater": RULE,
+            },
         )
 
     def set_options(

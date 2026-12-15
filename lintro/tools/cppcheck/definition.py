@@ -30,7 +30,7 @@ from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.cppcheck.cppcheck_parser import parse_cppcheck_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -109,6 +109,14 @@ def _reject_unsupported_enable(enable: str) -> None:
     )
 
 
+# cppcheck reads no config file and lintro passes it no project or
+# suppressions file, so its rules stay in .lintro-config.yaml (#3676).
+_NO_CONFIG_FILE = no_native_home(
+    "cppcheck reads no config file, and lintro passes it no project "
+    "or suppressions file",
+)
+
+
 @register_tool
 @dataclass
 class CppcheckPlugin(BaseToolPlugin):
@@ -160,6 +168,14 @@ class CppcheckPlugin(BaseToolPlugin):
                 "suppress": None,
             },
             default_timeout=CPPCHECK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "enable": _NO_CONFIG_FILE,
+                "inconclusive": _NO_CONFIG_FILE,
+                "std": _NO_CONFIG_FILE,
+                "inline_suppr": _NO_CONFIG_FILE,
+                "suppress": _NO_CONFIG_FILE,
+            },
         )
 
     def set_options(

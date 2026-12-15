@@ -27,7 +27,7 @@ from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.markdownlint.markdownlint_parser import parse_markdownlint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.option_validators import validate_positive_int
@@ -82,6 +82,10 @@ class MarkdownlintPlugin(BaseToolPlugin):
                 "line_length": None,
             },
             default_timeout=MARKDOWNLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "line_length": RULE,
+            },
         )
 
     def set_options(

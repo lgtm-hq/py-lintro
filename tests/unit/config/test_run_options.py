@@ -80,7 +80,6 @@ def test_semgrep_yaml_command(project: Path) -> None:
     rule_timeout: 7
     rule_timeout_threshold: 4
     max_target_bytes: 2MB
-    metrics: "off"
     verbose: true
 """)
     tool = _semgrep()
@@ -97,7 +96,6 @@ def test_semgrep_yaml_command(project: Path) -> None:
             "example.py",
         ],
     )
-    assert_that(argv).does_not_contain("--metrics")
     assert_that(tool._get_effective_timeout()).is_equal_to(123)
 
 
@@ -373,7 +371,7 @@ def test_validation_guidance(project: Path, cli_runner: CliRunner) -> None:
     human = cli_runner.invoke(cli, ["config", "validate"], env={"COLUMNS": "220"})
     assert_that(human.stdout).contains(
         "[tool.lintro.ruff]",
-        "native config file",
+        "Set it in ruff's native config",
         "--tool-options ruff:select=",
     )
     machine = cli_runner.invoke(cli, ["config", "validate", "--json"])
@@ -390,7 +388,8 @@ def test_validation_guidance(project: Path, cli_runner: CliRunner) -> None:
         suggestion="config",
     )
     assert_that(by_key["tools"]).contains_entry(code="unknown_tool", suggestion="ruff")
-    assert_that(by_key["tools.semgrep.metrics"]["code"]).is_equal_to("ignored_option")
+    # metrics is a run option since #3676; a valid value draws no warning.
+    assert_that(by_key).does_not_contain_key("tools.semgrep.metrics")
 
 
 @pytest.mark.parametrize("fmt", ["sarif", "csv", "markdown"])

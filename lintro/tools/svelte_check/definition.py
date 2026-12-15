@@ -32,7 +32,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.svelte_check.svelte_check_parser import parse_svelte_check_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.node_modules import ensure_node_modules
@@ -95,6 +95,13 @@ class SvelteCheckPlugin(BaseToolPlugin):
                 "tsconfig": None,
             },
             default_timeout=SVELTE_CHECK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "threshold": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+                "tsconfig": RUN.because("selects the TypeScript project"),
+            },
         )
 
     def set_options(
