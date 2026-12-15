@@ -331,32 +331,67 @@ def _code(text: str, start: int, family: _Family) -> tuple[int, int, str] | None
     return _span(atom, literal.end())
 
 
-def _next_line_value(text: str, start: int) -> int | None:
-    """Return where a YAML value placed on the next, indented line starts.
+def _next_line_values(text: str, start: int) -> list[int]:
+    """Return where a YAML value placed under its key starts, on each side.
+
+    The value is on the next, indented line. In a diff that replaces it
+    (`` password:`` then ``-  <old>`` then ``+  <new>``), every following
+    removed or added value line belongs to the same key, so each is
+    returned and both sides are scrubbed.
 
     Args:
         text: The whole text.
         start: Offset just after ``key:`` and its blanks, at the line end.
 
     Returns:
-        The offset of the value, or ``None`` when the next line is a nested
-        mapping, a list, or not indented.
+        The offsets of the value on each line, empty when the next line is a
+        nested mapping, a list, or not indented.
     """
+    values: list[int] = []
     newline = text.find("\n", start)
-    if newline == -1 or text[start:newline].strip():
+    while newline != -1:
+        line = newline + 1
+        if values and text[line : line + 1] not in {"+", "-"}:
+            break
+        lead = _NEXT_LINE_VALUE.match(text, line)
+        if lead is None or _YAML_STRUCTURE.match(text, lead.end()):
+            break
+        values.append(lead.end())
+        newline = text.find("\n", lead.end())
+    return values
+
+
+def _scalar_span(text: str, start: int, family: _Family) -> tuple[int, int, str] | None:
+    """Return the span of a YAML scalar (quoted or plain) at *start*.
+
+    Args:
+        text: The whole text.
+        start: Offset of the scalar.
+        family: The key family.
+
+    Returns:
+        The span, or ``None`` when too short or already scrubbed.
+    """
+    if _QUOTE_OPEN.match(text, start) is not None:
+        return _quoted(text, start, family)
+    if family.lead.match(text, start) is None or text.startswith(
+        REDACTED_MARKER,
+        start,
+    ):
         return None
-    lead = _NEXT_LINE_VALUE.match(text, newline + 1)
-    if lead is None or _YAML_STRUCTURE.match(text, lead.end()):
-        return None
-    return lead.end()
+    return _span(start, _value_end(text, start, _line_end(text, start)))
+
+
+def _listed(span: tuple[int, int, str] | None) -> list[tuple[int, int, str]]:
+    return [] if span is None else [span]
 
 
 def _keyed_span(
     text: str,
     match: re.Match[str],
     layout: _Layout,
-) -> tuple[int, int, str] | None:
-    """Return the value span one keyed match scrubs, or ``None`` to keep it.
+) -> list[tuple[int, int, str]]:
+    """Return the value spans one keyed match scrubs; empty to keep it.
 
     Args:
         text: The whole text.
@@ -364,7 +399,8 @@ def _keyed_span(
         layout: The text's layout.
 
     Returns:
-        ``(start, end, replacement)``, or ``None``.
+        ``(start, end, replacement)`` spans in text order: one, or one per
+        value line of a YAML key whose value a diff replaces.
     """
     family = _family(match.group("key"))
     sep = match.group("sep")
@@ -381,33 +417,34 @@ def _keyed_span(
         and (start > blanks or start == _line_end(text, start))
     )
     if yaml and start == _line_end(text, start):
-        nested = _next_line_value(text, start)
-        if nested is None:
-            return None
-        start = nested
+        spans = (
+            _scalar_span(text, value, family)
+            for value in _next_line_values(text, start)
+        )
+        return [span for span in spans if span is not None]
     if start >= _line_end(text, start):
-        return None
+        return []
     if yaml and not config:
         annotation = _ANNOTATION.match(text, start, _line_end(text, start))
         if annotation is not None:
-            return _code(text, annotation.end(), family)
+            return _listed(_code(text, annotation.end(), family))
     if _QUOTE_OPEN.match(text, start) is not None:
-        return _quoted(text, start, family)
+        return _listed(_quoted(text, start, family))
     env = context.line_start and tight and not context.indented
     if not (context.query or config or yaml or env):
-        return _code(text, start, family)
+        return _listed(_code(text, start, family))
     if family.lead.match(text, start) is None or text.startswith(
         REDACTED_MARKER,
         start,
     ):
-        return None
+        return []
     if context.query:
         value = _QUERY_VALUE.match(text, start)
-        return _span(start, value.end() if value else start)
+        return [_span(start, value.end() if value else start)]
     end = _value_end(text, start, _line_end(text, start))
     if env and not config and not context.upper and _is_call_argument(text[start:end]):
-        return None
-    return _span(start, end)
+        return []
+    return [_span(start, end)]
 
 
 def _is_call_argument(value: str) -> bool:
@@ -444,16 +481,16 @@ def redact_keyed(text: str, *, config: bool = False) -> tuple[str, dict[str, int
     counts: dict[str, int] = {}
     position = 0
     while (match := _KEY_RE.search(text, position)) is not None:
-        span = _keyed_span(text, match, layout)
-        if span is None:
+        spans = _keyed_span(text, match, layout)
+        if not spans:
             pieces.append(text[position : match.end()])
             position = match.end()
             continue
-        start, end, replacement = span
-        pieces.append(text[position:start])
-        pieces.append(replacement)
-        position = end
         label = _family(match.group("key")).label
-        counts[label] = counts.get(label, 0) + 1
+        for start, end, replacement in spans:
+            pieces.append(text[position:start])
+            pieces.append(replacement)
+            position = end
+            counts[label] = counts.get(label, 0) + 1
     pieces.append(text[position:])
     return "".join(pieces), counts

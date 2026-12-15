@@ -211,6 +211,21 @@ def test_claim_about_the_placeholder_is_dropped_and_recorded(
             title="Undefined timeout crashes startup",
             description="The second argument uses missing_timeout, which is not defined.",
         ),
+        _finding(
+            line=_CALL_LINE,
+            title="Startup crashes on an unknown name",
+            description=(
+                '`connect(password="[REDACTED]", timeout=missing_timeout)` '
+                "uses an undefined timeout."
+            ),
+        ),
+        _finding(
+            line=_CALL_LINE,
+            title="Startup crashes on an unknown name",
+            description=(
+                "The placeholder is not invalid; the undefined timeout causes failure."
+            ),
+        ),
     ],
     ids=[
         "security-on-scrubbed-line",
@@ -218,6 +233,8 @@ def test_claim_about_the_placeholder_is_dropped_and_recorded(
         "unredacted-word",
         "undefined-claim-on-unscrubbed-next-line",
         "other-name-undefined-on-scrubbed-line",
+        "quoted-placeholder-beside-undefined-name",
+        "negated-placeholder-claim",
     ],
 )
 def test_finding_not_about_the_placeholder_is_kept(
@@ -234,6 +251,33 @@ def test_finding_not_about_the_placeholder_is_kept(
 
     assert_that(kept).is_equal_to((finding,))
     assert_that(gate.counts).is_equal_to(DiffGateCounts())
+
+
+#: A config file's spaced assignment, and a YAML value a diff replaces.
+_PASSPHRASE = "correct" + "horse" + "batterystaple"
+_OLD_PW = "old" + _PW
+_CONFIG_DIFF = f"""diff --git a/app.ini b/app.ini
+--- a/app.ini
++++ b/app.ini
+@@ -1,1 +1,2 @@
+ [db]
++password = {_PASSPHRASE}
+diff --git a/deploy.yaml b/deploy.yaml
+--- a/deploy.yaml
++++ b/deploy.yaml
+@@ -1,2 +1,2 @@
+ password:
+-  {_OLD_PW}
++  {_PW}
+"""
+
+
+def test_gate_finds_config_and_yaml_replacement_lines_as_dispatch_does() -> None:
+    """The gate marks the lines the prompt scrubbed, file and key context included."""
+    hunks = hunks_from_diff(diff=_CONFIG_DIFF)
+
+    assert_that(hunks["app.ini"].scrubbed_lines).is_equal_to(frozenset({2}))
+    assert_that(hunks["deploy.yaml"].scrubbed_lines).is_equal_to(frozenset({2}))
 
 
 def test_finding_reanchored_onto_a_scrubbed_line_is_judged_there() -> None:
@@ -612,4 +656,76 @@ def test_custom_only_review_scopes_drops_and_records_scrubbing(
     )
     assert_that(result.metadata.scrubbed_files).is_equal_to(
         (ScrubbedFile(path=_APP_PATH, redactions=1),),
+    )
+
+
+def test_review_of_a_config_file_drops_a_placeholder_claim(tmp_path: Path) -> None:
+    """End to end: an ``app.ini`` spaced value is scrubbed and its marker claim dropped.
+
+    Args:
+        tmp_path: Directory the custom agent file is parsed from.
+    """
+    diff = _CONFIG_DIFF.split("diff --git a/deploy.yaml")[0]
+    context = ReviewContext(
+        base_ref="base",
+        head_ref="head",
+        changed_files=[
+            ChangedFile(
+                path="app.ini",
+                status=ChangedFileStatus.MODIFIED,
+                additions=1,
+                deletions=0,
+            ),
+        ],
+        unified_diff=diff,
+    )
+    agent = parse_custom_agent(
+        path=tmp_path / "agent.md",
+        text=_AGENT_TEXT.replace("src/**/*.py", "*.ini"),
+    )
+    answer = {
+        "findings": [
+            {
+                "severity": "P2",
+                "category": "logic-bug",
+                "file": "app.ini",
+                "line": 2,
+                "title": "[REDACTED] is not a valid password",
+                "description": "Login fails.",
+                "cause": "",
+                "fix": "Set it.",
+                "confidence": "high",
+            },
+        ],
+    }
+    with patch(
+        "lintro.ai.review.custom_agent_runner.call_ai",
+        return_value=_response(payload=answer),
+    ) as agent_call:
+        result = run_review(
+            context,
+            options=ReviewSessionOptions(
+                provider=_stub_provider(),
+                ai_config=AIConfig(
+                    enabled=True,
+                    review=True,
+                    transport=AITransport.API,
+                ),
+                checklist_items=[],
+                checklist_text="",
+                classifications=[],
+                custom_agents=(agent,),
+                run_builtin_checklist=False,
+            ),
+        )
+
+    prompt = agent_call.call_args.kwargs["user_prompt"]
+    assert_that(prompt).contains("+password = [REDACTED]")
+    assert_that(prompt).does_not_contain(_PASSPHRASE)
+    assert_that(result.findings).is_empty()
+    assert_that(
+        [drop.line for drop in result.metadata.diff_gate.scrubbed_line],
+    ).is_equal_to([2])
+    assert_that(result.metadata.scrubbed_files).is_equal_to(
+        (ScrubbedFile(path="app.ini", redactions=1),),
     )

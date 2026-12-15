@@ -598,3 +598,22 @@ def test_review_prompt_scrubs_a_yaml_value_on_the_next_line() -> None:
 
     assert_that(result).does_not_contain(_PW)
     assert_that(result).contains('+    "[REDACTED]"')
+
+
+def test_review_prompt_scrubs_both_sides_of_a_yaml_replacement() -> None:
+    """A YAML value a diff replaces under an unchanged key is scrubbed on both sides."""
+    old = "old" + _PW
+    diff = (
+        "diff --git a/deploy.yaml b/deploy.yaml\n"
+        "@@ -1,2 +1,2 @@\n"
+        " password:\n"
+        f"-  {old}\n"
+        f"+  {_PW}\n"
+        " other: kept\n"
+    )
+
+    result = redact_prompt_text(text=diff, source="diff")
+
+    assert_that(result).does_not_contain(_PW)
+    assert_that(result).contains("-  [REDACTED]\n+  [REDACTED]\n other: kept")
+    assert_that(sorted(redacted_line_indices(diff.splitlines()))).is_equal_to([3, 4])

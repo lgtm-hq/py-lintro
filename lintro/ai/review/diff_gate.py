@@ -193,6 +193,11 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
         scrubbed: set[int] = set()
         saw_header = False
         lines = section.splitlines()
+        # #3485: the section is scrubbed whole, header included, by the same
+        # pass the prompt uses, so a config file's or INI section's values
+        # and both sides of a YAML replacement are found as dispatch finds
+        # them; a hunk's new-side lines alone carry none of that context.
+        section_scrubbed = redacted_line_indices(lines)
         index = 0
         while index < len(lines):
             match = _HUNK_HEADER.match(lines[index])
@@ -204,22 +209,18 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
             declared = int(match.group(2)) if match.group(2) is not None else 1
             new_line = start
             changed: set[int] = set()
-            new_side: list[str] = []
             while index < len(lines) and new_line - start < declared:
                 raw = lines[index]
                 if raw.startswith(("@@", "diff --git")):
                     break
                 index += 1
+                if raw.startswith(("-", "\\")):
+                    continue
                 if raw.startswith("+"):
                     changed.add(new_line)
-                    new_side.append(raw[1:])
-                    new_line += 1
-                elif raw.startswith(("-", "\\")):
-                    continue
-                else:
-                    new_side.append(raw[1:])
-                    new_line += 1
-            scrubbed.update(start + i for i in redacted_line_indices(new_side))
+                if index - 1 in section_scrubbed:
+                    scrubbed.add(new_line)
+                new_line += 1
             present = new_line - start
             if present == 0 and declared > 0:
                 # The body was cut before any new-side line: the model saw no

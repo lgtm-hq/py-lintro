@@ -43,24 +43,43 @@ __all__ = [
     "scrubbed_line_drop",
 ]
 
-#: A reference to the scrubbed value itself: the marker, the placeholder,
-#: or the assignment's right-hand side.
-_PLACEHOLDER_REF = re.compile(
-    r"\[REDACTED\]|\bredacted (?:value|token|marker|string|text)\b"
-    r"|\bplaceholder\b|\bright[- ]?(?:hand[- ])?side\b",
+#: The scrubbed value itself: the marker, the placeholder, a redacted
+#: value, or the assignment's right-hand side.
+_REF = (
+    r"(?:\[REDACTED\]|redacted (?:value|token|marker|string|text)"
+    r"|placeholder|right[- ]?(?:hand[- ])?side)"
+    r"(?:\W{0,2}\s+(?:placeholder|value|token|marker|string|literal))?"
+)
+#: A defect adjective (``undefined``) and what a negated one turns into:
+#: ``not valid`` is a defect, ``not invalid`` is not.
+_DEFECT = r"(?:invalid|undefined|uninitiali[sz]ed|empty|unbound|bogus|wrong|incorrect"
+_DEFECT += r"|broken|missing|a placeholder|placeholder|a syntax error)"
+_NEGATED_DEFECT = r"(?:valid|defined|initiali[sz]ed|set|assigned|a valid)"
+#: An affirmative claim whose subject opens the clause and is the scrubbed
+#: value: "[REDACTED] is undefined", "the right side is a placeholder",
+#: "the redacted value is not valid". A negated defect ("is not invalid")
+#: does not match.
+_SUBJECT_CLAIM = re.compile(
+    r"^\W*(?:the\s+)?\W*" + _REF + r"\W{0,2}\s+(?:is|was|looks|appears|seems|becomes)"
+    r"\s+(?:(?:an?|the)\s+)?(?:"
+    + _DEFECT
+    + r"|(?:not|never)\s+"
+    + _NEGATED_DEFECT
+    + r")\b",
     re.IGNORECASE,
 )
-#: A defect claim that only the replacement, not the literal, could support.
-_DEFECT_CLAIM = re.compile(
-    r"\b(?:invalid|undefined|not defined|NameError|unbound|empty|bogus"
-    r"|uninitiali[sz]ed|never (?:initiali[sz]ed|assigned|defined|set)"
-    r"|(?:wrong|incorrect|missing) value|missing assignment|not valid"
-    r"|syntax ?error|invalid syntax|parse error)\b",
+#: A defect named in apposition to the scrubbed value: "[REDACTED], an
+#: undefined name" or "the undefined name [REDACTED]".
+_APPOSITION_CLAIM = re.compile(
+    r"\[REDACTED\]\W{0,2},\s+(?:an?|the)\s+"
+    + _DEFECT
+    + r"|\b(?:an?|the)\s+"
+    + _DEFECT
+    + r"\s+(?:name|value|identifier|variable|token)\s+\W{0,2}\[REDACTED\]",
     re.IGNORECASE,
 )
-#: Sentence boundaries: a claim must name the placeholder and the defect in
-#: one sentence, so an undefined *other* name on the same line is kept.
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+|\n+")
+#: Clause boundaries: a sentence end, a semicolon, or a line break.
+_CLAUSE_BREAK = re.compile(r"(?<=[.!?;])\s+|\n+")
 #: Categories a scrubbed-line drop never applies to: a literal credential is
 #: a real security defect, and the prose-recovery finding is the whole answer.
 _NEVER_DROPPED = frozenset({str(ReviewCategory.SECURITY), UNSTRUCTURED_CATEGORY})
@@ -115,15 +134,21 @@ def normalize_finding_path(path: str) -> str:
 
 
 def _depends_on_placeholder(*, finding: ReviewFinding) -> bool:
-    """Return whether a finding's claim is about the scrubbed value itself.
+    """Return whether a finding affirmatively calls the scrubbed value defective.
+
+    Only a clause whose subject is the scrubbed value (or which names the
+    defect in apposition to the marker) counts. A clause that names another
+    defective expression, a negated claim ("is not invalid"), and an
+    ambiguous one are not claims about the placeholder, so the finding is
+    kept.
 
     Args:
         finding: A finding on a scrubbed line.
 
     Returns:
-        True when one sentence of its title, description, cause or failure
-        scenario both refers to the placeholder (the marker, a placeholder,
-        the right-hand side) and calls it undefined, invalid, empty or wrong.
+        True when one clause of its title, description, cause or failure
+        scenario claims the scrubbed value is undefined, invalid, empty,
+        a placeholder or wrong.
     """
     for field_text in (
         finding.title,
@@ -131,8 +156,8 @@ def _depends_on_placeholder(*, finding: ReviewFinding) -> bool:
         finding.cause,
         finding.failure_scenario,
     ):
-        for sentence in _SENTENCE_BREAK.split(field_text):
-            if _PLACEHOLDER_REF.search(sentence) and _DEFECT_CLAIM.search(sentence):
+        for clause in _CLAUSE_BREAK.split(field_text):
+            if _SUBJECT_CLAIM.search(clause) or _APPOSITION_CLAIM.search(clause):
                 return True
     return False
 

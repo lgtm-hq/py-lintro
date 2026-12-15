@@ -64,7 +64,7 @@ Residual ambiguous cases:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from lintro.ai.secret_spans import REDACTED_MARKER, is_config_path, redact_keyed
 
@@ -96,18 +96,30 @@ _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _redact(text: str, *, config: bool) -> tuple[str, dict[str, int]]:
+def _redact(
+    text: str,
+    *,
+    config: bool,
+    keep_lines: bool = False,
+) -> tuple[str, dict[str, int]]:
     """Run the three passes, counting replacements per pattern label.
 
     Args:
         text: Text to scrub.
         config: Whether text outside any diff file section is a config file.
+        keep_lines: Keep the line count: a PEM block's marker is followed by
+            as many newlines as the block spanned, so line ``i`` of the
+            result is line ``i`` of the input. The keyed and token passes
+            never add or remove a line.
 
     Returns:
         The scrubbed text and the replacements made per pattern label.
     """
     counts: dict[str, int] = {}
-    text, pem = _PEM_PATTERN.subn(REDACTED_MARKER, text)
+    pem_replacement: str | Callable[[re.Match[str]], str] = REDACTED_MARKER
+    if keep_lines:
+        pem_replacement = _padded_marker
+    text, pem = _PEM_PATTERN.subn(pem_replacement, text)
     if pem:
         counts[_PEM_LABEL] = pem
     text, keyed = redact_keyed(text, config=config)
@@ -117,6 +129,10 @@ def _redact(text: str, *, config: bool) -> tuple[str, dict[str, int]]:
         if replaced:
             counts[label] = counts.get(label, 0) + replaced
     return text, counts
+
+
+def _padded_marker(match: re.Match[str]) -> str:
+    return REDACTED_MARKER + "\n" * match.group().count("\n")
 
 
 def scan_for_secrets(text: str, *, config: bool = False) -> list[str]:
@@ -176,28 +192,34 @@ def redact_secrets(text: str, *, config: bool = False) -> str:
     return _redact(text, config=config)[0]
 
 
-def redacted_line_indices(lines: Sequence[str]) -> frozenset[int]:
+def redacted_line_indices(
+    lines: Sequence[str],
+    *,
+    config: bool = False,
+) -> frozenset[int]:
     """Return the indices of the lines :func:`redact_secrets` would change.
 
-    The lines are scrubbed together, so a value placed on the next line of
-    its key and a PEM block spanning several lines mark every line they
-    cover.
+    The lines are scrubbed together by the same passes the prompt uses, with
+    the same context: given a whole diff file section (its ``diff --git``
+    header included), a config file's spaced values, an INI section's values
+    and a YAML value under its key on either side of a replacement are found
+    exactly as dispatch finds them (#3485).
 
     Args:
         lines: Lines of text, without their line terminators.
+        config: Whether the text is a configuration file, as for
+            :func:`redact_secrets`.
 
     Returns:
         Zero-based indices of the lines that hold scrubbed text.
     """
-    hit = {index for index, line in enumerate(lines) if redact_secrets(line) != line}
     joined = "\n".join(lines)
-    redacted = redact_secrets(joined).split("\n")
-    if len(redacted) == len(lines):
-        hit.update(
-            index
-            for index, (old, new) in enumerate(zip(lines, redacted, strict=True))
-            if old != new
-        )
+    redacted = _redact(joined, config=config, keep_lines=True)[0].split("\n")
+    hit = {
+        index
+        for index, (old, new) in enumerate(zip(lines, redacted, strict=True))
+        if old != new
+    }
     for match in _PEM_PATTERN.finditer(joined):
         first = joined.count("\n", 0, match.start())
         last = first + match.group().count("\n")
