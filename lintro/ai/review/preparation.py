@@ -38,6 +38,11 @@ from lintro.ai.review import (
     get_all_checklist_items,
     select_checklist_items,
 )
+from lintro.ai.review.cli_isolation import (
+    PrHeadAssessment,
+    assess_pr_head,
+    require_isolable_origin,
+)
 from lintro.ai.review.enums.custom_agent_mode import CustomAgentMode
 from lintro.ai.review.enums.review_strictness import ReviewStrictness
 from lintro.ai.review.exceptions import known_review_head
@@ -130,6 +135,8 @@ class ReviewRunRequest:
             None for ``review.custom_agents``. A caller that deliberately
             wants the built-in checklist only passes
             :attr:`CustomAgentMode.DISABLED` explicitly.
+        allow_unisolated_cli: ``--allow-unisolated-cli`` (#3759). Command line
+            only, never read from configuration a pull request could change.
     """
 
     workspace_root: Path
@@ -147,6 +154,7 @@ class ReviewRunRequest:
     semantic_chunks: bool = False
     timeout: float | None = None
     custom_agent_mode: CustomAgentMode | None = None
+    allow_unisolated_cli: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +195,8 @@ class PreparedReview:
             otherwise.
         lint_incomplete_count: Number of lint tools that did not run or did
             not complete (#3497); the digest names each.
+        pr_head: The ``--pr`` run's agent-CLI isolation and the agent
+            configuration the pull request changes (#3759), or None.
         context_collection_seconds: Wall-clock seconds spent collecting the
             diff context. Excluded from equality: it measures the run, not the
             preparation.
@@ -212,6 +222,7 @@ class PreparedReview:
     lint_issue_count: int = 0
     lint_note: str = ""
     lint_incomplete_count: int = 0
+    pr_head: PrHeadAssessment | None = None
     context_collection_seconds: float = field(default=0.0, compare=False)
 
     def with_max_cost_usd(self, *, max_cost_usd: float | None) -> PreparedReview:
@@ -308,6 +319,13 @@ def prepare_review(
         repo=request.repo,
         paths=list(request.paths) or None,
         exclude_globs=list(ai_config.exclude_paths),
+        allow_unisolated_cli=request.allow_unisolated_cli,
+        # Before a single file of the head is written (#3759).
+        origin_gate=lambda gated: require_isolable_origin(
+            context=gated,
+            ai_config=ai_config,
+            allow_unisolated_cli=request.allow_unisolated_cli,
+        ),
     )
     context_collection_seconds = time.monotonic() - context_started
     # The PR head tree (#2733) is live from here; a preparation step that
@@ -339,6 +357,12 @@ def _prepare_from_context(
     Returns:
         PreparedReview: The prepared review, ready for :func:`execute_review`.
     """
+    # Before anything else, and before any model or CLI runs (#3759).
+    pr_head = assess_pr_head(
+        context=context,
+        ai_config=ai_config,
+        allow_unisolated_cli=request.allow_unisolated_cli,
+    )
     review_config = request.lintro_config.review
     classifications = classify_changed_files(context.changed_files)
     selected_items = select_checklist_items(
@@ -396,6 +420,7 @@ def _prepare_from_context(
         lint_issue_count=lint_counts.issues,
         lint_note=lint_note,
         lint_incomplete_count=lint_counts.incomplete,
+        pr_head=pr_head,
         context_collection_seconds=context_collection_seconds,
     )
 
@@ -424,9 +449,10 @@ def execute_review(
             :class:`~lintro.ai.review.session.ReviewSessionOptions` defaults.
 
     Returns:
-        ReviewResult: The completed review.
+        ReviewResult: The completed review, stamped with the ``--pr`` run's
+        agent-CLI isolation (#3759).
     """
-    return run_review(
+    result = run_review(
         prepared.context,
         options=ReviewSessionOptions(
             provider=provider,
@@ -453,5 +479,16 @@ def execute_review(
             synthesis=prepared.synthesis,
             verify=prepared.verify,
             verify_moved_findings=prepared.verify_moved_findings,
+        ),
+    )
+    head = prepared.pr_head
+    if head is None:
+        return result
+    return replace(
+        result,
+        metadata=replace(
+            result.metadata,
+            cli_isolation=head.isolation.value if head.isolation else "",
+            agent_config_changes=head.config_changes,
         ),
     )

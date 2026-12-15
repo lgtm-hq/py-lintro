@@ -21,7 +21,10 @@ from typing import Any
 
 from loguru import logger
 
-from lintro.ai.cli_bounds import project_config_isolated
+from lintro.ai.cli_bounds import (
+    project_config_isolated,
+    project_workspace_masked,
+)
 from lintro.ai.cost import estimate_cost
 from lintro.ai.enums import AITransport
 from lintro.ai.exceptions import (
@@ -82,23 +85,22 @@ _CODEX_BIN = OPENAI_CLI_BINARY
 
 #: Arguments that keep ``codex exec`` from loading project configuration from
 #: its working directory (#2925). ``project_doc_max_bytes=0`` stops the
-#: ``AGENTS.md`` read. ``--ignore-user-config`` is the only switch that stops
-#: the project ``.codex/config.toml`` (MCP servers, hooks, instructions):
-#: codex loads that file when the project is trusted, and it resolves a linked
-#: worktree's trust to the main clone's, so a user who trusts their clone
-#: trusts every PR head lintro checks out inside it. Without the user config
-#: no project is trusted. The cost is that the user's own ``config.toml``
-#: (model provider, profiles) is not read either on these calls; auth still
-#: comes from ``CODEX_HOME``. Verified against codex 0.159.2 (the pinned
-#: image) and 0.177.4 with a planted head tree. Not covered: codex discovers
-#: the head's ``.agents/skills`` from the cwd whatever the config layers say,
-#: and has no switch that turns repository skills off; documented as a known
-#: limit in docs/ai-features.md.
-_PROJECT_ISOLATION_ARGS = (
-    "-c",
-    "project_doc_max_bytes=0",
-    "--ignore-user-config",
-)
+#: ``AGENTS.md`` read, and is always sent on an untrusted cwd.
+_PROJECT_ISOLATION_ARGS = ("-c", "project_doc_max_bytes=0")
+
+#: Added only when the head could not be masked (#3759). codex loads the
+#: project ``.codex/config.toml`` (MCP servers, hooks, instructions) when the
+#: project is trusted, and resolves a linked worktree's trust to the main
+#: clone's; ``--ignore-user-config`` is the only switch that stops it, at the
+#: cost of the user's own ``config.toml`` (``model_provider``, profiles). A
+#: masked head has no ``.codex/`` and no ``.agents/skills`` on disk
+#: (:mod:`lintro.ai.review.pr_head_mask`), so those calls keep the user's
+#: config. Verified against codex 0.159.2 (the pinned image) and 0.177.4 in a
+#: worktree of a trusted clone with a planted head: on the full head without
+#: the flag the head's ``developer_instructions`` and both planted skills
+#: reached the model and its MCP server started; with the flag the skills
+#: still did; on the masked head without the flag none of them did.
+_UNMASKED_ISOLATION_ARGS = ("--ignore-user-config",)
 
 
 def _find_codex() -> str | None:
@@ -517,20 +519,23 @@ class OpenAIProvider(ApiStreamingProvider):
             raise AINotAvailableError("Codex CLI transport is not initialized")
 
         effective_model = self._resolve_cli_model(model)
-        isolated = project_config_isolated()
-        if isolated:
-            await require_isolation_flags(
-                cli=self._cli,
-                flags=("--ignore-user-config",),
-                cli_name="Codex CLI",
-            )
+        isolation_args: tuple[str, ...] = ()
+        if project_config_isolated():
+            isolation_args = _PROJECT_ISOLATION_ARGS
+            if not project_workspace_masked():
+                isolation_args += _UNMASKED_ISOLATION_ARGS
+                await require_isolation_flags(
+                    cli=self._cli,
+                    flags=_UNMASKED_ISOLATION_ARGS,
+                    cli_name="Codex CLI",
+                )
         cmd = [
             self._cli._binary_path,
             "exec",
             "--json",
             "--sandbox",
             "read-only",
-            *(_PROJECT_ISOLATION_ARGS if isolated else ()),
+            *isolation_args,
         ]
         if effective_model is not None:
             cmd += ["--model", effective_model]

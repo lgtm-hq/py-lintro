@@ -28,3 +28,6 @@ class ReviewContextErrorCode(StrEnum):
     INVALID_REVIEW_MODE = "invalid-review-mode"
     BASH_UNAVAILABLE = "bash-unavailable"
     DIFF_TOO_LARGE = "diff-too-large"
+    PR_HEAD_UNMASKED = "pr-head-unmasked"
+    PR_HEAD_UNISOLATED = "pr-head-unisolated"
+    PR_WORKSPACE_UNSAFE = "pr-workspace-unsafe"

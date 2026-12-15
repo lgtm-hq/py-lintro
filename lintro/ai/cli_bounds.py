@@ -38,6 +38,7 @@ __all__ = [
     "current_cli_call_options",
     "isolate_project_config",
     "project_config_isolated",
+    "project_workspace_masked",
     "CallShape",
     "resolve_max_turns",
 ]
@@ -155,8 +156,23 @@ _PROJECT_CONFIG_ISOLATED: ContextVar[bool] = ContextVar(
 )
 
 
+#: Whether that untrusted cwd was checked out with every agent-config path
+#: left off disk (#3759): no ``.codex/``, ``.agents/``, ``AGENTS.md`` and the
+#: rest of :mod:`lintro.ai.review.agent_config_paths`. Only meaningful while
+#: :data:`_PROJECT_CONFIG_ISOLATED` is set. A provider whose CLI has no switch
+#: of its own for some project file relies on it.
+_WORKSPACE_MASKED: ContextVar[bool] = ContextVar(
+    "lintro_cli_workspace_masked",
+    default=False,
+)
+
+
 @contextmanager
-def isolate_project_config(active: bool) -> Iterator[None]:
+def isolate_project_config(
+    active: bool,
+    *,
+    workspace_masked: bool = False,
+) -> Iterator[None]:
     """Mark the CLI calls issued inside the block as running in an untrusted cwd.
 
     Args:
@@ -164,17 +180,27 @@ def isolate_project_config(active: bool) -> Iterator[None]:
             content whose project configuration the agent CLIs must ignore.
             False leaves the calls unchanged; passing it explicitly keeps the
             call site a single ``with`` for both kinds of run.
+        workspace_masked: True when that directory was checked out with the
+            agent-config paths left off disk (#3759). Ignored when *active*
+            is False.
 
     Yields:
-        None: The previous value is restored on exit.
+        None: The previous values are restored on exit.
     """
     token = _PROJECT_CONFIG_ISOLATED.set(active)
+    masked_token = _WORKSPACE_MASKED.set(active and workspace_masked)
     try:
         yield
     finally:
+        _WORKSPACE_MASKED.reset(masked_token)
         _PROJECT_CONFIG_ISOLATED.reset(token)
 
 
 def project_config_isolated() -> bool:
     """Return whether the CLI call in flight must ignore project configuration."""
     return _PROJECT_CONFIG_ISOLATED.get()
+
+
+def project_workspace_masked() -> bool:
+    """Return whether the untrusted cwd of the call in flight is masked (#3759)."""
+    return _WORKSPACE_MASKED.get()
