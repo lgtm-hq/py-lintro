@@ -56,6 +56,7 @@ __all__ = [
     "format_lint_results_section",
     "format_output_rules",
     "format_pr_changed_files_for_prompt",
+    "render_chunk_digest",
 ]
 
 REVIEW_SYSTEM = load_prompt_template("review", "system.md")
@@ -319,26 +320,45 @@ def format_chunk_summaries_for_prompt(
         A plain-text block suitable for prompt injection, or a sentinel line
         when no chunk produced a digest.
     """
+    text, _ = render_chunk_digest(summaries=summaries, finding_ids=finding_ids)
+    return text
+
+
+def render_chunk_digest(
+    *,
+    summaries: Sequence[ChunkSummary],
+    finding_ids: Mapping[tuple[str, int, str], str] | None,
+) -> tuple[str, frozenset[str]]:
+    """Render the chunk summaries and collect only the ids printed as tags.
+
+    Args:
+        summaries: Per-chunk digests in chunk order.
+        finding_ids: Digest id per merged finding, when available.
+
+    Returns:
+        The rendered text and its finding ids, independent of title or path text.
+    """
     if not summaries:
-        return "- (no chunk summaries)"
+        return "- (no chunk summaries)", frozenset()
     ids = finding_ids or {}
+    visible_ids: set[str] = set()
     blocks: list[str] = []
     for summary in summaries:
         files = ", ".join(f"`{path}`" for path in summary.files) or "(no files)"
         lines = [f"Piece {summary.chunk_id} reviewed: {files}"]
-        reported = [finding for finding in summary.findings if not finding.is_question]
-        if reported:
-            lines.extend(
-                _chunk_summary_finding_line(
-                    finding=finding,
-                    finding_id=ids.get((finding.file, finding.line, finding.title)),
-                )
-                for finding in reported
+        for finding in summary.findings:
+            if finding.is_question:
+                continue
+            tag = ids.get((finding.file, finding.line, finding.title))
+            if tag:
+                visible_ids.add(tag)
+            lines.append(
+                _chunk_summary_finding_line(finding=finding, finding_id=tag),
             )
-        else:
+        if len(lines) == 1:
             lines.append("  - already reported: (nothing)")
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), frozenset(visible_ids)
 
 
 def format_deferred_scope_section(*, text: str | None) -> str:

@@ -25,7 +25,7 @@ from lintro.ai.prompts.review import (
     REVIEW_SYNTHESIS_SYSTEM_PROMPT,
     REVIEW_SYNTHESIS_USER_PROMPT_TEMPLATE,
     format_changed_files_for_prompt,
-    format_chunk_summaries_for_prompt,
+    render_chunk_digest,
 )
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.models.chunk_summary import ChunkSummary
@@ -214,6 +214,7 @@ class SynthesisPromptPlan:
         digest_truncated: True when the per-chunk digest shed finding lines
             or was cut, whatever happened to the diff, so the prompt can say
             so even when the diff was cut as well.
+        visible_ids: Finding ids printed in the final, budgeted digest.
     """
 
     changed_files: str
@@ -223,6 +224,7 @@ class SynthesisPromptPlan:
     diff_files_included: int = 0
     diff_files_total: int = 0
     digest_truncated: bool = False
+    visible_ids: frozenset[str] = frozenset()
 
 
 def _trim_chunk_digest(
@@ -230,7 +232,7 @@ def _trim_chunk_digest(
     summaries: Sequence[ChunkSummary],
     budget: int,
     finding_ids: Mapping[tuple[str, int, str], str] | None = None,
-) -> tuple[str, bool]:
+) -> tuple[str, bool, frozenset[str]]:
     """Render the per-chunk digest, shedding finding lines until it fits.
 
     Which files each chunk reviewed is what makes the pass's answer
@@ -245,14 +247,14 @@ def _trim_chunk_digest(
         finding_ids: Digest id per merged finding, printed on its line.
 
     Returns:
-        Tuple of ``(digest_text, truncated)``.
+        Tuple of ``(digest_text, truncated, visible_ids)``.
     """
-    text = format_chunk_summaries_for_prompt(
+    text, visible_ids = render_chunk_digest(
         summaries=summaries,
         finding_ids=finding_ids,
     )
     if estimate_tokens(text) <= budget:
-        return text, False
+        return text, False, visible_ids
 
     trimmed = list(summaries)
     while any(summary.findings for summary in trimmed):
@@ -261,18 +263,18 @@ def _trim_chunk_digest(
             key=lambda index: (len(trimmed[index].findings), -index),
         )
         trimmed[widest] = replace(trimmed[widest], findings=())
-        text = format_chunk_summaries_for_prompt(
+        text, visible_ids = render_chunk_digest(
             summaries=trimmed,
             finding_ids=finding_ids,
         )
         if estimate_tokens(text) <= budget:
-            return text, True
+            return text, True, visible_ids
 
     # Even the file lines alone overrun the budget. A cut digest still tells
     # the model which chunk boundary it is reasoning across; an empty one
     # tells it nothing.
     cut, _was_cut = truncate_to_budget(text, max(budget, 1))
-    return cut, True
+    return cut, True, frozenset()
 
 
 def plan_synthesis_prompt(
@@ -303,7 +305,7 @@ def plan_synthesis_prompt(
     budget = max(diff_budget, 1)
     changed_files = format_changed_files_for_prompt(files=list(context.changed_files))
     digest_budget = max(budget - estimate_tokens(changed_files), 1)
-    chunk_digest, digest_truncated = _trim_chunk_digest(
+    chunk_digest, digest_truncated, visible_ids = _trim_chunk_digest(
         summaries=summaries,
         budget=digest_budget,
         finding_ids=finding_ids,
@@ -327,6 +329,7 @@ def plan_synthesis_prompt(
             split_unified_diff_by_file(unified_diff=context.unified_diff),
         ),
         digest_truncated=digest_truncated,
+        visible_ids=visible_ids,
     )
 
 

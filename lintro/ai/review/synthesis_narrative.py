@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from loguru import logger
@@ -61,7 +61,7 @@ class DuplicateGroup:
 
     Attributes:
         keep: Digest id (``F3``) of the finding to keep; a ``file:line`` is
-            accepted only when it names exactly one merged finding.
+            accepted only when it names exactly one live survivor.
         drop: References, in the same form, of the findings that restate it.
     """
 
@@ -177,40 +177,46 @@ def _resolve_reference(
     *,
     ref: str,
     findings: Sequence[ReviewFinding],
-    by_label: Mapping[str, tuple[ReviewFinding, ...]],
+    visible_ids: frozenset[str],
+    by_label: Mapping[str, Sequence[ReviewFinding]],
+    live: Callable[[ReviewFinding], ReviewFinding],
 ) -> ReviewFinding | None:
-    """Return the merged finding a duplicate reference names, or ``None``.
+    """Return the live survivor a duplicate reference names, or ``None``.
 
-    A digest id resolves by position. A ``file:line`` resolves only when
-    exactly one merged finding occurs there; an ambiguous location cannot
-    say which finding the model meant, so it resolves to nothing.
+    A printed id resolves by its original position. A ``file:line`` may
+    have several original holders that now share one survivor.
 
     Args:
         ref: The ``keep`` or ``drop`` reference as the model wrote it.
         findings: The merged chunk findings, in reported order.
-        by_label: Findings occurring at each ``file:line`` label.
+        visible_ids: Finding ids printed in the digest.
+        by_label: Visible findings occurring at each ``file:line`` label.
+        live: Follow earlier merges to the current survivor.
 
     Returns:
         The referenced finding, or ``None`` when unresolved or ambiguous.
     """
     match = _FINDING_ID.match(ref)
     if match is not None:
+        if ref not in visible_ids:
+            return None
         index = int(match.group("index"))
-        return findings[index - 1] if index <= len(findings) else None
-    candidates = by_label.get(ref, ())
-    return candidates[0] if len(candidates) == 1 else None
+        return live(findings[index - 1]) if index <= len(findings) else None
+    candidates = {id(item): item for item in map(live, by_label.get(ref, ()))}
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
 
 
 def apply_duplicate_groups(
     *,
     findings: Sequence[ReviewFinding],
     groups: Sequence[DuplicateGroup],
+    visible_ids: frozenset[str] | None = None,
 ) -> tuple[tuple[ReviewFinding, ...], int]:
     """Collapse duplicate findings the synthesis pass pointed out.
 
     A group is applied only when its ``keep`` and every ``drop`` reference
-    resolve to a merged finding — by digest id, or by a ``file:line`` that
-    exactly one finding occurs at — and every member is the same kind: a
+    resolve to a visible finding by digest id or a ``file:line`` with
+    exactly one live survivor, and every member is the same kind. A
     question never merges with a finding in either direction, because
     questions carry no verdict weight. The model's choice of which side to
     keep is advisory: the highest severity in the group survives, and among
@@ -225,11 +231,19 @@ def apply_duplicate_groups(
     Args:
         findings: The merged chunk findings, in reported order.
         groups: Duplicate groups the pass proposed.
+        visible_ids: Ids printed in the digest. An empty set allows no
+            merges. Callers without a digest default to all positions.
 
     Returns:
         Tuple of ``(surviving findings, number of findings dropped)``.
     """
-    dropped, absorbed, merged = _plan_duplicate_drops(findings=findings, groups=groups)
+    if visible_ids is None:
+        visible_ids = frozenset(f"F{i}" for i in range(1, len(findings) + 1))
+    dropped, absorbed, merged = _plan_duplicate_drops(
+        findings=findings,
+        groups=groups,
+        visible_ids=visible_ids,
+    )
     if not dropped:
         return tuple(findings), 0
     kept: list[ReviewFinding] = []
@@ -276,6 +290,7 @@ def _plan_duplicate_drops(
     *,
     findings: Sequence[ReviewFinding],
     groups: Sequence[DuplicateGroup],
+    visible_ids: frozenset[str],
 ) -> tuple[
     dict[int, ReviewFinding],
     dict[int, list[FindingOccurrence]],
@@ -292,6 +307,7 @@ def _plan_duplicate_drops(
     Args:
         findings: The merged chunk findings, in reported order.
         groups: Duplicate groups the pass proposed.
+        visible_ids: Finding ids printed in the digest.
 
     Returns:
         Tuple of ``(dropped, absorbed, merged)``: findings to drop keyed by
@@ -299,13 +315,12 @@ def _plan_duplicate_drops(
         findings it absorbed them from, both keyed the same way.
     """
     order = {id(finding): index for index, finding in enumerate(findings)}
-    labelled: dict[str, list[ReviewFinding]] = {}
-    for finding in findings:
+    by_label: dict[str, list[ReviewFinding]] = {}
+    for index, finding in enumerate(findings, start=1):
+        if f"F{index}" not in visible_ids:
+            continue
         for occurrence in finding.all_occurrences:
-            holders = labelled.setdefault(occurrence.label, [])
-            if not any(holder is finding for holder in holders):
-                holders.append(finding)
-    by_label = {label: tuple(holders) for label, holders in labelled.items()}
+            by_label.setdefault(occurrence.label, []).append(finding)
     dropped: dict[int, ReviewFinding] = {}
     absorbed: dict[int, list[FindingOccurrence]] = {}
     merged: dict[int, list[ReviewFinding]] = {}
@@ -319,7 +334,13 @@ def _plan_duplicate_drops(
     for group in groups:
         refs = (group.keep, *group.drop)
         members = [
-            _resolve_reference(ref=ref, findings=findings, by_label=by_label)
+            _resolve_reference(
+                ref=ref,
+                findings=findings,
+                visible_ids=visible_ids,
+                by_label=by_label,
+                live=live,
+            )
             for ref in refs
         ]
         if any(member is None for member in members):
@@ -329,10 +350,7 @@ def _plan_duplicate_drops(
                 refs=refs,
             )
             continue
-        resolved = {
-            id(current): current
-            for current in (live(member) for member in members if member is not None)
-        }
+        resolved = {id(member): member for member in members if member is not None}
         if len(resolved) < 2:
             continue
         if len({member.kind for member in resolved.values()}) > 1:
