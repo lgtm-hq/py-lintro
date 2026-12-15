@@ -19,6 +19,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Semgrep: `max_target_bytes` now takes effect. Semgrep ignores `--max-target-bytes` for
+  files named on its command line, which is how lintro runs it, so the option did
+  nothing. Lintro now leaves files larger than the limit out of the scan itself, using
+  Semgrep's size grammar (`1.5MB`, `512KiB`; `0` or negative disables), and names them
+  in a "skipped for size" note in the summary and the JSON output. If you set the
+  option, files over the limit are now skipped where they were scanned before. A value
+  Semgrep would reject now fails when the option is set rather than when Semgrep runs
+  (#3650).
 - Black: its E501 line-length check now follows the config Black itself uses in nested
   projects. A package whose own `pyproject.toml` sets `[tool.black] line-length` is
   checked at that length instead of Ruff's default, and sibling projects with different

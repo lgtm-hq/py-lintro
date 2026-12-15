@@ -91,7 +91,6 @@ def test_semgrep_yaml_command(project: Path) -> None:
             "7",
             "--timeout-threshold",
             "4",
-            "--max-target-bytes=2MB",
             "--jobs",
             "2",
             "--verbose",

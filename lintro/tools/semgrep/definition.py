@@ -52,6 +52,12 @@ from lintro.tools.semgrep.rule_source import (
     validate_config,
 )
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
+from lintro.tools.semgrep.size_limit import (
+    drop_oversized_files,
+    only_oversized_reason,
+    parse_size,
+    size_note,
+)
 from lintro.tools.semgrep.symlinks import (
     SymlinkFilter,
     classify_links,
@@ -137,8 +143,8 @@ def _validate_native_options(
         if rules is not None and not all(rule.strip() for rule in rules):
             raise ValueError("exclude_rule entries must be non-empty rule ids")
         updates["exclude_rule"] = rules
-    # Semgrep owns the size grammar: lintro checks only the type and passes the
-    # value through, so every form Semgrep accepts stays usable.
+    # Lintro applies the limit itself (#3650), so it reads the value with
+    # Semgrep's own size grammar and rejects what Semgrep would reject.
     size = updates.get("max_target_bytes")
     if size is not None:
         if isinstance(size, bool) or not isinstance(size, int | str):
@@ -148,6 +154,14 @@ def _validate_native_options(
             )
         if isinstance(size, str) and not size.strip():
             raise ValueError("max_target_bytes must not be empty")
+        try:
+            parse_size(size)
+        except ValueError as exc:
+            raise ValueError(
+                f"max_target_bytes {size!r} is not a size: use bytes or a "
+                "number with B, KB, MB, GB, TB, KiB, MiB, GiB or TiB, such as "
+                "'1.5MB' or '512KiB'",
+            ) from exc
     metrics = updates.get("metrics")
     if metrics is not None:
         # YAML reads an unquoted on/off as a boolean.
@@ -186,10 +200,8 @@ def _native_flag_args(options: dict[str, object], uses_auto: bool) -> list[str]:
     if isinstance(exclude_rules, list):
         for rule in exclude_rules:
             args.extend(["--exclude-rule", str(rule)])
-    max_target_bytes = options.get("max_target_bytes")
-    if max_target_bytes is not None:
-        # One argument, so a leading sign is not read as an option.
-        args.append(f"--max-target-bytes={str(max_target_bytes).strip()}")
+    # max_target_bytes is not passed: Semgrep ignores it for the files lintro
+    # names, so lintro applies it to the target list instead (#3650).
     metrics = options.get("metrics")
     if metrics is not None:
         if metrics == SemgrepMetrics.OFF and uses_auto:
@@ -545,8 +557,9 @@ class SemgrepPlugin(BaseToolPlugin):
                 ``rule_timeout`` (``--timeout``, seconds per rule per file),
                 ``rule_timeout_threshold`` (``--timeout-threshold``, rule
                 timeouts before a file is skipped), ``exclude_rule`` (rule ids
-                for ``--exclude-rule``), ``max_target_bytes``
-                (``--max-target-bytes``) and ``metrics`` (``--metrics``).
+                for ``--exclude-rule``), ``max_target_bytes`` (files larger
+                than this are not handed to Semgrep; lintro applies it with
+                Semgrep's size grammar) and ``metrics`` (``--metrics``).
 
         Raises:
             ValueError: If an option value is invalid.
@@ -645,7 +658,7 @@ class SemgrepPlugin(BaseToolPlugin):
         if severity_opt is not None:
             cmd.extend(["--severity", str(severity_opt)])
 
-        # Rule timeouts, rule exclusions, target size and metrics
+        # Rule timeouts, rule exclusions and metrics
         cmd.extend(_native_flag_args(self.options, source.uses_auto))
 
         # Parallel jobs
@@ -685,6 +698,15 @@ class SemgrepPlugin(BaseToolPlugin):
         if "." in code and "/" not in code:
             return DocUrlTemplate.SEMGREP.format(code=url_quote(code, safe=""))
         return None
+
+    def _max_target_bytes(self) -> int | str | None:
+        """Return the validated ``max_target_bytes`` option.
+
+        Returns:
+            Bytes or a size string, or None when unset.
+        """
+        size = self.options.get("max_target_bytes")
+        return size if isinstance(size, int | str) else None
 
     def _hidden_pack_reason(
         self,
@@ -738,7 +760,27 @@ class SemgrepPlugin(BaseToolPlugin):
                 name=self.definition.name,
                 metadata=self._link_metadata({}, targets, prepared.cwd, None),
             )
-        ctx = replace(prepared, files=targets.files, rel_files=targets.rel_files)
+        # Semgrep ignores --max-target-bytes for named files (#3650).
+        sized = drop_oversized_files(
+            targets.files,
+            targets.rel_files,
+            self._max_target_bytes(),
+        )
+        size_notes = [note for note in [size_note(sized)] if note is not None]
+        # Links are classified against the files Semgrep is actually handed.
+        targets = replace(targets, files=sized.files, rel_files=sized.rel_files)
+        if not sized.files:
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=Skipped(only_oversized_reason(sized))),
+                name=self.definition.name,
+                metadata=self._link_metadata(
+                    with_tool_notes({}, size_notes),
+                    targets,
+                    prepared.cwd,
+                    None,
+                ),
+            )
+        ctx = replace(prepared, files=sized.files, rel_files=sized.rel_files)
 
         # Flags only; each batch appends its files (#3655), so every batch
         # loads the same rules. A ValueError from conflicting options
@@ -769,7 +811,10 @@ class SemgrepPlugin(BaseToolPlugin):
             result = self._batched_result(scan, ctx=ctx, paths=paths)
         # Name the rule source on every outcome, so a clean result shows
         # which rules it is clean against (#3614).
-        metadata = with_tool_notes(result.metadata, [source.note(ctx.cwd)])
+        metadata = with_tool_notes(
+            result.metadata,
+            [source.note(ctx.cwd), *size_notes],
+        )
         if scan is not None:
             metadata = self._link_metadata(
                 metadata,

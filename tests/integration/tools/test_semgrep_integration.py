@@ -349,3 +349,55 @@ def test_only_symlinks_skips_semgrep(
 
     assert_that(result.skipped).is_true()
     assert_that(result.skip_reason).ends_with("not scanned: src/link_to_app.py")
+
+
+@pytest.mark.parametrize(
+    ("limit", "flagged"),
+    [
+        ("1KB", ["src/small.py"]),
+        (0, ["src/big.py", "src/small.py"]),
+    ],
+    ids=["over_limit_skipped", "zero_disables"],
+)
+def test_max_target_bytes_skips_an_explicit_large_file(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    tmp_path: Path,
+    limit: int | str,
+    flagged: list[str],
+) -> None:
+    """A file over max_target_bytes is not scanned and is named in a note.
+
+    Semgrep 1.189.0 ignores ``--max-target-bytes`` for files named on its
+    command line, so before #3650 the large file's finding was reported at
+    any limit. Both files are named explicitly, as lintro always does.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        tmp_path: Directory for the project.
+        limit: The max_target_bytes option.
+        flagged: Files expected to carry the finding.
+    """
+    project = tmp_path / "project"
+    src = project / "src"
+    src.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / "rules.yml").write_text(_EVAL_RULE)
+    (src / "small.py").write_text("eval('1')\n")
+    (src / "big.py").write_text("eval('2')\n" + "#" * 4000 + "\n")
+    semgrep_plugin = get_plugin("semgrep")
+    semgrep_plugin.set_options(
+        config=str(project / "rules.yml"),
+        metrics="off",
+        max_target_bytes=limit,
+    )
+    result = semgrep_plugin.check([str(src / "small.py"), str(src / "big.py")], {})
+    summaries = [note["summary"] for note in result.metadata.get("notes", [])]
+
+    assert_that(result.execution_failed).is_false()
+    assert_that(sorted(issue.file for issue in result.issues)).is_equal_to(flagged)
+    if limit == 0:
+        assert_that(" ".join(summaries)).does_not_contain("skipped for size")
+    else:
+        assert_that(summaries).contains(
+            "skipped for size (over 1000 bytes): src/big.py",
+        )
