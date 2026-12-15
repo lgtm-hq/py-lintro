@@ -385,6 +385,9 @@ the process 120 seconds to finish. Use `rule_timeout` for the limit per rule per
 Semgrep's `metrics` and `config` options must still be set together outside YAML when
 disabling metrics, because the default `config=auto` requires metrics.
 
+typos also accepts `fix_code`; see
+[what `lintro format` writes](#what-lintro-format-writes).
+
 For each run option, Lintro uses the first valid setting in this order.
 
 1. `--tool-options`
@@ -4350,7 +4353,8 @@ misspellings.
 >   in `[default.extend-words]`, and anything that is only correct in one context is
 >   better handled by a context-anchored `[default] extend-ignore-re` pattern so the
 >   same word is still caught elsewhere. `lintro format --tools typos` applies the
->   corrections typos is confident about, which clears most of the rest.
+>   corrections typos is confident about in prose files, which clears most of the rest
+>   (see [what `lintro format` writes](#what-lintro-format-writes) below).
 
 **File:** `typos.toml`, `.typos.toml`, or `_typos.toml`
 
@@ -4366,9 +4370,10 @@ extend-exclude = ["tests/fixtures/"]
 
 **Available Options:**
 
-| Option    | Type    | Description                                     |
-| --------- | ------- | ----------------------------------------------- |
-| `timeout` | integer | Per-invocation timeout in seconds (default: 30) |
+| Option     | Type    | Description                                                                                           |
+| ---------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `timeout`  | integer | Per-invocation timeout in seconds (default: 30)                                                       |
+| `fix_code` | boolean | Let `lintro format` write corrections in source code and other non-prose files too (default: `false`) |
 
 typos' word list and file scope are configured through its native `typos.toml` file
 rather than `--tool-options`. Lintro runs typos with `--force-exclude` so that
@@ -4379,13 +4384,58 @@ objects). That heuristic is not exhaustive — a binary format with no NUL byte 
 header can still reach `--write-changes` — so add the extensions you care about to
 `[files] extend-exclude` when a project stores unusual binary assets.
 
+##### What `lintro format` writes
+
+typos splits every file into words the same way. It cannot tell a comment from a string
+literal, a regular expression or a test expectation, so a "correction" in source code
+can change what the program does. One such rewrite completed the stem of a `(?:y|ies)`
+alternation in a Python regex, and the pattern stopped matching (#3581). By default
+`lintro format` therefore writes typos corrections only in prose files:
+
+- **Written:** Markdown (`.md`, `.markdown`), reStructuredText (`.rst`), AsciiDoc
+  (`.adoc`, `.asciidoc`) and plain text (`.txt`, `.text`). `CMakeLists.txt`,
+  `requirements*.txt` and `constraints*.txt` are not prose and are not written. Suffixes
+  and these names match regardless of case, so `README.MD` is prose and
+  `Requirements-dev.txt` is not. Code inside a fenced block of a prose file is still
+  prose to typos and can be corrected.
+- **Reported, not written:** every other file, including all source code, `.mdx`,
+  configuration files and files without a suffix. A prose-named path that is a symbolic
+  link, has more than one hard link, or cannot be inspected is also only reported: it
+  may be another name for a source file (`alias.md -> repro.py`). String literals and
+  regular expressions in those files are never rewritten. The finding stays in the
+  results as remaining (the verify pass counts it the same way), the summary says
+  `N typo(s) in source code reported, not written (...)`, and `lintro format` exits
+  non-zero, just as `lintro check` would. The file stays byte-identical, and
+  `--write-changes` never receives it.
+
+Set `fix_code` to `true` to restore the old behaviour and let typos write corrections in
+every file, string literals and regular expressions included. Turn it on only when every
+correction is reviewed, for example in a dedicated spelling commit. `fix_code` is a run
+option, so it is accepted in any of the places listed under
+[run options](#configuration-file-lintro-configyaml):
+
+```yaml
+# .lintro-config.yaml
+tools:
+  typos:
+    fix_code: true
+```
+
+```bash
+lintro format --tools typos --tool-options typos:fix_code=True
+```
+
+To keep a word that is correct in your code but flagged by typos, add it to
+`[default.extend-words]` or a context-anchored `[default] extend-ignore-re` pattern in
+`.typos.toml`, as described above.
+
 **Usage Examples:**
 
 ```bash
 # Check spelling across the project
 lintro check --tools typos
 
-# Auto-correct misspellings in place
+# Auto-correct misspellings in prose files; report the ones in source code
 lintro format --tools typos
 ```
 
