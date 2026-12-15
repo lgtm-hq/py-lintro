@@ -144,7 +144,7 @@ def test_runtime_explicit_auto_does_not_change_later_native_pack_selection(
     assert_that(configs).is_equal_to(
         [
             ["auto", str(resolve_rule_pack(PACK))],
-            [str(native), str(resolve_rule_pack(PACK))],
+            [native.name, str(resolve_rule_pack(PACK))],
         ],
     )
 

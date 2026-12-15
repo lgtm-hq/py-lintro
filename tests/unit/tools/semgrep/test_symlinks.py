@@ -150,8 +150,24 @@ def _scan(
     return result, handed
 
 
+def _link_notes(result: ToolResult) -> list[dict[str, str]]:
+    """Return the result's notes other than the rule-source note.
+
+    Args:
+        result: Result under inspection.
+
+    Returns:
+        Each other note's summary and message.
+    """
+    return [
+        note
+        for note in tool_notes(result.metadata)
+        if not note["summary"].startswith("rules: ")
+    ]
+
+
 def _note(result: ToolResult) -> dict[str, str]:
-    """Return the result's only note.
+    """Return the result's only symlink note.
 
     Args:
         result: Result under inspection.
@@ -159,7 +175,7 @@ def _note(result: ToolResult) -> dict[str, str]:
     Returns:
         The note's summary and message.
     """
-    notes = tool_notes(result.metadata)
+    notes = _link_notes(result)
     assert_that(notes).is_length(1)
     return notes[0]
 
@@ -330,7 +346,7 @@ def test_scan_without_symlinks_carries_no_note(
     semgrep_plugin: SemgrepPlugin,
     tmp_path: Path,
 ) -> None:
-    """A tree without links runs exactly as before, with no note.
+    """A tree without links runs exactly as before, with no symlink note.
 
     Args:
         semgrep_plugin: Plugin under test.
@@ -342,7 +358,7 @@ def test_scan_without_symlinks_carries_no_note(
     result, handed = _scan(semgrep_plugin, tmp_path)
 
     assert_that(handed).is_equal_to([["app.py"]])
-    assert_that(tool_notes(result.metadata)).is_empty()
+    assert_that(_link_notes(result)).is_empty()
     assert_that(result.issues_count).is_equal_to(1)
 
 

@@ -252,21 +252,23 @@ def test_set_options_invalid_type(
 # =============================================================================
 
 
-def test_build_check_command_basic(semgrep_plugin: SemgrepPlugin) -> None:
+def test_build_check_command_basic(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
     """Build basic command with default options.
 
     Args:
         semgrep_plugin: The SemgrepPlugin instance to test.
+        tmp_path: Scan root without a local Semgrep config.
     """
-    cmd = semgrep_plugin._build_check_command(files=["src/"])
+    cmd = semgrep_plugin._build_check_command(files=["src/"], cwd=str(tmp_path))
 
     assert_that(cmd).contains("semgrep")
     assert_that(cmd).contains("scan")
     assert_that(cmd).contains("--json")
-    assert_that(cmd).contains("--config")
-    # Default config is "auto"
-    config_idx = cmd.index("--config")
-    assert_that(cmd[config_idx + 1]).is_equal_to("auto")
+    # No config source anywhere: Semgrep applies its own default (auto).
+    assert_that(cmd).does_not_contain("--config")
     assert_that(cmd).contains("src/")
 
 
