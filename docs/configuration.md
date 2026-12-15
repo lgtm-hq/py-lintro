@@ -450,8 +450,10 @@ them from Lintro's configuration. On each run, `chk` and `fmt` group warnings ab
 ignored, unknown, deprecated and invalid settings for selected tools into one line. The
 warnings identify the source file and leave the exit code unchanged. JSON output lists
 findings under `diagnostics`. Run `lintro config validate` to check all configured
-tools, including global settings. Validation and JSON also note when project YAML
-overrides TOML, unless a command-line option supersedes both.
+tools, including global settings, and
+[`lintro config explain <tool>`](#explaining-one-tool-lintro-config-explain) to see
+which value won for one tool and where it was set. Validation and JSON also note when
+project YAML overrides TOML, unless a command-line option supersedes both.
 
 ### Configuration Report Command
 
@@ -475,6 +477,169 @@ The config command shows:
 - **Config source**: Where lintro's own settings came from (`config_source` in `--json`)
 - **Per-tool configuration**: Whether enabled, sync status and effective line length
 - **Defaults applied**: Which tools are using fallback defaults
+
+### Explaining One Tool: `lintro config explain`
+
+`lintro config explain <tool>` shows what a `lintro check` run applies to one tool, and
+where each value came from:
+
+```bash
+# Explain ruff as `lintro check .` applies it
+lintro config explain ruff
+
+# For one directory or file, with command-line overrides included
+lintro config explain semgrep --path src --tool-options semgrep:jobs=4
+
+# Machine-readable output (`--json` is the same as `--output json`)
+lintro config explain prettier --output json
+```
+
+The report is built by the code a run uses, not by a copy of it. Lintro loads the
+configuration, selects the tools a default run selects, configures the tool with the
+run's own configuration function and asks the plugin for the command lines its check
+builds. It shows:
+
+- **The Lintro config file** the run selected, the user-level file if one was loaded,
+  and the `pyproject.toml` whose `[tool.lintro]` tables still apply.
+- **Selection**: whether a default run selects the tool. A tool a default run leaves out
+  is explained as `lintro check --tools <tool>` would run it, and the report says so.
+- **Effective options**: every option of the configured plugin, its value, its kind
+  (`run`, `rule` or `rule-without-native-home`, from
+  [Per-Tool Options](tool-options.md)) and its source.
+- **Ignored keys**: every key the run does not apply, with the reason a run prints as a
+  warning: a rule under `tools.<name>`, an unknown or retired key, an invalid value.
+- **Native config**: the tool's own config file, named only when Lintro passes it to the
+  tool. When the tool finds its config itself, possibly a different one per file, the
+  report says so and names no file.
+- **Command line**: each command the check runs, its working directory and the files it
+  is handed. Rule URLs show only their scheme and host.
+
+Each option's source is one of these kinds:
+
+| Source kind      | Meaning                                                                    |
+| ---------------- | -------------------------------------------------------------------------- |
+| `cli`            | `--tool-options <tool>:<key>=…`                                            |
+| `lintro-config`  | A `tools.<tool>.<key>` key; `file` names the project or user-level file    |
+| `pyproject`      | `[tool.lintro.<tool>]` or `[tool.lintro]` in `pyproject.toml`              |
+| `native-config`  | A tool's own setting Lintro reads, such as `[tool.ruff] line-length`       |
+| `run`            | Set by the run itself: a global flag or the Ruff/Black formatting decision |
+| `plugin-default` | Nothing set it                                                             |
+
+The native config status is one of:
+
+| Status           | Meaning                                                               |
+| ---------------- | --------------------------------------------------------------------- |
+| `selected`       | Lintro names the file on the command line; `path` is what is loaded   |
+| `generated`      | Lintro wrote the file from `defaults.<tool>` and passes it            |
+| `none`           | The tool loads no config file, for example Semgrep's registry default |
+| `tool-discovery` | The tool finds its own config; Lintro has not resolved it, so no path |
+
+The command line status is `resolved` when the plugin built it with the code its check
+runs (ruff, semgrep and prettier today). It is `not-run` when the check would stop first
+(no files, a missing or too-old tool, an option error), and `not-exposed` for a plugin
+that does not report its command line yet; both give the reason in `detail`. For a
+plugin that does not expose it, `lintro check --tools <tool> --debug` logs the command
+line. Semgrep may split its files across several invocations with the same flags.
+
+The command reads `.lintro-config.yaml` from the current directory, as `lintro check`
+does. It exits 1 for an unknown tool, a path that does not exist, or a configuration the
+run would reject.
+
+#### `config explain` JSON schema
+
+`--output json` prints one object. `schema_version` changes only when a field is
+removed, renamed or changes meaning; new fields can be added without a change.
+
+```json
+{
+  "schema_version": 1,
+  "tool": "semgrep",
+  "path": "src",
+  "config": {
+    "file": "/repo/.lintro-config.yaml",
+    "global_file": null,
+    "pyproject": "/repo/pyproject.toml"
+  },
+  "selection": { "selected": true, "detail": null },
+  "options": [
+    {
+      "name": "jobs",
+      "value": 2,
+      "kind": "run",
+      "source": {
+        "kind": "lintro-config",
+        "file": "/repo/.lintro-config.yaml",
+        "key": "tools.semgrep.jobs",
+        "text": "/repo/.lintro-config.yaml: tools.semgrep.jobs"
+      }
+    }
+  ],
+  "ignored": [
+    {
+      "code": "unknown_option",
+      "location": "tools.semgrep.jbos",
+      "message": "unknown option (/repo/.lintro-config.yaml)",
+      "suggestion": "jobs"
+    }
+  ],
+  "native_config": {
+    "status": "selected",
+    "path": ".semgrep.yml",
+    "detail": "The repository's Semgrep config in the directory Semgrep runs from; lintro passes it with --config."
+  },
+  "command": {
+    "status": "resolved",
+    "detail": null,
+    "commands": [
+      {
+        "argv": [
+          "semgrep",
+          "scan",
+          "--json",
+          "--config",
+          ".semgrep.yml",
+          "--jobs",
+          "2",
+          "app.py"
+        ],
+        "files": ["app.py"],
+        "cwd": "/repo/src"
+      }
+    ],
+    "notes": [
+      "lintro may split the files across several Semgrep invocations; each one gets the same flags."
+    ]
+  }
+}
+```
+
+| Field                      | Type            | Meaning                                                               |
+| -------------------------- | --------------- | --------------------------------------------------------------------- |
+| `schema_version`           | integer         | `1`                                                                   |
+| `tool`                     | string          | Registered tool name                                                  |
+| `path`                     | string          | The `--path` explained                                                |
+| `config.file`              | string or null  | Project Lintro config file selected                                   |
+| `config.global_file`       | string or null  | User-level `.lintro-config.yaml`, if loaded                           |
+| `config.pyproject`         | string or null  | `pyproject.toml` whose `[tool.lintro]` tables apply                   |
+| `selection.selected`       | boolean         | Whether a default `lintro check` selects the tool                     |
+| `selection.detail`         | string or null  | Why not, when it does not                                             |
+| `options[].name`           | string          | Plugin option name; options are sorted by name                        |
+| `options[].value`          | any JSON value  | Value in force                                                        |
+| `options[].kind`           | string or null  | `run`, `rule`, `rule-without-native-home`, or null when unclassified  |
+| `options[].source.kind`    | string          | A source kind from the table above                                    |
+| `options[].source.file`    | string or null  | File holding the value                                                |
+| `options[].source.key`     | string or null  | Key or flag that set it; null for `plugin-default`                    |
+| `options[].source.text`    | string          | The source as the text output shows it                                |
+| `ignored[]`                | array           | Run diagnostics: `code`, `location`, `message`, optional `suggestion` |
+| `native_config.status`     | string          | A status from the table above                                         |
+| `native_config.path`       | string or null  | Set only for `selected` and `generated`                               |
+| `native_config.detail`     | string          | What decided it                                                       |
+| `command.status`           | string          | `resolved`, `not-run` or `not-exposed`                                |
+| `command.detail`           | string or null  | Why there is no command line, when there is none                      |
+| `command.commands[].argv`  | array of string | Full command line, file operands included                             |
+| `command.commands[].files` | array of string | The file operands, relative to `cwd`                                  |
+| `command.commands[].cwd`   | string or null  | Directory the command runs from                                       |
+| `command.notes`            | array of string | Further facts about the run                                           |
 
 ### Severity Counts and the Count Delta
 

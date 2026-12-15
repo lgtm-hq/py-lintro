@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 from pathlib import Path
 
+from lintro.enums.native_config_status import NativeConfigStatus
+from lintro.models.core.check_plan import NativeConfig
 from lintro.tools.core.option_validators import normalize_str_or_list
 from lintro.utils.option_paths import option_path_value
 from lintro.utils.tool_metadata import ToolNote
@@ -306,3 +308,37 @@ def resolve_rule_source(
     # on an empty one when no --config is given, so name its default.
     configs = (REGISTRY_AUTO,) if (root / LOCAL_CONFIG_DIR).exists() else ()
     return RuleSource(RuleOrigin.SEMGREP_DEFAULT, (REGISTRY_AUTO,), names, configs)
+
+
+def semgrep_native_config(source: RuleSource) -> NativeConfig:
+    """Describe the rule config a scan loads, for ``lintro config explain``.
+
+    Lintro resolves Semgrep's rules itself (see the module docstring), so
+    every tier but Semgrep's own default names what is loaded. URLs are
+    shown by scheme and host only, as in the run's notes.
+
+    Args:
+        source: The resolved rule source of the scan.
+
+    Returns:
+        The rule config entry for the explain report (#3677).
+    """
+    named = ", ".join(display_url(rule) for rule in source.rules) or None
+    packs = f" Rule packs: {', '.join(source.packs)}." if source.packs else ""
+    if source.origin is RuleOrigin.SEMGREP_DEFAULT:
+        detail = (
+            "No config option, SEMGREP_RULES or local config is set, so only "
+            "the rule packs run."
+            if not source.rules
+            else "No config option, SEMGREP_RULES or local config is set, so "
+            "Semgrep uses its registry default (auto)."
+        )
+        return NativeConfig(NativeConfigStatus.NONE, detail=detail + packs)
+    detail = {
+        RuleOrigin.LINTRO_CONFIG: "Set by the semgrep config option; passed with "
+        "--config.",
+        RuleOrigin.SEMGREP_RULES: f"Read from {SEMGREP_RULES_ENV}.",
+        RuleOrigin.LOCAL_CONFIG: "The repository's Semgrep config in the directory "
+        "Semgrep runs from; lintro passes it with --config.",
+    }[source.origin]
+    return NativeConfig(NativeConfigStatus.SELECTED, path=named, detail=detail + packs)

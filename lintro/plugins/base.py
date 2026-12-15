@@ -67,6 +67,7 @@ from lintro.utils.config_priority import INHERITED_LINE_LENGTH_OPTION
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
+    from lintro.models.core.check_plan import CheckPlan
     from lintro.plugins.file_processor import AggregatedResult, FileProcessingResult
     from lintro.utils.incremental_record import PendingCheck
 
@@ -363,6 +364,25 @@ class BaseToolPlugin(ABC):
             ToolResult containing check results and any issues found.
         """
         ...
+
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the command lines :meth:`check` would run, without running them.
+
+        A plugin that overrides this builds its argv here and has
+        :meth:`check` use the same plan, so ``lintro config explain`` shows
+        what a run executes (#3677). Preparation is shared with the check
+        too: the version gate and file discovery run as they would.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan; the early :class:`ToolResult` the check would return
+            instead of running (no files, version too old); or None when this
+            plugin does not expose its command line.
+        """
+        del paths
+        return None
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Fix issues in files.

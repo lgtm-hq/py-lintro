@@ -102,8 +102,32 @@ __all__ = [
     "build_run_context",
     "execute_run",
     "refresh_artifact",
+    "resolve_auto_install",
     "run_lint_tools_simple",
 ]
+
+
+def resolve_auto_install(auto_install: bool, configured: bool | None) -> bool:
+    """Resolve the run-wide auto-install setting.
+
+    Precedence: the ``--auto-install`` flag, then
+    ``execution.auto_install_deps``, then whether lintro runs in a container.
+    ``lintro config explain`` resolves it here too (#3677).
+
+    Args:
+        auto_install: Whether ``--auto-install`` was given.
+        configured: ``execution.auto_install_deps``, None when unset.
+
+    Returns:
+        Whether tools may install their dependencies.
+    """
+    from lintro.utils.environment.container_detection import is_container_environment
+
+    if auto_install:
+        return True
+    if configured is not None:
+        return configured
+    return is_container_environment()
 
 
 def build_run_context(
@@ -841,16 +865,10 @@ def execute_run(
 
     lintro_config = ctx.lintro_config
 
-    # Determine auto_install: CLI flag > config > container default
-    from lintro.utils.environment.container_detection import is_container_environment
-
-    is_container = is_container_environment()
-    if auto_install:
-        effective_auto_install = True
-    elif lintro_config.execution.auto_install_deps is not None:
-        effective_auto_install = lintro_config.execution.auto_install_deps
-    else:
-        effective_auto_install = is_container
+    effective_auto_install = resolve_auto_install(
+        auto_install,
+        lintro_config.execution.auto_install_deps,
+    )
 
     # Pre-execution config summary. Suppressed for clean-stdout formats
     # (json/sarif/csv/markdown) because it writes the rich Configuration box

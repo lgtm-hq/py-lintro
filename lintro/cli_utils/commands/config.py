@@ -4,6 +4,7 @@ Provides:
 
 - ``lintro config`` / ``lintro config show``: display effective configuration.
 - ``lintro config validate``: validate a config file against the schema.
+- ``lintro config explain <tool>``: each effective setting and its source.
 - ``lintro config init``: scaffold a starter config (delegates to ``init``).
 """
 
@@ -18,6 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from lintro.cli_utils.commands.config_ai import ai_config_json, print_ai_config
+from lintro.cli_utils.commands.config_explain import config_explain_command
 from lintro.cli_utils.commands.init import init_command
 from lintro.config import LintroConfig, get_config
 from lintro.config.config_validator import ValidationResult, validate_config_file
@@ -83,6 +85,7 @@ def config_command(
     \u0008
     - config show      Display the effective configuration.
     - config validate  Validate a config file against the schema.
+    - config explain   Show each effective setting of one tool and its source.
     - config init      Scaffold a starter .lintro-config.yaml.
 
     Group-level flags given before a subcommand (e.g.
@@ -377,6 +380,7 @@ def _output_validation_rich(result: ValidationResult, console: Console) -> None:
 
 # Reuse the top-level init scaffolding as `config init`.
 config_command.add_command(init_command, name="init")
+config_command.add_command(config_explain_command, name="explain")
 
 
 def _config_to_export_dict(config: LintroConfig) -> dict[str, Any]:

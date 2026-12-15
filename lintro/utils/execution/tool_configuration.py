@@ -19,6 +19,7 @@ from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
 from lintro.exceptions.errors import ToolSelectionError
+from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
@@ -80,6 +81,18 @@ def _resolve_registered_tool_name(name: str) -> str | None:
             registered = tool_manager.get_tool_names()
             return next((key for key in candidates if key in registered), candidate)
     return None
+
+
+def registered_tool_name(name: str) -> str | None:
+    """Resolve a tool name as ``--tools`` does, either spelling accepted.
+
+    Args:
+        name: Tool name as the user typed it.
+
+    Returns:
+        The registry key, or None when no tool has that name.
+    """
+    return _resolve_registered_tool_name(name.strip().lower())
 
 
 def tool_option_diagnostics(
@@ -338,6 +351,7 @@ def configure_tool_for_execution(
     diff_base: str | None = None,
     paths: Sequence[str] | None = None,
     formatting_decision: PythonFormattingDecision | None = None,
+    provenance: OptionProvenance | None = None,
 ) -> BaseToolPlugin:
     """Configure a tool for execution.
 
@@ -368,6 +382,9 @@ def configure_tool_for_execution(
             all discovered files.
         paths: Scan targets anchoring the formatting capability probe.
         formatting_decision: Ownership already resolved for the entire invocation.
+        provenance: Recorder for where each applied value came from. Only
+            ``lintro config explain`` passes one (#3677); it changes nothing
+            that is applied.
 
     Returns:
         The configured per-invocation tool copy to run.
@@ -386,6 +403,7 @@ def configure_tool_for_execution(
         overrides = tool_option_dict.get(option_key)
         if overrides:
             cli_overrides.update(overrides)
+    user_cli = frozenset(cli_overrides)
 
     # Apply unified config with CLI overrides
     if lintro_config is None:
@@ -410,6 +428,7 @@ def configure_tool_for_execution(
             lintro_config._native_line_length
             or lintro_config._discovered_toml_options is not None
         ),
+        provenance=provenance,
     )
 
     # Set common options
@@ -457,7 +476,78 @@ def configure_tool_for_execution(
                 format_check=formatting_decision.ruff_format_check,
             )
 
+    if provenance is not None:
+        _record_run_sources(
+            provenance,
+            tool,
+            yaml_keys=frozenset(
+                key
+                for key in tool_cfg.model_fields_set
+                if getattr(tool_cfg, key) is not None
+            ),
+            lintro_config=lintro_config,
+            user_cli=user_cli,
+            decision=formatting_decision if tool_name == ToolName.RUFF.value else None,
+        )
     return tool
+
+
+def _record_run_sources(
+    provenance: OptionProvenance,
+    tool: BaseToolPlugin,
+    *,
+    yaml_keys: frozenset[str],
+    lintro_config: LintroConfig,
+    user_cli: frozenset[str],
+    decision: PythonFormattingDecision | None,
+) -> None:
+    """Record the values :func:`configure_tool_for_execution` set itself.
+
+    Args:
+        provenance: Recorder ``lintro config explain`` passed in.
+        tool: The configured copy.
+        yaml_keys: Keys the tool's ``tools.<name>`` block sets explicitly.
+        lintro_config: Loaded configuration.
+        user_cli: Option names the user gave with ``--tool-options``.
+        decision: The Ruff/Black decision applied to Ruff, if any.
+    """
+    name = tool.definition.name
+    # Files that set tools.<name>; the global one only when the project's
+    # does not (the project tier is merged over it).
+    tiers = lintro_config._tool_sources.get(name, [])
+    from_global = bool(tiers) and lintro_config.config_path not in tiers
+    # Semgrep's rule_packs travels with the CLI overrides but is the
+    # tools.semgrep.rule_packs key unless the user named it on the command line.
+    if "rule_packs" in provenance.sources and "rule_packs" not in user_cli:
+        if "rule_packs" in yaml_keys:
+            provenance.record_yaml(name, "rule_packs", is_global=from_global)
+        else:
+            del provenance.sources["rule_packs"]
+    flags = {
+        "exclude_patterns": "--exclude",
+        "include_venv": "--include-venv",
+        "incremental": "--incremental",
+        "diff_base": "--diff",
+    }
+    defaults = tool.definition.default_options
+    for key, flag in flags.items():
+        # include_venv is always set by the run; the others only when given.
+        if key in tool.options and (
+            key == "include_venv" or tool.options[key] != defaults.get(key)
+        ):
+            given = key != "include_venv" or tool.options[key] is True
+            provenance.record_run(key, flag if given else f"{flag} not given")
+    if "auto_install" in yaml_keys:
+        provenance.record_yaml(name, "auto_install", is_global=from_global)
+    elif tool.options.get("auto_install") is True:
+        provenance.record_run(
+            "auto_install",
+            "--auto-install or execution.auto_install_deps",
+        )
+    if decision is not None:
+        detail = f"Ruff/Black formatting decision: {decision.reason}"
+        provenance.record_run("format", detail)
+        provenance.record_run("format_check", detail)
 
 
 def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:

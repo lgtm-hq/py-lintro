@@ -7,6 +7,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from lintro.enums.env_bool import EnvBool
+from lintro.models.core.check_plan import PlannedCommand
 from lintro.tools.core.line_length_resolution import unenforced_option_args
 
 if TYPE_CHECKING:
@@ -170,3 +171,37 @@ def build_ruff_format_command(
     cmd.extend(files)
 
     return cmd
+
+
+def ruff_check_commands(
+    tool: "RuffPlugin",
+    rel_files: list[str],
+    cwd: str | None,
+) -> tuple[PlannedCommand, ...]:
+    """Build every command ``ruff`` check mode runs for one set of files.
+
+    The check runs these and ``lintro config explain`` reports them, so the
+    two cannot disagree (#3677).
+
+    Args:
+        tool: Configured Ruff plugin.
+        rel_files: Files relative to ``cwd``.
+        cwd: Directory Ruff runs from.
+
+    Returns:
+        The lint command, then the ``format --check`` command when the
+        ``format_check`` option is on.
+    """
+    files = tuple(rel_files)
+    lint = build_ruff_check_command(tool=tool, files=list(files), fix=False)
+    commands = [PlannedCommand(argv=tuple(lint), files=files, cwd=cwd)]
+    if tool.options.get("format_check", False):
+        format_cmd = build_ruff_format_command(
+            tool=tool,
+            files=list(files),
+            check_only=True,
+        )
+        if tool.options.get("_baseline_coverage", False):
+            format_cmd.append("--verbose")
+        commands.append(PlannedCommand(argv=tuple(format_cmd), files=files, cwd=cwd))
+    return tuple(commands)
