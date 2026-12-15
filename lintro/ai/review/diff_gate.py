@@ -46,7 +46,11 @@ from loguru import logger
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.enums.suggestion_drop_reason import SuggestionDropReason
 from lintro.ai.review.models.finding_occurrence import FindingOccurrence
-from lintro.ai.review.scrubbed_lines import ScrubbedLineDrop, scrubbed_line_drop
+from lintro.ai.review.scrubbed_lines import (
+    ScrubbedLineDrop,
+    normalize_finding_path,
+    scrubbed_line_drop,
+)
 from lintro.ai.secrets import redacted_line_indices
 
 if TYPE_CHECKING:
@@ -313,7 +317,7 @@ class DiffGate:
                     title=finding.title,
                 )
                 continue
-            file_hunks = self.hunks.get(_normalize_path(finding.file))
+            file_hunks = self.hunks.get(normalize_finding_path(finding.file))
             drop = scrubbed_line_drop(
                 finding=finding,
                 scrubbed_lines=(
@@ -370,7 +374,7 @@ class DiffGate:
         """Return the verdict for one location and the line to keep it at."""
         if line <= 0:
             return "unanchored", line
-        hunks = self.hunks.get(_normalize_path(path))
+        hunks = self.hunks.get(normalize_finding_path(path))
         if hunks is None:
             # Not this chunk's file: scope is the path gate's decision.
             return "in_diff", line
@@ -398,11 +402,6 @@ class DiffGate:
             unanchored=unanchored,
             occurrences_dropped=occurrences_dropped,
         )
-
-
-def _normalize_path(path: str) -> str:
-    """Normalize a model-reported path the way the path gate does."""
-    return path.strip().replace("\\", "/").removeprefix("./")
 
 
 def _reanchor(*, finding: ReviewFinding, line: int) -> ReviewFinding:

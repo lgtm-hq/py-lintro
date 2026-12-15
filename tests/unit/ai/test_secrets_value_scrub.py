@@ -16,6 +16,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.ai.fix import generate_fixes
+from lintro.ai.review.prompt_redaction import redact_prompt_text
 from lintro.ai.secrets import (
     REDACTED_MARKER,
     count_redactions,
@@ -52,6 +53,11 @@ _OPENAI_KEY = "sk-" + "abcdefghijklmnopqrstuvwxyz"
 _PEM_BEGIN = "-----BEGIN " + "RSA PRIVATE KEY-----"
 _PEM_END = "-----END " + "RSA PRIVATE KEY-----"
 _PEM_BODY = "MIIEpAIBAAKCAQEA" + "nqZ2PZnHk1"
+#: Generated-looking tokens whose underscore-separated parts are short.
+_UNDERSCORED_DIGITS = "abcdefghij" + "_" + "0123456789"
+_UNDERSCORED_MIXED = "t3stA9x_" + "Z7qy8b2Q_" + "Y6u2kN"
+#: An all-letter passphrase, identifier-shaped.
+_PASSPHRASE = "correct" + "horse" + "batterystaple"
 
 
 # -- code expressions are left alone -------------------------------------------
@@ -75,6 +81,10 @@ _PEM_BODY = "MIIEpAIBAAKCAQEA" + "nqZ2PZnHk1"
         'password: str = ""',
         "api_key: str | None = None",
         'label = "password: ", other = "x"',
+        '    password=os.environ["DB_PASSWORD"],',
+        "    password=parts.password, timeout=5",
+        "    API_KEY=get_configured_key(timeout=5),",
+        f"password = {_PASSPHRASE}",
     ],
     ids=[
         "attribute",
@@ -92,6 +102,10 @@ _PEM_BODY = "MIIEpAIBAAKCAQEA" + "nqZ2PZnHk1"
         "annotation-empty-default",
         "annotation-none-default",
         "key-inside-another-string",
+        "indented-argument-subscript",
+        "indented-argument-then-next",
+        "indented-upper-argument-call",
+        "python-bare-reference",
     ],
 )
 def test_code_expression_reaches_the_model_unchanged(line: str) -> None:
@@ -187,6 +201,17 @@ def test_quoted_literal_keeps_key_and_quotes(
         (f"api-key: {_KEY_VALUE}", "api-key: [REDACTED]"),
         ("client_secret: get_it_from_vault", "client_secret: [REDACTED]"),
         (f"password: {_PW}\r", "password: [REDACTED]\r"),
+        (f"+password: ={_PW}", "+password: [REDACTED]"),
+        (f"+PASSWORD=={_PW}", "+PASSWORD=[REDACTED]"),
+        (f'password:\n  "{_PW}"', 'password:\n  "[REDACTED]"'),
+        (f'+password:\n+  "{_PW}"', '+password:\n+  "[REDACTED]"'),
+        (f"password:\n  {_PW}", "password:\n  [REDACTED]"),
+        ("password:\n  nested: value", "password:\n  nested: value"),
+        (f"[db]\npassword = {_PASSPHRASE}", "[db]\npassword = [REDACTED]"),
+        (
+            f"[db]\npassword = {_PASSPHRASE}  # prod",
+            "[db]\npassword = [REDACTED]  # prod",
+        ),
     ],
     ids=[
         "env",
@@ -202,6 +227,14 @@ def test_quoted_literal_keeps_key_and_quotes(
         "yaml-api-key",
         "yaml-identifier-shaped",
         "yaml-crlf",
+        "yaml-value-starting-with-equals",
+        "env-value-starting-with-equals",
+        "yaml-quoted-on-next-line",
+        "yaml-quoted-on-next-diff-line",
+        "yaml-plain-on-next-line",
+        "yaml-nested-mapping-kept",
+        "ini-spaced-under-section",
+        "ini-spaced-with-comment",
     ],
 )
 def test_env_and_yaml_values_are_scrubbed_whole(line: str, expected: str) -> None:
@@ -237,6 +270,19 @@ def test_env_and_yaml_values_are_scrubbed_whole(line: str, expected: str) -> Non
             f"https://host/?user=a&password={_PW}#frag",
             "https://host/?user=a&password=[REDACTED]#frag",
         ),
+        (
+            f"https://host/?password=={_PW}&user=alice",
+            "https://host/?password=[REDACTED]&user=alice",
+        ),
+        (
+            f"# Authorization token: {_UNDERSCORED_DIGITS}",
+            "# Authorization token: [REDACTED]",
+        ),
+        (
+            f"# Authorization token: {_UNDERSCORED_MIXED}",
+            "# Authorization token: [REDACTED]",
+        ),
+        ("    password=123456, timeout=5", "    password=[REDACTED], timeout=5"),
     ],
     ids=[
         "generated-identifier",
@@ -247,6 +293,10 @@ def test_env_and_yaml_values_are_scrubbed_whole(line: str, expected: str) -> Non
         "error-message",
         "url-query-keeps-next-param",
         "url-query-keeps-fragment",
+        "url-query-value-starting-with-equals",
+        "underscored-digit-run",
+        "underscored-mixed",
+        "indented-argument-number",
     ],
 )
 def test_unquoted_literal_in_code_or_prose_keeps_its_delimiters(
@@ -270,8 +320,27 @@ def test_unquoted_literal_in_code_or_prose_keeps_its_delimiters(
             f'token = client.login(password="{_PW}", user=u)',
             'token = client.login(password="[REDACTED]", user=u)',
         ),
+        (
+            f'password = (fn(api_key="{_KEY20}"))',
+            'password = (fn(api_key="[REDACTED]"))',
+        ),
+        (
+            f'password = (f(pwd="{_PW}") or fallback)',
+            'password = (f(pwd="[REDACTED]") or fallback)',
+        ),
+        (f'password = ("{_PW}")', 'password = ("[REDACTED]")'),
+        ("password = (12345678)", "password = ([REDACTED])"),
+        (f'if password == "{_PW}":', 'if password == "[REDACTED]":'),
     ],
-    ids=["nested-keyword", "nested-in-other-key"],
+    ids=[
+        "nested-keyword",
+        "nested-in-other-key",
+        "parenthesized-call",
+        "parenthesized-call-or-fallback",
+        "parenthesized-string",
+        "parenthesized-number",
+        "equality-quoted-operand",
+    ],
 )
 def test_credential_inside_kept_code_is_still_found(
     line: str,
@@ -388,8 +457,16 @@ def test_redacted_line_indices_marks_single_lines_and_whole_pem_blocks() -> None
         "+password = parts.password\n" * 20_000,
         "x" * 16_000 + " password = parts.password\n",
         ("y" * 300 + "_password=parts.password,\n") * 2_000,
+        f"+PASSWORD={_PW}" + " " * 200_000 + "x\n",
+        (f"+PASSWORD={_PW}" + " #x" * 2_000 + "\n") * 20,
     ],
-    ids=["many-assignments", "long-preceding-line", "long-key-names"],
+    ids=[
+        "many-assignments",
+        "long-preceding-line",
+        "long-key-names",
+        "long-blank-run-without-comment",
+        "many-hashes",
+    ],
 )
 def test_scrubbing_scales_linearly(text: str) -> None:
     """Redaction stays fast on large diffs; the key context scan is bounded.
@@ -416,7 +493,9 @@ async def test_fix_prompt_keeps_code_and_scrubs_literals(tmp_path: Path) -> None
     source = tmp_path / "conn.py"
     source.write_text(
         "parts = urlsplit(url)\npassword = parts.password\n"
-        f'password = "{_PW}"\nconn = fn(pwd="{_PW7}{_TAIL}")\n',
+        f'password = "{_PW}"\nconn = fn(pwd="{_PW7}{_TAIL}")\n'
+        f'secret = (fn(api_key="{_KEY20}"))\n'
+        f'password:\n  "{_PW7}{_TAIL}"\n',
     )
     issue = MockIssue(file=str(source), line=2, code="E501", message="Line too long")
     provider = MockAIProvider()
@@ -427,7 +506,9 @@ async def test_fix_prompt_keeps_code_and_scrubs_literals(tmp_path: Path) -> None
     assert_that(prompt).contains("password = parts.password")
     assert_that(prompt).contains('password = "[REDACTED]"')
     assert_that(prompt).contains('conn = fn(pwd="[REDACTED]")')
+    assert_that(prompt).contains('secret = (fn(api_key="[REDACTED]"))')
     assert_that(prompt).does_not_contain(_PW7)
+    assert_that(prompt).does_not_contain(_KEY20)
 
 
 def test_transcript_keeps_code_and_scrubs_literals(tmp_path: Path) -> None:
@@ -440,6 +521,8 @@ def test_transcript_keeps_code_and_scrubs_literals(tmp_path: Path) -> None:
     content = (
         f"password = parts.password\napi_key = '{_KEY_VALUE}'\n"
         f'password = fn(pwd="{_PW}")\n'
+        f'secret = (fn(api_key="{_KEY20}"))\n'
+        f'password:\n  "{_PW7}"\n'
     )
 
     writer.log(
@@ -455,5 +538,63 @@ def test_transcript_keeps_code_and_scrubs_literals(tmp_path: Path) -> None:
     assert_that(text).contains("password = parts.password")
     assert_that(text).contains("api_key = '[REDACTED]'")
     assert_that(text).contains('password = fn(pwd=\\"[REDACTED]\\")')
-    assert_that(text).does_not_contain(_KEY_VALUE)
-    assert_that(text).does_not_contain(_PW)
+    assert_that(text).does_not_contain(_KEY20)
+    assert_that(text).does_not_contain(_PW7)
+
+
+def test_multiline_call_arguments_keep_their_delimiters() -> None:
+    """Keyword arguments of a multi-line call keep their expressions and commas."""
+    block = (
+        "connect(\n"
+        '    password=os.environ["DB_PASSWORD"],\n'
+        "    timeout=5,\n"
+        "    API_KEY=get_configured_key(timeout=5),\n"
+        "    passwd=123456, retries=2,\n"
+        ")\n"
+    )
+
+    assert_that(redact_secrets(block)).is_equal_to(
+        block.replace("passwd=123456", "passwd=[REDACTED]"),
+    )
+
+
+def test_config_file_spaced_values_are_scrubbed_only_in_config_files() -> None:
+    """A spaced ``key = value`` is a literal in a config file, a reference in code."""
+    diff = (
+        "diff --git a/settings.ini b/settings.ini\n"
+        f"+password = {_PASSPHRASE}\n"
+        "diff --git a/app.py b/app.py\n"
+        f"+password = {_PASSPHRASE}\n"
+    )
+
+    result = redact_prompt_text(text=diff, source="diff")
+
+    assert_that(result).is_equal_to(
+        diff.replace(f"password = {_PASSPHRASE}\n", "password = [REDACTED]\n", 1),
+    )
+    assert_that(
+        redact_prompt_text(
+            text=f"password = {_PASSPHRASE}\n",
+            source="repo context",
+            path="deploy/app.properties",
+        ),
+    ).is_equal_to("password = [REDACTED]\n")
+    assert_that(redact_secrets(f"password = {_PASSPHRASE}", config=True)).is_equal_to(
+        "password = [REDACTED]",
+    )
+
+
+def test_review_prompt_scrubs_a_yaml_value_on_the_next_line() -> None:
+    """A YAML value placed under its key is scrubbed in the review diff."""
+    diff = (
+        "diff --git a/deploy.yaml b/deploy.yaml\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+db:\n"
+        "+  password:\n"
+        f'+    "{_PW}"\n'
+    )
+
+    result = redact_prompt_text(text=diff, source="diff")
+
+    assert_that(result).does_not_contain(_PW)
+    assert_that(result).contains('+    "[REDACTED]"')

@@ -1,12 +1,13 @@
 """Scrubbed lines must not become findings, and scrubbing is recorded (#3485).
 
-A finding on a line the secret scrubber rewrote is dropped when its claim
-rests on the ``[REDACTED]`` replacement (an undefined name, a placeholder,
-broken syntax); a finding that only quotes the scrubbed code, or a security
-finding, is kept. Every drop is named with a scrubbed title. The end-to-end
-tests replay a stubbed model through ``run_review`` (no live call) for both
-the built-in chunks and a custom-agent-only review. Credential-shaped values
-are built at runtime so no committed literal trips a secret scanner.
+A finding on a line the secret scrubber rewrote is dropped only when one of
+its sentences points at the replaced value and calls it undefined, invalid,
+empty or wrong; a finding about another name on the line, one that only
+quotes the scrubbed code, and a security finding are kept. Every drop is
+recorded as a fixed summary, never the model's prose. The end-to-end tests
+replay a stubbed model through ``run_review`` (no live call) for both the
+built-in chunks and a custom-agent-only review. Credential-shaped values are
+built at runtime so no committed literal trips a secret scanner.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from lintro.ai.review.models.scrubbed_file import ScrubbedFile
 from lintro.ai.review.orchestrator import run_review
 from lintro.ai.review.output import review_result_to_dict
 from lintro.ai.review.prompt_redaction import scrubbed_files
-from lintro.ai.review.scrubbed_lines import ScrubbedLineDrop
+from lintro.ai.review.scrubbed_lines import DROP_REASON, ScrubbedLineDrop
 from lintro.ai.review.session import ReviewSessionOptions
 from tests.unit.ai.review.golden.golden_fixtures import (
     FAKE_SECRET_LINE,
@@ -58,15 +59,18 @@ _DIFF = f"""diff --git a/{_PATH} b/{_PATH}
 index 1111111..2222222 100644
 --- a/{_PATH}
 +++ b/{_PATH}
-@@ -1,2 +1,5 @@
+@@ -1,2 +1,6 @@
  parts = urlsplit(url)
 +password = parts.password
 +password = "{_PW}"
 +if password:
++    connect(password="{_PW}", timeout=missing_timeout)
      connect(password)
 """
-#: The new-file line holding the scrubbed literal.
+#: The new-file line holding the scrubbed literal assignment.
 _SCRUBBED_LINE = 3
+#: The new-file line holding a scrubbed literal next to an undefined name.
+_CALL_LINE = 5
 #: A one-line hunk that adds only the scrubbed assignment, at line 3.
 _ONE_LINE_DIFF = f"""diff --git a/{_PATH} b/{_PATH}
 --- a/{_PATH}
@@ -75,7 +79,7 @@ _ONE_LINE_DIFF = f"""diff --git a/{_PATH} b/{_PATH}
 +password = "{_PW}"
 """
 
-#: The reviewer's placeholder-dependent finding, with no marker in its text.
+#: The reviewer's placeholder-dependent finding.
 _PLACEHOLDER_CLAIM = {
     "title": "Missing assignment on this line",
     "description": "Invalid syntax here raises NameError on use.",
@@ -130,11 +134,11 @@ def info_log() -> Iterator[list[str]]:
 
 
 def test_hunks_record_the_lines_the_scrubber_rewrites() -> None:
-    """Only the literal assignment is a scrubbed line; code assignments are not."""
+    """Only the lines holding a literal are scrubbed lines."""
     hunks = hunks_from_diff(diff=_DIFF)
 
     assert_that(hunks[_PATH].scrubbed_lines).is_equal_to(
-        frozenset({_SCRUBBED_LINE}),
+        frozenset({_SCRUBBED_LINE, _CALL_LINE}),
     )
 
 
@@ -148,16 +152,26 @@ def test_hunks_record_the_lines_the_scrubber_rewrites() -> None:
             title="`[REDACTED]` is not valid Python",
             description="P2 because the module fails to import.",
         ),
+        _finding(
+            line=_SCRUBBED_LINE,
+            title="Password is empty",
+            description="The redacted value is empty, so login always fails.",
+        ),
     ],
-    ids=["marker-undefined", "placeholder-claim-without-marker", "marker-subject"],
+    ids=[
+        "marker-undefined",
+        "placeholder-claim",
+        "marker-not-valid",
+        "redacted-value-empty",
+    ],
 )
-def test_claim_resting_on_the_placeholder_is_dropped_and_named(
+def test_claim_about_the_placeholder_is_dropped_and_recorded(
     finding: ReviewFinding,
 ) -> None:
     """A claim the replaced literal could not support is dropped and recorded.
 
     Args:
-        finding: A finding whose claim rests on the replacement.
+        finding: A finding whose claim is about the replacement.
     """
     gate = DiffGate(hunks=hunks_from_diff(diff=_DIFF))
 
@@ -165,7 +179,7 @@ def test_claim_resting_on_the_placeholder_is_dropped_and_named(
 
     assert_that(kept).is_empty()
     assert_that(gate.counts.scrubbed_line).is_equal_to(
-        (ScrubbedLineDrop(file=_PATH, line=_SCRUBBED_LINE, title=finding.title),),
+        (ScrubbedLineDrop(file=_PATH, line=_SCRUBBED_LINE, category="logic-bug"),),
     )
     assert_that(gate.counts.outside_diff).is_equal_to(0)
 
@@ -178,8 +192,8 @@ def test_claim_resting_on_the_placeholder_is_dropped_and_named(
             line=_SCRUBBED_LINE,
             title="Literal overwrites the password parsed from the URL",
             description=(
-                'P2 because `password = "[REDACTED]"` replaces the value read '
-                "from parts.password on the line before."
+                'The assignment `password = "[REDACTED]"` is replacing the '
+                "parsed password."
             ),
         ),
         _finding(
@@ -192,15 +206,21 @@ def test_claim_resting_on_the_placeholder_is_dropped_and_named(
             title="`password` may be undefined here",
             description="NameError when the branch runs first.",
         ),
+        _finding(
+            line=_CALL_LINE,
+            title="Undefined timeout crashes startup",
+            description="The second argument uses missing_timeout, which is not defined.",
+        ),
     ],
     ids=[
         "security-on-scrubbed-line",
         "overwrite-quoting-sanitized-code",
         "unredacted-word",
         "undefined-claim-on-unscrubbed-next-line",
+        "other-name-undefined-on-scrubbed-line",
     ],
 )
-def test_finding_not_resting_on_the_placeholder_is_kept(
+def test_finding_not_about_the_placeholder_is_kept(
     finding: ReviewFinding,
 ) -> None:
     """A real defect on or next to a scrubbed line survives the gate.
@@ -226,24 +246,41 @@ def test_finding_reanchored_onto_a_scrubbed_line_is_judged_there() -> None:
     assert_that([drop.line for drop in gate.counts.scrubbed_line]).is_equal_to([3])
 
 
-def test_drop_title_and_log_are_scrubbed(info_log: list[str]) -> None:
-    """A credential the model echoed in its title is not recorded or logged.
+@pytest.mark.parametrize(
+    "echo",
+    [f"password={_PW}", f"password: {_PW}", f'"{_PW}"'],
+    ids=["env-shaped", "yaml-shaped", "standalone-quoted"],
+)
+@pytest.mark.parametrize("category", ["logic-bug", f"password={_PW}"])
+def test_drop_record_and_log_never_echo_model_text(
+    info_log: list[str],
+    echo: str,
+    category: str,
+) -> None:
+    """A drop is recorded and logged as a fixed summary, never the model's prose.
 
     Args:
         info_log: Captured INFO messages.
+        echo: A credential the model echoed in its title.
+        category: The model's category, known or not.
     """
-    title = f'[REDACTED] placeholder instead of password = "{_PW}"'
     gate = DiffGate(hunks=hunks_from_diff(diff=_DIFF))
-
-    gate.apply(findings=(_finding(line=_SCRUBBED_LINE, title=title),))
-
-    recorded = gate.counts.scrubbed_line[0].title
-    assert_that(recorded).is_equal_to(
-        '[REDACTED] placeholder instead of password = "[REDACTED]"',
+    finding = _finding(
+        line=_SCRUBBED_LINE,
+        category=category,
+        title=f"[REDACTED] placeholder is invalid instead of {echo}",
+        description=f"Use {echo}.",
     )
+
+    gate.apply(findings=(finding,))
+
+    record = json.dumps([drop.to_dict() for drop in gate.counts.scrubbed_line])
     logged = "\n".join(info_log)
-    assert_that(logged).contains(recorded)
+    assert_that(gate.counts.scrubbed_line).is_length(1)
+    assert_that(record).does_not_contain(_PW)
     assert_that(logged).does_not_contain(_PW)
+    assert_that(logged).contains(f"{_PATH}:{_SCRUBBED_LINE}", DROP_REASON)
+    assert_that(gate.counts.scrubbed_line[0].category).is_in("logic-bug", "other")
 
 
 def test_scrubbed_files_counts_per_file_and_honours_the_reviewed_set() -> None:
@@ -252,12 +289,12 @@ def test_scrubbed_files_counts_per_file_and_honours_the_reviewed_set() -> None:
 
     assert_that(scrubbed_files(diffs=[_DIFF, other])).is_equal_to(
         (
-            ScrubbedFile(path=_PATH, redactions=1),
-            ScrubbedFile(path="src/other.py", redactions=1),
+            ScrubbedFile(path=_PATH, redactions=2),
+            ScrubbedFile(path="src/other.py", redactions=2),
         ),
     )
     assert_that(scrubbed_files(diffs=[_DIFF, other], paths=[_PATH])).is_equal_to(
-        (ScrubbedFile(path=_PATH, redactions=1),),
+        (ScrubbedFile(path=_PATH, redactions=2),),
     )
 
 
@@ -266,7 +303,7 @@ def test_scrubbed_files_reads_a_crlf_diff() -> None:
     crlf = _DIFF.replace("\n", "\r\n")
 
     assert_that(scrubbed_files(diffs=[crlf])).is_equal_to(
-        (ScrubbedFile(path=_PATH, redactions=1),),
+        (ScrubbedFile(path=_PATH, redactions=2),),
     )
 
 
@@ -413,10 +450,10 @@ def test_review_prompt_explains_the_marker_and_keeps_the_key() -> None:
 
 
 def test_review_drops_placeholder_claims_and_keeps_real_findings() -> None:
-    """A placeholder claim is dropped and named; quoting and security findings stay."""
+    """A placeholder claim is dropped and recorded; quoting and security findings stay."""
     overwrite = _raw(
         title="Constant overwrites the configured key",
-        description='P2 because `API_KEY = "[REDACTED]"` shadows the env value.',
+        description='The assignment `API_KEY = "[REDACTED]"` is shadowing the env value.',
     )
     result, _calls = _builtin_run(
         extra=[_raw(**_PLACEHOLDER_CLAIM), overwrite],
@@ -429,7 +466,14 @@ def test_review_drops_placeholder_claims_and_keeps_real_findings() -> None:
     assert_that(titles).contains("Credential committed to the repository")
     assert_that(payload["findings_dropped_by_reason"]["scrubbed_line"]).is_equal_to(1)
     assert_that(payload["findings_dropped_scrubbed_line"]).is_equal_to(
-        [{"file": TEXT_FILE, "line": 3, "title": _PLACEHOLDER_CLAIM["title"]}],
+        [
+            {
+                "file": TEXT_FILE,
+                "line": 3,
+                "category": "logic-bug",
+                "reason": DROP_REASON,
+            },
+        ],
     )
     assert_that(payload["metadata"]["scrubbed_files"]).is_equal_to(
         [{"path": TEXT_FILE, "redactions": 1}],
@@ -448,18 +492,26 @@ include:
 Report connection-setting defects.
 """
 _APP_PATH = "src/app.py"
+_OUTSIDE_PATH = "outside.env"
 
 
-def _custom_only_run(*, tmp_path: Path, crlf: bool) -> ReviewResult:
+def _custom_only_run(
+    *,
+    tmp_path: Path,
+    crlf: bool,
+) -> tuple[ReviewResult, list[str]]:
     """Run a custom-agent-only review whose model reports the marker as a bug.
+
+    The diff also changes ``outside.env``, which the agent's scope excludes.
 
     Args:
         tmp_path: Directory the agent file is parsed from.
         crlf: Whether the diff uses CRLF line endings.
 
     Returns:
-        The review result.
+        The review result and the user prompts the agent was sent.
     """
+    outside_value = "abcdef" + "123456"
     diff = (
         f"diff --git a/{_APP_PATH} b/{_APP_PATH}\n"
         f"--- a/{_APP_PATH}\n"
@@ -467,6 +519,11 @@ def _custom_only_run(*, tmp_path: Path, crlf: bool) -> ReviewResult:
         "@@ -1,2 +1,3 @@\n"
         " import db\n"
         f'+password = "{_PW}"\n'
+        f"diff --git a/{_OUTSIDE_PATH} b/{_OUTSIDE_PATH}\n"
+        f"--- a/{_OUTSIDE_PATH}\n"
+        f"+++ b/{_OUTSIDE_PATH}\n"
+        "@@ -0,0 +1 @@\n"
+        f"+PASSWORD={outside_value}\n"
     )
     if crlf:
         diff = diff.replace("\n", "\r\n")
@@ -475,11 +532,12 @@ def _custom_only_run(*, tmp_path: Path, crlf: bool) -> ReviewResult:
         head_ref="head",
         changed_files=[
             ChangedFile(
-                path=_APP_PATH,
+                path=path,
                 status=ChangedFileStatus.MODIFIED,
                 additions=1,
                 deletions=0,
-            ),
+            )
+            for path in (_APP_PATH, _OUTSIDE_PATH)
         ],
         unified_diff=diff,
     )
@@ -502,8 +560,8 @@ def _custom_only_run(*, tmp_path: Path, crlf: bool) -> ReviewResult:
     with patch(
         "lintro.ai.review.custom_agent_runner.call_ai",
         return_value=_response(payload=answer),
-    ):
-        return run_review(
+    ) as agent_call:
+        result = run_review(
             context,
             options=ReviewSessionOptions(
                 provider=_stub_provider(),
@@ -519,26 +577,38 @@ def _custom_only_run(*, tmp_path: Path, crlf: bool) -> ReviewResult:
                 run_builtin_checklist=False,
             ),
         )
+    prompts = [call.kwargs["user_prompt"] for call in agent_call.call_args_list]
+    return result, prompts
 
 
 @pytest.mark.parametrize("crlf", [False, True], ids=["lf", "crlf"])
-def test_custom_only_review_drops_marker_findings_and_records_scrubbing(
+def test_custom_only_review_scopes_drops_and_records_scrubbing(
     tmp_path: Path,
     crlf: bool,
 ) -> None:
-    """A custom agent's marker finding is dropped and its file is listed.
+    """A custom agent sees only its files; its marker finding is dropped and recorded.
 
     Args:
         tmp_path: Directory the agent file is parsed from.
         crlf: Whether the diff uses CRLF line endings.
     """
-    result = _custom_only_run(tmp_path=tmp_path, crlf=crlf)
+    result, prompts = _custom_only_run(tmp_path=tmp_path, crlf=crlf)
     payload = review_result_to_dict(result=result)
 
+    assert_that(prompts).is_length(1)
+    assert_that(prompts[0]).contains(_APP_PATH)
+    assert_that(prompts[0]).does_not_contain(_OUTSIDE_PATH)
     assert_that(result.findings).is_empty()
     assert_that(payload["findings_dropped_by_reason"]["scrubbed_line"]).is_equal_to(1)
     assert_that(payload["findings_dropped_scrubbed_line"]).is_equal_to(
-        [{"file": _APP_PATH, "line": 2, "title": "[REDACTED] is undefined"}],
+        [
+            {
+                "file": _APP_PATH,
+                "line": 2,
+                "category": "logic-bug",
+                "reason": DROP_REASON,
+            },
+        ],
     )
     assert_that(result.metadata.scrubbed_files).is_equal_to(
         (ScrubbedFile(path=_APP_PATH, redactions=1),),

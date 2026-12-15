@@ -13,27 +13,36 @@ from loguru import logger
 
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.models.scrubbed_file import ScrubbedFile
-from lintro.ai.secrets import count_redactions
+from lintro.ai.secrets import count_redactions, is_config_path
 
 __all__ = ["merge_scrubbed_files", "redact_prompt_text", "scrubbed_files"]
 
 
-def redact_prompt_text(*, text: str, source: str) -> str:
+def redact_prompt_text(
+    *,
+    text: str,
+    source: str,
+    path: str | None = None,
+) -> str:
     """Redact detected secrets from prompt text before provider dispatch.
 
     Every diff, PR metadata blob, or maintainer-authored agent body destined
     for an external AI provider passes through here so credentials never leave
     the machine. Only credential values are replaced; the key and separator
-    of an assignment stay (#3485).
+    of an assignment stay (#3485). A diff's file headers mark its config
+    files (``.ini``, ``.cfg``, ``.conf``, ``.env``, ``.properties``) by
+    themselves; *path* does the same for a single file's content.
 
     Args:
         text: Raw text destined for an AI provider prompt.
         source: Human-readable label for the text origin, used in log lines.
+        path: The file *text* holds, when it is one file's content, so a
+            config file's spaced ``key = value`` lines are scrubbed.
 
     Returns:
         The text with any detected secrets replaced by ``[REDACTED]``.
     """
-    redacted, count = count_redactions(text)
+    redacted, count = count_redactions(text, config=is_config_path(path))
     if count:
         logger.warning(
             "Redacted {count} potential secret(s) from review {source} "

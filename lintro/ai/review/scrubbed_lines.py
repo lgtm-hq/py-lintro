@@ -5,13 +5,16 @@ The review scrubs credential values out of the diff before the prompt is sent
 ``password = "[REDACTED]"``. A finding whose claim only holds for that
 replacement (the line is undefined, a placeholder, a syntax error, a missing
 assignment) is about lintro's marker, not the author's code. Such a finding is
-dropped when it sits on a scrubbed line, at its final (re-anchored) line, and
-every drop is recorded with its title passed through the scrubber, so neither
+dropped when it sits on a scrubbed line, at its final (re-anchored) line,
+and one of its sentences both points at the replaced value and calls it
+undefined, invalid, empty or wrong. Every drop is recorded with a fixed
+summary (file, line, category, reason), never the model's prose, so neither
 the drop nor a credential the model echoed is silent or leaked.
 
 A ``security`` finding is never dropped: a committed literal credential is a
 real defect. A finding that only quotes the scrubbed code while claiming
-something else (an overwrite of an earlier value, say) is kept too. The diff
+something else (an overwrite of an earlier value, say), or that calls another
+name on the same line undefined, is kept too. The diff
 gate (:mod:`lintro.ai.review.diff_gate`) applies the check to the built-in
 chunks; custom review agents apply it through
 :func:`drop_scrubbed_line_findings`.
@@ -27,72 +30,111 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from lintro.ai.review.response_recovery import UNSTRUCTURED_CATEGORY
-from lintro.ai.secrets import redact_secrets
 from lintro.enums.review_category import ReviewCategory
 
 if TYPE_CHECKING:
     from lintro.ai.review.models.review_finding import ReviewFinding
 
 __all__ = [
+    "DROP_REASON",
     "ScrubbedLineDrop",
     "drop_scrubbed_line_findings",
+    "normalize_finding_path",
     "scrubbed_line_drop",
 ]
 
-#: Claims that only make sense about the scrubber's replacement, not about
-#: the literal it replaced: the line is undefined, a placeholder, broken
-#: syntax or a missing assignment, or the marker is the sentence's subject.
-_PLACEHOLDER_CLAIM = re.compile(
-    r"\bundefined\b|\bnot defined\b|\bNameError\b|\bunbound\b"
-    r"|\bplaceholder\b|\bsyntax ?error\b|\binvalid syntax\b|\bparse error\b"
-    r"|\bmissing (?:assignment|value|right[- ]hand side)\b"
-    r"|\bnever (?:initiali[sz]ed|assigned|defined)\b|\buninitiali[sz]ed\b"
-    r"|\[REDACTED\]\W{0,3}\s+(?:is|was|looks|appears|reads)\b",
+#: A reference to the scrubbed value itself: the marker, the placeholder,
+#: or the assignment's right-hand side.
+_PLACEHOLDER_REF = re.compile(
+    r"\[REDACTED\]|\bredacted (?:value|token|marker|string|text)\b"
+    r"|\bplaceholder\b|\bright[- ]?(?:hand[- ])?side\b",
     re.IGNORECASE,
 )
+#: A defect claim that only the replacement, not the literal, could support.
+_DEFECT_CLAIM = re.compile(
+    r"\b(?:invalid|undefined|not defined|NameError|unbound|empty|bogus"
+    r"|uninitiali[sz]ed|never (?:initiali[sz]ed|assigned|defined|set)"
+    r"|(?:wrong|incorrect|missing) value|missing assignment|not valid"
+    r"|syntax ?error|invalid syntax|parse error)\b",
+    re.IGNORECASE,
+)
+#: Sentence boundaries: a claim must name the placeholder and the defect in
+#: one sentence, so an undefined *other* name on the same line is kept.
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+|\n+")
 #: Categories a scrubbed-line drop never applies to: a literal credential is
 #: a real security defect, and the prose-recovery finding is the whole answer.
 _NEVER_DROPPED = frozenset({str(ReviewCategory.SECURITY), UNSTRUCTURED_CATEGORY})
+#: The categories a drop record may name; anything else is recorded as
+#: ``other`` so no model-written text reaches a log or the JSON output.
+_KNOWN_CATEGORIES = frozenset(str(category) for category in ReviewCategory)
+#: The fixed reason every drop record carries.
+DROP_REASON = "claim rests on the [REDACTED] placeholder"
 
 
 @dataclass(frozen=True, slots=True)
 class ScrubbedLineDrop:
     """A finding dropped because its claim rested on the scrubber's marker.
 
+    Only fixed or validated values are kept, never the model's own prose, so
+    a credential the model echoed cannot reach a log or the JSON output.
+
     Attributes:
-        file: The finding's file.
+        file: The finding's diff path (normalised).
         line: The scrubbed line it cited (its final, re-anchored line).
-        title: The finding's title, passed through the secret scrubber.
+        category: The finding's category when it is a known one, else
+            ``other``.
+        reason: Why it was dropped (always :data:`DROP_REASON`).
     """
 
     file: str
     line: int
-    title: str
+    category: str
+    reason: str = DROP_REASON
 
     def to_dict(self) -> dict[str, str | int]:
         """Return the drop as a plain mapping for JSON output."""
-        return {"file": self.file, "line": self.line, "title": self.title}
+        return {
+            "file": self.file,
+            "line": self.line,
+            "category": self.category,
+            "reason": self.reason,
+        }
+
+
+def normalize_finding_path(path: str) -> str:
+    """Normalise a model-reported path the way the path gate does.
+
+    Args:
+        path: The path a finding reported.
+
+    Returns:
+        The path without surrounding blanks, with ``/`` separators and no
+        leading ``./``.
+    """
+    return path.strip().replace("\\", "/").removeprefix("./")
 
 
 def _depends_on_placeholder(*, finding: ReviewFinding) -> bool:
-    """Return whether a finding's claim only holds for the scrubbed text.
+    """Return whether a finding's claim is about the scrubbed value itself.
 
     Args:
         finding: A finding on a scrubbed line.
 
     Returns:
-        True when its title, description, cause or failure scenario makes a
-        claim that the replaced literal could not support.
+        True when one sentence of its title, description, cause or failure
+        scenario both refers to the placeholder (the marker, a placeholder,
+        the right-hand side) and calls it undefined, invalid, empty or wrong.
     """
-    text = " ".join(
-        (
-            finding.title,
-            finding.description,
-            finding.cause,
-            finding.failure_scenario,
-        ),
-    )
-    return _PLACEHOLDER_CLAIM.search(text) is not None
+    for field_text in (
+        finding.title,
+        finding.description,
+        finding.cause,
+        finding.failure_scenario,
+    ):
+        for sentence in _SENTENCE_BREAK.split(field_text):
+            if _PLACEHOLDER_REF.search(sentence) and _DEFECT_CLAIM.search(sentence):
+                return True
+    return False
 
 
 def scrubbed_line_drop(
@@ -103,8 +145,8 @@ def scrubbed_line_drop(
 ) -> ScrubbedLineDrop | None:
     """Return the drop record when a finding misreads a scrubbed line.
 
-    The drop is logged here, with the finding's title passed through the
-    scrubber so a credential the model echoed is not written out.
+    The drop is logged here with a fixed summary (file, line, category,
+    reason); the model's title and prose are never echoed.
 
     Args:
         finding: A finding that passed the location check.
@@ -115,23 +157,24 @@ def scrubbed_line_drop(
     Returns:
         The drop to record, or ``None`` to keep the finding.
     """
-    if finding.category.strip().lower() in _NEVER_DROPPED:
+    category = finding.category.strip().lower()
+    if category in _NEVER_DROPPED:
         return None
     if line not in scrubbed_lines:
         return None
     if not _depends_on_placeholder(finding=finding):
         return None
     drop = ScrubbedLineDrop(
-        file=finding.file,
+        file=normalize_finding_path(finding.file),
         line=line,
-        title=redact_secrets(finding.title),
+        category=category if category in _KNOWN_CATEGORIES else "other",
     )
     logger.info(
-        "Dropped finding whose claim rests on the secret scrubber's "
-        "[REDACTED] marker: {path}:{line} ({title})",
+        "Dropped a {category} finding at {path}:{line}: {reason}",
+        category=drop.category,
         path=drop.file,
         line=drop.line,
-        title=drop.title,
+        reason=drop.reason,
     )
     return drop
 
@@ -158,8 +201,7 @@ def drop_scrubbed_line_findings(
     kept: list[ReviewFinding] = []
     drops: list[ScrubbedLineDrop] = []
     for finding in findings:
-        # The same path normalisation the diff gate applies to model paths.
-        path = finding.file.strip().replace("\\", "/").removeprefix("./")
+        path = normalize_finding_path(finding.file)
         drop = scrubbed_line_drop(
             finding=finding,
             scrubbed_lines=scrubbed.get(path, frozenset()),

@@ -113,6 +113,10 @@ def scope_diff_to_files(*, unified_diff: str, files: tuple[str, ...]) -> str:
         to the full diff when no per-file section can be resolved (e.g. an
         unparseable diff), so an agent is never handed an empty diff.
     """
+    # CRLF is normalised first (#3485): the file-header parser rejects a CR
+    # before the newline, and an unparsed CRLF diff would fall back to the
+    # full diff and send the agent files outside its scope.
+    unified_diff = unified_diff.replace("\r\n", "\n")
     per_file = split_unified_diff_by_file(unified_diff=unified_diff)
     sections = [per_file[path] for path in files if path in per_file]
     if not sections:
