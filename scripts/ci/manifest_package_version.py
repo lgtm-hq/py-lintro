@@ -4,8 +4,8 @@ A manifest entry with ``"version_source": "npm-package-json"`` (vue-tsc) is
 never run: its ``--version`` prints another package's version. Its version
 comes from the shared resolver in ``lintro/tools/core/npm_package_version.py``,
 loaded from this checkout by file path, because the image's own lintro may
-predate it and the module is stdlib-only, so it loads without lintro's
-dependencies.
+predate it. It and the shim parser it imports are stdlib-only, so both load
+without lintro or its dependencies.
 """
 
 from __future__ import annotations
@@ -17,14 +17,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+#: ``lintro/tools/core`` in this checkout.
+_CORE_DIR = Path(__file__).resolve().parents[2] / "lintro" / "tools" / "core"
+
 #: The shared package.json resolver in this checkout.
-RESOLVER_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "lintro"
-    / "tools"
-    / "core"
-    / "npm_package_version.py"
-)
+RESOLVER_PATH = _CORE_DIR / "npm_package_version.py"
+
+#: The shim parser the resolver imports, by its dotted name.
+SHIM_PARSER = ("lintro.tools.core.npm_shim_parser", _CORE_DIR / "npm_shim_parser.py")
 
 #: Exit code :func:`read_package_version` reports for a missing executable,
 #: the same one verify-manifest-tools.py's command probe uses.
@@ -70,6 +70,11 @@ def read_package_version(
         otherwise 0 and the version exactly as the package declares it, to
         be compared with the pin as a whole.
     """
+    # Registered under its dotted name, the parser satisfies the resolver's
+    # import without importing the image's own (possibly older) lintro.
+    parser_name, parser_path = SHIM_PARSER
+    if parser_name not in sys.modules:
+        load_module(parser_path, parser_name)
     resolver = load_module(RESOLVER_PATH, "_verify_manifest_npm_package_version")
     source = tool_entry.get("version_source")
     # A JSON list or object is unhashable; test the type before membership.

@@ -259,18 +259,30 @@ def test_symlink_to_a_differently_named_package_is_not_read(
 
 @posix_only
 @pytest.mark.parametrize(
-    ("shim_name", "comment"),
+    ("shim_name", "body"),
     [
-        ("vue-tsc", '# exec node "$basedir/../old/bin/vue-tsc.js" "$@"'),
-        ("vue-tsc.cmd", 'REM "%dp0%\\..\\old\\bin\\vue-tsc.js" %*'),
-        ("vue-tsc.cmd", ':: "%dp0%\\..\\old\\bin\\vue-tsc.js" %*'),
+        (
+            "vue-tsc",
+            '#!/bin/sh\n# exec node "$basedir/../old/bin/vue-tsc.js" "$@"\n'
+            'exec node "$basedir/../vue-tsc/bin/vue-tsc.js" "$@"\n',
+        ),
+        (
+            "vue-tsc.cmd",
+            'REM "%_prog%" "%dp0%\\..\\old\\bin\\vue-tsc.js" %*\r\n'
+            '"%_prog%"  "%dp0%\\..\\vue-tsc\\bin\\vue-tsc.js" %*\r\n',
+        ),
+        (
+            "vue-tsc.cmd",
+            ':: node "%~dp0\\..\\old\\bin\\vue-tsc.js" %*\r\n'
+            'node  "%~dp0\\..\\vue-tsc\\bin\\vue-tsc.js" %*\r\n',
+        ),
     ],
     ids=["sh-hash", "cmd-rem", "cmd-double-colon"],
 )
 def test_commented_out_entry_point_is_ignored(
     tmp_path: Path,
     shim_name: str,
-    comment: str,
+    body: str,
 ) -> None:
     """Only a path on an active shim line is followed."""
     modules = tmp_path / "node_modules"
@@ -278,10 +290,7 @@ def test_commented_out_entry_point_is_ignored(
     layouts.write_package(modules / "vue-tsc")
     shim = modules / ".bin" / shim_name
     shim.parent.mkdir(parents=True)
-    shim.write_text(
-        f'{comment}\nexec node "$basedir/../vue-tsc/bin/vue-tsc.js" "$@"\n',
-        encoding="utf-8",
-    )
+    shim.write_text(body, encoding="utf-8")
 
     version = resolve_npm_package_version(shim, "vue-tsc")
 

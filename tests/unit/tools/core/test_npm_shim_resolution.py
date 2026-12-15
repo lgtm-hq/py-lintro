@@ -171,3 +171,81 @@ def test_non_ascii_digits_are_not_a_version(tmp_path: Path, declared: str) -> No
     layouts.write_package(tmp_path / "node_modules" / "vue-tsc", version=declared)
 
     assert_that(resolve_npm_package_version(executable, "vue-tsc")).is_none()
+
+
+def test_link_to_a_foreign_compiled_binary_reads_nothing(tmp_path: Path) -> None:
+    """A compiled file another package installed is that package's, not ours."""
+    bin_dir = _project_with_sibling(tmp_path)
+    foreign = tmp_path / "node_modules" / "foreign-cli"
+    layouts.write_package(foreign, name="foreign-cli", version="1.0.0")
+    binary = foreign / "bin" / "foreign"
+    binary.write_bytes(b"\x7fELF\x02\x01\x01\x00 compiled foreign-cli")
+    binary.chmod(0o755)
+    link = bin_dir / "vue-tsc"
+    link.symlink_to(os.path.relpath(binary, bin_dir))
+
+    assert_that(resolve_npm_package_version(link, "vue-tsc")).is_none()
+
+
+def test_file_test_path_is_not_the_launched_script(tmp_path: Path) -> None:
+    """``test -f`` names a file; the ``exec node "$VAR"`` target is unknown."""
+    bin_dir = _project_with_sibling(tmp_path)
+    sibling = tmp_path / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js"
+    shim = _shim(
+        bin_dir / "vue-tsc",
+        f'test -f "{sibling}"\nexec node "$VUE_TSC_BIN" "$@"\n',
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
+
+
+def test_oversized_text_shim_is_never_taken_for_a_compiled_launcher(
+    tmp_path: Path,
+) -> None:
+    """A 65 KB shell script reads nothing rather than the sibling's 3.4.1."""
+    bin_dir = _project_with_sibling(tmp_path)
+    entry = layouts.write_package(
+        tmp_path / "store" / "node_modules" / "vue-tsc",
+        version="3.0.0",
+    )
+    shim = _shim(
+        bin_dir / "vue-tsc",
+        f'exec node "{entry}" "$@"\n# {"x" * 65536}\n',
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
+
+
+def test_oversized_compiled_launcher_still_reads_its_bun_layout(
+    tmp_path: Path,
+) -> None:
+    """Executable magic, not size, marks a large file as compiled."""
+    bun = tmp_path / ".bun"
+    layouts.write_package(bun / "install" / "global" / "node_modules" / "vue-tsc")
+    launcher = bun / "bin" / "vue-tsc.exe"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(b"MZ\x90\x00" + b"\x00" * 70_000)
+
+    version = resolve_npm_package_version(launcher, "vue-tsc")
+
+    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+
+
+def test_split_quoted_basedir_operand_is_not_a_known_shape(tmp_path: Path) -> None:
+    """``"$basedir"/../x.js`` is no generator's output, so it reads nothing.
+
+    cmd-shim 2.1.0 to 9.0.2 and @zkochan/cmd-shim 4.3.0 to 9.0.8 all quote
+    the whole operand (``"$basedir/../x.js"``); see
+    ``test_samples/fixtures/npm_shims``.
+    """
+    bin_dir = _project_with_sibling(tmp_path)
+    layouts.write_package(
+        tmp_path / "store" / "node_modules" / "vue-tsc",
+        version="3.0.0",
+    )
+    shim = _shim(
+        bin_dir / "vue-tsc",
+        'exec node "$basedir"/../../store/node_modules/vue-tsc/bin/vue-tsc.js "$@"\n',
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
