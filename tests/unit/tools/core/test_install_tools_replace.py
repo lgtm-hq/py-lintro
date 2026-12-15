@@ -168,6 +168,7 @@ def _run(
     *args: str,
     existing: str,
     bin_dir_first: bool = True,
+    include_bin_dir: bool = True,
     checker: str | None = None,
     sums: str | None = None,
 ) -> _Run:
@@ -180,6 +181,8 @@ def _run(
         existing: Version the already-installed osv-scanner reports.
         bin_dir_first: Whether the install directory comes before the
             existing osv-scanner on PATH.
+        include_bin_dir: Whether the install directory is present on the
+            caller's incoming PATH at all.
         checker: Script text for a stub ``LINTRO_PYTHON``; the real Python
             runs lintro's check when None.
         sums: Contents of the release checksum file; a correct one when None.
@@ -221,7 +224,10 @@ def _run(
     if checker is not None:
         python = str(tmp_path / "checker")
         _write_exe(Path(python), checker)
-    order = [bin_dir, old] if bin_dir_first else [old, bin_dir]
+    if not include_bin_dir:
+        order = [old]
+    else:
+        order = [bin_dir, old] if bin_dir_first else [old, bin_dir]
 
     result = subprocess.run(  # nosec B603 - fixed argv in a controlled test
         [bash, str(_INSTALL_TOOLS), "--local", *args, "--tools", "osv-scanner"],
@@ -466,3 +472,30 @@ def test_replaceable_tools_match_the_planner() -> None:
 
     assert_that(names).is_equal_to(set(SCRIPT_REPLACEABLE_TOOLS))
     assert_that(names).does_not_contain("cppcheck")
+
+
+def test_replace_checks_the_callers_original_path_when_bin_dir_is_absent(
+    bash: str,
+    tmp_path: Path,
+) -> None:
+    """With BIN_DIR absent from the caller's PATH, --replace refuses the old binary.
+
+    Args:
+        bash: Bash interpreter to run the installer with.
+        tmp_path: Per-test temporary directory.
+    """
+    run = _run(
+        bash,
+        tmp_path,
+        "--replace",
+        existing=_TOO_OLD,
+        include_bin_dir=False,
+    )
+
+    assert_that(run.returncode).is_equal_to(_EXIT_REFUSED)
+    assert_that(run.installed.is_file()).is_true()
+    assert_that(run.output).contains(
+        str(run.existing),
+        "lintro refuses the version found on PATH",
+        str(run.installed.parent),
+    )

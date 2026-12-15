@@ -338,12 +338,15 @@ check_installed_versions() {
 	fi
 	local python="${LINTRO_PYTHON:-python3}"
 	local strict=()
+	local check_path="$PATH"
 	if [[ $REPLACE -eq 1 ]]; then
 		strict=(--strict)
+		check_path="${CALLER_PATH:-$PATH}"
 	fi
 	echo -e "${YELLOW}Checking versions against lintro's minimum and known-bad list...${NC}"
 	local rc=0
-	PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+	PATH="$check_path" \
+		PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
 		"$python" -m lintro.tools.core.installed_version_check \
 		${strict[@]+"${strict[@]}"} "$@" || rc=$?
 	case "$rc" in
@@ -524,6 +527,10 @@ fi
 # reinstalled) purely because the caller's shell has not been reloaded. This
 # only affects this process; the reminder above still applies to the user's
 # own shell.
+# Preserve the caller's PATH so --replace checks the executable the caller will
+# actually resolve rather than one only reachable via the temporary BIN_DIR
+# prepend below.
+CALLER_PATH="$PATH"
 case ":$PATH:" in
 *":$BIN_DIR:"*) ;;
 *) export PATH="$BIN_DIR:$PATH" ;;
