@@ -208,3 +208,34 @@ def test_local_run_records_passing_tests_for_flaky_analytics(
     assert_that(list(passed.values())).is_equal_to(
         [{"passed": 1, "failed": 0, "error": 0}],
     )
+
+
+@pytest.mark.parametrize("in_ci", [False, True], ids=["local", "ci"])
+def test_failed_launch_does_not_count_a_stale_report(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    in_ci: bool,
+) -> None:
+    """Count a fresh report once, and ignore it after a launch that ran nothing.
+
+    The first run has a failing test, so a fresh report from a failing suite
+    is counted. The second run dies on an unknown option before writing a
+    report, so the old report.xml must not add another pass.
+
+    Args:
+        project: Isolated config path.
+        cli_runner: CLI runner.
+        monkeypatch: Controls the CI markers and PYTEST_ADDOPTS.
+        in_ci: Whether the CI report.xml fallback is active.
+    """
+    for name in CI_ENVIRONMENT_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    if in_ci:
+        monkeypatch.setenv("CI", "true")
+    cli_runner.invoke(cli, ["test", "tests"])
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--unknown-invalid-option")
+    cli_runner.invoke(cli, ["test", "tests"])
+    history = load_flaky_test_history()
+    passed = [counts["passed"] for node, counts in history.items() if "test_ok" in node]
+    assert_that(passed).is_equal_to([1])

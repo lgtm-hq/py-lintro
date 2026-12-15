@@ -36,10 +36,10 @@ Example:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import weakref
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from lintro.enums.execution_class import ExecutionClass
 from lintro.enums.option_kind import OptionKind
@@ -91,17 +91,9 @@ def is_compatible_api_version(declared: object) -> bool:
 
 
 COMMON_RUN_OPTIONS = frozenset({"timeout"})
-
-
-class _DerivedRunOptions(frozenset[str]):
-    """Run options computed from ``option_kinds``, not declared by a plugin.
-
-    ``dataclasses.replace`` hands every field back to the constructor. The
-    marker lets ``ToolDefinition.__post_init__`` tell that stale derived value
-    from a plugin's own ``run_options`` and derive it again (#3676).
-    """
-
-    __slots__ = ()
+# Default for an omitted run_options. Its identity, not its value, tells
+# __post_init__ that no declaration was given; it is never stored.
+_OMITTED_RUN_OPTIONS: frozenset[str] = frozenset({"timeout"})
 
 
 @dataclass(frozen=True)
@@ -174,6 +166,89 @@ def no_native_home(reason: str) -> OptionSpec:
 RUN = OptionSpec(OptionKind.RUN)
 #: A rule that belongs in the tool's own config file.
 RULE = OptionSpec(OptionKind.RULE)
+
+
+class _OptionKinds(Mapping[str, OptionSpec]):
+    """Read-only snapshot of a definition's option classification.
+
+    A caller that later changes its own dict cannot change a definition, and
+    the snapshot pickles and deep-copies like a dict.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: Mapping[str, OptionSpec]) -> None:
+        """Copy the classification.
+
+        Args:
+            data: Option name to classification.
+        """
+        self._data = dict(data)
+
+    def __getitem__(self, key: str) -> OptionSpec:
+        """Return one option's classification.
+
+        Args:
+            key: Option name.
+
+        Returns:
+            Its classification.
+        """
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over option names.
+
+        Returns:
+            An iterator over the classified option names.
+        """
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        """Count classified options.
+
+        Returns:
+            How many options are classified.
+        """
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        """Show the classification.
+
+        Returns:
+            A readable representation.
+        """
+        return f"{type(self).__name__}({self._data!r})"
+
+    def __reduce__(self) -> tuple[type[_OptionKinds], tuple[dict[str, OptionSpec]]]:
+        """Pickle as the plain mapping it wraps.
+
+        Returns:
+            Constructor and arguments.
+        """
+        return type(self), (self._data,)
+
+
+#: Each ``run_options`` set a definition derived from its ``option_kinds``,
+#: by identity, to that definition. ``dataclasses.replace`` hands that exact
+#: object back to the constructor; this lets ``__post_init__`` recognise it
+#: without marking the public value (#3676).
+_DERIVED_BY: weakref.WeakValueDictionary[int, ToolDefinition] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _derived_by_live_definition(run_options: frozenset[str]) -> bool:
+    """Tell whether a value is the derived run_options of a live definition.
+
+    Args:
+        run_options: Value passed to the constructor.
+
+    Returns:
+        True when a definition still alive derived this exact object.
+    """
+    owner = _DERIVED_BY.get(id(run_options))
+    return owner is not None and owner.run_options is run_options
 
 
 @dataclass(frozen=True)
@@ -260,7 +335,7 @@ class ToolDefinition:
     # Default options
     default_options: dict[str, object] = field(default_factory=dict)
     default_timeout: int = 30
-    run_options: frozenset[str] = COMMON_RUN_OPTIONS
+    run_options: frozenset[str] = _OMITTED_RUN_OPTIONS
     option_kinds: Mapping[str, OptionSpec] = field(
         default_factory=dict,
         kw_only=True,
@@ -269,55 +344,57 @@ class ToolDefinition:
     def __post_init__(self) -> None:
         """Validate tool definition and derive its YAML run options.
 
-        ``option_kinds`` is copied into a read-only mapping, so a caller that
-        later mutates its own dict cannot leave ``run_options`` stale.
-        ``dataclasses.replace`` passes the previously derived ``run_options``
-        back in; it is recognised and derived again from the new
-        ``option_kinds``, so replacing any field, the classification included,
-        works.
+        ``option_kinds`` is copied into a read-only snapshot. With a
+        classification, an omitted ``run_options`` is derived from it, and an
+        explicit one, even ``frozenset({"timeout"})``, must agree with it.
+        Without one, ``run_options`` is the plugin's own declaration and is
+        kept as given, including a value copied from another definition, and
+        an omitted one becomes ``COMMON_RUN_OPTIONS``.
+
+        ``dataclasses.replace`` passes the old derived ``run_options`` back in.
+        When the classification itself is replaced, that value is recognised
+        (it is the derived set of a live definition) and derived again. That
+        call is indistinguishable from constructing a definition with a fresh
+        ``option_kinds`` and another definition's derived ``run_options``, which
+        is treated the same way.
 
         Raises:
-            ValueError: If name is empty, or ``run_options`` disagrees with
-                ``option_kinds``, which then is the only declaration.
+            ValueError: If name is empty, or an explicit ``run_options``
+                disagrees with ``option_kinds``, which then is the only
+                declaration.
         """
         if not self.name:
             raise ValueError("Tool name cannot be empty")
-        kinds = MappingProxyType(dict(self.option_kinds))
+        carried = isinstance(self.option_kinds, _OptionKinds)
+        kinds = _OptionKinds(self.option_kinds)
         object.__setattr__(self, "option_kinds", kinds)
-        stale = isinstance(self.run_options, _DerivedRunOptions)
+        omitted = self.run_options is _OMITTED_RUN_OPTIONS
         if not kinds:
-            if stale:
+            if omitted:
                 object.__setattr__(self, "run_options", COMMON_RUN_OPTIONS)
             return
-        derived = _DerivedRunOptions(
+        derived = frozenset(
             name for name, spec in kinds.items() if spec.applies_from_yaml
         )
-        if not stale and self.run_options not in (COMMON_RUN_OPTIONS, derived):
+        agrees = omitted or self.run_options == derived
+        stale = not carried and _derived_by_live_definition(self.run_options)
+        if not (agrees or stale):
             raise ValueError(
                 f"{self.name}: declare run options in option_kinds, not run_options",
             )
         object.__setattr__(self, "run_options", derived)
-
-    def __getstate__(self) -> dict[str, object]:
-        """Return picklable state; a read-only mapping cannot be pickled.
-
-        Returns:
-            The instance fields, with ``option_kinds`` as a plain dict.
-        """
-        state = dict(self.__dict__)
-        state["option_kinds"] = dict(self.option_kinds)
-        return state
+        _DERIVED_BY[id(derived)] = self
 
     def __setstate__(self, state: dict[str, object]) -> None:
         """Restore a pickled or deep-copied definition.
 
         Args:
-            state: Fields produced by :meth:`__getstate__`.
+            state: The instance fields.
         """
         for name, value in state.items():
             object.__setattr__(self, name, value)
-        kinds = cast("Mapping[str, OptionSpec]", state["option_kinds"])
-        object.__setattr__(self, "option_kinds", MappingProxyType(dict(kinds)))
+        if self.option_kinds:
+            _DERIVED_BY[id(self.run_options)] = self
 
     @property
     def is_advisory(self) -> bool:

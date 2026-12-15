@@ -392,7 +392,7 @@ class MypyPlugin(BaseToolPlugin):
         selected = merged_options.get("config_file")
         config_data, config_path = load_mypy_config(
             base_dir=base_dir,
-            config_file=Path(str(selected)) if selected else None,
+            config_file=str(selected) if selected else None,
         )
         self._config_data, self._config_path = config_data, config_path
         if config_path:

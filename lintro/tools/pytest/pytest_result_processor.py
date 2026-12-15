@@ -42,6 +42,7 @@ class PytestResultProcessor:
         issues: list[PytestIssue],
         total_available_tests: int,
         junitxml_path: str | None = None,
+        report_started_at: float | None = None,
     ) -> tuple[dict[str, Any], list[PytestIssue]]:
         """Process test results and generate summary.
 
@@ -53,6 +54,9 @@ class PytestResultProcessor:
             junitxml_path: JUnit report the command builder added on its own
                 (``report.xml``), when the configuration names none. Flaky
                 analytics read every test's outcome from it (#3676).
+            report_started_at: When pytest was launched. A JUnit report last
+                written before then is left over from an earlier run and is
+                not counted.
 
         Returns:
             Tuple[Dict, List]: Tuple of (summary_data, all_issues).
@@ -75,7 +79,11 @@ class PytestResultProcessor:
         analytics_options = self.config.get_options_dict()
         if junitxml_path and not analytics_options.get("junitxml"):
             analytics_options["junitxml"] = junitxml_path
-        detect_and_log_flaky_tests(issues, analytics_options)
+        detect_and_log_flaky_tests(
+            issues,
+            analytics_options,
+            report_started_at=report_started_at,
+        )
 
         # Return all issues - filtering for ToolResult.issues happens in build_result
         return (summary_data, issues)

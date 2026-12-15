@@ -422,6 +422,7 @@ class PytestPlugin(BaseToolPlugin):
                 issues=issues,
                 total_available_tests=total_available_tests,
                 junitxml_path=auto_junitxml_path,
+                report_started_at=subprocess_start_time,
             )
 
             # Build result using result processor

@@ -172,6 +172,40 @@ def test_replace_rederives_run_options_from_new_option_kinds() -> None:
     assert_that(sorted(copy.run_options)).is_equal_to(["timeout"])
 
 
+def test_reused_run_options_stay_an_explicit_declaration() -> None:
+    """Treat another definition's run_options as explicit input.
+
+    A definition without a classification keeps the reused set as its own,
+    and one with a different classification rejects it.
+    """
+    source = _classified()
+    reused = ToolDefinition(name="b", description="B", run_options=source.run_options)
+    assert_that(sorted(reused.run_options)).is_equal_to(["jobs", "timeout"])
+    other = ToolDefinition(
+        name="c",
+        description="C",
+        option_kinds={"verbose": RUN},
+    )
+    with pytest.raises(ValueError, match="declare run options in option_kinds"):
+        dataclasses.replace(other, run_options=source.run_options)
+    assert_that(type(source.run_options)).is_equal_to(frozenset)
+
+
+def test_explicit_default_run_options_must_agree() -> None:
+    """Reject an explicit frozenset({"timeout"}) that disagrees.
+
+    Only an omitted run_options is derived; an explicit one equal to the
+    default value is a declaration like any other.
+    """
+    with pytest.raises(ValueError, match="declare run options in option_kinds"):
+        ToolDefinition(
+            name="probe",
+            description="Probe",
+            run_options=frozenset({"timeout"}),
+            option_kinds={"timeout": RUN, "jobs": RUN},
+        )
+
+
 def test_option_kinds_is_a_read_only_snapshot() -> None:
     """Keep run_options in step when the caller's dict changes later."""
     kinds = {"timeout": RUN, "jobs": RUN}

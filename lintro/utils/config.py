@@ -11,6 +11,7 @@ Allows tool-specific defaults via `[tool.lintro.<tool>]` (e.g., `[tool.lintro.ru
 from __future__ import annotations
 
 import configparser
+import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -345,7 +346,16 @@ def _read_selected_mypy_config(path: Path) -> dict[str, Any]:
             return section if isinstance(section, dict) else {}
         parser = configparser.ConfigParser()
         parser.read(path)
-        return dict(parser["mypy"]) if "mypy" in parser else {}
+        section = dict(parser["mypy"]) if "mypy" in parser else {}
+        if isinstance(section.get("files"), str):
+            # mypy reads an INI ``files`` as a comma- or newline-separated
+            # list; discovery needs one path per entry.
+            section["files"] = [
+                entry.strip()
+                for entry in section["files"].replace("\n", ",").split(",")
+                if entry.strip()
+            ]
+        return section
     except (OSError, configparser.Error, tomllib.TOMLDecodeError) as e:
         logger.warning(f"Failed to load mypy config from {path}: {e}")
         return {}
@@ -353,7 +363,7 @@ def _read_selected_mypy_config(path: Path) -> dict[str, Any]:
 
 def load_mypy_config(
     base_dir: Path | None = None,
-    config_file: Path | None = None,
+    config_file: str | None = None,
 ) -> tuple[dict[str, Any], Path | None]:
     """Load mypy configuration from pyproject.toml or mypy.ini files.
 
@@ -361,9 +371,12 @@ def load_mypy_config(
         base_dir: Directory to search for mypy configuration files.
             Defaults to the current working directory.
         config_file: The config file the run selects (mypy's
-            ``config_file`` option). When given it is the only file read, so
-            its ``files`` and ``exclude`` decide the scope rather than a
-            discovered config mypy is told to ignore (#3676).
+            ``config_file`` option), as configured. When given it is the only
+            file read, so its ``files`` and ``exclude`` decide the scope rather
+            than a discovered config mypy is told to ignore (#3676). ``~`` is
+            expanded on the raw string, exactly as ``option_path_value`` does
+            for mypy's ``--config-file``: ``./~/mypy.ini`` is a project file,
+            ``~/mypy.ini`` a home one.
 
     Returns:
         tuple[dict[str, Any], Path | None]: Parsed configuration data and the
@@ -371,8 +384,9 @@ def load_mypy_config(
     """
     root = base_dir or Path.cwd()
     if config_file is not None:
-        # Match option_path_value(), which hands mypy the expanded path.
-        expanded = config_file.expanduser()
+        # Expand before Path() normalises "./~/x" to "~/x", which would then
+        # expand to the home directory while mypy itself reads ./~/x.
+        expanded = Path(os.path.expanduser(config_file))
         selected = expanded if expanded.is_absolute() else root / expanded
         return _read_selected_mypy_config(selected), selected
 

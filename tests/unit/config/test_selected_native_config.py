@@ -232,3 +232,67 @@ def test_bandit_explicit_value_equal_to_discovered_survives_configfile(
     argv = tool._build_check_command(["a.py"])
     assert_that(argv[argv.index("-s") + 1]).is_equal_to("B101")
     assert_that(tool.exclude_patterns).does_not_contain("legacy/*")
+
+
+def test_mypy_dot_tilde_config_is_the_project_file(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read ./~/mypy.ini from the project, as mypy's --config-file does.
+
+    Args:
+        project: Isolated config path.
+        monkeypatch: Points HOME at a directory with a different mypy.ini.
+    """
+    home = project.parent / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for folder, body in (("bad", 'x: int = "s"\n'), ("good", "y: int = 1\n")):
+        (project.parent / folder).mkdir()
+        (project.parent / folder / "mod.py").write_text(body)
+    (project.parent / "~").mkdir()
+    (project.parent / "~" / "mypy.ini").write_text("[mypy]\nfiles = bad\n")
+    (home / "mypy.ini").write_text("[mypy]\nfiles = good\n")
+    project.write_text("tools:\n  mypy:\n    config_file: ./~/mypy.ini\n")
+    result = _configured("mypy").check(["."], {})
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(result.success).is_false()
+
+
+@pytest.mark.parametrize(
+    "files",
+    ["src, more", "\n    src\n    more"],
+    ids=["comma", "newline"],
+)
+def test_mypy_selected_ini_with_several_directories(project: Path, files: str) -> None:
+    """Check every directory a selected INI lists, as mypy reads the list.
+
+    Args:
+        project: Isolated config path.
+        files: INI ``files`` value naming two directories.
+    """
+    for folder, body in (("src", "y: int = 1\n"), ("more", 'x: int = "s"\n')):
+        (project.parent / folder).mkdir()
+        (project.parent / folder / "mod.py").write_text(body)
+    project.with_name("custom.ini").write_text(f"[mypy]\nfiles = {files}\n")
+    project.write_text("tools:\n  mypy:\n    config_file: custom.ini\n")
+    result = _configured("mypy").check(["."], {})
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(result.issues[0].file).contains("more")
+
+
+def test_bandit_rejected_update_leaves_the_plugin_unchanged(project: Path) -> None:
+    """Keep discovered rules and exclusions when the update is rejected.
+
+    Args:
+        project: Isolated config path.
+    """
+    tool = _bandit_project(project, "pyproject.toml").copy_for_execution()
+    tool.reset_options()
+    before = (dict(tool.options), list(tool.exclude_patterns))
+    with pytest.raises(ValueError, match="Timeout"):
+        tool.set_options(configfile="custom.yaml", timeout="invalid")
+    assert_that((dict(tool.options), list(tool.exclude_patterns))).is_equal_to(before)
+    tool.set_options(configfile="custom.yaml")
+    argv = tool._build_check_command(["a.py"])
+    assert_that(argv).does_not_contain("-s")

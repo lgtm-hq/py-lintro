@@ -99,12 +99,18 @@ def check_total_time_warning(
 def detect_and_log_flaky_tests(
     issues: list[PytestIssue],
     options: dict[str, Any],
+    *,
+    report_started_at: float | None = None,
 ) -> list[tuple[str, float]]:
     """Detect flaky tests and log warnings.
 
     Args:
         issues: List of parsed test issues.
         options: Options dictionary.
+        report_started_at: When pytest was launched. A JUnit report not
+            written since then (a launch that failed before running tests)
+            is stale and must not count its passes again, the same rule the
+            output parser applies.
 
     Returns:
         list[tuple[str, float]]: List of (node_id, failure_rate) tuples for flaky tests.
@@ -117,10 +123,15 @@ def detect_and_log_flaky_tests(
         junitxml_path = options.get("junitxml") or (
             "report.xml" if is_ci_environment() else None
         )
-        if junitxml_path and Path(junitxml_path).exists():
-            all_test_results = extract_all_test_results_from_junit(
-                junitxml_path,
+        report = Path(junitxml_path) if junitxml_path else None
+        fresh = report is not None and (
+            report.exists()
+            and (
+                report_started_at is None or report.stat().st_mtime >= report_started_at
             )
+        )
+        if fresh and report is not None:
+            all_test_results = extract_all_test_results_from_junit(str(report))
 
         # Update flaky test history
         history = compute_updated_flaky_test_history(issues, all_test_results)

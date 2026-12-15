@@ -429,33 +429,74 @@ class BanditPlugin(BaseToolPlugin):
             if aggregate not in valid_aggregates:
                 raise ValueError(f"aggregate must be one of {valid_aggregates}")
 
+        # Dropping discovered settings happens before the base class
+        # validates timeout and the other shared options; snapshot the state
+        # so a rejected update leaves the plugin as it was (#3676).
+        snapshot = (
+            dict(self.options),
+            list(self.exclude_patterns),
+            self.include_venv,
+            dict(self._native_options),
+            list(self._native_excludes),
+        )
+        applied = False
+        try:
+            self._apply_explicit_options(
+                configfile=configfile,
+                options={
+                    "severity": severity,
+                    "confidence": confidence,
+                    "tests": tests,
+                    "skips": skips,
+                    "profile": profile,
+                    "configfile": configfile,
+                    "baseline": baseline,
+                    "ignore_nosec": ignore_nosec,
+                    "aggregate": aggregate,
+                    "verbose": verbose,
+                    "quiet": quiet,
+                },
+                extra=kwargs,
+            )
+            applied = True
+        finally:
+            if not applied:
+                (
+                    self.options,
+                    self.exclude_patterns,
+                    self.include_venv,
+                    self._native_options,
+                    self._native_excludes,
+                ) = snapshot
+
+    def _apply_explicit_options(
+        self,
+        *,
+        configfile: str | None,
+        options: dict[str, Any],
+        extra: dict[str, Any],
+    ) -> None:
+        """Apply validated bandit options and record their provenance.
+
+        Args:
+            configfile: Selected native config file, if given.
+            options: Bandit-specific options; None means not given.
+            extra: Shared options such as ``timeout``.
+        """
         if configfile is not None:
             self._drop_discovered_config(str(configfile))
 
-        options: dict[str, Any] = {
-            "severity": severity,
-            "confidence": confidence,
-            "tests": tests,
-            "skips": skips,
-            "profile": profile,
-            "configfile": configfile,
-            "baseline": baseline,
-            "ignore_nosec": ignore_nosec,
-            "aggregate": aggregate,
-            "verbose": verbose,
-            "quiet": quiet,
-        }
         options = {k: v for k, v in options.items() if v is not None}
-        super().set_options(**options, **kwargs)
+        super().set_options(**options, **extra)
         # An explicitly set option is no longer inherited from the discovered
         # pyproject.toml, so a later configfile must not drop it (#3676).
-        explicit = {*options, *kwargs}
+        explicit = {*options, *extra}
         self._native_options = {
             key: value
             for key, value in self._native_options.items()
             if key not in explicit
         }
-        patterns = kwargs.get("exclude_patterns")
+        patterns = extra.get("exclude_patterns")
         if isinstance(patterns, list):
             self._native_excludes = [
                 pattern for pattern in self._native_excludes if pattern not in patterns
