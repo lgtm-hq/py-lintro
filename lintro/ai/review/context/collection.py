@@ -94,7 +94,9 @@ def collect_review_context(
         # The agent reads the PR's head, never the ambient tree (#2733): the
         # one decision is a verified head worktree or no tree at all. The
         # ambient checkout is never the fallback, whatever commit it is at
-        # — a matching commit says nothing about uncommitted edits.
+        # — a matching commit says nothing about uncommitted edits. A HEAD
+        # checkout is an untrusted cwd (#2925): the run marks it so the
+        # agent CLIs ignore the head's project configuration.
         with known_review_head(context.head_ref):
             worktree = checkout_pr_head(
                 pr_number=pr_number,
@@ -585,9 +587,11 @@ def read_file_at_head(
 ) -> str | None:
     """Return a repository file's content at the head revision.
 
-    The PR tree is never checked out or executed: the content comes from the
-    local git object store when it is present, and from the GitHub contents API
-    otherwise.
+    This read goes to git objects, not to a checkout: the content comes from
+    the local git object store when it is present, and from the GitHub
+    contents API otherwise. On ``--pr`` the agent separately reads the PR head
+    as data in a temporary worktree (#2733); nothing in it is executed, and
+    the agent CLIs run there with project configuration disabled (#2925).
 
     Args:
         path: Repository-relative path to read.

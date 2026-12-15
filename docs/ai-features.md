@@ -520,7 +520,7 @@ are unaffected: the review still ran.
 A GitHub `suggestion` block is a one-click commit, so every one is checked against the
 real file at HEAD before any surface renders it — the terminal panels, the JSON payload,
 and `--post` alike. The file is read at the head revision (locally, or through `gh` in
-`--pr` mode); the PR tree is never checked out or executed.
+`--pr` mode); this read uses git objects, never a checkout, and runs nothing.
 
 - **Exact match** — the suggestion is posted as-is.
 - **Drifted but unique** — the change's `before` block occurs exactly once elsewhere in
@@ -2251,6 +2251,48 @@ nothing about uncommitted edits. The worktree cache lives under the git director
 no tracked file can plant a symlink, and is never followed through one anyway; the prune
 only removes the `<pr>-<oid>-<pid>` entries lintro wrote whose owning process no longer
 holds its lock, so concurrent reviews on one clone keep their trees.
+
+#### Agent CLI isolation on `--pr` reviews
+
+The head worktree is pull-request content, read as data: lintro never executes it. It is
+also the agent CLI's working directory, and each CLI would otherwise load project
+configuration from there, so anyone who can open the pull request could steer the
+reviewer through a `CLAUDE.md` or `AGENTS.md`, or plant hooks and MCP servers that run
+commands where the review's credentials live (#2925). When the checkout is the PR head
+(`ReviewCheckout.HEAD`), the run marks every provider call of the run as running in an
+untrusted directory, and each CLI is started as follows:
+
+| CLI              | On a `--pr` head worktree                         | What it stops                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude`         | `--setting-sources user --strict-mcp-config`      | Project and local settings (hooks, `apiKeyHelper`, `env`, `enableAllProjectMcpServers`), project memory (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`) and `.mcp.json`. User and managed settings stay. |
+| `codex exec`     | `-c project_doc_max_bytes=0 --ignore-user-config` | `AGENTS.md`, and the project `.codex/config.toml` (instructions, MCP servers, hooks).                                                                                                                          |
+| `agent` (Cursor) | unchanged: the CLI has no switch for it           | Nothing. This is a known limit, described below.                                                                                                                                                               |
+
+Branch and `--uncommitted` reviews run in your own checkout and are unchanged: your
+project configuration loads as before.
+
+- **Claude.** Both flags are required on these calls. A `claude` binary whose `--help`
+  does not list them is refused before any session starts, as for `--tools`, rather than
+  having a flag dropped. `--bare` is still decided by `ai.providers.anthropic.cli_bare`,
+  and an `apiKeyHelper` that only the head's project settings declare no longer counts
+  as an API key, so a pull request cannot switch `--bare` on. An OAuth session
+  (`LINTRO_CLI_BARE=never`, #1838) keeps working because user settings still load.
+  Verified against claude 2.1.318 and 2.1.347 with a planted head tree.
+- **Codex.** `project_doc_max_bytes=0` stops the `AGENTS.md` read. The project
+  `.codex/config.toml` loads only for a trusted project, but codex resolves a linked
+  worktree's trust to the clone it belongs to, so a clone you trust would trust every PR
+  head lintro checks out inside it. `--ignore-user-config` is the only switch that stops
+  that, and it also skips your own `$CODEX_HOME/config.toml` on these calls: a custom
+  `model_provider`, profiles and other user settings do not apply to a `--pr` review.
+  Authentication still comes from `CODEX_HOME`. A `codex` binary without
+  `--ignore-user-config` is refused. Verified against codex 0.159.2 and 0.177.4.
+- **Cursor (known limit).** The `agent` CLI loads the workspace's rules, `AGENTS.md` /
+  `CLAUDE.md` and project hooks files (`.cursor/hooks.json`, `.claude/settings.json`)
+  and offers no option to skip them. Withholding `--trust` does not help: under
+  `--print` an untrusted workspace refuses to run, and the head worktree inherits the
+  trust of the clone it lives in. Lintro never sends `--approve-mcps`. Treat a Cursor
+  `--pr` review as one where the pull request can steer the reviewer and run its hooks,
+  and prefer the Claude or Codex lane for pull requests you do not trust.
 
 ```yaml
 ai:

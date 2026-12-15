@@ -167,6 +167,7 @@ def claude_api_key_available(
     *,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    project_settings: bool = True,
 ) -> bool:
     """Return whether the ``claude`` CLI can authenticate from an API key.
 
@@ -174,18 +175,23 @@ def claude_api_key_available(
         cwd: Working directory the CLI subprocess runs in, used to locate
             project-level settings. Defaults to the current directory.
         env: Environment to read; the process environment when ``None``.
+        project_settings: Whether the CLI will load the project-level
+            settings files under *cwd*. False when it runs with
+            ``--setting-sources user`` (#2925): a helper declared only there
+            is never reached, so it must not count.
 
     Returns:
         True when ``ANTHROPIC_API_KEY`` is set to a non-empty value, or when a
-        reachable Claude Code settings file declares an ``apiKeyHelper``.
+        settings file the CLI will load declares an ``apiKeyHelper``.
     """
     environment: Mapping[str, str] = os.environ if env is None else env
     if environment.get(CLAUDE_API_KEY_ENV, "").strip():
         return True
-    return any(
-        _declares_api_key_helper(candidate)
-        for candidate in _settings_candidates(cwd=cwd, env=environment)
-    )
+    candidates = _settings_candidates(cwd=cwd, env=environment)
+    if not project_settings:
+        # The candidates end with the two project-level files.
+        candidates = candidates[:-2]
+    return any(_declares_api_key_helper(candidate) for candidate in candidates)
 
 
 def claude_settings_env_value(
@@ -274,6 +280,7 @@ def should_send_bare(
     configured: CliBareMode = CliBareMode.AUTO,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
+    project_settings: bool = True,
 ) -> bool:
     """Decide whether this ``claude`` invocation may carry ``--bare``.
 
@@ -283,6 +290,10 @@ def should_send_bare(
         env: The environment the subprocess will see; the process
             environment when ``None``. The caller passes the child
             environment so a re-exported key (#2549) counts.
+        project_settings: Whether the CLI will load the project-level
+            settings under *cwd* (#2925). False for a call isolated from an
+            untrusted cwd, so a pull request cannot plant an ``apiKeyHelper``
+            that switches ``--bare`` on.
 
     Returns:
         True when ``--bare`` should be appended to the command line.
@@ -292,7 +303,11 @@ def should_send_bare(
         return True
     if mode is CliBareMode.NEVER:
         return False
-    return claude_api_key_available(cwd=cwd, env=env)
+    return claude_api_key_available(
+        cwd=cwd,
+        env=env,
+        project_settings=project_settings,
+    )
 
 
 def claude_cli_env(

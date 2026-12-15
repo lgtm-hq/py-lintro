@@ -17,12 +17,14 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from lintro.ai.cli_bounds import isolate_project_config
 from lintro.ai.exceptions import AIError
 from lintro.ai.review.chunk_runner import review_all_chunks
 from lintro.ai.review.custom_agent_runner import (
     CustomAgentPassRequest,
     run_custom_agent_passes,
 )
+from lintro.ai.review.enums.review_checkout import ReviewCheckout
 from lintro.ai.review.exceptions import (
     ReviewExecutionError,
     annotate_completed_chunks,
@@ -285,6 +287,41 @@ def finalize_stopped_run(
 
 
 async def execute_run(
+    *,
+    context: ReviewContext,
+    options: ReviewSessionOptions,
+    plan: ReviewRunPlan,
+    session: ReviewSession,
+) -> ReviewRunOutcome:
+    """Make the run's provider calls, isolated from an untrusted cwd's config.
+
+    Every provider call of the run (question pass, chunks, custom agents,
+    synthesis, verification) is made inside this scope. When the checkout is
+    the pull request's head (``ReviewCheckout.HEAD``, #2925) the run's working
+    directory is that head's worktree, whose files are pull-request content,
+    so every call is marked and the agent CLIs start with project
+    configuration disabled. A branch, uncommitted or no-tree run is not
+    marked: its cwd is the user's own checkout or an empty repository.
+
+    Args:
+        context: Collected review diff context (``checkout``).
+        options: Session options for the run.
+        plan: The resolved run plan.
+        session: The run's provider owner.
+
+    Returns:
+        The outcome of the run, completed or gracefully stopped.
+    """
+    with isolate_project_config(context.checkout is ReviewCheckout.HEAD):
+        return await _execute_run(
+            context=context,
+            options=options,
+            plan=plan,
+            session=session,
+        )
+
+
+async def _execute_run(
     *,
     context: ReviewContext,
     options: ReviewSessionOptions,

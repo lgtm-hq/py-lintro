@@ -36,6 +36,8 @@ __all__ = [
     "CliCallOptions",
     "bound_cli_call",
     "current_cli_call_options",
+    "isolate_project_config",
+    "project_config_isolated",
     "CallShape",
     "resolve_max_turns",
 ]
@@ -137,3 +139,42 @@ def bound_cli_call(options: CliCallOptions | None) -> Iterator[None]:
 def current_cli_call_options() -> CliCallOptions | None:
     """Return the bounds of the provider call in flight, if any."""
     return _CURRENT_CALL.get()
+
+
+#: Whether the working directory of the CLI calls in flight is untrusted
+#: (#2925): a ``lintro review --pr`` run whose cwd is a worktree of the PR
+#: head. Every file in that tree is pull-request content, so the agent CLIs
+#: must not load it as their own project configuration (memory files,
+#: settings, hooks, MCP servers). Run-scoped rather than a field of
+#: :class:`CliCallOptions`, which ``call_ai`` rebuilds for every call: the
+#: review run sets it once around all of its provider calls, and a provider
+#: call that reaches ``complete()`` without ``call_ai`` still sees it.
+_PROJECT_CONFIG_ISOLATED: ContextVar[bool] = ContextVar(
+    "lintro_cli_project_config_isolated",
+    default=False,
+)
+
+
+@contextmanager
+def isolate_project_config(active: bool) -> Iterator[None]:
+    """Mark the CLI calls issued inside the block as running in an untrusted cwd.
+
+    Args:
+        active: True when the calls' working directory holds untrusted
+            content whose project configuration the agent CLIs must ignore.
+            False leaves the calls unchanged; passing it explicitly keeps the
+            call site a single ``with`` for both kinds of run.
+
+    Yields:
+        None: The previous value is restored on exit.
+    """
+    token = _PROJECT_CONFIG_ISOLATED.set(active)
+    try:
+        yield
+    finally:
+        _PROJECT_CONFIG_ISOLATED.reset(token)
+
+
+def project_config_isolated() -> bool:
+    """Return whether the CLI call in flight must ignore project configuration."""
+    return _PROJECT_CONFIG_ISOLATED.get()
