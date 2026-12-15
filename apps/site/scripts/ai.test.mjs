@@ -77,7 +77,7 @@ describe('AI article migration', () => {
   it('preserves every legacy and corrected section in one canonical page', async () => {
     const result = await splitAiArticle(article, source);
     expect(result.pages).toHaveLength(43);
-    expect(Object.keys(result.targets)).toHaveLength(72);
+    expect(Object.keys(result.targets)).toHaveLength(73);
     const rendered = new Map();
     for (const page of result.pages) {
       const { code, metadata } = await processor.render(withoutFrontmatter(page.markdown));

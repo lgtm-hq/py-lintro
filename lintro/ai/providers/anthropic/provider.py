@@ -118,6 +118,12 @@ _READ_ONLY_TOOLS = "Read,Grep,Glob"
 #: (``LINTRO_CLI_BARE=never``, #1838).
 _PROJECT_ISOLATION_ARGS = ("--setting-sources", "user", "--strict-mcp-config")
 
+#: Before claude 2.1.211, path-specific project rules (``.claude/rules``)
+#: still loaded on demand with project settings excluded, so an isolated call
+#: needs a verified version at least this new (#2925). Only isolated calls
+#: are gated; a review of the user's own checkout keeps the contract floor.
+_ISOLATION_MIN_VERSION = (2, 1, 211)
+
 
 #: The envelope subtype the CLI reports when ``--max-turns`` stopped the loop.
 _MAX_TURNS_SUBTYPE = "error_max_turns"
@@ -534,6 +540,7 @@ class AnthropicProvider(ApiStreamingProvider):
                 cli=self._cli,
                 flags=("--setting-sources", "--strict-mcp-config"),
                 cli_name="Claude CLI",
+                min_version=_ISOLATION_MIN_VERSION,
             )
         help_text = await self._cli.help_text()
         if help_text is None or not flag_named_in(help_text.lower(), "--tools"):

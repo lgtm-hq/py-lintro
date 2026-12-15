@@ -2254,30 +2254,34 @@ holds its lock, so concurrent reviews on one clone keep their trees.
 
 #### Agent CLI isolation on `--pr` reviews
 
-The head worktree is pull-request content, read as data: lintro never executes it. It is
-also the agent CLI's working directory, and each CLI would otherwise load project
+The head worktree is pull-request content, read as data: lintro runs nothing from it. It
+is also the agent CLI's working directory, and each CLI would otherwise load project
 configuration from there, so anyone who can open the pull request could steer the
 reviewer through a `CLAUDE.md` or `AGENTS.md`, or plant hooks and MCP servers that run
-commands where the review's credentials live (#2925). When the checkout is the PR head
-(`ReviewCheckout.HEAD`), the run marks every provider call of the run as running in an
-untrusted directory, and each CLI is started as follows:
+commands where the review's credentials live (#2925). When a `--pr` run checked out the
+PR head (`ReviewCheckout.HEAD` with a head worktree), the run marks every provider call
+as running in an untrusted directory, and each CLI is started as follows:
 
-| CLI              | On a `--pr` head worktree                         | What it stops                                                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude`         | `--setting-sources user --strict-mcp-config`      | Project and local settings (hooks, `apiKeyHelper`, `env`, `enableAllProjectMcpServers`), project memory (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`) and `.mcp.json`. User and managed settings stay. |
-| `codex exec`     | `-c project_doc_max_bytes=0 --ignore-user-config` | `AGENTS.md`, and the project `.codex/config.toml` (instructions, MCP servers, hooks).                                                                                                                          |
-| `agent` (Cursor) | unchanged: the CLI has no switch for it           | Nothing. This is a known limit, described below.                                                                                                                                                               |
+| CLI              | On a `--pr` head worktree                         | What it stops                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude`         | `--setting-sources user --strict-mcp-config`      | Project and local settings (hooks, `apiKeyHelper`, `env`, `enableAllProjectMcpServers`), project memory (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`), project rules and skills, and `.mcp.json`. User and managed settings stay. |
+| `codex exec`     | `-c project_doc_max_bytes=0 --ignore-user-config` | `AGENTS.md`, and the project `.codex/config.toml` (instructions, MCP servers, hooks). Not repository skills (below).                                                                                                                      |
+| `agent` (Cursor) | unchanged: the CLI has no switch for it           | Nothing. This is a known limit, described below.                                                                                                                                                                                          |
 
 Branch and `--uncommitted` reviews run in your own checkout and are unchanged: your
-project configuration loads as before.
+project configuration loads as before. That includes a branch review whose checkout is
+the head of its range: only a `--pr` head worktree is isolated.
 
 - **Claude.** Both flags are required on these calls. A `claude` binary whose `--help`
   does not list them is refused before any session starts, as for `--tools`, rather than
-  having a flag dropped. `--bare` is still decided by `ai.providers.anthropic.cli_bare`,
-  and an `apiKeyHelper` that only the head's project settings declare no longer counts
-  as an API key, so a pull request cannot switch `--bare` on. An OAuth session
-  (`LINTRO_CLI_BARE=never`, #1838) keeps working because user settings still load.
-  Verified against claude 2.1.318 and 2.1.347 with a planted head tree.
+  having a flag dropped. So is a binary older than 2.1.211 or whose version cannot be
+  read: before 2.1.211, path-scoped and nested `.claude/rules/` files still loaded on
+  demand with project settings excluded. The floor applies to these calls only. `--bare`
+  is still decided by `ai.providers.anthropic.cli_bare`, and an `apiKeyHelper` that only
+  the head's project settings declare no longer counts as an API key, so a pull request
+  cannot switch `--bare` on. An OAuth session (`LINTRO_CLI_BARE=never`, #1838) keeps
+  working because user settings still load. Verified against claude 2.1.318 and 2.1.347
+  with a planted head tree.
 - **Codex.** `project_doc_max_bytes=0` stops the `AGENTS.md` read. The project
   `.codex/config.toml` loads only for a trusted project, but codex resolves a linked
   worktree's trust to the clone it belongs to, so a clone you trust would trust every PR
@@ -2286,6 +2290,17 @@ project configuration loads as before.
   `model_provider`, profiles and other user settings do not apply to a `--pr` review.
   Authentication still comes from `CODEX_HOME`. A `codex` binary without
   `--ignore-user-config` is refused. Verified against codex 0.159.2 and 0.177.4.
+- **Codex repository skills (known limit).** codex discovers skills under the head's
+  `.agents/skills/` from its working directory whatever the config layers say, and loads
+  a skill's instructions when the prompt names it — and the prompt carries the PR's
+  diff, so the pull request can name its own skill. codex 0.159.2 has no switch that
+  turns repository skills off: `skills.include_instructions=false` only hides the
+  catalog, and the only disable rule (`skills.config`) matches one exact skill path or
+  name, which lintro would have to predict by mirroring codex's directory walk and which
+  fails open on any mismatch. The verified exposure is prompt steering: a planted
+  skill's instructions reached the model under both isolation flags. Commands still run
+  inside `--sandbox read-only`. Whether a skill's declared MCP-server dependencies can
+  be installed without a prompt in `codex exec` was not verified.
 - **Cursor (known limit).** The `agent` CLI loads the workspace's rules, `AGENTS.md` /
   `CLAUDE.md` and project hooks files (`.cursor/hooks.json`, `.claude/settings.json`)
   and offers no option to skip them. Withholding `--trust` does not help: under

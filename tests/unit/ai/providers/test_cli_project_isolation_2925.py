@@ -16,6 +16,7 @@ import json
 import subprocess  # nosec B404 - CompletedProcess objects are constructed to drive the providers under test
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -30,12 +31,18 @@ from lintro.ai.providers.anthropic.provider import AnthropicProvider
 from lintro.ai.providers.claude_auth import should_send_bare
 from lintro.ai.providers.cursor.provider import CursorProvider
 from lintro.ai.providers.openai.provider import OpenAIProvider
+from lintro.ai.review.context.collection import collect_review_context
 from lintro.ai.review.enums.review_checkout import ReviewCheckout
 from lintro.ai.review.models.changed_file import ChangedFile
 from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.orchestrator import run_review
+from lintro.ai.review.pr_head import PrHeadWorktree
 from lintro.ai.review.session import ReviewSessionOptions
 from tests.unit.ai.conftest import patch_cli_exec
+from tests.unit.ai.review.test_pr_head_2733 import (  # noqa: F401 - fixture
+    _pr_context,
+    scratch,
+)
 
 _CLAUDE_ISOLATION = ["--setting-sources", "user", "--strict-mcp-config"]
 _CODEX_ISOLATION = ["-c", "project_doc_max_bytes=0", "--ignore-user-config"]
@@ -143,12 +150,18 @@ def _binaries_on_path() -> Iterator[None]:
         yield
 
 
-async def _claude_argv(*, isolated: bool, help_text: str = _CLAUDE_HELP) -> list[str]:
+async def _claude_argv(
+    *,
+    isolated: bool,
+    help_text: str = _CLAUDE_HELP,
+    version: str = "2.1.318 (Claude Code)",
+) -> list[str]:
     """Run one Claude CLI completion and return the argv it spawned.
 
     Args:
         isolated: Whether the call runs in an untrusted cwd.
         help_text: The fake binary's ``--help`` output.
+        version: The fake binary's ``--version`` output.
 
     Returns:
         The completion argv.
@@ -157,7 +170,7 @@ async def _claude_argv(*, isolated: bool, help_text: str = _CLAUDE_HELP) -> list
     runner = _runner(
         help_text=help_text,
         completion=_CLAUDE_COMPLETION,
-        version="2.1.318 (Claude Code)",
+        version=version,
         calls=calls,
     )
     provider = AnthropicProvider(
@@ -233,6 +246,33 @@ async def test_claude_without_the_isolation_flags_is_refused_on_a_head_worktree(
         await provider.complete("Review this diff", repo_root="/tmp/head")
 
     assert_that(calls).is_empty()
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["2.1.200 (Claude Code)", "claude dev build"],
+    ids=["below-2.1.211", "unparseable"],
+)
+async def test_claude_below_2_1_211_or_unverified_is_refused_on_a_head_worktree(
+    _binaries_on_path: None,
+    version: str,
+) -> None:
+    """Older claude loads on-demand project rules despite --setting-sources user."""
+    with pytest.raises(AINotAvailableError, match="2.1.211"):
+        await _claude_argv(isolated=True, version=version)
+
+
+async def test_claude_version_floor_admits_the_pinned_cli_and_spares_own_checkout(
+    _binaries_on_path: None,
+) -> None:
+    """2.1.318 (the CI pin) isolates; 2.1.200 still reviews the user's checkout."""
+    pinned = await _claude_argv(isolated=True, version="2.1.318 (Claude Code)")
+    own = await _claude_argv(isolated=False, version="2.1.200 (Claude Code)")
+
+    assert_that(_contains_run(pinned, _CLAUDE_ISOLATION)).is_true()
+    # The floor binds isolated calls only: an older claude is not refused for
+    # a branch review, and sends no isolation flags there.
+    assert_that(own).does_not_contain("--setting-sources", "--strict-mcp-config")
 
 
 def test_a_head_only_api_key_helper_does_not_switch_bare_on(tmp_path: Path) -> None:
@@ -327,14 +367,19 @@ async def test_cursor_argv_is_the_same_on_a_head_worktree(
     assert_that(argvs[True]).does_not_contain("--approve-mcps")
 
 
-# -- A --pr head run carries the signal -----------------------------------------
+# -- Only a --pr head worktree run carries the signal ------------------------
 
 
-def _context(*, checkout: ReviewCheckout) -> ReviewContext:
+def _context(
+    *,
+    checkout: ReviewCheckout,
+    worktree: PrHeadWorktree | None,
+) -> ReviewContext:
     """Build a one-file review context with the given checkout.
 
     Args:
         checkout: What the agent's working directory holds.
+        worktree: The PR head worktree a ``--pr`` run would carry, if any.
 
     Returns:
         The review context.
@@ -351,7 +396,8 @@ def _context(*, checkout: ReviewCheckout) -> ReviewContext:
         ),
         pr_metadata=None,
         checkout=checkout,
-        repo_root="/tmp/head",
+        repo_root=worktree.path if worktree is not None else "/tmp/own",
+        head_worktree=worktree,
     )
 
 
@@ -374,11 +420,11 @@ def _options(provider: object) -> ReviewSessionOptions:
     )
 
 
-def _review_argvs(*, checkout: ReviewCheckout) -> list[list[str]]:
+def _review_argvs(context: ReviewContext) -> list[list[str]]:
     """Run one whole review on the Claude CLI and return every call's argv.
 
     Args:
-        checkout: What the run's working directory holds.
+        context: The review context to run.
 
     Returns:
         The argv of every completion call the run made.
@@ -395,32 +441,103 @@ def _review_argvs(*, checkout: ReviewCheckout) -> list[list[str]]:
         cli_bare=CliBareMode.NEVER,
     )
     with patch_cli_exec(side_effect=runner):
-        run_review(_context(checkout=checkout), options=_options(provider))
+        run_review(context, options=_options(provider))
     return calls
 
 
-def test_a_review_run_isolates_every_claude_call_only_on_a_pr_head(
+def _isolation_per_call(context: ReviewContext) -> set[bool]:
+    """Return whether each call of a review run carried the isolation flags.
+
+    Args:
+        context: The review context to run.
+
+    Returns:
+        The distinct answers: ``{True}`` when every call was isolated.
+    """
+    argvs = _review_argvs(context)
+    assert_that(argvs).is_not_empty()
+    return {_contains_run(cmd, _CLAUDE_ISOLATION) for cmd in argvs}
+
+
+def test_a_review_run_isolates_only_a_head_checkout_with_a_worktree(
     _binaries_on_path: None,
+    tmp_path: Path,
 ) -> None:
     """End to end: every call of a PR-head run is isolated, and no other run's.
 
-    A branch or uncommitted review (``WORKTREE``), a base-side or unknown
-    checkout and a no-tree run (an empty repository lintro made) keep the
-    CLI's default configuration loading.
+    ``HEAD`` without a worktree is a local branch review of the user's own
+    checkout; a worktree under any other checkout (``NONE`` is lintro's
+    empty repository) is not PR content either.
     """
-    isolated_by_checkout = {
-        checkout: [
-            _contains_run(cmd, _CLAUDE_ISOLATION)
-            for cmd in _review_argvs(checkout=checkout)
-        ]
-        for checkout in ReviewCheckout
-    }
+    by_case: dict[str, set[bool]] = {}
+    for checkout in ReviewCheckout:
+        for with_tree in (True, False):
+            tree = tmp_path / f"{checkout}-{with_tree}"
+            tree.mkdir()
+            worktree = (
+                PrHeadWorktree(path=str(tree), repo_root="", head_oid="")
+                if with_tree
+                else None
+            )
+            context = _context(checkout=checkout, worktree=worktree)
+            by_case[f"{checkout}-{with_tree}"] = _isolation_per_call(context)
 
-    assert_that(isolated_by_checkout[ReviewCheckout.HEAD]).is_not_empty()
-    assert_that(
-        {checkout: set(flags) for checkout, flags in isolated_by_checkout.items()},
-    ).is_equal_to(
-        {checkout: {checkout is ReviewCheckout.HEAD} for checkout in ReviewCheckout},
+    assert_that(by_case).is_equal_to(
+        {
+            f"{checkout}-{with_tree}": {
+                checkout is ReviewCheckout.HEAD and with_tree,
+            }
+            for checkout in ReviewCheckout
+            for with_tree in (True, False)
+        },
     )
     # The scope ends with the run.
     assert_that(project_config_isolated()).is_false()
+
+
+def _scratch_repos(request: pytest.FixtureRequest) -> dict[str, Any]:
+    """Return the #2733 scratch clone whose origin serves ``refs/pull/1/head``.
+
+    Requested by name: the fixture is imported from ``test_pr_head_2733``,
+    and taking it as a parameter would shadow that import.
+
+    Args:
+        request: The pytest fixture request.
+
+    Returns:
+        Paths and OIDs of the scratch repositories.
+    """
+    repos: dict[str, Any] = request.getfixturevalue("scratch")
+    return repos
+
+
+def test_a_collected_local_branch_review_is_not_isolated(
+    _binaries_on_path: None,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``collect_review_context(base="HEAD^")`` is HEAD, but the user's own tree."""
+    repos = _scratch_repos(request)
+    monkeypatch.chdir(repos["work"])
+    context = collect_review_context(base="HEAD^")
+
+    assert_that(context.checkout).is_equal_to(ReviewCheckout.HEAD)
+    assert_that(_isolation_per_call(context)).is_equal_to({False})
+
+
+def test_a_collected_pr_head_worktree_review_is_isolated(
+    _binaries_on_path: None,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``collect_review_context(pr_number=...)`` checks out the head: isolated."""
+    repos = _scratch_repos(request)
+    monkeypatch.chdir(repos["work"])
+    with patch(
+        "lintro.ai.review.context.collection._collect_pr_context",
+        return_value=_pr_context(repos),
+    ):
+        context = collect_review_context(pr_number=1, repo="o/r")
+
+    assert_that(context.head_worktree).is_not_none()
+    assert_that(_isolation_per_call(context)).is_equal_to({True})

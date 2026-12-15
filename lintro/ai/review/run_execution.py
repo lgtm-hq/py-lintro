@@ -296,15 +296,17 @@ async def execute_run(
     """Make the run's provider calls, isolated from an untrusted cwd's config.
 
     Every provider call of the run (question pass, chunks, custom agents,
-    synthesis, verification) is made inside this scope. When the checkout is
-    the pull request's head (``ReviewCheckout.HEAD``, #2925) the run's working
-    directory is that head's worktree, whose files are pull-request content,
-    so every call is marked and the agent CLIs start with project
-    configuration disabled. A branch, uncommitted or no-tree run is not
-    marked: its cwd is the user's own checkout or an empty repository.
+    synthesis, verification) is made inside this scope. Only a ``--pr`` run
+    that checked out the pull request's head is marked (#2925): its cwd is
+    that head's worktree, whose files are pull-request content, so the agent
+    CLIs start with project configuration disabled. ``checkout`` alone is not
+    enough: a local branch review is ``HEAD`` too, but runs in the user's own
+    checkout, so the head worktree must exist as well. Branch, uncommitted
+    and no-tree runs keep the CLIs' configuration.
 
     Args:
-        context: Collected review diff context (``checkout``).
+        context: Collected review diff context (``checkout``,
+            ``head_worktree``).
         options: Session options for the run.
         plan: The resolved run plan.
         session: The run's provider owner.
@@ -312,7 +314,10 @@ async def execute_run(
     Returns:
         The outcome of the run, completed or gracefully stopped.
     """
-    with isolate_project_config(context.checkout is ReviewCheckout.HEAD):
+    pr_head_cwd = (
+        context.checkout is ReviewCheckout.HEAD and context.head_worktree is not None
+    )
+    with isolate_project_config(pr_head_cwd):
         return await _execute_run(
             context=context,
             options=options,

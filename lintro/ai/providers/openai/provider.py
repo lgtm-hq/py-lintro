@@ -90,7 +90,10 @@ _CODEX_BIN = OPENAI_CLI_BINARY
 #: no project is trusted. The cost is that the user's own ``config.toml``
 #: (model provider, profiles) is not read either on these calls; auth still
 #: comes from ``CODEX_HOME``. Verified against codex 0.159.2 (the pinned
-#: image) and 0.177.4 with a planted head tree.
+#: image) and 0.177.4 with a planted head tree. Not covered: codex discovers
+#: the head's ``.agents/skills`` from the cwd whatever the config layers say,
+#: and has no switch that turns repository skills off; documented as a known
+#: limit in docs/ai-features.md.
 _PROJECT_ISOLATION_ARGS = (
     "-c",
     "project_doc_max_bytes=0",

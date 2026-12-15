@@ -590,8 +590,10 @@ def read_file_at_head(
     This read goes to git objects, not to a checkout: the content comes from
     the local git object store when it is present, and from the GitHub
     contents API otherwise. On ``--pr`` the agent separately reads the PR head
-    as data in a temporary worktree (#2733); nothing in it is executed, and
-    the agent CLIs run there with project configuration disabled (#2925).
+    as data in a temporary worktree (#2733). Lintro runs nothing from it,
+    and the Claude and Codex CLIs run there with project configuration
+    disabled (#2925). The Cursor CLI cannot be isolated and may run hooks the
+    head declares; see "Agent CLI isolation" in docs/ai-features.md.
 
     Args:
         path: Repository-relative path to read.
