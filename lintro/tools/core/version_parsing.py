@@ -16,6 +16,11 @@ from packaging.version import InvalidVersion, Version
 from lintro.enums.probe_failure import ProbeFailure
 from lintro.enums.tool_name import ToolName, normalize_tool_name
 from lintro.tools.core.manifest_models import KnownBadVersion
+from lintro.tools.core.npm_package_version import (
+    locate_executable,
+    package_json_source,
+    resolve_npm_package_version,
+)
 
 # Import actual implementations from version_checking with aliases
 # to avoid name conflicts
@@ -583,6 +588,139 @@ def _readable_version(version: str | None) -> str | None:
     return version
 
 
+def _probe_current_version(
+    info: ToolVersionInfo,
+    command: list[str],
+    *,
+    parser_tool_name: str | ToolName,
+    append_version: bool,
+    cwd: str | Path | None,
+) -> bool:
+    """Run a tool's version command and record the version it prints.
+
+    Args:
+        info: Result being built; receives the version or the failure.
+        command: Command prefix for the tool.
+        parser_tool_name: Name selecting the tool's version parser.
+        append_version: Whether to append ``--version`` to *command*.
+        cwd: Execution directory for project-local resolution.
+
+    Returns:
+        True when a readable version was recorded.
+    """
+    tool_name = info.name
+    version_cmd = command if not append_version else [*command, "--version"]
+
+    # The npx fallback probe gets the same preload-free environment as the
+    # real run, so a NODE_OPTIONS preload cannot fake the version (#3460).
+    run_env = npx_child_env(version_cmd, get_subprocess_env())
+
+    result = _run_probe_with_retry(
+        version_cmd,
+        get_version_check_timeout(),
+        env=run_env,
+        cwd=cwd,
+    )
+
+    if result.returncode != 0:
+        info.probe_failed = True
+        info.error_message = f"Command failed: {' '.join(version_cmd)}"
+        logger.debug(
+            f"[VersionCheck] Failed to get version for {tool_name}: "
+            f"{info.error_message}",
+        )
+        return False
+
+    output = result.stdout + result.stderr
+    info.current_version = _readable_version(
+        extract_version_from_output(output, parser_tool_name),
+    )
+    if info.current_version:
+        return True
+    info.parse_failed = True
+    info.error_message = (
+        f"Could not read a version from the output of "
+        f"`{' '.join(version_cmd)}`, which printed "
+        f"{printed_output_excerpt(output)}"
+    )
+    logger.debug(
+        f"[VersionCheck] Failed to parse version for {tool_name}: "
+        f"{info.error_message}",
+    )
+    return False
+
+
+def _package_json_executable(
+    command: list[str],
+    *,
+    cwd: str | Path | None,
+) -> str | None:
+    """Locate the executable whose ``package.json`` holds the version.
+
+    A bare name resolves the way a run does, project ``node_modules/.bin``
+    first and then ``PATH``, but never through ``bunx``/``npx``: a registry
+    runner is not an install, and nothing is spawned to ask it.
+
+    Args:
+        command: Resolved command prefix, or the manifest's bare name.
+        cwd: Execution directory for project-local resolution.
+
+    Returns:
+        The executable's path, or None when the tool is not installed.
+    """
+    if command and Path(command[0]).name == command[0]:
+        from lintro.tools.core.command_builders import find_installed_node_command
+
+        installed = find_installed_node_command(
+            command[0],
+            start=Path(cwd) if cwd is not None else None,
+        )
+        command = installed if installed is not None else command
+    return locate_executable(command)
+
+
+def _read_package_json_version(
+    info: ToolVersionInfo,
+    command: list[str],
+    *,
+    package: str,
+    cwd: str | Path | None,
+) -> bool:
+    """Record the version an npm tool's own ``package.json`` declares (#3758).
+
+    Args:
+        info: Result being built; receives the version or the failure.
+        command: Resolved command prefix, or the manifest's bare name.
+        package: npm package whose ``package.json`` is read.
+        cwd: Execution directory for project-local resolution.
+
+    Returns:
+        True when a readable version was recorded. A missing executable is
+        a missing binary; metadata that cannot be read is an unreadable
+        version, never a pass.
+    """
+    executable = _package_json_executable(command, cwd=cwd)
+    if executable is None:
+        info.probe_failed = True
+        info.probe_failure = ProbeFailure.BINARY_MISSING
+        info.error_message = f"{command[0] if command else package} is not installed"
+        return False
+    info.binary_path = info.binary_path or executable
+    info.current_version = _readable_version(
+        resolve_npm_package_version(executable, package),
+    )
+    if info.current_version:
+        return True
+    info.parse_failed = True
+    info.error_message = (
+        f"Could not read the {package} version from the package.json of "
+        f"{executable}; lintro does not ask `{package} --version`, which "
+        f"reports another package's version"
+    )
+    logger.debug(f"[VersionCheck] {info.name}: {info.error_message}")
+    return False
+
+
 def check_tool_version(
     tool_name: str,
     command: list[str],
@@ -649,6 +787,7 @@ def check_tool_version(
     install_component = None
     channel_override = None
     known_bad: tuple[KnownBadVersion, ...] = ()
+    package_source: str | None = None
     from lintro.tools.core.tool_registry import ManifestRegistry
 
     # A manifest that does not load (for example a malformed known-bad entry)
@@ -665,6 +804,7 @@ def check_tool_version(
                 install_component = manifest_tool.install_component
                 channel_override = manifest_tool.update_channel
                 known_bad = manifest_tool.known_bad_versions
+                package_source = package_json_source(manifest_tool)
                 break
     except (OSError, KeyError, RuntimeError, ValueError):
         pass
@@ -680,49 +820,27 @@ def check_tool_version(
     info.binary_path = str(channel_path) if channel_path is not None else None
 
     try:
-        # Run the tool with --version flag (unless caller already included it)
-        version_cmd = command if not append_version else [*command, "--version"]
-
-        # The npx fallback probe gets the same preload-free environment as the
-        # real run, so a NODE_OPTIONS preload cannot fake the version (#3460).
-        run_env = npx_child_env(version_cmd, get_subprocess_env())
-
-        result = _run_probe_with_retry(
-            version_cmd,
-            get_version_check_timeout(),
-            env=run_env,
-            cwd=cwd,
-        )
-
-        if result.returncode != 0:
-            info.probe_failed = True
-            info.error_message = f"Command failed: {' '.join(version_cmd)}"
-            logger.debug(
-                f"[VersionCheck] Failed to get version for {tool_name}: "
-                f"{info.error_message}",
+        if package_source is not None:
+            # The tool's own package.json, never its --version (#3758).
+            found = _read_package_json_version(
+                info,
+                command,
+                package=package_source,
+                cwd=cwd,
             )
-            return info
-
-        # Extract version from output
-        output = result.stdout + result.stderr
-        parser_tool_name: str | ToolName = (
-            normalized_tool_name if normalized_tool_name is not None else tool_name
-        )
-        info.current_version = _readable_version(
-            extract_version_from_output(output, parser_tool_name),
-        )
-
-        if not info.current_version:
-            info.parse_failed = True
-            info.error_message = (
-                f"Could not read a version from the output of "
-                f"`{' '.join(version_cmd)}`, which printed "
-                f"{printed_output_excerpt(output)}"
+        else:
+            found = _probe_current_version(
+                info,
+                command,
+                parser_tool_name=(
+                    normalized_tool_name
+                    if normalized_tool_name is not None
+                    else tool_name
+                ),
+                append_version=append_version,
+                cwd=cwd,
             )
-            logger.debug(
-                f"[VersionCheck] Failed to parse version for {tool_name}: "
-                f"{info.error_message}",
-            )
+        if not found or not info.current_version:
             return info
 
         # Compare versions

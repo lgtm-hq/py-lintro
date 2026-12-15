@@ -294,7 +294,7 @@ def test_check_tool_vue_tsc_bash_wrapper_uses_vue_tsc_binary() -> None:
         install_type="npm",
         install_package="vue-tsc",
         install_bin="vue-tsc",
-        version_command=("bash", "scripts/ci/resolve-vue-tsc-version.sh"),
+        version_command=("bash", "scripts/ci/print-tool-version.sh"),
     )
     ctx = _make_context()
 

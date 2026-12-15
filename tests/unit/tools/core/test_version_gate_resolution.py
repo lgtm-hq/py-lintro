@@ -226,7 +226,8 @@ def test_vue_tsc_definition_does_not_resolve_from_the_process_directory(
 
     version_command = plugin.definition.version_command
 
-    assert_that(version_command).is_equal_to(["vue-tsc", "--version"])
+    # The executable only: its version comes from package.json (#3758).
+    assert_that(version_command).is_equal_to(["vue-tsc"])
     assert_that(resolutions).is_empty()
 
 

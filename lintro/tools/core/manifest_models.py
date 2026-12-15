@@ -133,6 +133,10 @@ class ManifestTool:
             ``min_version``.
         companions: npm packages installed with the tool, each at a pinned
             version (npm tools only).
+        version_source: Where the installed version is read from instead of
+            the ``version_command`` output. ``"npm-package-json"`` reads the
+            tool's own ``package.json`` and never runs the tool (#3758);
+            None runs ``version_command``.
     """
 
     name: str
@@ -150,6 +154,7 @@ class ManifestTool:
     tags: tuple[str, ...] = field(default_factory=tuple)
     known_bad_versions: tuple[KnownBadVersion, ...] = field(default_factory=tuple)
     companions: tuple[CompanionPackage, ...] = field(default_factory=tuple)
+    version_source: str | None = None
 
 
 @dataclass(frozen=True)

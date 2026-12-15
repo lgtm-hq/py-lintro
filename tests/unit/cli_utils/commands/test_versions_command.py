@@ -264,7 +264,7 @@ def test_check_tool_version_hyphenated_name_uses_manifest_bin() -> None:
     def fake_which(name: str) -> str | None:
         mapping = {
             "bash": "/bin/bash",
-            "vue-tsc": "/proj/node_modules/.bin/vue-tsc",
+            "svelte-check": "/proj/node_modules/.bin/svelte-check",
         }
         return mapping.get(name)
 
@@ -280,9 +280,9 @@ def test_check_tool_version_hyphenated_name_uses_manifest_bin() -> None:
             stderr="",
         )
         info = check_tool_version(
-            "vue-tsc",
-            ["bash", "scripts/ci/resolve-vue-tsc-version.sh"],
+            "svelte-check",
+            ["bash", "scripts/ci/print-tool-version.sh"],
             append_version=False,
         )
 
-    assert_that(info.binary_path).is_equal_to("/proj/node_modules/.bin/vue-tsc")
+    assert_that(info.binary_path).is_equal_to("/proj/node_modules/.bin/svelte-check")

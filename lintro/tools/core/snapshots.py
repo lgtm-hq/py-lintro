@@ -39,6 +39,10 @@ from lintro.tools.core.node_fallback import (
     registry_fallback_spec,
     split_npm_spec,
 )
+from lintro.tools.core.npm_package_version import (
+    package_json_source,
+    package_json_stamp,
+)
 from lintro.utils.tool_snapshots import (
     SnapshotProvider,
     register_snapshot_provider,
@@ -101,6 +105,24 @@ def _manifest_tool(name: str) -> ManifestTool | None:
         if alias in registry:
             return registry.get(alias)
     return None
+
+
+def _version_source_stamp(name: str, binary_path: str) -> str:
+    """Fingerprint the metadata a tool's version is read from, if any.
+
+    Args:
+        name: Tool name.
+        binary_path: Resolved executable.
+
+    Returns:
+        :func:`package_json_stamp` for a tool whose version comes from its
+        ``package.json`` (#3758); an empty string for every other tool.
+    """
+    manifest = _manifest_tool(name) if binary_path else None
+    package = package_json_source(manifest) if manifest is not None else None
+    if package is None:
+        return ""
+    return package_json_stamp(binary_path, package)
 
 
 def get_executable_command(
@@ -223,6 +245,9 @@ def _is_cached_snapshot_fresh(snap: ToolSnapshot, *, search_root: Path) -> bool:
         return snap.cache_key_matches(
             binary_path=snap.binary_path,
             binary_mtime=_binary_mtime(snap.binary_path),
+        ) and snap.version_source_stamp == _version_source_stamp(
+            snap.name,
+            snap.binary_path,
         )
     from lintro.tools import tool_manager
 
@@ -553,6 +578,7 @@ def probe_tool(
         binary_path=binary_path,
         binary_mtime=binary_mtime,
         command=tuple(command),
+        version_source_stamp=_version_source_stamp(name, binary_path),
     )
     return _snapshot_from_version(snapshot, version_info, remediation)
 
