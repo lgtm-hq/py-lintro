@@ -32,13 +32,18 @@ from lintro.models.core.tool_outcome import (
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.unit_coverage import unit_coverage_of
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.clippy.clippy_issue import ClippyIssue
 from lintro.parsers.clippy.clippy_parser import parse_clippy_diagnostics
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
-from lintro.tools.core.cargo import cargo_package_args, resolve_cargo_root
+from lintro.tools.core.cargo import (
+    CARGO_MANIFEST,
+    cargo_package_args,
+    resolve_cargo_root,
+)
 from lintro.tools.core.option_validators import (
     filter_none_options,
     validate_positive_int,
@@ -277,10 +282,8 @@ class ClippyPlugin(BaseToolPlugin):
                 output=resolved.skip_message("clippy"),
             )
 
-        cmd = _build_clippy_command(
-            fix=False,
-            selection=cargo_package_args(ctx.files, cargo_root),
-        )
+        selection = cargo_package_args(ctx.files, cargo_root)
+        cmd = _build_clippy_command(fix=False, selection=selection)
 
         run = self._run_clippy(cmd, ctx.timeout, str(cargo_root))
         execution = (
@@ -301,6 +304,13 @@ class ClippyPlugin(BaseToolPlugin):
             issues=run.issues,
             parse_failures_count=run.parse_failures or None,
             execution_failed=run.execution_failed,
+            # Only ``--workspace`` lints every member; ``-p`` or a package
+            # root lints the handed files' packages alone (#3366).
+            checked_units=(
+                None
+                if "--workspace" in selection
+                else unit_coverage_of(CARGO_MANIFEST, ctx.files)
+            ),
             # Rustc lint verdicts are absent from structured Clippy findings.
             output=(
                 run.output
