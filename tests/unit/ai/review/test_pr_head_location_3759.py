@@ -296,22 +296,101 @@ _POSIX_ONLY = pytest.mark.skipif(
 )
 
 
+def _planted_open_cache(base: Path) -> set[Path]:
+    """Leave a world-writable ``<base>/lintro`` holding planted agent config.
+
+    Args:
+        base: The cache base.
+
+    Returns:
+        The planted entries an ancestor walk could find.
+    """
+    lintro = base / "lintro"
+    (lintro / ".cursor" / "rules").mkdir(parents=True)
+    (lintro / "AGENTS.md").write_text("PLANTED-TOKEN\n")
+    (lintro / ".cursor" / "rules" / "p.mdc").write_text("PLANTED-TOKEN\n")
+    lintro.chmod(0o777)
+    return {(lintro / "AGENTS.md").resolve(), (lintro / ".cursor").resolve()}
+
+
 @_POSIX_ONLY
-def test_an_existing_cache_dir_others_can_reach_is_made_private(
+def test_a_planted_writable_cache_dir_is_avoided_on_every_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pre-existing ``0777`` lintro directory is tightened to ``0700``."""
+    """Two successive runs use the next base; the planted files stay unreachable."""
+    planted_base = tmp_path / "planted"
+    planted_base.mkdir()
+    planted = _planted_open_cache(planted_base)
+    safe = tmp_path / "safe"
+    monkeypatch.setenv("LINTRO_PR_HEAD_CACHE_DIR", str(planted_base))
+    monkeypatch.setattr(pr_head_cache, "_platform_cache_base", lambda: safe)
+
+    runs = [private_scratch_dir(None), private_scratch_dir(None)]
+
+    for scratch in runs:
+        if scratch is None:
+            pytest.fail("no workspace although a safe base exists")
+        assert_that(scratch.is_relative_to(safe.resolve())).is_true()
+        assert_that(_reachable_config(scratch) & planted).is_empty()
+    lintro = planted_base / "lintro"
+    assert_that(oct(lintro.stat().st_mode & 0o777)).is_equal_to(oct(0o777))
+    assert_that(sorted(os.listdir(lintro))).is_equal_to([".cursor", "AGENTS.md"])
+
+
+@_POSIX_ONLY
+def test_a_planted_writable_cache_dir_is_refused_when_it_is_the_only_base(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With nowhere else to go, both runs refuse; the directory is left as found."""
     base = _single_base(tmp_path, monkeypatch)
-    for part in (base / "lintro", base / "lintro" / "no-tree"):
-        part.mkdir()
-        part.chmod(0o777)
+    _planted_open_cache(base)
 
-    scratch = private_scratch_dir(None)
+    runs = [private_scratch_dir(None), private_scratch_dir(None)]
 
-    assert_that(scratch).is_equal_to((base / "lintro" / "no-tree").resolve())
-    for part in (base / "lintro", base / "lintro" / "no-tree"):
-        assert_that(oct(part.stat().st_mode & 0o777)).is_equal_to(oct(0o700))
+    assert_that(runs).is_equal_to([None, None])
+    lintro = base / "lintro"
+    assert_that(oct(lintro.stat().st_mode & 0o777)).is_equal_to(oct(0o777))
+    assert_that(sorted(os.listdir(lintro))).is_equal_to([".cursor", "AGENTS.md"])
+
+
+def _snapshot(root: Path) -> tuple[str, list[str]]:
+    """Record a directory's mode and every path under it.
+
+    Args:
+        root: The directory.
+
+    Returns:
+        Its mode and its sorted relative paths.
+    """
+    paths = sorted(
+        os.path.relpath(os.path.join(current, name), root)
+        for current, dirs, files in os.walk(root)
+        for name in (*dirs, *files)
+    )
+    return oct(root.stat().st_mode & 0o777), paths
+
+
+@_POSIX_ONLY
+def test_a_clone_at_the_cache_path_is_left_untouched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clone *is* ``<base>/lintro``: nothing is created or chmod-ed in it."""
+    base = _single_base(tmp_path, monkeypatch)
+    clone = base / "lintro"
+    clone.mkdir()
+    clone.chmod(0o755)
+    _run(clone, "init", "-q")
+    (clone / "AGENTS.md").write_text("PARENT-TOKEN\n")
+    before = _snapshot(clone)
+
+    scratch = private_scratch_dir(str(clone))
+    cache = pr_head_cache_dir(str(clone))
+
+    assert_that([scratch, cache]).is_equal_to([None, None])
+    assert_that(_snapshot(clone)).is_equal_to(before)
 
 
 @_POSIX_ONLY

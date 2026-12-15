@@ -145,17 +145,21 @@ def _safe_base(base: Path) -> bool:
 
 
 def _own_dir(path: Path) -> bool:
-    """Create or check one lintro-owned directory: a real, private directory.
+    """Create or check one lintro-owned directory: a real directory of the user's.
 
     Checked with ``lstat``, so a symlink at the path is refused rather than
-    followed. An existing directory of the user's that others can reach is
-    tightened to ``0700``; one that belongs to someone else is refused.
+    followed. A directory this call creates is private (``0700``). An
+    existing one is never changed: if someone else owns it, or group or
+    others could write to it, anything could already be planted in it (an
+    ``AGENTS.md`` that an agent CLI's ancestor lookup would read), so it is
+    refused rather than tightened.
 
     Args:
         path: The directory.
 
     Returns:
-        True when *path* is now a private directory of the user's.
+        True when *path* is a directory of the user's that only the user
+        can write.
     """
     with contextlib.suppress(FileExistsError):
         path.mkdir(mode=0o700)
@@ -165,14 +169,14 @@ def _own_dir(path: Path) -> bool:
         return False
     if not _POSIX:
         return True
-    if info.st_uid != os.getuid():
-        logger.warning("{} is not yours; refusing it for a review workspace.", path)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+        logger.warning(
+            "{} is not yours or others can write to it, so it may hold planted "
+            "files; refusing it for a review workspace. Remove it to let lintro "
+            "recreate it privately.",
+            path,
+        )
         return False
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        path.chmod(stat.S_IRWXU)  # owner only: tightening, never loosening
-        if stat.S_IMODE(os.lstat(path).st_mode) & 0o077:
-            logger.warning("Cannot make {} private; refusing it.", path)
-            return False
     return True
 
 
@@ -204,7 +208,7 @@ def private_dir(parts: tuple[str, ...], *, repo_root: str | None) -> Path | None
     workspace, so the two cannot drift apart (#3759). Each base from
     :func:`_cache_bases` is tried in turn; a base, or the directory under
     it, that lies inside a working tree of the repository is skipped before
-    anything is created there.
+    anything is created or changed there, and checked again once created.
 
     Args:
         parts: The components lintro owns below the base.
@@ -216,13 +220,17 @@ def private_dir(parts: tuple[str, ...], *, repo_root: str | None) -> Path | None
     """
     for base in _cache_bases():
         try:
-            if repo_root and _inside_a_working_tree(
-                Path(os.path.realpath(base)),
-                repo_root,
+            # Checked before anything is created or changed: the base, and
+            # the directory lintro would create under it, resolved as far as
+            # they exist (the clone itself could sit at ``<base>/lintro``).
+            candidates = (base, base.joinpath(*parts))
+            if repo_root and any(
+                _inside_a_working_tree(Path(os.path.realpath(path)), repo_root)
+                for path in candidates
             ):
                 logger.warning(
-                    "The review cache base {} is inside a working tree of the "
-                    "repository; not using it.",
+                    "The review cache under {} would be inside a working tree "
+                    "of the repository; not using it.",
                     base,
                 )
                 continue
