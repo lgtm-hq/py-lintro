@@ -114,8 +114,12 @@ def build_ruff_check_command(
     # Fix options
     if fix:
         cmd.append("--fix")
-        if tool.options.get("unsafe_fixes"):
-            cmd.append("--unsafe-fixes")
+        # Unset (the default) passes neither flag, so Ruff's own
+        # ``unsafe-fixes`` setting decides and Ruff's default is safe fixes
+        # only. An explicit lintro option overrides that setting (#3745).
+        unsafe_fixes = tool.options.get("unsafe_fixes")
+        if unsafe_fixes is not None:
+            cmd.append("--unsafe-fixes" if unsafe_fixes else "--no-unsafe-fixes")
         if tool.options.get("show_fixes"):
             cmd.append("--show-fixes")
         if tool.options.get("fix_only"):

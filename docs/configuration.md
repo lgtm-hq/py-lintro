@@ -2432,6 +2432,33 @@ exclude = [".git", "__pycache__", ".venv"]
 select = ["E", "W", "F", "I", "N", "D"]
 ```
 
+**Unsafe fixes.** `lintro format` applies Ruff's safe fixes only. Ruff marks a fix
+unsafe when it can change what the code does, such as deleting an unused local
+assignment (`F841`). Those findings stay in the file and are reported as remaining and
+not auto-fixable, with a hint to opt in. To apply unsafe fixes, set the Lintro option:
+
+```bash
+lintro format --tools ruff --tool-options ruff:unsafe_fixes=True
+```
+
+```toml
+[tool.lintro.ruff]
+unsafe_fixes = true
+```
+
+Or set Ruff's own `unsafe-fixes = true` in `[tool.ruff]` or `ruff.toml`. Precedence,
+from highest:
+
+1. `--tool-options ruff:unsafe_fixes=...`
+2. `unsafe_fixes` under `[tool.lintro.ruff]` (or `tools.ruff` in `.lintro-config.yaml`)
+3. Ruff's own `unsafe-fixes` setting, read by Ruff itself
+
+A Lintro value of `true` passes `--unsafe-fixes` and `false` passes `--no-unsafe-fixes`,
+so either overrides Ruff's setting. Leave it unset to let Ruff's setting decide. With
+neither set, Ruff applies safe fixes only. Lintro never runs `--unsafe-fixes` to find
+out which findings an unsafe fix would remove. It reads that from the fix applicability
+in Ruff's report.
+
 If Ruff cannot run, for example because it cannot parse `pyproject.toml`, it exits 2 and
 prints only its own error. `lintro format --tools ruff` then fails the run as an
 execution error that quotes Ruff's message. It does not report "No fixes applied." and
