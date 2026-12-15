@@ -122,14 +122,11 @@ class PytestConfiguration:
             **{k: v for k, v in kwargs.items() if k in config_fields},
         )
 
-        # Set default junitxml if auto_junitxml is enabled and junitxml not
-        # explicitly set
-        junitxml = kwargs.get("junitxml")
-        auto_junitxml = kwargs.get("auto_junitxml")
-        if junitxml is None and (auto_junitxml is None or auto_junitxml):
-            junitxml = "report.xml"
-            kwargs = kwargs.copy()
-            kwargs["junitxml"] = junitxml
+        # No default JUnit path is stored here. The command builder adds
+        # report.xml when neither junitxml nor auto_junitxml=False is set;
+        # storing it made every later set_options call (include_venv, the
+        # CLI's exclude) replace an explicit junitxml or auto_junitxml=False
+        # with report.xml (#3676).
 
         # Update the dataclass fields
         for key, value in kwargs.items():

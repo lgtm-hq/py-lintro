@@ -153,7 +153,9 @@ class YamllintPlugin(BaseToolPlugin):
                 ),
                 "config_data": RULE,
                 "strict": RUN.because(
-                    "whether warnings fail the run is lintro's gating policy",
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
                 ),
                 "relaxed": RULE.because(
                     "a rule set; its native spelling is extends: relaxed",

@@ -389,7 +389,11 @@ class MypyPlugin(BaseToolPlugin):
 
         # Load mypy config first (needed to determine paths and excludes)
         base_dir = Path.cwd()
-        config_data, config_path = load_mypy_config(base_dir=base_dir)
+        selected = merged_options.get("config_file")
+        config_data, config_path = load_mypy_config(
+            base_dir=base_dir,
+            config_file=Path(str(selected)) if selected else None,
+        )
         self._config_data, self._config_path = config_data, config_path
         if config_path:
             logger.debug("Discovered mypy config at {}", config_path)

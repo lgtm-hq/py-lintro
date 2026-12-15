@@ -67,7 +67,7 @@ def test_each_kind_names_where_the_option_belongs() -> None:
     ]
     assert_that(rows).is_equal_to(
         [
-            "`deadline` | run | `--tool-options probe:deadline=…` | means two things",
+            "`deadline` | run | Not `tools.probe`; see why | means two things",
             "`jobs` | run | `tools.probe.jobs` |",
             "`rules` | rule | `.probe.toml` |",
             "`skip` | rule-without-native-home | `tools.probe.skip` | "

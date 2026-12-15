@@ -134,23 +134,25 @@ def test_cppcheck_rules_without_native_home_come_from_yaml(project: Path) -> Non
     assert_that(argv).contains("--std=c11", "--inconclusive")
 
 
-def test_hadolint_threshold_applies_and_rule_list_stays_native(project: Path) -> None:
-    """Apply the gating threshold from YAML and leave the rule list out.
+def test_shellcheck_threshold_applies_and_rule_list_stays_native(
+    project: Path,
+) -> None:
+    """Apply the reporting threshold from YAML and leave the rule list out.
 
     Args:
         project: Isolated config path.
     """
     project.write_text(
-        "tools:\n  hadolint:\n    failure_threshold: error\n    ignore: [DL3006]\n",
+        "tools:\n  shellcheck:\n    severity: error\n    exclude: [SC2086]\n",
     )
-    argv = _configured("hadolint")._build_command()
-    assert_that(_flag_value(argv, "--failure-threshold")).is_equal_to("error")
-    assert_that(argv).does_not_contain("DL3006")
+    argv = _configured("shellcheck")._build_command()
+    assert_that(_flag_value(argv, "--severity")).is_equal_to("error")
+    assert_that(argv).does_not_contain("SC2086")
     findings = tool_option_diagnostics(load_config())
     assert_that([item["location"] for item in findings]).is_equal_to(
-        ["tools.hadolint.ignore"],
+        ["tools.shellcheck.exclude"],
     )
-    assert_that(findings[0]["message"]).contains("a rule", ".hadolint.yaml")
+    assert_that(findings[0]["message"]).contains("a rule", ".shellcheckrc")
 
 
 def test_rule_key_names_the_native_config(project: Path) -> None:

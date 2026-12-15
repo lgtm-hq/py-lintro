@@ -154,7 +154,11 @@ class CommitlintPlugin(BaseToolPlugin):
             default_timeout=COMMITLINT_DEFAULT_TIMEOUT,
             option_kinds={
                 "timeout": RUN,
-                "message_from": RUN,
+                "message_from": RUN.because(
+                    "lintro reads stdin before it loads .lintro-config.yaml; "
+                    "pass --tool-options commitlint:message_from=stdin",
+                    cli_only=True,
+                ),
             },
         )
 

@@ -38,7 +38,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 from lintro.enums.execution_class import ExecutionClass
 from lintro.enums.option_kind import OptionKind
@@ -100,9 +101,9 @@ class OptionSpec:
         kind: Whether lintro or the tool owns the option.
         reason: One line explaining a judgement call. Required for a rule
             without a native home and for a ``cli_only`` option.
-        cli_only: The option cannot be set under ``tools.<name>`` even
-            though it is lintro's; it stays reachable through
-            ``--tool-options``. ``reason`` says why.
+        cli_only: The option is lintro's but is not read from
+            ``tools.<name>``, because it is not wired, not safe or set
+            elsewhere there. ``reason`` says why and what to use instead.
     """
 
     kind: OptionKind
@@ -257,27 +258,50 @@ class ToolDefinition:
     def __post_init__(self) -> None:
         """Validate tool definition and derive its YAML run options.
 
+        ``option_kinds`` is copied into a read-only mapping, so a caller that
+        later mutates its own dict cannot leave ``run_options`` stale.
+        ``dataclasses.replace`` passes the derived ``run_options`` back in,
+        which is accepted because it matches the classification.
+
         Raises:
-            ValueError: If name is empty, or ``run_options`` is given next to
+            ValueError: If name is empty, or ``run_options`` disagrees with
                 ``option_kinds``, which then is the only declaration.
         """
         if not self.name:
             raise ValueError("Tool name cannot be empty")
-        if not self.option_kinds:
+        kinds = MappingProxyType(dict(self.option_kinds))
+        object.__setattr__(self, "option_kinds", kinds)
+        if not kinds:
             return
-        if self.run_options != COMMON_RUN_OPTIONS:
-            raise ValueError(
-                f"{self.name}: declare run options in option_kinds, " "not run_options",
-            )
-        object.__setattr__(
-            self,
-            "run_options",
-            frozenset(
-                name
-                for name, spec in self.option_kinds.items()
-                if spec.applies_from_yaml
-            ),
+        derived = frozenset(
+            name for name, spec in kinds.items() if spec.applies_from_yaml
         )
+        if self.run_options not in (COMMON_RUN_OPTIONS, derived):
+            raise ValueError(
+                f"{self.name}: declare run options in option_kinds, not run_options",
+            )
+        object.__setattr__(self, "run_options", derived)
+
+    def __getstate__(self) -> dict[str, object]:
+        """Return picklable state; a read-only mapping cannot be pickled.
+
+        Returns:
+            The instance fields, with ``option_kinds`` as a plain dict.
+        """
+        state = dict(self.__dict__)
+        state["option_kinds"] = dict(self.option_kinds)
+        return state
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        """Restore a pickled or deep-copied definition.
+
+        Args:
+            state: Fields produced by :meth:`__getstate__`.
+        """
+        for name, value in state.items():
+            object.__setattr__(self, name, value)
+        kinds = cast("Mapping[str, OptionSpec]", state["option_kinds"])
+        object.__setattr__(self, "option_kinds", MappingProxyType(dict(kinds)))
 
     @property
     def is_advisory(self) -> bool:

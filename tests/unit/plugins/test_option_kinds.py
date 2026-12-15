@@ -1,5 +1,6 @@
 """Every per-tool option is classified as a run option or a rule (#3676)."""
 
+import copy
 import dataclasses
 import inspect
 from typing import Any
@@ -131,15 +132,54 @@ def test_definition_keeps_run_options_for_unclassified_plugins() -> None:
     assert_that(sorted(definition.run_options)).is_equal_to(["jobs", "timeout"])
 
 
-def test_definition_rejects_two_declarations() -> None:
-    """Refuse run_options next to option_kinds, which is then the only source."""
+def test_definition_rejects_run_options_that_disagree() -> None:
+    """Refuse run_options that contradict option_kinds, the only source."""
     with pytest.raises(ValueError, match="declare run options in option_kinds"):
         ToolDefinition(
             name="probe",
             description="Probe",
             run_options=frozenset({"timeout", "jobs"}),
-            option_kinds={"timeout": RUN, "jobs": RUN},
+            option_kinds={"timeout": RUN, "jobs": RULE},
         )
+
+
+def _classified() -> ToolDefinition:
+    """Build a definition whose derived run options are not the default.
+
+    Returns:
+        A classified probe definition.
+    """
+    return ToolDefinition(
+        name="probe",
+        description="Probe",
+        option_kinds={"timeout": RUN, "jobs": RUN, "rules": RULE},
+    )
+
+
+def test_replace_keeps_a_classified_definition_working() -> None:
+    """Allow dataclasses.replace for a change that leaves options alone."""
+    copy = dataclasses.replace(_classified(), description="Renamed")
+    assert_that(copy.description).is_equal_to("Renamed")
+    assert_that(sorted(copy.run_options)).is_equal_to(["jobs", "timeout"])
+
+
+def test_option_kinds_is_a_read_only_snapshot() -> None:
+    """Keep run_options in step when the caller's dict changes later."""
+    kinds = {"timeout": RUN, "jobs": RUN}
+    definition = ToolDefinition(name="probe", description="Probe", option_kinds=kinds)
+    kinds["jobs"] = RULE
+    assert_that(definition.option_kinds["jobs"]).is_equal_to(RUN)
+    with pytest.raises(TypeError):
+        definition.option_kinds["jobs"] = RULE  # type: ignore[index]
+
+
+def test_classified_definition_survives_deepcopy() -> None:
+    """Deep-copy a definition holding a read-only mapping."""
+    restored = copy.deepcopy(_classified())
+    assert_that(dict(restored.option_kinds)).is_equal_to(
+        dict(_classified().option_kinds),
+    )
+    assert_that(sorted(restored.run_options)).is_equal_to(["jobs", "timeout"])
 
 
 @pytest.mark.parametrize(

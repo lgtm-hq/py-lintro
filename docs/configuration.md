@@ -387,21 +387,43 @@ from it.
 
 Run options include timeouts, parallelism, file scope, output, the rule source to load
 (`config`, `config_file`, `configfile`, `ruleset`, `project`, `tsconfig`, semgrep's
-`rule_packs`) and failure policy. A severity or confidence threshold that decides pass
-or fail is Lintro's gating policy, so it is a run option too (`severity` for semgrep,
-bandit and shellcheck, `failure_threshold` for hadolint, `min_alert_level` for vale). A
-rule list such as ruff's `select` or hadolint's `ignore` is a rule. pip-audit's
-`ignore_vulns`, cppcheck's options, dotenv-linter's `skip_checks` and semgrep's
-`exclude_rule` are rules without a native home.
+`rule_packs`) and failure policy. A severity or confidence threshold that decides which
+findings are reported is Lintro's gating policy, so it is a run option too (`severity`
+for semgrep, bandit and shellcheck, `min_alert_level` for vale). A rule list such as
+ruff's `select` or hadolint's `ignore` is a rule. pip-audit's `ignore_vulns`, cppcheck's
+options, dotenv-linter's `skip_checks` and semgrep's `exclude_rule` are rules without a
+native home.
 
 Every tool accepts a process `timeout` from 1 to 86,400 seconds (24 hours) in YAML,
-except pytest. pytest's `timeout` also sets pytest-timeout's limit for each test, so it
-is read only from `--tool-options`. Two more run options stay off `tools.<name>`:
-`include_venv` for oxlint and oxfmt, which `--include-venv` sets for every tool after
-the per-tool options, and idiom-review's `enabled`, because `tools.idiom-review.enabled`
-is Lintro's own switch for running the tool. Opt in to idiom-review with
-`--tool-options idiom-review:enabled=true`. Semgrep's `rule_packs` has the same name as
-the reserved key, and `tools.semgrep.rule_packs` sets it.
+except pytest.
+
+Some run options are not read from `tools.<name>`, because a value there would be
+overwritten, ignored or unsafe. A key set there anyway produces a warning that says why
+and what to use instead. [Per-Tool Options](tool-options.md) marks each one "Not
+`tools.<name>`":
+
+- pytest's `timeout` also sets pytest-timeout's limit for each test; pass
+  `--tool-options pytest:timeout=N`.
+- pytest's inspection modes (`collect_only`, `list_plugins`, `check_plugins`,
+  `list_fixtures`, `fixture_info`, `list_markers`, `parametrize_help`) replace the test
+  run. A checked-in value would make every `lintro test` exit 0 without running a test,
+  so use the `lintro test` flags such as `--collect-only`. `required_plugins` is read
+  only by `--check-plugins`.
+- pytest's `capture`, `markers`, `keywords`, `exitfirst` and `last_failed` are accepted
+  but never passed to pytest.
+- `include_venv` for oxlint and oxfmt is set for every tool by `--include-venv`, which
+  overwrites a per-tool value.
+- hadolint's `format` stays `tty`, the only output Lintro parses.
+- hadolint's `failure_threshold` and `no_fail`, and yamllint's `strict`, only change the
+  tool's exit code. Lintro fails the run on any finding it parses, so they change
+  nothing.
+- commitlint's `message_from`: Lintro reads stdin before it loads `.lintro-config.yaml`.
+- bandit's `quiet`: Lintro passes `-q` unless `verbose` is set.
+- idiom-review's `enabled`: `tools.idiom-review.enabled` is Lintro's own switch for
+  running the tool. Opt in with `--tool-options idiom-review:enabled=true`.
+
+Semgrep's `rule_packs` has the same name as the reserved key, and
+`tools.semgrep.rule_packs` sets it.
 
 The example above passes `--jobs 2` to Semgrep and gives the process 120 seconds to
 finish. Use `rule_timeout` for the limit per rule per file. `metrics: off` fails the run
@@ -5417,8 +5439,9 @@ printf '%s' "$TITLE" | lintro check --tools commitlint \
 - `message_from` is meant for the command line. Setting `message_from = "stdin"` in
   `[tool.lintro.commitlint]` puts every `lintro check` in stdin mode, so a plain run
   that selects other tools stops with a usage error naming that setting as the cause;
-  remove it and pass the option on the command line. `.lintro-config.yaml` does not
-  carry tool options: `message_from` under `tools.commitlint` is ignored there.
+  remove it and pass the option on the command line. Under `tools.commitlint` in
+  `.lintro-config.yaml`, `message_from` is not applied and draws a warning, because
+  Lintro reads stdin before it loads that file.
 - Lintro reads its stdin once and pipes the bytes to `commitlint` unchanged: multiline
   messages, CRLF line endings, a trailing newline and lines starting with `#` all reach
   commitlint as given. No `--last`, no file discovery and no git repository are

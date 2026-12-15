@@ -440,11 +440,14 @@ def configure_tool_for_execution(
         formatting_decision is not None or "black" in selected_tools
     ):
         if formatting_decision is None:
-            ruff_config = _ruff_options(config_manager, lintro_config)
             formatting_decision = resolve_python_formatting(
                 selected_tools,
                 action=action,
-                ruff_options={**ruff_config, **cli_overrides},
+                ruff_options=_ruff_options(
+                    config_manager,
+                    lintro_config,
+                    cli_overrides,
+                ),
                 cache_root=Path(get_execution_cwd(list(paths or []))),
                 strict_missing_tools=lintro_config.execution.strict_missing_tools,
             )
@@ -476,22 +479,41 @@ def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:
 def _ruff_options(
     config_manager: UnifiedConfigManager,
     lintro_config: LintroConfig,
+    cli: dict[str, object] | None = None,
 ) -> dict[str, Any]:
-    """Return mapping-safe Ruff options from the selected configuration.
+    """Return the explicit Ruff options in force, as execution resolves them.
+
+    Ownership between Ruff and Black is decided from the same validated
+    precedence the run applies: ``--tool-options``, project YAML, TOML, then
+    global YAML. Reading TOML alone dropped ``tools.ruff.format`` and
+    ``format_check`` whenever Black was selected (#3676).
 
     Args:
         config_manager: Ordinary discovery configuration.
-        lintro_config: Loaded explicit TOML snapshot, when selected.
+        lintro_config: Loaded configuration, with the explicit TOML snapshot
+            when one was selected.
+        cli: ``--tool-options`` values for Ruff.
 
     Returns:
-        Ruff options for formatting ownership.
+        Explicitly set Ruff options for formatting ownership.
     """
-    options = (
+    toml = (
         lintro_config._toml_options.get("ruff", {})
         if lintro_config._toml_options is not None
         else config_manager.get_tool_config("ruff").lintro_tool_config
     )
-    return options if isinstance(options, dict) else {}
+    options: dict[str, Any] = dict(toml) if isinstance(toml, dict) else {}
+    block = lintro_config.get_tool_config("ruff")
+    cli = cli or {}
+    if block.plugin_options or block.global_options:
+        resolve_run_options(
+            tool_manager.get_tool("ruff"),
+            candidates=block.plugin_options,
+            effective=options,
+            global_options=block.global_options,
+            cli=cli,
+        )
+    return {**options, **cli}
 
 
 def resolve_run_formatting(
@@ -527,11 +549,14 @@ def resolve_run_formatting(
         The decision, or None when Ruff and Black are not both selected.
     """
     options = tool_option_dict or {}
-    ruff_config = _ruff_options(config_manager, lintro_config)
     decision = resolve_python_formatting(
         selected_tools,
         action=action,
-        ruff_options={**ruff_config, **options.get("ruff", {})},
+        ruff_options=_ruff_options(
+            config_manager,
+            lintro_config,
+            options.get("ruff", {}),
+        ),
         cache_root=Path(get_execution_cwd(list(paths))),
         strict_missing_tools=lintro_config.execution.strict_missing_tools,
     )

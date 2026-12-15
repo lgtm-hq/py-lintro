@@ -23,6 +23,10 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.pytest.option_kinds import (
+    PYTEST_CLI_ONLY_REASONS,
+    PYTEST_RUN_OPTIONS,
+)
 from lintro.tools.pytest.output import (
     load_file_patterns_from_config,
     load_pytest_config,
@@ -45,48 +49,8 @@ from lintro.utils.path_utils import load_lintro_ignore
 # Constants for pytest configuration
 PYTEST_DEFAULT_TIMEOUT: int = 300  # 5 minutes for test runs
 
-# Every pytest option but ``timeout`` says how lintro runs the suite: which
-# tests, how many workers, which reports, when a run fails (#3676).
-PYTEST_RUN_OPTIONS: tuple[str, ...] = (
-    "verbose",
-    "capture",
-    "markers",
-    "keywords",
-    "maxfail",
-    "exitfirst",
-    "last_failed",
-    "collect_only",
-    "tb",
-    "no_header",
-    "disable_warnings",
-    "json_report",
-    "junitxml",
-    "auto_junitxml",
-    "html_report",
-    "slow_test_threshold",
-    "total_time_warning",
-    "workers",
-    "parallel_preset",
-    "coverage_threshold",
-    "coverage_html",
-    "coverage_xml",
-    "coverage_report",
-    "coverage_term_missing",
-    "detect_flaky",
-    "flaky_min_runs",
-    "flaky_failure_rate",
-    "list_plugins",
-    "check_plugins",
-    "required_plugins",
-    "list_fixtures",
-    "fixture_info",
-    "list_markers",
-    "parametrize_help",
-    "show_progress",
-    "reruns",
-    "reruns_delay",
-    "timeout_method",
-)
+# pytest-timeout's --timeout-method values.
+PYTEST_TIMEOUT_METHODS: frozenset[str] = frozenset({"signal", "thread"})
 PYTEST_FILE_PATTERNS: list[str] = ["test_*.py", "*_test.py"]
 
 
@@ -189,11 +153,10 @@ class PytestPlugin(BaseToolPlugin):
             default_timeout=PYTEST_DEFAULT_TIMEOUT,
             option_kinds={
                 **dict.fromkeys(PYTEST_RUN_OPTIONS, RUN),
-                "timeout": RUN.because(
-                    "also sets pytest-timeout's per-test deadline, so a "
-                    "tools.pytest value would mean two things",
-                    cli_only=True,
-                ),
+                **{
+                    key: RUN.because(reason, cli_only=True)
+                    for key, reason in PYTEST_CLI_ONLY_REASONS.items()
+                },
             },
         )
 
@@ -205,7 +168,17 @@ class PytestPlugin(BaseToolPlugin):
 
         Delegates to PytestConfiguration for option management and validation.
         Forwards unrecognized options (like timeout) to the base class.
+
+        Raises:
+            ValueError: If ``timeout_method`` is not a pytest-timeout method.
         """
+        method = kwargs.get("timeout_method")
+        if method is not None and method not in PYTEST_TIMEOUT_METHODS:
+            raise ValueError(
+                f"timeout_method must be one of {sorted(PYTEST_TIMEOUT_METHODS)}, "
+                f"not {method!r}",
+            )
+
         # Extract pytest-specific options
         config_fields = {
             f.name for f in self.pytest_config.__dataclass_fields__.values()

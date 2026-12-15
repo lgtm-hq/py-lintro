@@ -219,8 +219,10 @@ def _ignored_option(tool: Any, key: str) -> tuple[ValidationCode, str, str | Non
     if spec is not None and spec.cli_only:
         return (
             ValidationCode.IGNORED_OPTION,
-            f"not applied from .lintro-config.yaml: {spec.reason}. "
-            f"Use --tool-options {name}:{key}=… instead",
+            # The reason names the remedy: a CLI-only option has no single
+            # right place (#3676), e.g. --include-venv rather than a per-tool
+            # override that the global flag would overwrite.
+            f"not applied from .lintro-config.yaml: {spec.reason}",
             None,
         )
     if _known_option(tool, key):

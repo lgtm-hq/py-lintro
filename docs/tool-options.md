@@ -30,20 +30,20 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## bandit
 
-| Option         | Kind | Where it belongs                           | Why                                                          |
-| -------------- | ---- | ------------------------------------------ | ------------------------------------------------------------ |
-| `aggregate`    | run  | `tools.bandit.aggregate`                   |                                                              |
-| `baseline`     | run  | `tools.bandit.baseline`                    | a baseline of known findings is a gating input, not a rule   |
-| `confidence`   | run  | `tools.bandit.confidence`                  | a confidence threshold that gates the run is lintro's policy |
-| `configfile`   | run  | `tools.bandit.configfile`                  | selects the native config file the tool loads                |
-| `ignore_nosec` | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                              |
-| `profile`      | run  | `tools.bandit.profile`                     | selects a named test profile, a rule source                  |
-| `quiet`        | run  | `tools.bandit.quiet`                       |                                                              |
-| `severity`     | run  | `tools.bandit.severity`                    | a severity threshold that gates the run is lintro's policy   |
-| `skips`        | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                              |
-| `tests`        | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                              |
-| `timeout`      | run  | `tools.bandit.timeout`                     |                                                              |
-| `verbose`      | run  | `tools.bandit.verbose`                     |                                                              |
+| Option         | Kind | Where it belongs                           | Why                                                                     |
+| -------------- | ---- | ------------------------------------------ | ----------------------------------------------------------------------- |
+| `aggregate`    | run  | `tools.bandit.aggregate`                   |                                                                         |
+| `baseline`     | run  | `tools.bandit.baseline`                    | a baseline of known findings is a gating input, not a rule              |
+| `confidence`   | run  | `tools.bandit.confidence`                  | a confidence threshold that gates the run is lintro's policy            |
+| `configfile`   | run  | `tools.bandit.configfile`                  | selects the native config file the tool loads                           |
+| `ignore_nosec` | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                                         |
+| `profile`      | run  | `tools.bandit.profile`                     | selects a named test profile, a rule source                             |
+| `quiet`        | run  | Not `tools.bandit`; see why                | lintro passes -q unless verbose is set, so this setting changes nothing |
+| `severity`     | run  | `tools.bandit.severity`                    | a severity threshold that gates the run is lintro's policy              |
+| `skips`        | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                                         |
+| `tests`        | rule | `pyproject.toml`, `.bandit`, `bandit.yaml` |                                                                         |
+| `timeout`      | run  | `tools.bandit.timeout`                     |                                                                         |
+| `verbose`      | run  | `tools.bandit.verbose`                     |                                                                         |
 
 ## black
 
@@ -94,10 +94,10 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## commitlint
 
-| Option         | Kind | Where it belongs                | Why |
-| -------------- | ---- | ------------------------------- | --- |
-| `message_from` | run  | `tools.commitlint.message_from` |     |
-| `timeout`      | run  | `tools.commitlint.timeout`      |     |
+| Option         | Kind | Where it belongs                | Why                                                                                                       |
+| -------------- | ---- | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `message_from` | run  | Not `tools.commitlint`; see why | lintro reads stdin before it loads .lintro-config.yaml; pass --tool-options commitlint:message_from=stdin |
+| `timeout`      | run  | `tools.commitlint.timeout`      |                                                                                                           |
 
 ## cppcheck
 
@@ -139,17 +139,17 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## hadolint
 
-| Option               | Kind | Where it belongs                   | Why                                                        |
-| -------------------- | ---- | ---------------------------------- | ---------------------------------------------------------- |
-| `failure_threshold`  | run  | `tools.hadolint.failure_threshold` | a severity threshold that gates the run is lintro's policy |
-| `format`             | run  | `tools.hadolint.format`            |                                                            |
-| `ignore`             | rule | `.hadolint.yaml`, `.hadolint.yml`  |                                                            |
-| `no_color`           | run  | `tools.hadolint.no_color`          |                                                            |
-| `no_fail`            | run  | `tools.hadolint.no_fail`           | failure policy: whether findings fail the run              |
-| `require_labels`     | rule | `.hadolint.yaml`, `.hadolint.yml`  |                                                            |
-| `strict_labels`      | rule | `.hadolint.yaml`, `.hadolint.yml`  |                                                            |
-| `timeout`            | run  | `tools.hadolint.timeout`           |                                                            |
-| `trusted_registries` | rule | `.hadolint.yaml`, `.hadolint.yml`  |                                                            |
+| Option               | Kind | Where it belongs                  | Why                                                                                   |
+| -------------------- | ---- | --------------------------------- | ------------------------------------------------------------------------------------- |
+| `failure_threshold`  | run  | Not `tools.hadolint`; see why     | lintro fails the run on any parsed finding, so this exit-code setting changes nothing |
+| `format`             | run  | Not `tools.hadolint`; see why     | lintro parses only hadolint's tty output, so another format loses findings            |
+| `ignore`             | rule | `.hadolint.yaml`, `.hadolint.yml` |                                                                                       |
+| `no_color`           | run  | `tools.hadolint.no_color`         |                                                                                       |
+| `no_fail`            | run  | Not `tools.hadolint`; see why     | lintro fails the run on any parsed finding, so this exit-code setting changes nothing |
+| `require_labels`     | rule | `.hadolint.yaml`, `.hadolint.yml` |                                                                                       |
+| `strict_labels`      | rule | `.hadolint.yaml`, `.hadolint.yml` |                                                                                       |
+| `timeout`            | run  | `tools.hadolint.timeout`          |                                                                                       |
+| `trusted_registries` | rule | `.hadolint.yaml`, `.hadolint.yml` |                                                                                       |
 
 ## html_validate
 
@@ -159,14 +159,14 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## idiom-review
 
-| Option           | Kind | Where it belongs                        | Why                                                                                                          |
-| ---------------- | ---- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `enabled`        | run  | `--tool-options idiom-review:enabled=…` | tools.idiom-review.enabled is lintro's enable flag and never reaches this option; opt in with --tool-options |
-| `language`       | run  | `tools.idiom-review.language`           | idiom-review is lintro's own tool, so every setting is lintro's                                              |
-| `max_files`      | run  | `tools.idiom-review.max_files`          | idiom-review is lintro's own tool, so every setting is lintro's                                              |
-| `min_confidence` | run  | `tools.idiom-review.min_confidence`     | idiom-review is lintro's own tool, so every setting is lintro's                                              |
-| `mode`           | run  | `tools.idiom-review.mode`               | idiom-review is lintro's own tool, so every setting is lintro's                                              |
-| `timeout`        | run  | `tools.idiom-review.timeout`            |                                                                                                              |
+| Option           | Kind | Where it belongs                    | Why                                                                                                      |
+| ---------------- | ---- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `enabled`        | run  | Not `tools.idiom-review`; see why   | tools.idiom-review.enabled is lintro's enable flag; opt in with --tool-options idiom-review:enabled=true |
+| `language`       | run  | `tools.idiom-review.language`       | idiom-review is lintro's own tool, so every setting is lintro's                                          |
+| `max_files`      | run  | `tools.idiom-review.max_files`      | idiom-review is lintro's own tool, so every setting is lintro's                                          |
+| `min_confidence` | run  | `tools.idiom-review.min_confidence` | idiom-review is lintro's own tool, so every setting is lintro's                                          |
+| `mode`           | run  | `tools.idiom-review.mode`           | idiom-review is lintro's own tool, so every setting is lintro's                                          |
+| `timeout`        | run  | `tools.idiom-review.timeout`        |                                                                                                          |
 
 ## import-linter
 
@@ -201,30 +201,30 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## oxfmt
 
-| Option               | Kind | Where it belongs                      | Why                                                                                                                             |
-| -------------------- | ---- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `config`             | run  | `tools.oxfmt.config`                  | selects the native config file the tool loads                                                                                   |
-| `exclude_patterns`   | run  | `tools.oxfmt.exclude_patterns`        | scopes the files lintro hands the tool                                                                                          |
-| `ignore_path`        | run  | `tools.oxfmt.ignore_path`             | selects the ignore file, a scope setting                                                                                        |
-| `include_venv`       | run  | `--tool-options oxfmt:include_venv=…` | lintro sets include_venv on every tool from --include-venv after per-tool options, so a tools.<name> value would be overwritten |
-| `timeout`            | run  | `tools.oxfmt.timeout`                 |                                                                                                                                 |
-| `verbose_fix_output` | run  | `tools.oxfmt.verbose_fix_output`      |                                                                                                                                 |
+| Option               | Kind | Where it belongs                 | Why                                                                                          |
+| -------------------- | ---- | -------------------------------- | -------------------------------------------------------------------------------------------- |
+| `config`             | run  | `tools.oxfmt.config`             | selects the native config file the tool loads                                                |
+| `exclude_patterns`   | run  | `tools.oxfmt.exclude_patterns`   | scopes the files lintro hands the tool                                                       |
+| `ignore_path`        | run  | `tools.oxfmt.ignore_path`        | selects the ignore file, a scope setting                                                     |
+| `include_venv`       | run  | Not `tools.oxfmt`; see why       | set by --include-venv for every tool, which overwrites a per-tool value; pass --include-venv |
+| `timeout`            | run  | `tools.oxfmt.timeout`            |                                                                                              |
+| `verbose_fix_output` | run  | `tools.oxfmt.verbose_fix_output` |                                                                                              |
 
 ## oxlint
 
-| Option               | Kind | Where it belongs                       | Why                                                                                                                             |
-| -------------------- | ---- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `allow`              | rule | `.oxlintrc.json`                       |                                                                                                                                 |
-| `config`             | run  | `tools.oxlint.config`                  | selects the native config file the tool loads                                                                                   |
-| `deny`               | rule | `.oxlintrc.json`                       |                                                                                                                                 |
-| `exclude_patterns`   | run  | `tools.oxlint.exclude_patterns`        | scopes the files lintro hands the tool                                                                                          |
-| `include_venv`       | run  | `--tool-options oxlint:include_venv=…` | lintro sets include_venv on every tool from --include-venv after per-tool options, so a tools.<name> value would be overwritten |
-| `quiet`              | run  | `tools.oxlint.quiet`                   | reporting errors only is a severity threshold                                                                                   |
-| `timeout`            | run  | `tools.oxlint.timeout`                 |                                                                                                                                 |
-| `tsconfig`           | run  | `tools.oxlint.tsconfig`                | selects the TypeScript project oxlint resolves                                                                                  |
-| `type_aware`         | run  | `tools.oxlint.type_aware`              | turns on the type-aware pass: a run mode, not a rule                                                                            |
-| `verbose_fix_output` | run  | `tools.oxlint.verbose_fix_output`      |                                                                                                                                 |
-| `warn`               | rule | `.oxlintrc.json`                       |                                                                                                                                 |
+| Option               | Kind | Where it belongs                  | Why                                                                                          |
+| -------------------- | ---- | --------------------------------- | -------------------------------------------------------------------------------------------- |
+| `allow`              | rule | `.oxlintrc.json`                  |                                                                                              |
+| `config`             | run  | `tools.oxlint.config`             | selects the native config file the tool loads                                                |
+| `deny`               | rule | `.oxlintrc.json`                  |                                                                                              |
+| `exclude_patterns`   | run  | `tools.oxlint.exclude_patterns`   | scopes the files lintro hands the tool                                                       |
+| `include_venv`       | run  | Not `tools.oxlint`; see why       | set by --include-venv for every tool, which overwrites a per-tool value; pass --include-venv |
+| `quiet`              | run  | `tools.oxlint.quiet`              | reporting errors only is a severity threshold                                                |
+| `timeout`            | run  | `tools.oxlint.timeout`            |                                                                                              |
+| `tsconfig`           | run  | `tools.oxlint.tsconfig`           | selects the TypeScript project oxlint resolves                                               |
+| `type_aware`         | run  | `tools.oxlint.type_aware`         | turns on the type-aware pass: a run mode, not a rule                                         |
+| `verbose_fix_output` | run  | `tools.oxlint.verbose_fix_output` |                                                                                              |
+| `warn`               | rule | `.oxlintrc.json`                  |                                                                                              |
 
 ## pip_audit
 
@@ -259,47 +259,47 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## pytest
 
-| Option                  | Kind | Where it belongs                     | Why                                                                                         |
-| ----------------------- | ---- | ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `auto_junitxml`         | run  | `tools.pytest.auto_junitxml`         |                                                                                             |
-| `capture`               | run  | `tools.pytest.capture`               |                                                                                             |
-| `check_plugins`         | run  | `tools.pytest.check_plugins`         |                                                                                             |
-| `collect_only`          | run  | `tools.pytest.collect_only`          |                                                                                             |
-| `coverage_html`         | run  | `tools.pytest.coverage_html`         |                                                                                             |
-| `coverage_report`       | run  | `tools.pytest.coverage_report`       |                                                                                             |
-| `coverage_term_missing` | run  | `tools.pytest.coverage_term_missing` |                                                                                             |
-| `coverage_threshold`    | run  | `tools.pytest.coverage_threshold`    |                                                                                             |
-| `coverage_xml`          | run  | `tools.pytest.coverage_xml`          |                                                                                             |
-| `detect_flaky`          | run  | `tools.pytest.detect_flaky`          |                                                                                             |
-| `disable_warnings`      | run  | `tools.pytest.disable_warnings`      |                                                                                             |
-| `exitfirst`             | run  | `tools.pytest.exitfirst`             |                                                                                             |
-| `fixture_info`          | run  | `tools.pytest.fixture_info`          |                                                                                             |
-| `flaky_failure_rate`    | run  | `tools.pytest.flaky_failure_rate`    |                                                                                             |
-| `flaky_min_runs`        | run  | `tools.pytest.flaky_min_runs`        |                                                                                             |
-| `html_report`           | run  | `tools.pytest.html_report`           |                                                                                             |
-| `json_report`           | run  | `tools.pytest.json_report`           |                                                                                             |
-| `junitxml`              | run  | `tools.pytest.junitxml`              |                                                                                             |
-| `keywords`              | run  | `tools.pytest.keywords`              |                                                                                             |
-| `last_failed`           | run  | `tools.pytest.last_failed`           |                                                                                             |
-| `list_fixtures`         | run  | `tools.pytest.list_fixtures`         |                                                                                             |
-| `list_markers`          | run  | `tools.pytest.list_markers`          |                                                                                             |
-| `list_plugins`          | run  | `tools.pytest.list_plugins`          |                                                                                             |
-| `markers`               | run  | `tools.pytest.markers`               |                                                                                             |
-| `maxfail`               | run  | `tools.pytest.maxfail`               |                                                                                             |
-| `no_header`             | run  | `tools.pytest.no_header`             |                                                                                             |
-| `parallel_preset`       | run  | `tools.pytest.parallel_preset`       |                                                                                             |
-| `parametrize_help`      | run  | `tools.pytest.parametrize_help`      |                                                                                             |
-| `required_plugins`      | run  | `tools.pytest.required_plugins`      |                                                                                             |
-| `reruns`                | run  | `tools.pytest.reruns`                |                                                                                             |
-| `reruns_delay`          | run  | `tools.pytest.reruns_delay`          |                                                                                             |
-| `show_progress`         | run  | `tools.pytest.show_progress`         |                                                                                             |
-| `slow_test_threshold`   | run  | `tools.pytest.slow_test_threshold`   |                                                                                             |
-| `tb`                    | run  | `tools.pytest.tb`                    |                                                                                             |
-| `timeout`               | run  | `--tool-options pytest:timeout=…`    | also sets pytest-timeout's per-test deadline, so a tools.pytest value would mean two things |
-| `timeout_method`        | run  | `tools.pytest.timeout_method`        |                                                                                             |
-| `total_time_warning`    | run  | `tools.pytest.total_time_warning`    |                                                                                             |
-| `verbose`               | run  | `tools.pytest.verbose`               |                                                                                             |
-| `workers`               | run  | `tools.pytest.workers`               |                                                                                             |
+| Option                  | Kind | Where it belongs                     | Why                                                                                |
+| ----------------------- | ---- | ------------------------------------ | ---------------------------------------------------------------------------------- |
+| `auto_junitxml`         | run  | `tools.pytest.auto_junitxml`         |                                                                                    |
+| `capture`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
+| `check_plugins`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --check-plugins        |
+| `collect_only`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --collect-only         |
+| `coverage_html`         | run  | `tools.pytest.coverage_html`         |                                                                                    |
+| `coverage_report`       | run  | `tools.pytest.coverage_report`       |                                                                                    |
+| `coverage_term_missing` | run  | `tools.pytest.coverage_term_missing` |                                                                                    |
+| `coverage_threshold`    | run  | `tools.pytest.coverage_threshold`    |                                                                                    |
+| `coverage_xml`          | run  | `tools.pytest.coverage_xml`          |                                                                                    |
+| `detect_flaky`          | run  | `tools.pytest.detect_flaky`          |                                                                                    |
+| `disable_warnings`      | run  | `tools.pytest.disable_warnings`      |                                                                                    |
+| `exitfirst`             | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
+| `fixture_info`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixture-info         |
+| `flaky_failure_rate`    | run  | `tools.pytest.flaky_failure_rate`    |                                                                                    |
+| `flaky_min_runs`        | run  | `tools.pytest.flaky_min_runs`        |                                                                                    |
+| `html_report`           | run  | `tools.pytest.html_report`           |                                                                                    |
+| `json_report`           | run  | `tools.pytest.json_report`           |                                                                                    |
+| `junitxml`              | run  | `tools.pytest.junitxml`              |                                                                                    |
+| `keywords`              | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
+| `last_failed`           | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
+| `list_fixtures`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixtures             |
+| `list_markers`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --markers              |
+| `list_plugins`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --list-plugins         |
+| `markers`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
+| `maxfail`               | run  | `tools.pytest.maxfail`               |                                                                                    |
+| `no_header`             | run  | `tools.pytest.no_header`             |                                                                                    |
+| `parallel_preset`       | run  | `tools.pytest.parallel_preset`       |                                                                                    |
+| `parametrize_help`      | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --parametrize-help     |
+| `required_plugins`      | run  | Not `tools.pytest`; see why          | read only by lintro test --check-plugins                                           |
+| `reruns`                | run  | `tools.pytest.reruns`                |                                                                                    |
+| `reruns_delay`          | run  | `tools.pytest.reruns_delay`          |                                                                                    |
+| `show_progress`         | run  | `tools.pytest.show_progress`         |                                                                                    |
+| `slow_test_threshold`   | run  | `tools.pytest.slow_test_threshold`   |                                                                                    |
+| `tb`                    | run  | `tools.pytest.tb`                    |                                                                                    |
+| `timeout`               | run  | Not `tools.pytest`; see why          | also sets pytest-timeout's per-test deadline; pass --tool-options pytest:timeout=N |
+| `timeout_method`        | run  | `tools.pytest.timeout_method`        |                                                                                    |
+| `total_time_warning`    | run  | `tools.pytest.total_time_warning`    |                                                                                    |
+| `verbose`               | run  | `tools.pytest.verbose`               |                                                                                    |
+| `workers`               | run  | `tools.pytest.workers`               |                                                                                    |
 
 ## ruff
 
@@ -461,12 +461,12 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## yamllint
 
-| Option        | Kind | Where it belongs                               | Why                                                        |
-| ------------- | ---- | ---------------------------------------------- | ---------------------------------------------------------- |
-| `config_data` | rule | `.yamllint`, `.yamllint.yml`, `.yamllint.yaml` |                                                            |
-| `config_file` | run  | `tools.yamllint.config_file`                   | selects the native config file the tool loads              |
-| `format`      | run  | `tools.yamllint.format`                        |                                                            |
-| `no_warnings` | run  | `tools.yamllint.no_warnings`                   | a severity threshold that gates the run is lintro's policy |
-| `relaxed`     | rule | `.yamllint`, `.yamllint.yml`, `.yamllint.yaml` | a rule set; its native spelling is extends: relaxed        |
-| `strict`      | run  | `tools.yamllint.strict`                        | whether warnings fail the run is lintro's gating policy    |
-| `timeout`     | run  | `tools.yamllint.timeout`                       |                                                            |
+| Option        | Kind | Where it belongs                               | Why                                                                                   |
+| ------------- | ---- | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `config_data` | rule | `.yamllint`, `.yamllint.yml`, `.yamllint.yaml` |                                                                                       |
+| `config_file` | run  | `tools.yamllint.config_file`                   | selects the native config file the tool loads                                         |
+| `format`      | run  | `tools.yamllint.format`                        |                                                                                       |
+| `no_warnings` | run  | `tools.yamllint.no_warnings`                   | a severity threshold that gates the run is lintro's policy                            |
+| `relaxed`     | rule | `.yamllint`, `.yamllint.yml`, `.yamllint.yaml` | a rule set; its native spelling is extends: relaxed                                   |
+| `strict`      | run  | Not `tools.yamllint`; see why                  | lintro fails the run on any parsed finding, so this exit-code setting changes nothing |
+| `timeout`     | run  | `tools.yamllint.timeout`                       |                                                                                       |

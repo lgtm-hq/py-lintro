@@ -91,15 +91,25 @@ class HadolintPlugin(BaseToolPlugin):
             default_timeout=HADOLINT_DEFAULT_TIMEOUT,
             option_kinds={
                 "timeout": RUN,
-                "format": RUN,
+                "format": RUN.because(
+                    "lintro parses only hadolint's tty output, so another "
+                    "format loses findings",
+                    cli_only=True,
+                ),
                 "failure_threshold": RUN.because(
-                    "a severity threshold that gates the run is lintro's policy",
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
                 ),
                 "ignore": RULE,
                 "trusted_registries": RULE,
                 "require_labels": RULE,
                 "strict_labels": RULE,
-                "no_fail": RUN.because("failure policy: whether findings fail the run"),
+                "no_fail": RUN.because(
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
+                ),
                 "no_color": RUN,
             },
         )

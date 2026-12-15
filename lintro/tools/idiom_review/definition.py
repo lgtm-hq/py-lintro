@@ -124,8 +124,8 @@ class IdiomReviewPlugin(BaseToolPlugin):
             option_kinds={
                 "timeout": RUN,
                 "enabled": RUN.because(
-                    "tools.idiom-review.enabled is lintro's enable flag and never "
-                    "reaches this option; opt in with --tool-options",
+                    "tools.idiom-review.enabled is lintro's enable flag; opt "
+                    "in with --tool-options idiom-review:enabled=true",
                     cli_only=True,
                 ),
                 "mode": RUN.because(

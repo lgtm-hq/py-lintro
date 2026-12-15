@@ -49,7 +49,7 @@ def _home(name: str, key: str, spec: OptionSpec, native: list[str]) -> str:
             return ", ".join(f"`{path}`" for path in native[:3])
         return f"{name}'s own config"
     if spec.cli_only:
-        return f"`--tool-options {name}:{key}=…`"
+        return f"Not `tools.{name}`; see why"
     return f"`tools.{name}.{key}`"
 
 
@@ -66,7 +66,10 @@ def _table(definition: ToolDefinition) -> list[str]:
     for key in sorted(definition.option_kinds):
         spec = definition.option_kinds[key]
         home = _home(definition.name, key, spec, definition.native_configs)
-        rows.append((f"`{key}`", str(spec.kind), home, spec.reason))
+        # A reason is prose; escape angle brackets so a placeholder such as
+        # tools.<name> is not read as inline HTML (markdownlint MD033).
+        reason = spec.reason.replace("<", "&lt;").replace(">", "&gt;")
+        rows.append((f"`{key}`", str(spec.kind), home, reason))
     widths = [max(len(row[col]) for row in rows) for col in range(4)]
 
     def line(cells: tuple[str, ...]) -> str:

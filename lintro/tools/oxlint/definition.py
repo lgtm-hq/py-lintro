@@ -139,9 +139,8 @@ class OxlintPlugin(BaseToolPlugin):
                     "scopes the files lintro hands the tool",
                 ),
                 "include_venv": RUN.because(
-                    "lintro sets include_venv on every tool from --include-venv after "
-                    "per-tool options, so a tools.<name> value would be "
-                    "overwritten",
+                    "set by --include-venv for every tool, which overwrites "
+                    "a per-tool value; pass --include-venv",
                     cli_only=True,
                 ),
                 "verbose_fix_output": RUN,
