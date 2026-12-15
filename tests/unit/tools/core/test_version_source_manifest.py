@@ -112,3 +112,20 @@ def test_registry_reads_the_declared_source() -> None:
     assert_that(tool.version_source if tool else None).is_equal_to(
         "npm-package-json",
     )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [["npm-package-json"], {"type": "npm-package-json"}, 1],
+    ids=["list", "object", "number"],
+)
+def test_non_string_source_fails_generation_and_load(source: object) -> None:
+    """An unhashable or non-string value is a manifest error, not a crash."""
+    entry = _entry(version_source=source)
+
+    assert_that(validate_version_sources).raises(GenerationError).when_called_with(
+        {"tools": [entry]},
+    ).contains("must be one of")
+    assert_that(ManifestRegistry._parse_tool_entry).raises(
+        ManifestError,
+    ).when_called_with(entry, 2).contains("must be one of")

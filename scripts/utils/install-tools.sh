@@ -2528,6 +2528,10 @@ main() {
 			else
 				echo -e "${RED}✗ rustfmt: not found (requires rustup component add rustfmt)${NC}"
 			fi
+		elif [ "$tool" = "vue-tsc" ] && command -v vue-tsc &>/dev/null; then
+			# vue-tsc --version prints TypeScript's version, not vue-tsc's
+			# (#3758); its own version is checked from package.json below.
+			echo -e "${GREEN}✓ vue-tsc: installed${NC}"
 		elif command -v "$tool" &>/dev/null; then
 			version=$("$tool" --version 2>/dev/null || echo "installed")
 			echo -e "${GREEN}✓ $tool: $version${NC}"

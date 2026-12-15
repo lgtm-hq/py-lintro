@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
+from lintro.enums.tool_name import tool_name_aliases
 from lintro.tools.core.npm_package_version import (
     package_json_source,
     resolve_npm_package_version,
@@ -185,7 +186,17 @@ def discover_tool(
             error_message="registry unavailable",
         )
 
-    probe = probe_info_map.get(tool_name)
+    # Manifest keys mix spellings (``vue_tsc``) with plugin names
+    # (``vue-tsc``); a miss would fall back to a generic ``--version`` probe,
+    # which for vue-tsc reports TypeScript's version (#3758).
+    probe = next(
+        (
+            probe_info_map[alias]
+            for alias in tool_name_aliases(tool_name)
+            if alias in probe_info_map
+        ),
+        None,
+    )
     version_cmd = probe.version_command if probe else [tool_name, "--version"]
 
     # Prefer the registry-provided executable (install_bin) over deriving

@@ -8,7 +8,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess  # nosec B404 - subprocess is the core mechanism for invoking external tools; all invocations use shell=False
 import sys
 from collections.abc import Iterable
@@ -18,71 +17,34 @@ from typing import Any
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
 
-#: The shared package.json resolver (#3758), loaded from this checkout by
-#: file path: the image's own lintro may predate it, and the module is
-#: stdlib-only so it loads without lintro's dependencies.
-_RESOLVER_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "lintro"
-    / "tools"
-    / "core"
-    / "npm_package_version.py"
-)
-
-
-def _load_resolver() -> ModuleType:
-    """Load ``lintro/tools/core/npm_package_version.py`` from this checkout.
-
-    Returns:
-        The loaded module.
-
-    Raises:
-        ImportError: When the module cannot be loaded.
-    """
-    name = "_verify_manifest_npm_package_version"
-    spec = importlib.util.spec_from_file_location(name, _RESOLVER_PATH)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {_RESOLVER_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
 
 def _read_package_version(
     tool_entry: dict[str, Any],
     cmd: list[str],
 ) -> tuple[int, str, bool]:
-    """Read a tool's version from its own ``package.json`` (#3758).
-
-    For a manifest entry with ``version_source``. The tool is never run, so
-    a ``--version`` that prints another package's version (vue-tsc prints
-    TypeScript's) cannot pass the gate.
+    """Read a ``version_source`` tool's version via ``manifest_package_version.py``.
 
     Args:
-        tool_entry: Manifest tool entry.
+        tool_entry: Manifest tool entry declaring ``version_source``.
         cmd: Its ``version_command``; ``cmd[0]`` is the executable.
 
     Returns:
-        tuple[int, str, bool]: The same shape as :func:`_run`: 127 when the
-        executable is not on PATH, 1 with a diagnostic when no version can be
-        read, otherwise 0 and the version.
+        tuple[int, str, bool]: The same shape as :func:`_run`, with the
+        package's complete version as the output on success.
+
+    Raises:
+        ImportError: When the reader cannot be loaded.
     """
-    resolver = _load_resolver()
-    source = tool_entry.get("version_source")
-    if source not in resolver.VERSION_SOURCES:
-        return 1, f"unknown version_source {source!r}", False
-    install = tool_entry.get("install")
-    package = install.get("package") if isinstance(install, dict) else None
-    package = package or str(tool_entry.get("name", ""))
-    executable = resolver.locate_executable(cmd, which=shutil.which)
-    if executable is None:
-        return _MISSING_BINARY_EXIT, "", False
-    version = resolver.resolve_npm_package_version(executable, package)
-    if version is None:
-        detail = f"no readable {package} version in the package.json of {executable}"
-        return 1, detail, False
-    return 0, version, False
+    name = "_verify_manifest_package_version"
+    path = Path(__file__).with_name("manifest_package_version.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    reader: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = reader
+    spec.loader.exec_module(reader)
+    result: tuple[int, str, bool] = reader.read_package_version(tool_entry, cmd)
+    return result
 
 
 def _run(cmd: list[str]) -> tuple[int, str, bool]:
@@ -457,7 +419,9 @@ def main() -> int:
             failures.append(message)
             continue
 
-        actual = _parse_version(output, name)
+        # A package.json version is a validated semver, compared whole (#3758).
+        package_sourced = "version_source" in tool
+        actual = output if package_sourced else _parse_version(output, name)
         if not actual:
             failures.append(f"{name}: failed to parse version from '{output}'")
             continue

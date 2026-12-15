@@ -12,15 +12,23 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 from assertpy import assert_that
 
+from lintro import __version__
 from lintro.enums.tool_status import ToolStatus
 from lintro.tools import tool_manager
-from lintro.tools.core.snapshots import _is_cached_snapshot_fresh, probe_tool
+from lintro.tools.core.snapshots import (
+    _is_cached_snapshot_fresh,
+    clear_snapshot_cache,
+    get_executable_command,
+    get_tool_snapshot,
+    probe_tool,
+)
 from lintro.tools.core.tool_registry import ManifestRegistry
 from lintro.utils import doctor_report
 from tests.unit.tools.core import vue_tsc_layouts as layouts
@@ -166,8 +174,32 @@ def test_image_verifier_reads_package_json(
     report: str,
 ) -> None:
     """The image gate compares the manifest pin with vue-tsc's own version."""
-    executable = layouts.bun_global(tmp_path / "bun")
-    monkeypatch.setenv("PATH", f"{executable.parent}{os.pathsep}{os.defpath}")
+    layouts.bun_global(tmp_path / "bun")
+
+    exit_status = _run_verifier(tmp_path, monkeypatch, pin=expected)
+
+    assert_that(exit_status).is_equal_to(exit_code)
+    assert_that(capsys.readouterr().out).contains(report)
+
+
+def _run_verifier(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pin: str,
+) -> int:
+    """Run the image verifier on a one-tool manifest pinning vue-tsc.
+
+    Args:
+        tmp_path: Directory holding the Bun install under ``bun``.
+        monkeypatch: Pytest monkeypatch fixture.
+        pin: Version the manifest pins.
+
+    Returns:
+        The verifier's exit status.
+    """
+    bin_dir = tmp_path / "bun" / "bin"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.defpath}")
     source = json.loads(
         (REPO_ROOT / "lintro" / "tools" / "manifest.src.json").read_text(
             encoding="utf-8",
@@ -176,7 +208,7 @@ def test_image_verifier_reads_package_json(
     entry = next(tool for tool in source["tools"] if tool["name"] == "vue_tsc")
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
-        json.dumps({"version": 2, "tools": [{**entry, "version": expected}]}),
+        json.dumps({"version": 2, "tools": [{**entry, "version": pin}]}),
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -184,8 +216,76 @@ def test_image_verifier_reads_package_json(
         "argv",
         ["verify-manifest-tools.py", "--manifest", str(manifest)],
     )
+    status: int = _load_verifier().main()
+    return status
 
-    exit_status = _load_verifier().main()
 
-    assert_that(exit_status).is_equal_to(exit_code)
-    assert_that(capsys.readouterr().out).contains(report)
+@posix_only
+@pytest.mark.parametrize(
+    "installed",
+    ["3.4.1-rc.1", "garbage 3.4.1"],
+    ids=["prerelease-of-pin", "prose-around-pin"],
+)
+def test_image_verifier_requires_the_exact_pinned_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installed: str,
+) -> None:
+    """Neither a pre-release of 3.4.1 nor prose around it passes pin 3.4.1."""
+    layouts.bun_global(tmp_path / "bun")
+    layouts.write_package(
+        tmp_path / "bun" / "install" / "global" / "node_modules" / "vue-tsc",
+        version=installed,
+    )
+
+    assert_that(_run_verifier(tmp_path, monkeypatch, pin="3.4.1")).is_equal_to(1)
+
+
+@posix_only
+def test_legacy_cached_version_without_stamp_is_reprobed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cache entry written before the stamp existed is never served.
+
+    Such an entry holds what ``vue-tsc --version`` printed (TypeScript's
+    6.0.3). With no package metadata now, the re-probe reads no version.
+    """
+    executable = tmp_path / "node_modules" / ".bin" / "vue-tsc"
+    executable.parent.mkdir(parents=True)
+    executable.write_text("#!/bin/sh\necho 'Version 6.0.3'\n", encoding="utf-8")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", os.defpath)
+    monkeypatch.chdir(tmp_path)
+    clear_snapshot_cache(cache_root=tmp_path)
+    command = get_executable_command("vue-tsc", cwd=tmp_path)
+    legacy = {
+        "name": "vue-tsc",
+        "available": True,
+        "version": layouts.TYPESCRIPT_VERSION,
+        "binary_path": str(executable),
+        "binary_mtime": executable.stat().st_mtime,
+        "version_check_passed": True,
+        "min_version": "3.2.4",
+        "recommended_version": "3.4.1",
+        "command": command,
+        "capabilities": {},
+    }
+    cache = tmp_path / ".lintro-cache" / "tool-snapshots.json"
+    cache.parent.mkdir()
+    cache.write_text(
+        json.dumps(
+            {
+                "lintro_version": __version__,
+                "probed_at": time.time(),
+                "ttl_seconds": 600,
+                "snapshots": {"vue-tsc": legacy},
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    snapshot = get_tool_snapshot("vue-tsc", cache_root=tmp_path)
+
+    assert_that(snapshot.version).is_none()
+    assert_that(snapshot.version_unreadable).is_true()

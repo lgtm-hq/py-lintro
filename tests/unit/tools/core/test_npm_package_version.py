@@ -214,3 +214,170 @@ def test_entry_without_version_source_reads_nothing() -> None:
 
     assert_that(package_json_source(tool)).is_none()
     assert_that(package_json_version(tool, ["/nowhere/vue-tsc"])).is_none()
+
+
+@posix_only
+def test_pnpm_shim_never_borrows_a_sibling_install(tmp_path: Path) -> None:
+    """A shim whose store package lost its metadata yields no version.
+
+    The project also holds a separate vue-tsc 3.4.1 in ``node_modules``; the
+    shim does not launch it, so its version is not the shim's.
+    """
+    store = tmp_path / "node_modules" / ".pnpm" / "vue-tsc@3.0.0" / "node_modules"
+    layouts.write_package(store / "vue-tsc", version="3.0.0")
+    (store / "vue-tsc" / "package.json").unlink()
+    layouts.write_package(tmp_path / "node_modules" / "vue-tsc", version="3.4.1")
+    shim = tmp_path / "node_modules" / ".bin" / "vue-tsc"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(
+        "#!/bin/sh\n"
+        'exec node "$basedir/../.pnpm/vue-tsc@3.0.0/node_modules/vue-tsc/bin/'
+        'vue-tsc.js" "$@"\n',
+        encoding="utf-8",
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
+
+
+@posix_only
+def test_symlink_to_a_differently_named_package_is_not_read(
+    tmp_path: Path,
+) -> None:
+    """A link into a workspace package named otherwise never borrows a sibling."""
+    entry = layouts.write_package(
+        tmp_path / "packages" / "type-tools",
+        name="type-tools",
+        version="9.0.0",
+    )
+    layouts.write_package(tmp_path / "node_modules" / "vue-tsc", version="3.4.1")
+    link = tmp_path / "node_modules" / ".bin" / "vue-tsc"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(entry, link.parent))
+
+    assert_that(resolve_npm_package_version(link, "vue-tsc")).is_none()
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("shim_name", "comment"),
+    [
+        ("vue-tsc", '# exec node "$basedir/../old/bin/vue-tsc.js" "$@"'),
+        ("vue-tsc.cmd", 'REM "%dp0%\\..\\old\\bin\\vue-tsc.js" %*'),
+        ("vue-tsc.cmd", ':: "%dp0%\\..\\old\\bin\\vue-tsc.js" %*'),
+    ],
+    ids=["sh-hash", "cmd-rem", "cmd-double-colon"],
+)
+def test_commented_out_entry_point_is_ignored(
+    tmp_path: Path,
+    shim_name: str,
+    comment: str,
+) -> None:
+    """Only a path on an active shim line is followed."""
+    modules = tmp_path / "node_modules"
+    layouts.write_package(modules / "old", version="9.9.9")
+    layouts.write_package(modules / "vue-tsc")
+    shim = modules / ".bin" / shim_name
+    shim.parent.mkdir(parents=True)
+    shim.write_text(
+        f'{comment}\nexec node "$basedir/../vue-tsc/bin/vue-tsc.js" "$@"\n',
+        encoding="utf-8",
+    )
+
+    version = resolve_npm_package_version(shim, "vue-tsc")
+
+    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+
+
+@posix_only
+def test_bun_exe_beside_an_unrelated_project_still_reads_its_package(
+    tmp_path: Path,
+) -> None:
+    """An opaque launcher inside a project dir still finds Bun's package."""
+    (tmp_path / "package.json").write_text('{"name": "home"}', encoding="utf-8")
+    executable = layouts.bun_windows_exe(tmp_path / ".bun")
+
+    version = resolve_npm_package_version(executable, "vue-tsc")
+
+    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "declared",
+    ["999", "3.4.1+", "v3.4.1", "3.4", "garbage 3.4.1", "3.4.01", "3.4.1-", " 3.4.1"],
+    ids=[
+        "major-only",
+        "empty-build",
+        "v-prefix",
+        "two-parts",
+        "prose",
+        "leading-zero",
+        "empty-prerelease",
+        "whitespace",
+    ],
+)
+def test_incomplete_semver_is_not_a_version(tmp_path: Path, declared: str) -> None:
+    """Only a complete npm semver is read; anything else is unreadable."""
+    executable = layouts.local_symlink(tmp_path)
+    layouts.write_package(tmp_path / "node_modules" / "vue-tsc", version=declared)
+
+    assert_that(resolve_npm_package_version(executable, "vue-tsc")).is_none()
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "declared",
+    ["3.4.1-rc.1", "3.4.1+build.5", "3.4.1-beta.2+sha.0abc", "3.4.1-0.alpha-1"],
+    ids=["prerelease", "build", "prerelease-and-build", "numeric-prerelease"],
+)
+def test_prerelease_and_build_versions_are_read_whole(
+    tmp_path: Path,
+    declared: str,
+) -> None:
+    """A valid pre-release or build suffix is kept exactly as declared."""
+    executable = layouts.local_symlink(tmp_path)
+    layouts.write_package(tmp_path / "node_modules" / "vue-tsc", version=declared)
+
+    assert_that(resolve_npm_package_version(executable, "vue-tsc")).is_equal_to(
+        declared,
+    )
+
+
+@posix_only
+def test_shim_whose_entry_point_is_gone_yields_no_version(tmp_path: Path) -> None:
+    """A shim launching a missing script cannot run, so nothing is read."""
+    layouts.write_package(tmp_path / "node_modules" / "vue-tsc")
+    (tmp_path / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js").unlink()
+    shim = tmp_path / "node_modules" / ".bin" / "vue-tsc"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(
+        '#!/bin/sh\nexec node "$basedir/../vue-tsc/bin/vue-tsc.js" "$@"\n',
+        encoding="utf-8",
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
+
+
+@posix_only
+def test_shim_entry_point_linked_into_a_foreign_package_is_not_read(
+    tmp_path: Path,
+) -> None:
+    """The shim's entry is a symlink; its real owner, not its spelling, counts."""
+    foreign = layouts.write_package(
+        tmp_path / "node_modules" / "typescript",
+        name="typescript",
+        version=layouts.TYPESCRIPT_VERSION,
+    )
+    package = tmp_path / "node_modules" / "vue-tsc"
+    layouts.write_package(package)
+    entry = package / "bin" / "vue-tsc.js"
+    entry.unlink()
+    entry.symlink_to(os.path.relpath(foreign, entry.parent))
+    shim = tmp_path / "node_modules" / ".bin" / "vue-tsc"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(
+        '#!/bin/sh\nexec node "$basedir/../vue-tsc/bin/vue-tsc.js" "$@"\n',
+        encoding="utf-8",
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()

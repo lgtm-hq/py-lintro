@@ -705,7 +705,7 @@ def _read_package_json_version(
         info.probe_failure = ProbeFailure.BINARY_MISSING
         info.error_message = f"{command[0] if command else package} is not installed"
         return False
-    info.binary_path = info.binary_path or executable
+    info.binary_path = executable
     info.current_version = _readable_version(
         resolve_npm_package_version(executable, package),
     )
@@ -808,6 +808,15 @@ def check_tool_version(
                 break
     except (OSError, KeyError, RuntimeError, ValueError):
         pass
+
+    if package_source is not None:
+        # One executable for the version, the reported path and the upgrade
+        # advice: a project-local install wins over a global one on PATH, as
+        # it does when the tool runs (#3758).
+        package_executable = _package_json_executable(command, cwd=cwd)
+        if package_executable is not None:
+            command = [package_executable]
+            info.binary_path = package_executable
 
     channel_path = resolve_channel_binary_path(
         tool_name=tool_name,

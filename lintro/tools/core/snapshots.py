@@ -125,6 +125,31 @@ def _version_source_stamp(name: str, binary_path: str) -> str:
     return package_json_stamp(binary_path, package)
 
 
+def _version_source_still_matches(snap: ToolSnapshot) -> bool:
+    """Return whether a cached version still describes the installed package.
+
+    For a tool whose version comes from its ``package.json`` (#3758), a
+    cached version is served only with a non-empty stamp equal to the
+    current one. An entry without a stamp was written by a build that read
+    ``--version`` (TypeScript's version for vue-tsc), so it is never trusted.
+
+    Args:
+        snap: Cached snapshot with a resolved binary path.
+
+    Returns:
+        True for every other tool, or when the stamp still matches.
+    """
+    manifest = _manifest_tool(snap.name)
+    if manifest is None or package_json_source(manifest) is None:
+        return True
+    if snap.version is not None and not snap.version_source_stamp:
+        return False
+    return snap.version_source_stamp == _version_source_stamp(
+        snap.name,
+        snap.binary_path,
+    )
+
+
 def get_executable_command(
     tool_name: str,
     cwd: Path | None = None,
@@ -245,10 +270,7 @@ def _is_cached_snapshot_fresh(snap: ToolSnapshot, *, search_root: Path) -> bool:
         return snap.cache_key_matches(
             binary_path=snap.binary_path,
             binary_mtime=_binary_mtime(snap.binary_path),
-        ) and snap.version_source_stamp == _version_source_stamp(
-            snap.name,
-            snap.binary_path,
-        )
+        ) and _version_source_still_matches(snap)
     from lintro.tools import tool_manager
 
     if tool_manager.is_tool_registered(snap.name):

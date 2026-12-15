@@ -183,7 +183,7 @@ def _parse_version_source(
     """
     if raw is None:
         return None
-    if raw not in VERSION_SOURCES:
+    if not isinstance(raw, str) or raw not in VERSION_SOURCES:
         raise ManifestError(
             f"Tool {name!r}: version_source must be one of "
             f"{sorted(VERSION_SOURCES)}, got {raw!r}",

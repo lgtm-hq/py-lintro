@@ -7,12 +7,16 @@ reports 6.0.3; one that reads the package reports 3.3.14.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess  # nosec B404 - replaced so no test may spawn a process
 from pathlib import Path
 
 import pytest
 from assertpy import assert_that
+from click.testing import CliRunner
 
+from lintro.cli_utils.commands.versions import versions_command
 from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.enums.tool_status import ToolStatus
 from lintro.tools.core import installed_version_check, runtime_discovery
@@ -211,3 +215,115 @@ def test_runtime_discovery_reads_package_json(project: Path) -> None:
 
     assert_that(discovered.version).is_equal_to(layouts.VUE_TSC_VERSION)
     assert_that(discovered.available).is_true()
+
+
+def _forbid_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if any consumer runs a process.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+
+    def refuse(argv: object, *args: object, **kwargs: object) -> None:
+        raise AssertionError(f"version check ran a subprocess: {argv}")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
+@pytest.mark.parametrize("spelling", ["vue-tsc", "vue_tsc"])
+@pytest.mark.parametrize("has_metadata", [True, False], ids=["metadata", "none"])
+def test_runtime_discovery_never_runs_vue_tsc(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spelling: str,
+    has_metadata: bool,
+) -> None:
+    """Either spelling reads package.json; nothing is spawned."""
+    if not has_metadata:
+        _drop_metadata(project)
+    _forbid_subprocess(monkeypatch)
+
+    discovered = runtime_discovery.discover_tool(spelling, use_cache=False)
+
+    expected = layouts.VUE_TSC_VERSION if has_metadata else None
+    assert_that(discovered.version).is_equal_to(expected)
+    assert_that(discovered.path).is_equal_to(str(project))
+
+
+def _declare_version(executable: Path, version: str) -> None:
+    """Rewrite the fixture's vue-tsc ``package.json`` version.
+
+    Args:
+        executable: ``node_modules/.bin/vue-tsc`` of a fixture project.
+        version: ``version`` to declare.
+    """
+    (executable.parent.parent / "vue-tsc" / "package.json").write_text(
+        json.dumps({"name": "vue-tsc", "version": version}),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("declared", ["999", "3.4.1+"])
+def test_doctor_treats_an_incomplete_semver_as_unknown(
+    project: Path,
+    vue_tsc_tool: ManifestTool,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: str,
+) -> None:
+    """A version npm would not publish is UNKNOWN, never OK."""
+    _declare_version(project, declared)
+    monkeypatch.setattr(
+        doctor_report,
+        "resolve_version_command",
+        lambda tool, context: [str(project)],
+    )
+
+    result = doctor_report.check_tool(tool=vue_tsc_tool, context=_context())
+
+    assert_that(result.status).is_equal_to(ToolStatus.UNKNOWN)
+
+
+def test_strict_check_refuses_an_incomplete_semver(
+    project: Path,
+    vue_tsc_tool: ManifestTool,
+) -> None:
+    """``3.4.1+`` is not the pinned 3.4.1 under ``--strict``."""
+    _declare_version(project, "3.4.1+")
+
+    problems = installed_version_check.check_installed(
+        ["vue-tsc"],
+        [vue_tsc_tool],
+        strict=True,
+        manual_step=lambda tool: "Install it.",
+    )
+
+    assert_that(problems).is_length(1)
+    assert_that(problems[0]).contains("could not be read")
+
+
+def test_versions_json_uses_the_local_install_throughout(
+    project: Path,
+    vue_tsc_tool: ManifestTool,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Version, path and advice all name the project's install, not PATH's."""
+    bun = tmp_path_factory.mktemp("bun")
+    global_bin = layouts.bun_global(bun)
+    layouts.write_package(
+        bun / "install" / "global" / "node_modules" / "vue-tsc",
+        version="3.4.1",
+    )
+    monkeypatch.setenv("PATH", f"{global_bin.parent}{os.pathsep}{os.defpath}")
+    monkeypatch.setattr(
+        ManifestRegistry,
+        "all_tools",
+        lambda self, include_dev=False: [vue_tsc_tool],
+    )
+
+    output = CliRunner().invoke(versions_command, ["--json"]).output
+    entry = json.loads(output)["vue_tsc"]
+
+    assert_that(entry["current_version"]).is_equal_to(layouts.VUE_TSC_VERSION)
+    assert_that(entry["binary_path"]).is_equal_to(str(project))
+    assert_that(entry["advisory"]["update_command"]).does_not_contain("-g")

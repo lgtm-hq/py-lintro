@@ -29,7 +29,8 @@ def _problem(tool: dict[str, object]) -> str | None:
         The problem, or None when the declaration is valid.
     """
     source = tool["version_source"]
-    if source not in VERSION_SOURCES:
+    # A JSON list or object is unhashable; test the type before membership.
+    if not isinstance(source, str) or source not in VERSION_SOURCES:
         return f"must be one of {sorted(VERSION_SOURCES)}, got {source!r}"
     install = tool.get("install")
     if not isinstance(install, dict) or install.get("type") != "npm":

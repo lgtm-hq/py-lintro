@@ -8,11 +8,14 @@ for its version. Every version check reads the ``package.json`` of the
 package the resolved executable belongs to instead, through
 :func:`resolve_npm_package_version`.
 
-The resolver never runs the executable or a shim. It follows symlinks, reads
-text shims (pnpm shell scripts, Windows ``.cmd``/``.ps1``) for the entry point
-they launch, and checks the sibling package layouts a compiled shim (Bun's
-``.exe``) leaves. A ``package.json`` counts only when its ``name`` is the
-expected package and its ``version`` is a non-empty string; anything else
+The resolver never runs the executable or a shim. An executable that is a
+symlink, or a text shim (pnpm shell scripts, Windows ``.cmd``/``.ps1``) whose
+active lines name an entry point, is followed to that entry point strictly:
+the package that owns it must be the expected one, or no version is read.
+Only an opaque launcher (Bun's compiled ``.exe``), which names no entry point
+this module can read, falls back to the sibling layouts package managers
+leave beside it. A ``package.json`` counts only when its ``name`` is the
+expected package and its ``version`` is a complete npm semver; anything else
 returns None, which callers report as an unreadable version, never as a pass.
 
 This module imports only the standard library: ``scripts/ci/
@@ -56,6 +59,20 @@ _QUOTED_SCRIPT = re.compile(r"""["']([^"'\r\n]+?\.[cm]?js)["']""")
 
 #: Spellings shims use for their own directory.
 _SHIM_DIR_TOKENS = ("${basedir}", "$basedir", "%~dp0", "%dp0%")
+
+#: A shim line that is a comment in sh/PowerShell (``#``) or cmd (``REM``,
+#: ``::``); a path quoted there is never launched.
+_SHIM_COMMENT = re.compile(r"^\s*(?:#|::|@?rem(?:\s|$))", re.IGNORECASE)
+
+#: A complete npm semver (semver 2.0.0): ``MAJOR.MINOR.PATCH`` with optional
+#: pre-release and build identifiers. ``999``, ``3.4.1+`` and ``v3.4.1`` are
+#: not versions npm publishes, so they are not read as one.
+_SEMVER = re.compile(
+    r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+    r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+)
 
 
 class _ManifestEntry(Protocol):
@@ -155,18 +172,30 @@ def resolve_npm_package_json(
         The package's ``package.json``, or None when it cannot be found, the
         executable belongs to another package, or the file is unreadable.
     """
+    launcher = Path(executable).absolute()
     try:
-        target = Path(executable).resolve(strict=True)
+        target = launcher.resolve(strict=True)
+        unlinked = launcher.parent.resolve(strict=True) / launcher.name
     except (OSError, RuntimeError):
         return None
+    if target != unlinked:
+        # A symlink names its entry point: only the package owning it counts.
+        return _owning_manifest(target.parent, package_name)
+    entry = _shim_entry_point(target)
+    if entry is not None:
+        # A text shim names its entry point the same way; a sibling install
+        # is never borrowed when that package's metadata is gone, and a shim
+        # whose entry point is gone cannot run at all.
+        try:
+            launched = entry.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        return _owning_manifest(launched.parent, package_name)
     found, foreign = _climb(target.parent, package_name)
     if found is not None or foreign:
         return found
-    for entry in _shim_entry_points(target):
-        found, foreign = _climb(entry.parent, package_name)
-        if found is not None or foreign:
-            return found
-    for candidate in _sibling_layouts(Path(executable), target, package_name):
+    # An opaque launcher (Bun's .exe) names no entry point lintro can read.
+    for candidate in _sibling_layouts(launcher, target, package_name):
         if _manifest_name(candidate) == package_name:
             return candidate
     return None
@@ -184,15 +213,15 @@ def resolve_npm_package_version(
 
     Returns:
         The package's ``version``, or None when no matching ``package.json``
-        is found or it holds no version.
+        is found or its ``version`` is not a complete npm semver.
     """
     manifest = resolve_npm_package_json(executable, package_name)
     if manifest is None:
         return None
     version = _read_manifest(manifest).get("version")
-    if not isinstance(version, str) or not version.strip():
+    if not isinstance(version, str) or not _SEMVER.fullmatch(version):
         return None
-    return version.strip()
+    return version
 
 
 def package_json_stamp(
@@ -263,6 +292,31 @@ def _climb(start: Path, package_name: str) -> tuple[Path | None, bool]:
     return None, False
 
 
+def _owning_manifest(start: Path, package_name: str) -> Path | None:
+    """Return the ``package.json`` of the package owning an entry point.
+
+    Args:
+        start: Directory holding the entry point.
+        package_name: Expected package name.
+
+    Returns:
+        The manifest when the nearest named ``package.json`` at or above
+        *start*, before ``node_modules``, is *package_name*'s; None when it
+        names another package or there is none.
+    """
+    directory = start
+    for _ in range(_MAX_ANCESTOR_STEPS):
+        if directory.name == "node_modules":
+            return None
+        name = _manifest_name(directory / "package.json")
+        if name is not None:
+            return directory / "package.json" if name == package_name else None
+        if directory.parent == directory:
+            return None
+        directory = directory.parent
+    return None
+
+
 def _manifest_name(path: Path) -> str | None:
     """Return the ``name`` a ``package.json`` declares.
 
@@ -293,27 +347,32 @@ def _read_manifest(path: Path) -> dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
-def _shim_entry_points(shim: Path) -> Iterator[Path]:
-    """Yield the script paths a text shim launches, without running it.
+def _shim_entry_point(shim: Path) -> Path | None:
+    """Return the script a text shim launches, without running it.
 
     Args:
         shim: Resolved executable.
 
-    Yields:
-        Path: Each absolute entry-point path the shim names, in order.
+    Returns:
+        The first absolute entry-point path an active (non-comment) line of
+        the shim names, or None for a binary or unreadable file, or a shim
+        naming no entry point lintro can place.
     """
     try:
         with shim.open("rb") as handle:
             raw = handle.read(_MAX_SHIM_BYTES + 1)
     except OSError:
-        return
+        return None
     if len(raw) > _MAX_SHIM_BYTES or b"\0" in raw:
-        return
-    text = raw.decode("utf-8", errors="replace")
-    for match in _QUOTED_SCRIPT.finditer(text):
-        entry = _expand_shim_path(match.group(1), shim.parent)
-        if entry is not None:
-            yield entry
+        return None
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if _SHIM_COMMENT.match(line):
+            continue
+        for match in _QUOTED_SCRIPT.finditer(line):
+            entry = _expand_shim_path(match.group(1), shim.parent)
+            if entry is not None:
+                return entry
+    return None
 
 
 def _expand_shim_path(spelled: str, shim_dir: Path) -> Path | None:
@@ -345,9 +404,10 @@ def _sibling_layouts(
 ) -> Iterator[Path]:
     """Yield ``package.json`` paths package managers place beside a launcher.
 
-    A compiled launcher (Bun's ``.exe``) names its package in a form this
-    module does not parse, so the known install layouts are checked
-    instead.
+    Used only for an opaque launcher: a compiled one (Bun's ``.exe``) names
+    its package in a form this module does not parse, so the known install
+    layouts are checked instead. A symlink or text shim is never matched
+    this way.
 
     Args:
         executable: The executable as found, before symlinks are followed.
