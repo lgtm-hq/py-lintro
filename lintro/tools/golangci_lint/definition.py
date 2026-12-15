@@ -38,6 +38,7 @@ from lintro.models.core.tool_outcome import (
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.unit_coverage import unit_coverage
 from lintro.parsers.base_issue import BaseIssue
 from lintro.parsers.golangci_lint.golangci_lint_issue import GolangciLintIssue
 from lintro.parsers.golangci_lint.golangci_lint_parser import (
@@ -490,6 +491,8 @@ class GolangciLintPlugin(BaseToolPlugin):
             output=output_text,
             issues=all_issues,
             execution_failed=incomplete,
+            # Only the handed files' modules ran, not every module (#3366).
+            checked_units=unit_coverage("go.mod", module_roots),
             # None when no module printed a report: nothing could be parsed.
             parse_failures_count=(
                 parse_failures if printed_report or not incomplete else None

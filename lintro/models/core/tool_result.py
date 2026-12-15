@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from lintro.enums.capability import Cap
 from lintro.enums.probe_failure import ProbeFailure
 from lintro.models.core.tool_outcome import ToolOutcome, outcome_from_result
+from lintro.models.core.unit_coverage import UnitCoverage
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
@@ -200,6 +201,12 @@ class ToolResult:
     # when a run began and how long the whole run's tools spanned. ``None``
     # wherever ``duration_seconds`` is ``None``.
     started_at: datetime.datetime | None = field(default=None, kw_only=True)
+
+    # The units a project-scoped CHECK (``partitionable=False``) actually ran
+    # over, when it selected part of its project: clippy's ``-p`` packages,
+    # golangci-lint's Go modules. ``None`` means the check covered the whole
+    # project, so the verify fold may supersede every pre-fix finding (#3366).
+    checked_units: UnitCoverage | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_outcome(cls, outcome: ToolOutcome, **payload: Any) -> ToolResult:
