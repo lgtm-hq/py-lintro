@@ -134,6 +134,9 @@ def test_parse_size_reads_what_semgrep_accepts(value: int | str, expected: int) 
         "5 MB B",
         "MB",
         "1.5XB",
+        "1K\u0131B",
+        "1K\u0130B",
+        "1\u212aB",
         "infKB",
         "nanMB",
         "1e400MB",
@@ -168,6 +171,9 @@ def test_parse_size_reads_what_semgrep_accepts(value: int | str, expected: int) 
         "three_tokens",
         "unit_only",
         "unknown_unit",
+        "dotless_i_unit",
+        "dotted_upper_i_unit",
+        "kelvin_sign_unit",
         "infinity",
         "nan",
         "overflow_to_infinity",
@@ -440,8 +446,14 @@ def test_link_to_an_oversized_file_reports_its_target_unscanned(
 
 @pytest.mark.parametrize(
     "limit",
-    ["1.5", "1e6", "bogus", "1e20MB"],
-    ids=["unitless_fraction", "unitless_exponent", "not_a_size", "too_large"],
+    ["1.5", "1e6", "bogus", "1e20MB", "1K\u0131B"],
+    ids=[
+        "unitless_fraction",
+        "unitless_exponent",
+        "not_a_size",
+        "too_large",
+        "dotless_i_unit",
+    ],
 )
 def test_unparseable_size_fails_the_run_instead_of_skipping(
     semgrep_plugin: SemgrepPlugin,

@@ -407,7 +407,7 @@ def test_max_target_bytes_skips_an_explicit_large_file(
 
 @pytest.mark.parametrize(
     "value",
-    ["2000", "1_000", "1.5MB", "1e3KB", "1.5", "1e6", " 1KB", "1e20MB"],
+    ["2000", "1_000", "1.5MB", "1e3KB", "1.5", "1e6", " 1KB", "1e20MB", "1K\u0131B"],
 )
 def test_size_grammar_matches_the_semgrep_executable(
     tmp_path: Path,

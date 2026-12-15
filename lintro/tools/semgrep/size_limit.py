@@ -71,7 +71,7 @@ _WHOLE = re.compile(rf"[+-]?{_DIGITS}")
 _WITH_UNIT = re.compile(
     rf"(?P<number>[+-]?(?:{_DIGITS}(?:\.(?:{_DIGITS})?)?|\.{_DIGITS})"
     rf"(?:[eE][+-]?{_DIGITS})?) *(?P<unit>B|[KMGT]I?B)",
-    re.IGNORECASE,
+    re.ASCII | re.IGNORECASE,
 )
 # Larger limits make semgrep-core fail with 'Failed to obtain target files':
 # the value travels as a JSON number and rounds past OCaml's max_int above this.
