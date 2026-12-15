@@ -1005,6 +1005,7 @@ def _run_fix(
             or tool.name in plan.package_json_additions
             or tool.name in plan.companion_notes
             or tool.name in plan.project_pin_notes
+            or tool.name in plan.replacement_notes
         ):
             render_planned_install(console, plan, tool, command)
     install_results = installer.execute(plan)

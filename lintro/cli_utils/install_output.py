@@ -20,6 +20,7 @@ _OUTCOME_STYLES: dict[InstallOutcome, str] = {
     InstallOutcome.SUCCESS: "green",
     InstallOutcome.NOT_DISCOVERABLE: "yellow",
     InstallOutcome.STILL_OUTDATED: "yellow",
+    InstallOutcome.REFUSED: "red",
     InstallOutcome.INCOMPLETE: "yellow",
     InstallOutcome.FAILED: "red",
     InstallOutcome.TIMED_OUT: "yellow",
@@ -30,6 +31,7 @@ _SUMMARY_ORDER: tuple[InstallOutcome, ...] = (
     InstallOutcome.SUCCESS,
     InstallOutcome.NOT_DISCOVERABLE,
     InstallOutcome.STILL_OUTDATED,
+    InstallOutcome.REFUSED,
     InstallOutcome.INCOMPLETE,
     InstallOutcome.FAILED,
     InstallOutcome.TIMED_OUT,
@@ -40,6 +42,7 @@ _SUMMARY_LABELS: dict[InstallOutcome, str] = {
     InstallOutcome.SUCCESS: "installed",
     InstallOutcome.NOT_DISCOVERABLE: "not discoverable",
     InstallOutcome.STILL_OUTDATED: "still below minimum version",
+    InstallOutcome.REFUSED: "still a refused version",
     InstallOutcome.INCOMPLETE: "companions not in place",
     InstallOutcome.FAILED: "failed",
     InstallOutcome.TIMED_OUT: "timed out",
@@ -67,6 +70,7 @@ def render_planned_install(
         command: The planned command.
     """
     console.print(f"    {tool.name:<20} [dim]{escape(command)}[/dim]")
+    render_replacement_note(console, plan, tool)
     render_package_json_additions(console, plan, tool)
     root = plan.project_installs.get(tool.name)
     if root is None:
@@ -77,6 +81,23 @@ def render_planned_install(
         f"{tool.name}[/yellow]",
         highlight=False,
     )
+
+
+def render_replacement_note(
+    console: Console,
+    plan: InstallPlan,
+    tool: ManifestTool,
+) -> None:
+    """Say why a planned command replaces the installed release (#3567).
+
+    Args:
+        console: Console to print to.
+        plan: Plan the command belongs to.
+        tool: Tool the command was planned for.
+    """
+    note = plan.replacement_notes.get(tool.name)
+    if note is not None:
+        console.print(f"      [yellow]{escape(note)}[/yellow]", highlight=False)
 
 
 def render_package_json_additions(

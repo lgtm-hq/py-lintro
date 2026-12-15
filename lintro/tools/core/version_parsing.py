@@ -424,6 +424,43 @@ def known_bad_refusal(version: str, entry: KnownBadVersion) -> str:
     )
 
 
+def version_refusal(
+    version: str,
+    *,
+    minimum: str,
+    known_bad: Sequence[KnownBadVersion],
+) -> str | None:
+    """Say why a run would refuse an installed ``version``, if it would.
+
+    The installers use this after an install, so they never report a
+    version as installed that ``lintro check`` refuses (#3567). The
+    known-bad list is checked first, as the run checks it: a release that
+    is both listed and below the minimum gets the known-bad reason (#3556).
+
+    Args:
+        version: The installed version as the tool reports it.
+        minimum: The tool's minimum version, or empty for none.
+        known_bad: The tool's known-bad entries from the manifest.
+
+    Returns:
+        The refusal, or None when the version is accepted. A version that
+        cannot be compared with the minimum is not refused here; the run
+        reports it as unknown.
+    """
+    entry = find_known_bad_version(version, known_bad)
+    if entry is not None:
+        return known_bad_refusal(version, entry)
+    if not minimum:
+        return None
+    try:
+        below = compare_versions(version, minimum) < 0
+    except ValueError:
+        return None
+    if below:
+        return f"Version {version} is below the minimum {minimum}"
+    return None
+
+
 def printed_output_excerpt(output: str, *, limit: int = 200) -> str:
     """Quote what a tool printed as one short, escaped line for a message.
 

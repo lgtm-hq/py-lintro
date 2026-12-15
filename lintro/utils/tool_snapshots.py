@@ -338,9 +338,9 @@ def upgrade_command(name: str) -> str:
 def known_bad_install_hint(pinned: str) -> str:
     """Say what to install instead of a known-bad release.
 
-    ``lintro install --upgrade`` cannot replace a known-bad release yet
-    (#3567), and an install hint's range ("v2.6.0+") can include the refused
-    release, so the hint names only the version lintro tests.
+    An install hint's range ("v2.6.0+") can include the refused release, so
+    the hint names only the version lintro tests, which is the version
+    ``lintro install`` puts in its place (#3567).
 
     Args:
         pinned: The version lintro pins and tests, or empty when unknown.
