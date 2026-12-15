@@ -62,6 +62,7 @@ from lintro.plugins.subprocess_executor import (
     run_subprocess_streaming,
     validate_subprocess_command,
 )
+from lintro.utils.config_priority import INHERITED_LINE_LENGTH_OPTION
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -319,6 +320,10 @@ class BaseToolPlugin(ABC):
                 raise ValueError("Include venv must be a boolean")
 
         self.options.update(kwargs)
+        if "line_length" in kwargs:
+            # A length set now is a request, not inherited from native config.
+            # ``apply_config_to_tool`` marks it again only when it still is (#3079).
+            self.options.pop(INHERITED_LINE_LENGTH_OPTION, None)
 
         # Update specific attributes — merge CLI patterns with existing
         # defaults and .lintro-ignore patterns instead of replacing them

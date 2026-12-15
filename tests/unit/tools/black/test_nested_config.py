@@ -927,3 +927,34 @@ def test_verify_pass_and_fold_keep_one_finding_per_file_when_one_group_skips(
     assert_that(folded.initial_issues_count).is_equal_to(2)
     assert_that(folded.fixed_issues_count).is_equal_to(0)
     assert_that(folded.remaining_issues_count).is_equal_to(2)
+
+
+@pytest.mark.parametrize("explicit", [95, 88], ids=["different", "equal-to-inherited"])
+def test_explicit_length_set_after_an_inherited_one_wins(
+    black_plugin: BlackPlugin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: int,
+) -> None:
+    """A later explicit ``line_length`` on the same plugin is not inherited.
+
+    Config loading inherits the root's 88 first. A later
+    ``set_options(line_length=...)``, as ``--tool-options`` does, replaces it,
+    and must override the nested project's 120 in Black's argv and the E501
+    pass, even when it happens to equal the inherited value.
+
+    Args:
+        black_plugin: Black plugin under test.
+        tmp_path: Repository.
+        monkeypatch: Working-directory isolation.
+        explicit: The length set after the inherited one.
+    """
+    _tree(tmp_path, {"pkg": 120, "other": None})
+    _inherit(black_plugin, tmp_path, 88)
+    black_plugin.set_options(line_length=explicit)
+
+    run = _run(black_plugin, "check", tmp_path, monkeypatch)
+
+    assert_that(run.black_files()).is_equal_to([["other_mod.py", "pkg_mod.py"]])
+    assert_that(set(run.supplement_lengths().values())).is_equal_to({explicit})
+    assert_that(_flags(run, "pkg_mod.py")).is_equal_to([[str(explicit)]])

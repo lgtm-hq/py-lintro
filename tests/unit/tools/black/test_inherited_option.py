@@ -106,3 +106,46 @@ def test_requested_lengths_are_not_inherited(
 
     assert_that(plugin.options["line_length"]).is_equal_to(expected)
     assert_that(plugin.options).does_not_contain_key(INHERITED_LINE_LENGTH_OPTION)
+
+
+@pytest.mark.parametrize("later", [100, 88], ids=["different", "equal-to-inherited"])
+def test_a_later_explicit_length_clears_the_inherited_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    later: int,
+) -> None:
+    """Setting a length after config loading inherited one makes it explicit.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Working-directory isolation.
+        later: The length set on the same plugin afterwards.
+    """
+    plugin = _apply(tmp_path, monkeypatch, "[tool.black]\nline-length = 88\n")
+    assert_that(plugin.options.get(INHERITED_LINE_LENGTH_OPTION)).is_true()
+
+    plugin.set_options(line_length=later)
+
+    assert_that(plugin.options["line_length"]).is_equal_to(later)
+    assert_that(plugin.options).does_not_contain_key(INHERITED_LINE_LENGTH_OPTION)
+
+
+def test_applying_config_again_with_an_explicit_length_clears_the_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second ``apply_config_to_tool`` with a requested length is explicit.
+
+    Args:
+        tmp_path: Project directory.
+        monkeypatch: Working-directory isolation.
+    """
+    plugin = _apply(tmp_path, monkeypatch, "[tool.black]\nline-length = 88\n")
+
+    UnifiedConfigManager().apply_config_to_tool(
+        plugin,
+        cli_overrides={"line_length": 88},
+    )
+
+    assert_that(plugin.options["line_length"]).is_equal_to(88)
+    assert_that(plugin.options).does_not_contain_key(INHERITED_LINE_LENGTH_OPTION)
