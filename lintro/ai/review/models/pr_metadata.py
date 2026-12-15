@@ -18,6 +18,10 @@ class PRMetadata:
         head_repo: Head repository in ``owner/name`` format when it differs from
             ``repo`` (for example fork pull requests).
         head_owner: Login of the head repository owner from GitHub metadata.
+        base_repo_known: Whether ``repo`` came from the caller (``--repo`` /
+            ``GITHUB_REPOSITORY``) rather than from the head repository
+            itself, so comparing the two says something (#3759). False
+            unless the parser saw an explicit repository.
     """
 
     title: str
@@ -27,3 +31,4 @@ class PRMetadata:
     changed_files: int = 0
     head_repo: str | None = None
     head_owner: str = ""
+    base_repo_known: bool = False

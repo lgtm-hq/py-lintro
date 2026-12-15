@@ -10,7 +10,10 @@ worktree is unavailable, the agent runs without tools
 (:attr:`ReviewCheckout.NONE`), never against the ambient tree. The tree is
 checked out with the head's agent configuration masked
 (:mod:`lintro.ai.review.pr_head_mask`, #3759); when that fails the run is
-refused unless the user passed ``--allow-unisolated-cli``.
+refused unless the user passed ``--allow-unisolated-cli``. The worktree
+lives in the user's private cache, outside every working tree of the
+repository (:mod:`lintro.ai.review.pr_head_cache`), so no agent CLI that
+looks up its ancestors for config reaches the clone.
 
 Ownership of the tree, from creation to removal, is split three ways:
 :class:`~lintro.ai.review.pr_head_guard.RemoveOnError` covers everything
@@ -31,6 +34,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -48,9 +52,11 @@ from lintro.ai.review.models.coverage_degradation import (
     CARRIED_CHUNK_INDEX,
     CoverageDegradation,
 )
+from lintro.ai.review.pr_head_cache import pr_head_cache_dir as _cache_dir
+from lintro.ai.review.pr_head_cache import private_scratch_dir
 from lintro.ai.review.pr_head_lock import open_lock, release_lock, try_lock
 from lintro.ai.review.pr_head_mask import (
-    NO_HOOKS,
+    SAFE_GIT_CONFIG,
     WorkspaceMaskError,
     mask_worktree,
     unmask_worktree,
@@ -69,53 +75,7 @@ __all__ = [
     "remove_pr_head",
 ]
 
-#: Where the head worktrees live, relative to the repository root.
-_WORKTREE_DIR = Path("lintro") / "pr-heads"
 _OID_PREFIX_LEN = 12
-
-
-def _cache_dir(repo_root: str) -> Path | None:
-    """Resolve the worktree cache directory, refusing a symlinked path.
-
-    The cache lives under the git common directory (``.git/lintro/pr-heads``),
-    which no tracked file can reach: a checkout cannot plant a symlink there
-    the way it could under the working tree. The sweep removes whole
-    directories under this path, so no component of it may be a symlink even
-    so.
-
-    Args:
-        repo_root: The repository the cache belongs to.
-
-    Returns:
-        The cache directory, created when missing; ``None`` when the git
-        directory cannot be resolved or any component is a symlink.
-    """
-    try:
-        common = _run_git(
-            args=["-C", repo_root, "rev-parse", "--git-common-dir"],
-            check=False,
-        )
-        if common.returncode != 0 or not common.stdout.strip():
-            return None
-        git_dir = Path(common.stdout.strip())
-        if not git_dir.is_absolute():
-            git_dir = Path(repo_root) / git_dir
-        current = git_dir
-        for part in _WORKTREE_DIR.parts:
-            current = current / part
-            if current.is_symlink():
-                logger.warning(
-                    "{} is a symlink; refusing to use it for PR head worktrees.",
-                    current,
-                )
-                return None
-        current.mkdir(parents=True, exist_ok=True)
-    except (ReviewContextError, OSError) as exc:
-        # An unwritable or unreadable git directory is no reason to fail the
-        # review: the run degrades to no tree like any other checkout failure.
-        logger.warning("Cannot use the PR head cache ({}); no tree for the run.", exc)
-        return None
-    return current
 
 
 def _is_owned_name(name: str) -> bool:
@@ -173,6 +133,7 @@ def checkout_pr_head(
     head_oid: str,
     head_fetched: bool = False,
     allow_unmasked: bool = False,
+    gate: Callable[[], None] | None = None,
 ) -> PrHeadWorktree | None:
     """Fetch the PR head and check it out, masked, in a temporary worktree.
 
@@ -183,6 +144,9 @@ def checkout_pr_head(
         head_fetched: Whether the diff fallback already verified the head fetch.
         allow_unmasked: ``--allow-unisolated-cli``: when masking fails, check
             the head out in full instead of refusing the run.
+        gate: Called once the worktree exists, before any file of the
+            head is written; an exception from it removes the worktree
+            and propagates.
 
     Returns:
         The worktree, or ``None`` when the command does not run inside a
@@ -192,6 +156,9 @@ def checkout_pr_head(
         checked out but could not be masked raises ``ReviewContextError``
         (``PR_HEAD_UNMASKED``) from :func:`_mask_failed` unless
         *allow_unmasked* is on.
+
+    Raises:
+        BaseException: Whatever *gate* raised, after the worktree is removed.
     """
     try:
         root = _run_git(args=["rev-parse", "--show-toplevel"], check=False)
@@ -225,7 +192,7 @@ def checkout_pr_head(
         lock.write(f"{os.getpid()}\n")
         lock.flush()
         added = _run_git(
-            args=[*NO_HOOKS, "worktree", "add", "--no-checkout", "--detach"]
+            args=[*SAFE_GIT_CONFIG, "worktree", "add", "--no-checkout", "--detach"]
             + [str(path), head_oid],
             check=False,
         )
@@ -253,6 +220,12 @@ def checkout_pr_head(
             lock=lock,
         ),
     )
+    if gate is not None:
+        try:
+            gate()
+        except BaseException:
+            remove_pr_head(worktree)
+            raise
     try:
         masked_paths = mask_worktree(worktree.path)
     except (WorkspaceMaskError, OSError) as exc:
@@ -351,7 +324,13 @@ def empty_workspace() -> PrHeadWorktree:
     Returns:
         The workspace handle; ``repo_root`` and ``head_oid`` are empty.
     """
-    path = tempfile.mkdtemp(prefix="lintro-review-no-tree-")
+    # In the user's private cache, not a shared temporary directory: an
+    # agent CLI that reads its ancestors' rules must find none planted there.
+    scratch = private_scratch_dir()
+    path = tempfile.mkdtemp(
+        prefix="lintro-review-no-tree-",
+        dir=str(scratch) if scratch is not None else None,
+    )
     # An empty *repository*: the Codex CLI refuses to run outside one
     # ("Not inside a trusted directory"), and an empty history offers the
     # agent nothing more than an empty directory did.

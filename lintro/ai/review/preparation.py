@@ -38,7 +38,11 @@ from lintro.ai.review import (
     get_all_checklist_items,
     select_checklist_items,
 )
-from lintro.ai.review.cli_isolation import PrHeadAssessment, assess_pr_head
+from lintro.ai.review.cli_isolation import (
+    PrHeadAssessment,
+    assess_pr_head,
+    require_isolable_origin,
+)
 from lintro.ai.review.enums.custom_agent_mode import CustomAgentMode
 from lintro.ai.review.enums.review_strictness import ReviewStrictness
 from lintro.ai.review.exceptions import known_review_head
@@ -316,6 +320,12 @@ def prepare_review(
         paths=list(request.paths) or None,
         exclude_globs=list(ai_config.exclude_paths),
         allow_unisolated_cli=request.allow_unisolated_cli,
+        # Before a single file of the head is written (#3759).
+        origin_gate=lambda gated: require_isolable_origin(
+            context=gated,
+            ai_config=ai_config,
+            allow_unisolated_cli=request.allow_unisolated_cli,
+        ),
     )
     context_collection_seconds = time.monotonic() - context_started
     # The PR head tree (#2733) is live from here; a preparation step that

@@ -45,6 +45,7 @@ from lintro.ai.review.pr_head import (
     prune_stale_pr_worktrees,
     remove_pr_head,
 )
+from lintro.ai.review.pr_head_cache import CACHE_DIR_ENV, pr_head_cache_dir
 from lintro.ai.review.prompts import _tree_note_for
 from lintro.ai.review.run_planning import plan_run
 from lintro.ai.review.session import ReviewSessionOptions
@@ -118,15 +119,18 @@ def scratch(tmp_path: Path) -> dict[str, Any]:
 
 
 def _cache(root: Path) -> Path:
-    """The worktree cache of a repository: under its git directory.
+    """The worktree cache of a repository: outside its working tree (#3759).
 
     Args:
         root: The repository's top level.
 
     Returns:
-        ``<root>/.git/lintro/pr-heads``.
+        ``<user cache>/lintro/pr-heads/<repo key>``, created.
     """
-    return root / ".git" / "lintro" / "pr-heads"
+    cache = pr_head_cache_dir(str(root))
+    if cache is None:
+        pytest.fail("no PR head cache for the scratch repository")
+    return cache
 
 
 def _pr_context(scratch: dict[str, Any]) -> ReviewContext:
@@ -563,12 +567,12 @@ def test_a_symlinked_cache_path_is_never_used_or_swept(
     scratch: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``pr-heads`` symlink under the git directory must not be followed."""
+    """A symlinked per-repository cache directory must not be followed."""
     monkeypatch.chdir(scratch["work"])
     root = Path(_git(scratch["work"], "rev-parse", "--show-toplevel"))
-    cache = _cache(root).parent
-    cache.mkdir(parents=True)
-    (cache / "pr-heads").symlink_to(root, target_is_directory=True)
+    cache = _cache(root)
+    cache.rmdir()
+    cache.symlink_to(root, target_is_directory=True)
     # A bystander that a sweep through the symlink would reach.
     (root / "1-000000000000-1").mkdir()
 
@@ -587,7 +591,7 @@ def test_the_sweep_leaves_directories_it_did_not_write(
     """Only ``<pr>-<oid12>-<pid>`` entries are ever removed."""
     root = Path(_git(scratch["work"], "rev-parse", "--show-toplevel"))
     base = _cache(root)
-    base.mkdir(parents=True)
+    base.mkdir(parents=True, exist_ok=True)
     (base / "notes").mkdir()
     (base / "notes" / "keep.txt").write_text("mine\n")
     prune_stale_pr_worktrees(repo_root=str(root))
@@ -640,7 +644,7 @@ def test_a_planted_lock_symlink_is_refused(
     monkeypatch.chdir(scratch["work"])
     root = Path(_git(scratch["work"], "rev-parse", "--show-toplevel"))
     base = _cache(root)
-    base.mkdir(parents=True)
+    base.mkdir(parents=True, exist_ok=True)
     target = root / "victim.txt"
     target.write_text("keep me\n")
     name = f"1-{scratch['head'][:12]}-{os.getpid()}"
@@ -772,14 +776,16 @@ def test_a_filter_that_leaves_nothing_removes_the_tree(
     assert_that(_git(scratch["work"], "worktree", "list").count("pr-heads")).is_zero()
 
 
-def test_an_unusable_git_directory_degrades_to_no_tree(
+def test_an_unusable_cache_directory_degrades_to_no_tree(
     scratch: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A cache that cannot be created is a no-tree run, not an error."""
     monkeypatch.chdir(scratch["work"])
-    root = Path(_git(scratch["work"], "rev-parse", "--show-toplevel"))
-    (root / ".git" / "lintro").write_text("in the way\n")  # a file, not a dir
+    blocker = tmp_path / "in-the-way"
+    blocker.write_text("a file, not a directory\n")
+    monkeypatch.setenv(CACHE_DIR_ENV, str(blocker / "cache"))
 
     assert_that(checkout_pr_head(pr_number=1, head_oid=scratch["head"])).is_none()
 

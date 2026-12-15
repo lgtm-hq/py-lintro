@@ -18,22 +18,16 @@ from assertpy import assert_that
 from click.testing import CliRunner
 
 from lintro.ai.cli_bounds import isolate_project_config
-from lintro.ai.config import AIConfig
 from lintro.ai.effective_config import resolve_effective_ai_config
 from lintro.ai.enums import AITransport
-from lintro.ai.provider_enum import AIProvider
 from lintro.ai.providers.anthropic.provider import AnthropicProvider
 from lintro.ai.providers.openai.provider import OpenAIProvider
-from lintro.ai.review.cli_isolation import CliIsolation, assess_pr_head
-from lintro.ai.review.enums.review_checkout import ReviewCheckout
-from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
+from lintro.ai.review.enums.checklist_display import ChecklistDisplay
+from lintro.ai.review.enums.review_strictness import ReviewStrictness
 from lintro.ai.review.exceptions import ReviewContextError
-from lintro.ai.review.models.changed_file import ChangedFile
-from lintro.ai.review.models.pr_metadata import PRMetadata
 from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_result import ReviewResult
-from lintro.ai.review.pr_head import PrHeadWorktree
 from lintro.ai.review.preparation import (
     ReviewRunRequest,
     execute_review,
@@ -52,6 +46,7 @@ from tests.unit.ai.providers.test_cli_project_isolation_2925 import (  # noqa: F
     _contains_run,
     _runner,
 )
+from tests.unit.ai.review.test_pr_origin_3759 import make_context
 from tests.unit.cli.test_review_command import _mock_review_pipeline
 
 _DOC_OFF = ["-c", "project_doc_max_bytes=0"]
@@ -139,173 +134,6 @@ async def test_claude_keeps_its_isolation_flags_on_a_masked_head() -> None:
     assert_that(_contains_run(calls[0], _CLAUDE_ISOLATION)).is_true()
 
 
-def _context(
-    tmp_path: Path,
-    *,
-    head_repo: str = "o/r",
-    masked: bool = True,
-    checkout: ReviewCheckout = ReviewCheckout.HEAD,
-) -> ReviewContext:
-    """Build a ``--pr`` context whose pull request touches agent configuration.
-
-    Args:
-        tmp_path: Directory standing in for the head worktree.
-        head_repo: The head repository; another name makes it a fork.
-        masked: Whether the head worktree was masked.
-        checkout: What the agent's working directory holds.
-
-    Returns:
-        The review context.
-    """
-    changed = [
-        ChangedFile(
-            path=".cursor/hooks.json",
-            status="added",
-            additions=3,
-            deletions=0,
-        ),
-        ChangedFile(path="pkg/AGENTS.md", status="modified", additions=1, deletions=1),
-        ChangedFile(path="CLAUDE.md", status="deleted", additions=0, deletions=2),
-        ChangedFile(path="src/app.py", status="modified", additions=1, deletions=1),
-    ]
-    tree = tmp_path / "head"
-    tree.mkdir(exist_ok=True)
-    return ReviewContext(
-        base_ref="a",
-        head_ref="b",
-        changed_files=changed,
-        unified_diff="",
-        pr_metadata=PRMetadata(
-            title="t",
-            body="",
-            number=1,
-            repo="o/r",
-            head_repo=head_repo,
-        ),
-        checkout=checkout,
-        repo_root=str(tree),
-        head_worktree=PrHeadWorktree(
-            path=str(tree),
-            repo_root="",
-            head_oid="b",
-            masked=masked,
-            masked_paths=(".cursor/hooks.json", "pkg/AGENTS.md") if masked else (),
-        ),
-    )
-
-
-def _ai(provider: str, transport: str = "cli") -> AIConfig:
-    """Build an AI config for *provider* on *transport*.
-
-    Args:
-        provider: Provider name.
-        transport: Transport name.
-
-    Returns:
-        The config.
-    """
-    return AIConfig(
-        enabled=True,
-        review=True,
-        provider=AIProvider(provider),
-        transport=AITransport(transport),
-    )
-
-
-@pytest.mark.parametrize(
-    ("provider", "transport", "masked", "expected"),
-    [
-        ("anthropic", "cli", True, CliIsolation.CLI_ENFORCED),
-        ("anthropic", "cli", False, CliIsolation.CLI_ENFORCED),
-        ("openai", "cli", True, CliIsolation.WORKSPACE_MASKED),
-        ("openai", "cli", False, CliIsolation.UNISOLATED),
-        ("cursor", "cli", True, CliIsolation.WORKSPACE_MASKED),
-        ("openai", "api", True, None),
-    ],
-)
-def test_each_pr_run_reports_its_isolation(
-    tmp_path: Path,
-    provider: str,
-    transport: str,
-    masked: bool,
-    expected: CliIsolation | None,
-) -> None:
-    """Same-repository PRs: the status the run prints and stamps."""
-    assessment = assess_pr_head(
-        context=_context(tmp_path, masked=masked),
-        ai_config=_ai(provider, transport),
-        allow_unisolated_cli=not masked,
-    )
-
-    assert_that(assessment).is_not_none()
-    assert_that(getattr(assessment, "isolation", "missing")).is_equal_to(expected)
-    notices = " ".join(text for _, text in assessment.notices()) if assessment else ""
-    if expected is not None:
-        assert_that(notices).contains(f"Agent CLI isolation: {expected.value}")
-
-
-def test_a_fork_pr_on_cursor_is_refused_without_the_flag(tmp_path: Path) -> None:
-    """Cursor cannot switch hooks off; a fork's author needs no write access."""
-    with pytest.raises(ReviewContextError) as caught:
-        assess_pr_head(
-            context=_context(tmp_path, head_repo="someone/r"),
-            ai_config=_ai("cursor"),
-            allow_unisolated_cli=False,
-        )
-
-    assert_that(caught.value.code).is_equal_to(
-        ReviewContextErrorCode.PR_HEAD_UNISOLATED,
-    )
-    assert_that(str(caught.value)).contains("--allow-unisolated-cli", "fork")
-
-
-def test_a_fork_pr_on_cursor_with_the_flag_runs_masked_and_says_so(
-    tmp_path: Path,
-) -> None:
-    """The opt-in is visible in the notice; Codex forks need no opt-in."""
-    cursor = assess_pr_head(
-        context=_context(tmp_path, head_repo="someone/r"),
-        ai_config=_ai("cursor"),
-        allow_unisolated_cli=True,
-    )
-    codex = assess_pr_head(
-        context=_context(tmp_path, head_repo="someone/r"),
-        ai_config=_ai("openai"),
-        allow_unisolated_cli=False,
-    )
-
-    assert_that(getattr(cursor, "isolation", None)).is_equal_to(
-        CliIsolation.WORKSPACE_MASKED,
-    )
-    warnings = [text for warn, text in cursor.notices() if warn] if cursor else []
-    assert_that(" ".join(warnings)).contains("Fork pull request on the Cursor CLI")
-    assert_that(getattr(codex, "isolation", None)).is_equal_to(
-        CliIsolation.WORKSPACE_MASKED,
-    )
-
-
-def test_agent_config_changes_are_flagged_before_review(tmp_path: Path) -> None:
-    """Added and modified config is listed; a deletion or ordinary file is not."""
-    assessment = assess_pr_head(
-        context=_context(tmp_path),
-        ai_config=_ai("openai"),
-        allow_unisolated_cli=False,
-    )
-    plain = assess_pr_head(
-        context=_context(tmp_path, checkout=ReviewCheckout.NONE),
-        ai_config=_ai("openai"),
-        allow_unisolated_cli=False,
-    )
-
-    changes = getattr(assessment, "config_changes", ())
-    assert_that(changes).is_equal_to((".cursor/hooks.json", "pkg/AGENTS.md"))
-    text = " ".join(t for _, t in assessment.notices()) if assessment else ""
-    assert_that(text).contains("adds or changes agent configuration", "pkg/AGENTS.md")
-    assert_that(text).does_not_contain("CLAUDE.md", "src/app.py")
-    # A run with no head tree has no isolation line, only the config flag.
-    assert_that(getattr(plain, "isolation", "missing")).is_none()
-
-
 def _request(tmp_path: Path, *, allow: bool) -> ReviewRunRequest:
     """Build a ``--pr`` review request.
 
@@ -329,7 +157,7 @@ def test_prepare_refuses_a_cursor_fork_before_any_provider_exists(
     tmp_path: Path,
 ) -> None:
     """The refusal comes from preparation, which builds no provider; the tree goes."""
-    context = _context(tmp_path, head_repo="someone/r")
+    context = make_context(tmp_path, head_repo="someone/r")
     resolved = resolve_effective_ai_config(
         {"enabled": True, "review": True, "provider": "cursor", "transport": "cli"},
         diagnostics=False,
@@ -354,7 +182,7 @@ def test_the_result_metadata_carries_isolation_and_config_changes(
 
     def _collect(**kwargs: Any) -> ReviewContext:
         seen.append(kwargs)
-        return _context(tmp_path)
+        return make_context(tmp_path)
 
     resolved = resolve_effective_ai_config(
         {"enabled": True, "review": True, "provider": "openai", "transport": "cli"},
@@ -425,3 +253,37 @@ def test_the_flag_comes_from_the_command_line_only() -> None:
     )
     assert_that(hasattr(from_config.config, "allow_unisolated_cli")).is_false()
     assert_that(ReviewConfig.model_fields).does_not_contain_key("allow_unisolated_cli")
+
+
+def test_the_isolation_status_is_printed_under_normal_logging(tmp_path: Path) -> None:
+    """The real CLI shows the normal status, not only warnings, before the run."""
+    context = make_context(tmp_path)
+    config = MagicMock(ai={"enabled": True, "provider": "openai", "transport": "cli"})
+    config.review.depth = 1
+    config.review.strictness = ReviewStrictness.BALANCED
+    config.review.force_semantic_chunking = False
+    config.review.checklist_display = ChecklistDisplay.OFF
+    patches = _mock_review_pipeline(
+        mock_collect=MagicMock(return_value=context),
+        mock_config=config,
+    )
+    with (
+        patches["require_ai"],
+        patches["get_config"],
+        patches["collect_review_context"],
+        patches["classify_changed_files"],
+        patches["get_all_checklist_items"],
+        patches["select_checklist_items"],
+        patches["format_checklist_for_prompt"],
+        patches["get_provider"],
+        patches["run_review"],
+        patches["render_review_output"],
+    ):
+        result = CliRunner().invoke(cli, ["review", "--pr", "5", "--repo", "o/r"])
+
+    assert_that(result.exit_code).is_equal_to(0)
+    assert_that(result.output).contains(
+        "Agent CLI isolation: workspace-masked",
+        "2 agent-config path(s) masked",
+        "adds or changes agent configuration (.cursor/hooks.json, pkg/AGENTS.md)",
+    )

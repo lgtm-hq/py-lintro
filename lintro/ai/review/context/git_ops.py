@@ -245,7 +245,15 @@ def fetch_pr_head(
     """
     ref = f"refs/lintro/pr/{pr_number}"
     _run_git(
-        args=["fetch", "--no-tags", "origin", f"+refs/pull/{pr_number}/head:{ref}"],
+        # No fsmonitor command runs for the fetch either (#3759).
+        args=[
+            "-c",
+            "core.fsmonitor=false",
+            "fetch",
+            "--no-tags",
+            "origin",
+            f"+refs/pull/{pr_number}/head:{ref}",
+        ],
     )
     resolved = _run_git(args=["rev-parse", "--verify", f"{ref}^{{commit}}"])
     if resolved.stdout.strip() != head_oid:

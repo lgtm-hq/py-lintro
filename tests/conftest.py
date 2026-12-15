@@ -123,6 +123,23 @@ def _isolate_loguru_handlers() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _private_pr_head_cache(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep ``--pr`` head worktrees out of the real user cache (#3759).
+
+    Args:
+        tmp_path_factory: Pytest's temporary directory factory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setenv(
+        "LINTRO_PR_HEAD_CACHE_DIR",
+        str(tmp_path_factory.mktemp("pr-head-cache")),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _isolate_plugin_registry() -> Generator[None]:
     """Snapshot and restore the global plugin registry around every test.
 

@@ -1200,9 +1200,11 @@ def _prepare(
         if prepared.lint_note and options.output_format == "terminal":
             logger.warning(prepared.lint_note)
         if prepared.pr_head is not None and options.output_format == "terminal":
-            # Before any provider is built or called (#3759).
+            # Printed, not logged: the CLI log sink starts at WARNING and
+            # would hide the normal status. Before any provider is built or
+            # called (#3759); ``--output json`` carries it in the metadata.
             for is_warning, line in prepared.pr_head.notices():
-                (logger.warning if is_warning else logger.info)(line)
+                click.secho(line, err=True, fg="yellow" if is_warning else None)
     return prepared
 
 

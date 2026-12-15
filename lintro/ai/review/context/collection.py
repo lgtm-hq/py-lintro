@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
+from lintro.ai.review.agent_config_paths import agent_config_changes
 from lintro.ai.review.context.diff_parse import (
     parse_changed_files,
     split_unified_diff_by_file,
@@ -52,6 +53,7 @@ def collect_review_context(
     paths: list[str] | None = None,
     exclude_globs: list[str] | None = None,
     allow_unisolated_cli: bool = False,
+    origin_gate: Callable[[ReviewContext], None] | None = None,
 ) -> ReviewContext:
     """Collect git diff context for review.
 
@@ -69,6 +71,10 @@ def collect_review_context(
         allow_unisolated_cli: ``--allow-unisolated-cli`` (#3759): on ``--pr``,
             check the head out in full when its agent configuration cannot be
             masked, instead of refusing the review.
+        origin_gate: Called on ``--pr`` with the collected context once
+            the head worktree exists but before any of its files are
+            written (#3759); raising refuses the review with nothing
+            of the head on disk.
 
     Returns:
         Parsed review context with unified diff and changed file metadata.
@@ -95,6 +101,12 @@ def collect_review_context(
         )
         with known_review_head(context.head_ref):
             validate_review_context_diff(context=context)
+        # Captured from the full file list, before any path filter (#3759).
+        context = replace(
+            context,
+            agent_config_changes=agent_config_changes(context.changed_files),
+        )
+        gated = context
         # The agent reads the PR's head, never the ambient tree (#2733): the
         # one decision is a verified head worktree or no tree at all. The
         # ambient checkout is never the fallback, whatever commit it is at
@@ -108,6 +120,7 @@ def collect_review_context(
                 head_oid=context.head_ref,
                 head_fetched=context.diff_source == "local-git",
                 allow_unmasked=allow_unisolated_cli,
+                gate=(lambda: origin_gate(gated)) if origin_gate else None,
             )
             checkout = ReviewCheckout.HEAD
             if worktree is None:

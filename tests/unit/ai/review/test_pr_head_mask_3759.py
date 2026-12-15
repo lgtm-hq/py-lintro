@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess  # nosec B404 - drives git over scratch repositories
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -26,7 +27,8 @@ from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorC
 from lintro.ai.review.exceptions import ReviewContextError
 from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.pr_head import PrHeadWorktree, remove_pr_head
-from lintro.ai.review.pr_head_mask import WorkspaceMaskError, mask_worktree
+from lintro.ai.review.pr_head_cache import pr_head_cache_dir
+from lintro.ai.review.pr_head_mask import WorkspaceMaskError
 from tests.unit.ai.review.test_pr_head_2733 import _pr_context
 
 #: Planted agent configuration, each path carrying a marker or token.
@@ -44,6 +46,8 @@ PLANTED: dict[str, str] = {
     "CLAUDE.md": "MEMORY-TOKEN\n",
     "CLAUDE.local.md": "MEMORY-TOKEN\n",
     "pkg/nested/AGENTS.md": "RULE-TOKEN\n",
+    ".grok/skills/probe/SKILL.md": "---\nname: grok-probe\n---\nSKILL-TOKEN\n",
+    ".grok/agents/reviewer.md": "AGENT-TOKEN\n",
 }
 #: The same names spelled the way a case-folding filesystem would still open.
 CASE_VARIANTS: dict[str, str] = {
@@ -68,6 +72,7 @@ _ORACLE = {
     ".agents",
     ".codex",
     ".claude",
+    ".grok",
     ".cursorrules",
     ".mcp.json",
     "agents.md",
@@ -110,15 +115,15 @@ def _run(cwd: Path, *args: str, data: str | None = None, index: str = "") -> str
     ).stdout.strip()
 
 
-@pytest.fixture
-def planted(tmp_path: Path) -> dict[str, Any]:
-    """A clone whose origin serves ``refs/pull/1/head``, a head full of config.
+def plant(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, Any]:
+    """Build a clone whose origin serves ``refs/pull/1/head``, full of config.
 
     The head is built with plumbing so every name keeps its exact case and
     every symlink its exact target, whatever the host filesystem folds.
 
     Args:
         tmp_path: Pytest temporary directory.
+        extra: More head files, path to content.
 
     Returns:
         Paths and OIDs of the scratch repositories.
@@ -138,6 +143,7 @@ def planted(tmp_path: Path) -> dict[str, Any]:
         **CASE_VARIANTS,
         "src/app.py": 'MESSAGE = "APP-CONTENT-OK"\n',
         "api.py": "def send(payload, *, retries):\n    return 1\n",
+        **(extra or {}),
     }
     entries = [("100644", path, text) for path, text in files.items()]
     entries += [("120000", path, target) for path, target in LINKS.items()]
@@ -155,6 +161,47 @@ def planted(tmp_path: Path) -> dict[str, Any]:
     head = _run(work, "commit-tree", "-p", base, "-m", "B: planted", tree)
     _run(work, "push", "-q", "origin", f"{head}:refs/pull/1/head")
     return {"work": work, "base": base, "head": head, "tmp": tmp_path}
+
+
+@pytest.fixture
+def planted(tmp_path: Path) -> dict[str, Any]:
+    """The planted clone with no extra head files.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+
+    Returns:
+        Paths and OIDs of the scratch repositories.
+    """
+    return plant(tmp_path)
+
+
+def collect(
+    planted: dict[str, Any],
+    *,
+    allow: bool = False,
+    gate: Callable[[ReviewContext], None] | None = None,
+) -> ReviewContext:
+    """Collect PR 1's context; public for the sibling #3759 test module.
+
+    Args:
+        planted: The fixture repositories.
+        allow: Whether ``--allow-unisolated-cli`` was passed.
+        gate: The origin gate collection runs before writing the head.
+
+    Returns:
+        The collected context.
+    """
+    with patch(
+        "lintro.ai.review.context.collection._collect_pr_context",
+        return_value=_pr_context(planted),
+    ):
+        return collect_review_context(
+            pr_number=1,
+            repo="o/r",
+            allow_unisolated_cli=allow,
+            origin_gate=gate,
+        )
 
 
 def _collect(planted: dict[str, Any], *, allow: bool = False) -> ReviewContext:
@@ -307,8 +354,10 @@ def test_an_unmaskable_head_is_refused_without_the_flag(
 
     assert_that(caught.value.code).is_equal_to(ReviewContextErrorCode.PR_HEAD_UNMASKED)
     assert_that(str(caught.value)).contains("--allow-unisolated-cli", "simulated")
-    cache = planted["work"] / ".git" / "lintro" / "pr-heads"
-    assert_that([p.name for p in cache.iterdir() if p.is_dir()]).is_empty()
+    cache = pr_head_cache_dir(str(planted["work"]))
+    assert_that(
+        [p.name for p in cache.iterdir() if p.is_dir()] if cache else [],
+    ).is_empty()
     assert_that(_run(planted["work"], "worktree", "list")).does_not_contain("pr-heads")
 
 
@@ -333,26 +382,27 @@ def test_an_unmaskable_head_with_the_flag_is_checked_out_in_full(
 
 def test_the_disk_audit_fails_closed_when_config_reaches_disk(
     planted: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """If the index step let a masked file through, the mask raises, never passes."""
-    tree = planted["tmp"] / "unmasked"
-    _run(planted["work"], "fetch", "-q", "origin", "refs/pull/1/head")
-    _run(
-        planted["work"],
-        "worktree",
-        "add",
-        "-q",
-        "--no-checkout",
-        "--detach",
-        str(tree),
-        planted["head"],
-    )
+    """If writing let a masked file through, the mask raises, never passes.
+
+    Exactly one file leaks, so the message is the same on case-sensitive and
+    case-insensitive filesystems.
+    """
+    monkeypatch.chdir(planted["work"])
+
+    def _leaky(root: str, _entries: list[Any]) -> list[str]:
+        Path(root, "AGENTS.md").write_text("RULE-TOKEN\n")
+        return []
 
     with (
-        patch("lintro.ai.review.pr_head_mask._skip_worktree"),
-        pytest.raises(WorkspaceMaskError, match="AGENTS.md"),
+        patch("lintro.ai.review.pr_head_mask._materialise", side_effect=_leaky),
+        pytest.raises(ReviewContextError) as caught,
     ):
-        mask_worktree(str(tree))
+        _collect(planted)
+
+    assert_that(caught.value.code).is_equal_to(ReviewContextErrorCode.PR_HEAD_UNMASKED)
+    assert_that(str(caught.value)).contains("1 masked path(s) still on disk: AGENTS.md")
 
 
 @pytest.mark.parametrize(
@@ -364,6 +414,8 @@ def test_the_disk_audit_fails_closed_when_config_reaches_disk(
         ("CLAUDE.md. ", True),
         ("a/b/.CODEX/config.toml", True),
         ("deep/.Mcp.Json", True),
+        (".grok/skills/x/SKILL.md", True),
+        ("pkg/.GROK/agents/a.md", True),
         ("src\\.claude\\settings.json", True),
         ("docs/agents.txt", False),
         ("src/claude_md.py", False),

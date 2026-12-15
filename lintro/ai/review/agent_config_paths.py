@@ -25,7 +25,6 @@ from collections.abc import Iterable
 
 from lintro.ai.review.enums.changed_file_status import ChangedFileStatus
 from lintro.ai.review.models.changed_file import ChangedFile
-from lintro.ai.review.models.skipped_file import SkippedFile
 
 __all__ = [
     "UNTRUSTED_AGENT_CONFIG_NAMES",
@@ -38,7 +37,8 @@ __all__ = [
 #: configuration. Directories: ``.cursor`` (rules, ``hooks.json``,
 #: ``mcp.json``), ``.agents`` (Codex repository skills), ``.codex`` (project
 #: ``config.toml``, hooks, rules), ``.claude`` (settings and hooks, rules,
-#: skills). Files: the instruction files each CLI reads (``AGENTS.md``,
+#: skills), ``.grok`` (skills and agents the Cursor CLI loads as
+#: workspace sources). Files: the instruction files each CLI reads (``AGENTS.md``,
 #: ``AGENTS.override.md``, ``CLAUDE.md``, ``CLAUDE.local.md``,
 #: ``.cursorrules``), the project MCP list (``.mcp.json``), and Cursor's
 #: ignore files, which a pull request could use to hide files from the
@@ -49,6 +49,7 @@ UNTRUSTED_AGENT_CONFIG_NAMES: frozenset[str] = frozenset(
         ".agents",
         ".codex",
         ".claude",
+        ".grok",
         ".cursorrules",
         ".cursorignore",
         ".cursorindexingignore",
@@ -119,35 +120,27 @@ def is_untrusted_agent_config_path(path: str) -> bool:
     )
 
 
-def agent_config_changes(
-    *,
-    changed_files: Iterable[ChangedFile],
-    skipped_files: Iterable[SkippedFile] = (),
-) -> tuple[str, ...]:
+def agent_config_changes(changed_files: Iterable[ChangedFile]) -> tuple[str, ...]:
     """List the agent configuration files a pull request adds or changes.
 
-    Deterministic and provider-free: it reads the diff metadata collected
-    before the run, so the result is known before any model or CLI starts.
-    Files a path filter or ``ai.exclude_paths`` dropped from the review are
-    checked too, since they are still part of the pull request.
+    Deterministic and provider-free. Collection calls it on the pull
+    request's full file list, before any path filter or ``ai.exclude_paths``
+    narrows it, so a filtered file is still reported, with its real status.
 
     Args:
-        changed_files: The files the review covers.
-        skipped_files: Changed files the review dropped.
+        changed_files: Every file the pull request changes.
 
     Returns:
         The matching head-side paths, sorted and without duplicates.
         Deletions are not listed: they put nothing on disk.
     """
-    found = {
-        changed.path
-        for changed in changed_files
-        if changed.status in _CONTENT_STATUSES
-        and is_untrusted_agent_config_path(changed.path)
-    }
-    found.update(
-        skipped.path
-        for skipped in skipped_files
-        if is_untrusted_agent_config_path(skipped.path)
+    return tuple(
+        sorted(
+            {
+                changed.path
+                for changed in changed_files
+                if changed.status in _CONTENT_STATUSES
+                and is_untrusted_agent_config_path(changed.path)
+            },
+        ),
     )
-    return tuple(sorted(found))

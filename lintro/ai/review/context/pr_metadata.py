@@ -133,6 +133,9 @@ def _parse_pr_view_json(
             repo=repo_name,
             head_repo=parsed_head_repo,
             head_owner=login if isinstance(login, str) else "",
+            base_repo_known=bool(
+                isinstance(repo_override, str) and repo_override.strip(),
+            ),
         )
         return metadata, base_ref, head_ref
 
