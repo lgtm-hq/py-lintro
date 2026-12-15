@@ -21,6 +21,7 @@ from typing import Any
 
 from loguru import logger
 
+from lintro.ai.cli_bounds import project_config_isolated
 from lintro.ai.cost import estimate_cost
 from lintro.ai.enums import AITransport
 from lintro.ai.exceptions import (
@@ -56,6 +57,7 @@ from lintro.ai.providers.constants import (
 )
 from lintro.ai.providers.openai.codex_auth import uses_subscription_session
 from lintro.ai.providers.openai.metadata import OPENAI_CLI_BINARY, OPENAI_METADATA
+from lintro.ai.providers.project_isolation import require_isolation_flags
 from lintro.ai.rate_limit import retry_after_from_exception
 from lintro.ai.raw_response import CLI_ENVELOPE_STAGE, describe_raw_response
 from lintro.ai.transcript import TranscriptDirection, log_transcript_event
@@ -77,6 +79,26 @@ DEFAULT_MODEL = OPENAI_METADATA.default_model
 CODEX_SESSION_DEFAULT_MODEL = "codex-session-default"
 DEFAULT_API_KEY_ENV = OPENAI_METADATA.default_api_key_env
 _CODEX_BIN = OPENAI_CLI_BINARY
+
+#: Arguments that keep ``codex exec`` from loading project configuration from
+#: its working directory (#2925). ``project_doc_max_bytes=0`` stops the
+#: ``AGENTS.md`` read. ``--ignore-user-config`` is the only switch that stops
+#: the project ``.codex/config.toml`` (MCP servers, hooks, instructions):
+#: codex loads that file when the project is trusted, and it resolves a linked
+#: worktree's trust to the main clone's, so a user who trusts their clone
+#: trusts every PR head lintro checks out inside it. Without the user config
+#: no project is trusted. The cost is that the user's own ``config.toml``
+#: (model provider, profiles) is not read either on these calls; auth still
+#: comes from ``CODEX_HOME``. Verified against codex 0.159.2 (the pinned
+#: image) and 0.177.4 with a planted head tree. Not covered: codex discovers
+#: the head's ``.agents/skills`` from the cwd whatever the config layers say,
+#: and has no switch that turns repository skills off; documented as a known
+#: limit in docs/ai-features.md.
+_PROJECT_ISOLATION_ARGS = (
+    "-c",
+    "project_doc_max_bytes=0",
+    "--ignore-user-config",
+)
 
 
 def _find_codex() -> str | None:
@@ -495,12 +517,20 @@ class OpenAIProvider(ApiStreamingProvider):
             raise AINotAvailableError("Codex CLI transport is not initialized")
 
         effective_model = self._resolve_cli_model(model)
+        isolated = project_config_isolated()
+        if isolated:
+            await require_isolation_flags(
+                cli=self._cli,
+                flags=("--ignore-user-config",),
+                cli_name="Codex CLI",
+            )
         cmd = [
             self._cli._binary_path,
             "exec",
             "--json",
             "--sandbox",
             "read-only",
+            *(_PROJECT_ISOLATION_ARGS if isolated else ()),
         ]
         if effective_model is not None:
             cmd += ["--model", effective_model]

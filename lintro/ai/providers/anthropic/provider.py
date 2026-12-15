@@ -19,7 +19,7 @@ from typing import Any
 
 from loguru import logger
 
-from lintro.ai.cli_bounds import current_cli_call_options
+from lintro.ai.cli_bounds import current_cli_call_options, project_config_isolated
 from lintro.ai.cost import estimate_cost
 from lintro.ai.enums import AITransport, CliBareMode
 from lintro.ai.exceptions import (
@@ -53,6 +53,7 @@ from lintro.ai.providers.constants import (
     DEFAULT_PER_CALL_MAX_TOKENS,
     DEFAULT_TIMEOUT,
 )
+from lintro.ai.providers.project_isolation import require_isolation_flags
 from lintro.ai.providers.reported_model import parse_model_usage
 from lintro.ai.rate_limit import retry_after_from_exception
 from lintro.ai.raw_response import CLI_ENVELOPE_STAGE, describe_raw_response
@@ -104,6 +105,25 @@ def _auth_hint(*, bare: bool) -> str:
 #: The built-in tools a review call may use: read-only under
 #: ``--permission-mode dontAsk`` (#2685).
 _READ_ONLY_TOOLS = "Read,Grep,Glob"
+
+#: Arguments that keep the CLI from loading project configuration from its
+#: working directory (#2925). ``--setting-sources user`` skips the project
+#: and local settings files (hooks, ``apiKeyHelper``, ``env``,
+#: ``enableAllProjectMcpServers``) and project memory (``CLAUDE.md``,
+#: ``.claude/CLAUDE.md``, ``CLAUDE.local.md``); ``--strict-mcp-config`` with
+#: no ``--mcp-config`` skips ``.mcp.json``. Verified against claude 2.1.318
+#: (the pinned image) and 2.1.347 with a planted head tree: none of those
+#: files loaded and no hook or MCP command ran. User and managed settings
+#: still apply, so an OAuth session keeps working without ``--bare``
+#: (``LINTRO_CLI_BARE=never``, #1838).
+_PROJECT_ISOLATION_ARGS = ("--setting-sources", "user", "--strict-mcp-config")
+
+#: Before claude 2.1.211, path-specific project rules (``.claude/rules``)
+#: still loaded on demand with project settings excluded, so an isolated call
+#: needs a verified version at least this new (#2925). Only isolated calls
+#: are gated; a review of the user's own checkout keeps the contract floor.
+_ISOLATION_MIN_VERSION = (2, 1, 211)
+
 
 #: The envelope subtype the CLI reports when ``--max-turns`` stopped the loop.
 _MAX_TURNS_SUBTYPE = "error_max_turns"
@@ -495,6 +515,10 @@ class AnthropicProvider(ApiStreamingProvider):
         # child environment so the re-exported key counts as one.
         extra_env = claude_cli_env(api_key_env=self._api_key_env)
         child_env = {**os.environ, **extra_env}
+        # A ``--pr`` run's cwd is the PR head's worktree (#2925): its
+        # ``CLAUDE.md``, ``.claude/settings*.json`` (hooks, ``apiKeyHelper``,
+        # ``env``) and ``.mcp.json`` are pull-request content, not config.
+        isolated = project_config_isolated()
         # `--bare` disables the CLI's OAuth session login, so it may only be
         # sent when the binary can reach an API key. Forcing it locked every
         # subscription-authenticated user out of this transport (#1838).
@@ -502,6 +526,7 @@ class AnthropicProvider(ApiStreamingProvider):
             configured=self._cli_bare,
             cwd=working_dir,
             env=child_env,
+            project_settings=not isolated,
         )
         # Fail closed on the read-only bound (#2685): ``--tools`` is a
         # required contract flag, and a binary that cannot restrict its tool
@@ -510,6 +535,13 @@ class AnthropicProvider(ApiStreamingProvider):
         # reads the help text directly instead of ``supports_flag``, whose
         # optimistic answer on an unreadable ``--help`` is right for optional
         # flags and wrong for a security bound: no help, no session.
+        if isolated:
+            await require_isolation_flags(
+                cli=self._cli,
+                flags=("--setting-sources", "--strict-mcp-config"),
+                cli_name="Claude CLI",
+                min_version=_ISOLATION_MIN_VERSION,
+            )
         help_text = await self._cli.help_text()
         if help_text is None or not flag_named_in(help_text.lower(), "--tools"):
             contract = self._cli.contract
@@ -541,6 +573,7 @@ class AnthropicProvider(ApiStreamingProvider):
             "" if bounds is not None and bounds.tools_disabled else _READ_ONLY_TOOLS,
             "--model",
             effective_model,
+            *(_PROJECT_ISOLATION_ARGS if isolated else ()),
         ]
         if system:
             cmd.extend(["--append-system-prompt", system])

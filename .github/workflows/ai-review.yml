@@ -9,10 +9,11 @@ name: AI Review - Dogfood
 # supplied this workflow definition (github.workflow_sha: the tip of the PR's
 # base branch, main for every dogfood PR, or the default branch on a
 # comment-triggered run), never the PR head,
-# so PR-controlled code never executes with a provider credential in scope.
-# The PR is still reviewed — `lintro review --pr <N>` fetches the diff through
-# `gh` (GitHub API), so the PR's lintro/** changes are reviewed as data, never
-# run with the token. See the security note on the job below.
+# so PR-controlled lintro code never runs with a provider credential in
+# scope. The PR is still reviewed — `lintro review --pr <N>` fetches the diff
+# through `gh` (GitHub API), so the PR's lintro/** changes are reviewed as
+# data. Exception: the Cursor lane cannot disable the head's project hooks
+# (#2925). See the security note on the job below.
 #
 # REVIEW LANES (ADR-0011, #2869/#2870): where the review goes is a named row
 # in the committed manifest scripts/ci/ai_review_lanes.json, and nowhere
@@ -347,9 +348,20 @@ jobs:
     # exfiltrate the token. Agent CLI versions are pinned in that commit's
     # Dockerfile for the same reason. Each CLI install is gated on the
     # resolved lane's provider and runs its installer from this trusted
-    # checkout — never a PR-head side-checkout. The PR is reviewed as data:
-    # `lintro review --pr <N>` fetches the diff via `gh` (GitHub API), it
-    # does not execute the PR's working tree.
+    # checkout. The PR is reviewed as data: `lintro review --pr <N>` fetches
+    # the diff via `gh` (GitHub API) and checks the PR head out as a
+    # temporary worktree under .git/ (#2733) that the agent reads as data;
+    # lintro itself runs nothing from it. Because that worktree is the
+    # agent's cwd, lintro starts the
+    # agent CLI there with project config disabled (#2925): the Claude lanes
+    # pass `--setting-sources user --strict-mcp-config`, so the head's
+    # CLAUDE.md, .claude/settings*.json hooks and .mcp.json do not load; the
+    # Codex lane skips AGENTS.md and the project .codex/config.toml. The
+    # Cursor CLI has no such switch and still reads the head's rules and
+    # AGENTS.md, and can run hooks the head declares in .cursor/hooks.json or
+    # .claude/settings.json with the lane's credential in scope (a documented
+    # limit, docs/ai-features.md). The Codex lane still discovers the head's
+    # .agents/skills (prompt steering only; also documented).
     # Trade-off: a PR that breaks the review code itself won't be caught by this
     # job (that is covered by the unit tests in tests/), which is the correct
     # security posture. The credential is therefore safe to enable.
