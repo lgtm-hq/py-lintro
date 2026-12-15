@@ -822,7 +822,15 @@ class SemgrepPlugin(BaseToolPlugin):
         Returns:
             The exit status and stripped combined output.
         """
-        proc = self._run_subprocess_result(cmd=cmd, timeout=timeout, cwd=cwd)
+        # SEMGREP_RULES URLs are not on the command line, so name them for
+        # the runner's failure log as well; other runs are called as before.
+        extra: dict[str, Any] = {"redact_urls": remote_urls} if remote_urls else {}
+        proc = self._run_subprocess_result(
+            cmd=cmd,
+            timeout=timeout,
+            cwd=cwd,
+            **extra,
+        )
         return proc.returncode, scrub_urls(proc.output.strip(), remote_urls)
 
     def _timeout_message(self, timeout: float) -> str:

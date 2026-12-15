@@ -71,6 +71,49 @@ def redact_argv(cmd: Sequence[str]) -> list[str]:
     return redacted
 
 
+def url_arguments(cmd: Sequence[str]) -> list[str]:
+    """Return the URLs a command line passes, bare or as ``--flag=URL``.
+
+    Args:
+        cmd: The command line the tool runs with.
+
+    Returns:
+        Each URL argument, in order.
+    """
+    urls: list[str] = []
+    for arg in cmd:
+        flag, sep, rest = arg.partition("=")
+        if sep and flag.startswith("-") and is_url(rest):
+            urls.append(rest)
+        elif is_url(arg):
+            urls.append(arg)
+    return urls
+
+
+def safe_preview(
+    text: str,
+    cmd: Sequence[str],
+    redact_urls: Sequence[str],
+    limit: int = 500,
+) -> str:
+    """Return the start of a tool's output, safe to log.
+
+    The text is scrubbed before it is cut, so a secret split at the limit
+    cannot survive as an unmatched prefix.
+
+    Args:
+        text: The tool's output.
+        cmd: The command line, whose URL arguments are scrubbed.
+        redact_urls: Further URLs the tool reads without them being on its
+            command line, such as one from an environment variable.
+        limit: Characters kept.
+
+    Returns:
+        At most ``limit`` characters of the scrubbed text.
+    """
+    return scrub_urls(text, [*redact_urls, *url_arguments(cmd)])[:limit]
+
+
 def _sensitive_parts(url: str) -> list[str]:
     """Return the parts of a URL a tool may echo on their own.
 
