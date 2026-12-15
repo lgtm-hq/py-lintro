@@ -338,7 +338,6 @@ async def run_synthesis_pass(*, request: SynthesisPassRequest) -> SynthesisPass:
     repo_root = request.repo_root
     use_one_shot = request.use_one_shot
     diff_budget = request.diff_budget
-    stop = request.stop
 
     plan = plan_synthesis_prompt(
         context=context,
@@ -379,7 +378,7 @@ async def run_synthesis_pass(*, request: SynthesisPassRequest) -> SynthesisPass:
                 no_tools=request.no_tools,
                 cli_schema=cli_schema_for_synthesis(transport=ai_config.transport),
             ),
-            stop=stop,
+            stop=request.stop,
         )
     except _SynthesisInterruptedError:
         logger.warning(
@@ -434,6 +433,7 @@ async def run_synthesis_pass(*, request: SynthesisPassRequest) -> SynthesisPass:
     merged_findings, duplicates_merged = apply_duplicate_groups(
         findings=existing_findings,
         groups=narrative.duplicates,
+        visible_ids=plan.visible_ids,
     )
 
     tagged = tuple(
