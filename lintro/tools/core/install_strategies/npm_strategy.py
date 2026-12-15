@@ -37,6 +37,7 @@ from lintro.tools.core.install_strategies.node_project import (
     NODE_MANAGER_COMMANDS,
     NODE_MANAGERS,
     add_dependency_command,
+    yarn_refusing_field,
 )
 from lintro.tools.core.install_strategies.npm_companions import (
     companion_spec,
@@ -550,7 +551,18 @@ def known_bad_declared_hint(
     specs = " ".join(
         [f"{pin.package}@{tool.version}", *_owned_specs(env, tool.companions)],
     )
-    refusal = _yarn_refusal(env, package=pin.package, what=specs, upgrading=False)
+    refusal = _yarn_refusal(
+        env,
+        package=pin.package,
+        what=specs,
+        upgrading=False,
+        detail=(
+            f"package.json declares {pin.declared}, which allows the refused "
+            f"{installed}, and lintro does not rewrite a project's declaration: "
+            f"once yarn can run, install {tool.version} or change the "
+            f"declaration so it excludes {installed}."
+        ),
+    )
     if refusal is not None:
         return refusal
     adopt = add_dependency_command(manager=manager, spec=specs, global_install=False)
@@ -777,8 +789,9 @@ def _yarn_refusal(
     package: str,
     what: str,
     upgrading: bool,
+    detail: str | None = None,
 ) -> str | None:
-    """Return the manual hint for a project Yarn 1 refuses to run in.
+    """Return the manual hint for a place Yarn 1 refuses to run in.
 
     Yarn 1.22 checks ``packageManager`` before every command, so under a
     field that does not name its own 0.x or 1.x version (``yarn@^1.22.0``)
@@ -789,34 +802,46 @@ def _yarn_refusal(
     here; Berry runs under Corepack, and its missing global install is
     handled in :func:`_node_add_command`.
 
+    Yarn looks for the field from the directory the command runs in: the
+    project root, or the working directory when there is no project (a global
+    install). What it finds there only decides this refusal; it never selects
+    a manager or a dependency.
+
     Args:
         env: The current install environment.
         package: npm package name of the tool, for the message.
         what: What the user would install by hand, for the message.
         upgrading: Whether the caller is planning an upgrade rather than a
             first install. Only changes the wording.
+        detail: Sentence appended to the message for context the caller
+            would otherwise lose.
 
     Returns:
-        The manual-action message, or None when yarn is not the manager, no
-        project is involved, or Yarn 1 accepts the field.
+        The manual-action message, or None when yarn is not the manager,
+        Yarn 1 accepts the field, or the environment skips the check.
     """
     manager, _source = env.node_manager()
     project = env.node_project
-    if (
-        manager is not PackageManager.YARN
-        or project is None
-        or project.yarn_berry
-        or not project.yarn_classic_refuses_to_run
+    if manager is not PackageManager.YARN or (
+        project is not None and project.yarn_berry
     ):
         return None
+    try:
+        start = project.root if project is not None else Path.cwd()
+    except OSError:  # pragma: no cover - the working directory was removed
+        return None
+    field = yarn_refusing_field(start)
+    if field is None:
+        return None
     verb = "Upgrade" if upgrading else "Install"
-    return (
-        f"{verb} {package} manually: this project's `packageManager` "
-        f"field (`{project.yarn_check_field}`) does not name an "
-        f"exact Yarn 1 version, so Yarn 1 refuses to run any command "
-        f"here. Set the field to an exact version such as "
-        f"`yarn@1.22.22`, or install {what} through your own setup."
+    message = (
+        f"{verb} {package} manually: the `packageManager` field (`{field}`), "
+        f"which Yarn 1 reads from here, does not name an exact Yarn 1 "
+        f"version, so Yarn 1 refuses to run any command here. Set the field "
+        f"to an exact version such as `yarn@1.22.22`, or install {what} "
+        f"through your own setup."
     )
+    return message if detail is None else f"{message} {detail}"
 
 
 def _spec_name(spec: str) -> str:
@@ -925,6 +950,10 @@ def _pin_conflict(
         package=package,
         what=" ".join([f"{package}@{version}", *companion_specs]),
         upgrading=upgrading,
+        detail=(
+            f"package.json declares {package} {declared}; lintro recommends "
+            f"{version} and accepts {minimum} or later."
+        ),
     )
     if kind is DeclaredSpecKind.RANGE:
         admits = range_admits_at_least(declared, minimum)

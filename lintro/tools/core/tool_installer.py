@@ -657,7 +657,16 @@ class ToolInstaller:
             plan.replacement_notes[tool.name] = (
                 f"{why}; restoring the version package.json declares"
             )
-            self._plan_project_pinned(plan, tool, installed_version, pin)
+            self._plan_project_pinned(
+                plan,
+                tool,
+                installed_version,
+                pin,
+                manual_context=(
+                    f"{why}; package.json declares {pin.declared}, which is "
+                    f"the version to restore"
+                ),
+            )
             return
         refusal = refused_declaration(env, tool)
         if refusal is not None:
@@ -742,6 +751,8 @@ class ToolInstaller:
         tool: ManifestTool,
         installed_version: str,
         pin: ProjectPin,
+        *,
+        manual_context: str | None = None,
     ) -> None:
         """Plan an installed tool whose project pin wins over lintro's.
 
@@ -754,11 +765,18 @@ class ToolInstaller:
         version too; only a pin naming another version gets the note about
         the difference. ``lintro install`` and ``--upgrade`` plan it alike.
 
+        A restore that cannot run (Yarn 1 refuses it, #3539) goes to the
+        manual list, where the plan's notes are not shown, so the reason it
+        was wanted and the declared version are part of the manual step.
+
         Args:
             plan: Plan to add to.
             tool: Installed tool.
             installed_version: The tool's installed version.
             pin: The project's pin of the tool.
+            manual_context: Why the restore is wanted, for a manual step;
+                defaults to the installed version differing from the
+                declaration.
         """
         if pin.note is not None:
             plan.project_pin_notes[tool.name] = pin.note
@@ -772,7 +790,11 @@ class ToolInstaller:
             return
         hint = self._get_install_command(tool)
         if self._is_manual_hint(hint):
-            plan.manual.append((tool, hint))
+            context = manual_context or (
+                f"{pin.package} {installed_version} is installed but "
+                f"package.json declares {pin.declared}"
+            )
+            plan.manual.append((tool, f"{hint}\n{context}"))
             return
         plan.to_install.append((tool, hint))
         self._note_project_install(plan, tool, hint)

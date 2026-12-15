@@ -1500,10 +1500,12 @@ for manual installation and plans or suggests no yarn command, with or without
 `--global`: not for a first install, an upgrade, a restore of the project's
 dependencies, a companion package, or the replacement of a known-bad release. Set the
 field to an exact version such as `yarn@1.22.22`, or install the tool through your own
-setup. Like Yarn, lintro reads the nearest `packageManager` field all the way up to the
-filesystem root, past the repository and home directory boundary it uses everywhere
-else, and treats the check as off when `COREPACK_ROOT` or `SKIP_YARN_COREPACK_CHECK` is
-set to a non-empty value.
+setup. Like Yarn, lintro reads the nearest `packageManager` field (from the working
+directory when there is no project, so a global install is covered too) all the way up
+to the filesystem root, past the repository and home directory boundary it uses
+everywhere else, and treats the check as off when `COREPACK_ROOT` or
+`SKIP_YARN_COREPACK_CHECK` is set to a non-empty value. That field only stops lintro
+from planning a yarn command; it never picks the package manager or a project.
 
 #### Companion packages
 

@@ -16,8 +16,11 @@ and its companion pins 2.0.0.
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import sys
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,13 +30,16 @@ from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_hints import is_manual_hint
 from lintro.tools.core.install_plan import InstallPlan
+from lintro.tools.core.install_strategies import node_project
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
 from lintro.tools.core.install_strategies.node_project import (
     YARN_COREPACK_CHECK_SKIP_VARS,
     detect_node_project,
 )
 from lintro.tools.core.install_strategies.npm_strategy import (
+    CompanionRepair,
     NpmStrategy,
+    ProjectPin,
     known_bad_declared_hint,
     project_pin,
 )
@@ -68,15 +74,7 @@ _FIELDS = [
 _YARN_COMMANDS = ("yarn add", "yarn install", "yarn global")
 
 
-@pytest.fixture(autouse=True)
-def _no_yarn_skip_variables(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test without the variables that switch Yarn's check off.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-    """
-    for name in YARN_COREPACK_CHECK_SKIP_VARS:
-        monkeypatch.delenv(name, raising=False)
+pytestmark = pytest.mark.usefixtures("isolated_yarn_check")
 
 
 def _tool(**overrides: object) -> ManifestTool:
@@ -303,7 +301,7 @@ def test_companion_repair(
     )
 
     assert_that(repair).is_not_none()
-    assert repair is not None  # narrow type for mypy
+    repair = cast("CompanionRepair", repair)
     if refused:
         _assert_refused(repair.command, field)
         assert_that(repair.notes).does_not_contain(*_YARN_COMMANDS)
@@ -360,7 +358,8 @@ def test_known_bad_release_the_declaration_allows(
     env = _env(root)
     tool = _tool()
     pin = project_pin(env, tool)
-    assert pin is not None  # narrow type for mypy
+    assert_that(pin).is_not_none()
+    pin = cast("ProjectPin", pin)
 
     hint = known_bad_declared_hint(env, tool, pin, _BAD)
 
@@ -586,3 +585,235 @@ def test_nearest_field_decides(tmp_path: Path) -> None:
     hint = NpmStrategy().install_hint(_env(root), "faketool", _PIN, _PACKAGE, None)
 
     _assert_command(hint, f"yarn add --dev {_PACKAGE}@{_PIN}")
+
+
+@pytest.mark.parametrize(("field", "refused"), _FIELDS)
+def test_global_install_outside_a_node_project(
+    field: str,
+    refused: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A global add with no project still honours a field above the repository.
+
+    The repository has only ``.git`` and no manifest, so no Node project is
+    found, yet Yarn reads the field of an ancestor from the working directory.
+    That ancestor never selects the manager here; the user named it.
+
+    Args:
+        field: ``packageManager`` field of the ancestor manifest.
+        refused: Whether Yarn 1 refuses that field.
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (tmp_path / "package.json").write_text(
+        json.dumps({"packageManager": field}),
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    env = _env(repo, explicit=PM.YARN)
+    assert_that(env.node_project).is_none()
+
+    hint = NpmStrategy().install_hint(env, "faketool", _PIN, _PACKAGE, None)
+
+    if refused:
+        _assert_refused(hint, field)
+    else:
+        _assert_command(hint, f"yarn global add {_PACKAGE}@{_PIN}")
+
+
+def test_global_install_with_no_field_anywhere_is_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No project and no ancestor field: the global add is planned.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    hint = NpmStrategy().install_hint(
+        _env(tmp_path, explicit=PM.YARN),
+        "faketool",
+        _PIN,
+        _PACKAGE,
+        None,
+    )
+
+    _assert_command(hint, f"yarn global add {_PACKAGE}@{_PIN}")
+
+
+def _unreadable_ancestor(tmp_path: Path) -> Path:
+    """Build a repository below an ancestor manifest that cannot be opened.
+
+    The ancestor ``package.json`` is a symlink into a directory with no
+    permissions, so ``stat`` on it fails.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        The repository root, a git root with no ``packageManager`` field.
+    """
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "package.json").symlink_to(locked / "package.json")
+    locked.chmod(0)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that root ignores",
+)
+@pytest.mark.parametrize(
+    ("lockfile", "command"),
+    [
+        ("package-lock.json", f"npm install -D {_PACKAGE}@{_PIN}"),
+        ("yarn.lock", f"yarn add --dev {_PACKAGE}@{_PIN}"),
+    ],
+    ids=["npm", "yarn"],
+)
+def test_unreadable_ancestor_manifest_does_not_crash(
+    lockfile: str,
+    command: str,
+    tmp_path: Path,
+) -> None:
+    """An ancestor manifest that cannot be stat-ed never raises.
+
+    An npm project never looks above itself. Yarn skips a manifest it cannot
+    read, so a yarn project plans its command, with the same view as Yarn.
+
+    Args:
+        lockfile: Lockfile that selects the manager.
+        command: The command planned.
+        tmp_path: Temporary directory provided by pytest.
+    """
+    repo = _unreadable_ancestor(tmp_path)
+    try:
+        _project(repo, package_manager=None)
+        (repo / "yarn.lock").unlink()
+        (repo / lockfile).write_text("", encoding="utf-8")
+
+        hint = NpmStrategy().install_hint(_env(repo), "faketool", _PIN, _PACKAGE, None)
+    finally:
+        (tmp_path / "locked").chmod(0o700)
+
+    assert_that(hint).is_equal_to(command)
+    assert_that(is_manual_hint(hint)).is_false()
+
+
+@pytest.mark.parametrize("field", _REFUSING)
+@pytest.mark.parametrize(
+    ("declared", "wording"),
+    [
+        (_PIN, "restoring"),
+        (f"^{_BAD}", "allows the refused"),
+    ],
+    ids=["declared-pin", "declared-range"],
+)
+def test_known_bad_manual_step_keeps_the_warning_and_the_declaration(
+    field: str,
+    declared: str,
+    wording: str,
+    tmp_path: Path,
+) -> None:
+    """The manual step still says why the release is refused and what is declared.
+
+    Only a runnable action shows the plan's replacement notes, so the manual
+    step carries the known-bad reason, its reference and the declared version
+    itself.
+
+    Args:
+        field: ``packageManager`` field Yarn 1 refuses.
+        declared: What the project declares for the tool.
+        wording: Text only this case's explanation contains.
+        tmp_path: Temporary directory provided by pytest.
+    """
+    root = _project(tmp_path, package_manager=field, declared={_PACKAGE: declared})
+
+    plan = _plan(root, _tool(), _BAD)
+
+    assert_that(plan.to_install).is_empty()
+    assert_that(plan.to_upgrade).is_empty()
+    assert_that(plan.manual).is_length(1)
+    hint = plan.manual[0][1]
+    assert_that(hint).contains(
+        f"`packageManager` field (`{field}`)",
+        f"faketool {_BAD} is known to give wrong results: drops findings",
+        "https://example.invalid/known-bad",
+        f"package.json declares {declared}",
+        wording if wording != "restoring" else "the version to restore",
+    )
+    assert_that(hint).does_not_contain(*_YARN_COMMANDS)
+
+
+def test_project_that_does_not_use_yarn_never_walks_its_ancestors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upward lookup is Yarn's alone; an npm project does not trigger it.
+
+    Python 3.13 raises from ``Path.is_file`` on a symlink into an inaccessible
+    directory, which would crash an npm install; the walk is skipped, so it
+    cannot.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+
+    def unreadable(_directory: Path) -> tuple[Path, ...]:
+        raise PermissionError("ancestor manifest is not accessible")
+
+    monkeypatch.setattr(node_project, "_yarn_search_dirs", unreadable)
+    root = _project(tmp_path, package_manager=None)
+    (root / "yarn.lock").unlink()
+    (root / "package-lock.json").write_text("", encoding="utf-8")
+
+    hint = NpmStrategy().install_hint(_env(root), "faketool", _PIN, _PACKAGE, None)
+
+    assert_that(hint).is_equal_to(f"npm install -D {_PACKAGE}@{_PIN}")
+
+
+def test_yarn_skips_an_ancestor_manifest_it_cannot_stat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A manifest whose stat fails is skipped and the walk goes on, as in Yarn.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (tmp_path / "package.json").write_text(
+        json.dumps({"packageManager": "yarn@^1.22.0"}),
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    root = _project(repo, package_manager=None)
+    (repo / "sub").mkdir()
+    blocked = repo / "sub" / "package.json"
+    is_file = Path.is_file
+
+    def stat_fails(self: Path) -> bool:
+        if self == blocked:
+            raise PermissionError("not accessible")
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", stat_fails)
+
+    unreadable_start = node_project.yarn_refusing_field(repo / "sub")
+    hint = NpmStrategy().install_hint(_env(root), "faketool", _PIN, _PACKAGE, None)
+
+    assert_that(unreadable_start).is_equal_to("yarn@^1.22.0")
+    _assert_refused(hint, "yarn@^1.22.0")

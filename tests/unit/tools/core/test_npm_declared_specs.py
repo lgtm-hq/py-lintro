@@ -35,6 +35,10 @@ from lintro.tools.core.tool_registry import ManifestRegistry
 
 PM = PackageManager
 
+# Yarn 1 reads ``packageManager`` up to the filesystem root and honours
+# ``COREPACK_ROOT``; neither may come from outside the test (#3539).
+pytestmark = pytest.mark.usefixtures("isolated_yarn_check")
+
 _EXACT_SPECS: tuple[str, ...] = (
     "3.9.4",
     "^3.9.4",
