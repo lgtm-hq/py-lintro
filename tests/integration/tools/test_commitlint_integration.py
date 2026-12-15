@@ -655,6 +655,13 @@ def _assert_entrypoint_runs_the_preset_offline(
         cache.mkdir()
         cache.chmod(0o777)
         env[name] = str(cache)
+    # Lintro writes a run directory under ./.lintro, falling back to
+    # /tmp/.lintro. Both can belong to root here (the cwd, and an earlier test
+    # in the same container), so point the dropped uid at a log dir it owns.
+    log_dir = shared_tmp / "lintro-log"
+    log_dir.mkdir()
+    log_dir.chmod(0o777)
+    env["LINTRO_LOG_DIR"] = str(log_dir)
 
     probe = _through_entrypoint(launch, ["python", "-c", _ENV_PROBE], env=env)
     uid, bun_install, commitlint = probe.stdout.split()
