@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from lintro.enums.declared_spec_kind import DeclaredSpecKind
 from lintro.enums.install_context import InstallContext, PackageManager
+from lintro.tools.core.install_hints import is_manual_hint
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.declared_range import (
     range_admits_at_least,
@@ -187,7 +188,13 @@ class NpmStrategy(InstallStrategy):
             companion_specs=_owned_specs(env, companions),
         )
         if conflict is not None:
-            return _restore_with_companions(env, conflict, companions)
+            return _restore_with_companions(
+                env,
+                conflict,
+                companions,
+                package=pkg,
+                upgrading=False,
+            )
         return _node_add_command(
             env,
             pkg,
@@ -260,6 +267,8 @@ class NpmStrategy(InstallStrategy):
                 env,
                 NODE_MANAGER_COMMANDS[manager].install_all,
                 companions,
+                package=pkg,
+                upgrading=True,
             )
         return _node_add_command(
             env,
@@ -379,17 +388,21 @@ class NpmStrategy(InstallStrategy):
                 continue
             upgrading = upgrading or found is not None
             to_add.append(companion_spec(companion))
+        pkg = ecosystem_package_name(tool.name, tool.install_package)
         if to_add:
-            pkg = ecosystem_package_name(tool.name, tool.install_package)
             command = _node_add_command(env, pkg, to_add, upgrading=upgrading)
         elif restore:
             manager, _source = env.node_manager()
-            command = NODE_MANAGER_COMMANDS[manager].install_all
+            refusal = _yarn_refusal(env, package=pkg, what=pkg, upgrading=upgrading)
+            command = refusal or NODE_MANAGER_COMMANDS[manager].install_all
         else:
             return None
-        notes = tuple(
-            f"{why}; `{command}` restores the declared version" for why in drifted
-        )
+        if is_manual_hint(command):
+            notes = tuple(drifted)
+        else:
+            notes = tuple(
+                f"{why}; `{command}` restores the declared version" for why in drifted
+            )
         return CompanionRepair(command=command, upgrading=upgrading, notes=notes)
 
 
@@ -494,18 +507,20 @@ def project_pin(env: InstallEnvironment, tool: ManifestTool) -> ProjectPin | Non
     if exact_version(declared) == tool.version:
         return ProjectPin(package=pkg, declared=declared, note=None)
     manager, _source = env.node_manager()
-    adopt = add_dependency_command(
-        manager=manager,
-        spec=" ".join(
-            [f"{pkg}@{tool.version}", *_owned_specs(env, tool.companions)],
-        ),
-        global_install=False,
-    )
-    note = (
+    specs = " ".join([f"{pkg}@{tool.version}", *_owned_specs(env, tool.companions)])
+    kept = (
         f"this project declares {pkg} {declared} in package.json and lintro "
-        f"recommends {tool.version}; the project's pin is kept. Run "
-        f"`{adopt}` to adopt lintro's version."
+        f"recommends {tool.version}; the project's pin is kept."
     )
+    if _yarn_refusal(env, package=pkg, what=specs, upgrading=True) is not None:
+        # No yarn command is suggested where Yarn 1 would refuse to run it.
+        note = (
+            f"{kept} To adopt lintro's version, first set the `packageManager` "
+            f"field to an exact Yarn 1 version such as `yarn@1.22.22`."
+        )
+        return ProjectPin(package=pkg, declared=declared, note=note)
+    adopt = add_dependency_command(manager=manager, spec=specs, global_install=False)
+    note = f"{kept} Run `{adopt}` to adopt lintro's version."
     return ProjectPin(package=pkg, declared=declared, note=note)
 
 
@@ -532,13 +547,13 @@ def known_bad_declared_hint(
         A manual-action message.
     """
     manager, _source = env.node_manager()
-    adopt = add_dependency_command(
-        manager=manager,
-        spec=" ".join(
-            [f"{pin.package}@{tool.version}", *_owned_specs(env, tool.companions)],
-        ),
-        global_install=False,
+    specs = " ".join(
+        [f"{pin.package}@{tool.version}", *_owned_specs(env, tool.companions)],
     )
+    refusal = _yarn_refusal(env, package=pin.package, what=specs, upgrading=False)
+    if refusal is not None:
+        return refusal
+    adopt = add_dependency_command(manager=manager, spec=specs, global_install=False)
     return (
         f"Install {pin.package}@{tool.version} in the project by hand: "
         f"package.json declares {pin.declared}, which allows the refused "
@@ -643,6 +658,9 @@ def _restore_with_companions(
     env: InstallEnvironment,
     hint: str,
     companions: tuple[CompanionPackage, ...],
+    *,
+    package: str,
+    upgrading: bool,
 ) -> str:
     """Add undeclared companions to a planned restore of the project.
 
@@ -651,19 +669,30 @@ def _restore_with_companions(
     that restore would leave it out, so the companion is added at lintro's pin
     as a dev dependency instead (``npm install -D <companion>@<pin>``), which
     installs the project's declared dependencies in the same run. Any other
-    hint is returned unchanged.
+    hint is returned unchanged. A restore that Yarn 1 would refuse to run
+    becomes the manual hint (:func:`_yarn_refusal`), with or without
+    companions.
 
     Args:
         env: The current install environment.
         hint: The hint :func:`_pin_conflict` returned.
         companions: The tool's companion packages.
+        package: npm package name of the tool, for a manual hint.
+        upgrading: Whether the caller is planning an upgrade. Only changes
+            the wording of a manual hint.
 
     Returns:
-        The hint, or the dev-dependency add of the undeclared companions.
+        The hint, the dev-dependency add of the undeclared companions, or a
+        manual-action message.
     """
     manager, _source = env.node_manager()
+    if hint != NODE_MANAGER_COMMANDS[manager].install_all:
+        return hint
+    refusal = _yarn_refusal(env, package=package, what=package, upgrading=upgrading)
+    if refusal is not None:
+        return refusal
     specs = _owned_specs(env, companions)
-    if hint != NODE_MANAGER_COMMANDS[manager].install_all or not specs:
+    if not specs:
         return hint
     return add_dependency_command(
         manager=manager,
@@ -686,8 +715,9 @@ def _node_add_command(
     "The 'yarn global' commands have been removed in 2.x" (#2045). Yarn 1
     refuses every command, not only ``yarn global``, under a
     ``packageManager`` field that does not start with ``yarn@0.`` or
-    ``yarn@1.`` (``yarn@^1.22.0``), so that hint names no yarn command: it
-    asks for an exact version in the field instead.
+    ``yarn@1.`` (``yarn@^1.22.0``), global or project-local, so that hint
+    (:func:`_yarn_refusal`) names no yarn command: it asks for an exact
+    version in the field instead (#3539).
     ``yarn dlx`` runs a package once; it does not install one, so it is not
     offered as a substitute.
 
@@ -706,41 +736,86 @@ def _node_add_command(
     spec = " ".join(specs)
     global_install = env.installs_globally()
     project = env.node_project
-    if global_install and manager is PackageManager.YARN and project is not None:
+    if (
+        global_install
+        and manager is PackageManager.YARN
+        and project is not None
+        and project.yarn_berry
+    ):
         verb = "Upgrade" if upgrading else "Install"
-        if project.yarn_berry:
-            # The suggested command is project-local, so a package the
-            # project declares keeps its own pin (#3621).
-            undeclared = [
-                s for s in specs if project.declared_spec(_spec_name(s)) is None
-            ]
-            local = (
-                add_dependency_command(
-                    manager=manager,
-                    spec=" ".join(undeclared),
-                    global_install=False,
-                )
-                if undeclared
-                else NODE_MANAGER_COMMANDS[manager].install_all
+        # The suggested command is project-local, so a package the project
+        # declares keeps its own pin (#3621).
+        undeclared = [s for s in specs if project.declared_spec(_spec_name(s)) is None]
+        local = (
+            add_dependency_command(
+                manager=manager,
+                spec=" ".join(undeclared),
+                global_install=False,
             )
-            return (
-                f"{verb} {package} manually: this project uses Yarn Berry (2 "
-                f"or later), which has no global install, so lintro will not "
-                f"run `yarn global add`. Run `{local}` to add it to the "
-                f"project, or install it globally with another package manager."
-            )
-        if project.yarn_classic_refuses_global:
-            return (
-                f"{verb} {package} manually: this project's `packageManager` "
-                f"field (`{project.package_manager_field}`) does not name an "
-                f"exact Yarn 1 version, so Yarn 1 refuses to run any command "
-                f"here. Set the field to an exact version such as "
-                f"`yarn@1.22.22`, or install {spec} through your own setup."
-            )
+            if undeclared
+            else NODE_MANAGER_COMMANDS[manager].install_all
+        )
+        return (
+            f"{verb} {package} manually: this project uses Yarn Berry (2 "
+            f"or later), which has no global install, so lintro will not "
+            f"run `yarn global add`. Run `{local}` to add it to the "
+            f"project, or install it globally with another package manager."
+        )
+    refusal = _yarn_refusal(env, package=package, what=spec, upgrading=upgrading)
+    if refusal is not None:
+        return refusal
     return add_dependency_command(
         manager=manager,
         spec=spec,
         global_install=global_install,
+    )
+
+
+def _yarn_refusal(
+    env: InstallEnvironment,
+    *,
+    package: str,
+    what: str,
+    upgrading: bool,
+) -> str | None:
+    """Return the manual hint for a project Yarn 1 refuses to run in.
+
+    Yarn 1.22 checks ``packageManager`` before every command, so under a
+    field that does not name its own 0.x or 1.x version (``yarn@^1.22.0``)
+    neither ``yarn add --dev`` nor ``yarn install`` nor ``yarn global add``
+    can run. Every place that would plan or suggest a yarn command asks this
+    first, local and global alike (#3539). The hint names no yarn command: it
+    asks for an exact version in the field. A Berry project is never refused
+    here; Berry runs under Corepack, and its missing global install is
+    handled in :func:`_node_add_command`.
+
+    Args:
+        env: The current install environment.
+        package: npm package name of the tool, for the message.
+        what: What the user would install by hand, for the message.
+        upgrading: Whether the caller is planning an upgrade rather than a
+            first install. Only changes the wording.
+
+    Returns:
+        The manual-action message, or None when yarn is not the manager, no
+        project is involved, or Yarn 1 accepts the field.
+    """
+    manager, _source = env.node_manager()
+    project = env.node_project
+    if (
+        manager is not PackageManager.YARN
+        or project is None
+        or project.yarn_berry
+        or not project.yarn_classic_refuses_to_run
+    ):
+        return None
+    verb = "Upgrade" if upgrading else "Install"
+    return (
+        f"{verb} {package} manually: this project's `packageManager` "
+        f"field (`{project.yarn_check_field}`) does not name an "
+        f"exact Yarn 1 version, so Yarn 1 refuses to run any command "
+        f"here. Set the field to an exact version such as "
+        f"`yarn@1.22.22`, or install {what} through your own setup."
     )
 
 
@@ -841,10 +916,20 @@ def _pin_conflict(
             f"{package} via {describe_opaque_spec(declared)} (`{declared}`) "
             f"in package.json; lintro will not override it."
         )
+    # Every message below names a yarn command to run, so where Yarn 1 would
+    # refuse to run it the message is the manual hint instead (#3539). A bare
+    # ``restore`` is still returned as is: it is the marker callers turn into a
+    # plan, and each of them applies the same guard.
+    refusal = _yarn_refusal(
+        env,
+        package=package,
+        what=" ".join([f"{package}@{version}", *companion_specs]),
+        upgrading=upgrading,
+    )
     if kind is DeclaredSpecKind.RANGE:
         admits = range_admits_at_least(declared, minimum)
         if admits is not True:
-            return _range_conflict(
+            return refusal or _range_conflict(
                 package,
                 declared,
                 excluded=admits is False,
@@ -855,7 +940,7 @@ def _pin_conflict(
             )
         if not upgrading:
             return restore
-        return (
+        return refusal or (
             f"Upgrade {package} explicitly: this project declares the range "
             f"`{declared}` in package.json, which lintro will not rewrite. "
             f"Update {package} within that range with {manager}, or run "
@@ -865,6 +950,8 @@ def _pin_conflict(
         return None if upgrading else restore
     if not upgrading and _project_pin(env, package, version, minimum=minimum):
         return restore
+    if refusal is not None:
+        return refusal
     difference = (
         f"this project declares {declared} in package.json but lintro "
         f"recommends {version}."
