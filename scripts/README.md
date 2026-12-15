@@ -238,15 +238,21 @@ CSV carries a rolling year plus the 4–5 September 2026 baseline. Repeating a w
 replaces its rows. Dates use an exclusive end.
 
 Dispatch **Reporting - CI Efficiency** on the default branch to backfill. The first
-dispatch collects the two-day baseline, then works forward from 6 September. Use `days`
-(1–365) for additional history. Each run finishes the current window before pausing
-backfill at 500 API calls. Subsequent runs resume from `next_backfill` in the last
-successful report. The daily report always takes priority. Missed schedules are filled
-from the end of the last successful daily window.
+dispatch starts the two-day baseline. At 500 calls or ten remaining API requests, the
+collector saves selected run and job fields and signature counts in
+`baseline_checkpoint` in the JSON report. Subsequent runs resume without downloading
+completed pages or logs again. Only the complete baseline enters the CSV.
+
+The daily report takes priority. After the baseline, the collector refreshes
+`unfinished_days` until queued and in-progress runs finish, then fills gaps from
+`next_backfill` within the rolling year. The same request budget applies between days.
+To refresh a later rerun of an already completed workflow, dispatch with `days` (1–365)
+covering the original run creation date.
 
 - `actions_api.py` pages Actions data through `gh api`, splitting busy windows at the
   search limit. It restores the default branch's last successful report and samples the
-  newest available `lint-timings` artifact for a run in the daily window.
+  newest available `lint-timings` artifact for a run in the daily window. If that
+  optional request fails, publication continues without the sample.
 - `workflow_stats.py` computes medians, nearest-rank p90s and the fraction of runs with
   more than one attempt. The CSV and JSON group runs by workflow ID. Duration covers the
   final attempt only. Queue time runs from creation to start, including earlier attempts

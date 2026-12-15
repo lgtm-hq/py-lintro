@@ -10,20 +10,20 @@ import json
 import math
 import os
 import re
+import subprocess  # nosec B404 - catch gh invocation failures only
 from datetime import UTC, date, datetime, time, timedelta
 from html import escape
 from pathlib import Path
 from zipfile import BadZipFile
 
-from scripts.ci.metrics.actions_api import Actions, Payload
+from scripts.ci.metrics.actions_api import Actions, BudgetExhaustedError, Payload
 from scripts.ci.metrics.workflow_stats import summarize
 
 _BASELINE = date(2026, 9, 4)
 _DAY = timedelta(days=1)
 _BASELINE_END = _BASELINE + 2 * _DAY
 _HISTORY_DAYS = 365
-# Leave room for the rest of the repository's 1,000 requests/hour. Finish a
-# window once started so a partial day's counts never replace a complete row.
+# Leave room for the rest of the repository's 1,000 requests/hour.
 _BACKFILL_BUDGET = 500
 _NOTE = (
     "Durations cover the last attempt only. Queue time starts at run creation. "
@@ -70,6 +70,9 @@ def lint_summary(api: Actions, run_ids: set[int], start: datetime) -> Payload | 
     except (ValueError, KeyError, TypeError, BadZipFile, OverflowError, RecursionError):
         print("::notice::Ignoring malformed lint-timings artifact")
         return None
+    except (RuntimeError, subprocess.SubprocessError, OSError):
+        print("::notice::Skipping unavailable lint-timings artifact")
+        return None
 
 
 def window(api: Actions, start: date, end: date, *, timings: bool = False) -> Payload:
@@ -82,9 +85,58 @@ def window(api: Actions, start: date, end: date, *, timings: bool = False) -> Pa
         "end": end.isoformat(),
         "workflows": summarize(api, runs.values()),
     }
+    if any(run["conclusion"] is None for run in runs.values()):
+        report["unfinished"] = True
     if timings and runs and (sample := lint_summary(api, set(runs), since)):
         report["lint_timings"] = sample
     return report
+
+
+def _baseline(api: Actions, checkpoint: Payload) -> Payload | None:
+    """Keep the two-day percentile sample together across request budgets."""
+    api.checkpoint = checkpoint
+    api.limit = _BACKFILL_BUDGET
+    try:
+        return window(api, _BASELINE, _BASELINE_END)
+    except BudgetExhaustedError:
+        return None
+    finally:
+        api.checkpoint = None
+        api.limit = None
+
+
+def _backfill_start(today: date, previous: Payload, days: int) -> date:
+    """Include missed schedules and any paused backfill in the requested range."""
+    cursor = today - days * _DAY
+    if pending := previous.get("next_backfill"):
+        cursor = min(cursor, date.fromisoformat(pending))
+    if previous.get("windows"):
+        cursor = min(cursor, date.fromisoformat(previous["windows"][0]["end"]))
+    return cursor
+
+
+def _refresh(
+    api: Actions,
+    windows: list[Payload],
+    unfinished: set[date],
+    cursor: date,
+    yesterday: date,
+) -> date:
+    """Refresh provisional days first and skip them in any overlapping backfill."""
+    refreshed: set[date] = set()
+    try:
+        for day in sorted(unfinished):
+            if not api.has_budget(_BACKFILL_BUDGET):
+                break
+            windows.append(window(api, day, day + _DAY))
+            refreshed.add(day)
+        while cursor < yesterday and api.has_budget(_BACKFILL_BUDGET):
+            if cursor not in refreshed:
+                windows.append(window(api, cursor, cursor + _DAY))
+            cursor += _DAY
+    except BudgetExhaustedError:
+        print("::notice::Pausing historical collection until allowance resets")
+    return cursor
 
 
 def collect(
@@ -95,25 +147,39 @@ def collect(
     dispatch: bool,
 ) -> Payload:
     """Always publish yesterday first, then advance the oldest pending day."""
-    daily = window(api, today - _DAY, today, timings=True)
-    windows = [daily]
-    pending = previous.get("next_backfill")
-    cursor = date.fromisoformat(pending) if pending else today - _DAY
-    if previous.get("windows"):
-        # A skipped or failed schedule leaves a gap after the last daily report.
-        cursor = min(cursor, date.fromisoformat(previous["windows"][0]["end"]))
-    if dispatch and not previous.get("baseline_collected"):
-        windows.append(window(api, _BASELINE, _BASELINE_END))
-        cursor = _BASELINE_END
-    cursor = max(_BASELINE_END, min(cursor, today - days * _DAY))
-    while cursor < today - _DAY and api.calls < _BACKFILL_BUDGET:
-        windows.append(window(api, cursor, cursor + _DAY))
-        cursor += _DAY
+    yesterday = today - _DAY
+    windows = [window(api, yesterday, today, timings=True)]
+    earliest = max(_BASELINE_END, today - _HISTORY_DAYS * _DAY)
+    cursor = max(earliest, _backfill_start(today, previous, days))
+    complete = previous.get("baseline_collected", False)
+    checkpoint = previous.get("baseline_checkpoint")
+    if not complete and (dispatch or checkpoint is not None):
+        checkpoint = checkpoint or {}
+        cursor = earliest
+        if baseline := _baseline(api, checkpoint):
+            windows.append(baseline)
+            complete = True
+            checkpoint = None
+    unfinished = {
+        day
+        for day in map(date.fromisoformat, previous.get("unfinished_days", []))
+        if earliest <= day < yesterday
+    }
+    if checkpoint is None:
+        cursor = _refresh(api, windows, unfinished, cursor, yesterday)
+    for item in windows:
+        day = date.fromisoformat(item["start"])
+        if item.get("unfinished"):
+            unfinished.add(day)
+        else:
+            unfinished.discard(day)
     return {
         "note": _NOTE,
         "windows": windows,
-        "baseline_collected": dispatch or previous.get("baseline_collected", False),
-        "next_backfill": cursor.isoformat() if cursor < today - _DAY else None,
+        "baseline_collected": complete,
+        "baseline_checkpoint": checkpoint,
+        "unfinished_days": sorted(day.isoformat() for day in unfinished),
+        "next_backfill": cursor.isoformat() if cursor < yesterday else None,
     }
 
 
@@ -126,7 +192,6 @@ def write_history(path: Path, previous: bytes, report: Payload, today: date) -> 
         row
         for row in csv.DictReader(previous.decode().splitlines())
         if (row["start"], row["end"]) not in replaced
-        and (row["start"] >= cutoff or row["start"] == _BASELINE.isoformat())
     ]
     for item in windows:
         for stats in item["workflows"]:
@@ -141,7 +206,14 @@ def write_history(path: Path, previous: bytes, report: Payload, today: date) -> 
             fieldnames=("start", "end", "workflow_id", *_COLUMNS),
         )
         writer.writeheader()
-        writer.writerows(sorted(rows, key=lambda row: (row["start"], row["workflow"])))
+        baseline = (_BASELINE.isoformat(), _BASELINE_END.isoformat())
+        retained = [
+            row
+            for row in rows
+            if row["start"] >= cutoff or (row["start"], row["end"]) == baseline
+        ]
+        retained.sort(key=lambda row: (row["start"], row["workflow"]))
+        writer.writerows(retained)
 
 
 def markdown(report: Payload) -> str:
@@ -173,7 +245,9 @@ def markdown(report: Payload) -> str:
                 for name, seconds in sample["slowest_seconds"]
             )
             lines.append("")
-    if report["next_backfill"]:
+    if report.get("baseline_checkpoint") is not None:
+        lines.append("The September baseline scan will resume on the next run.")
+    elif report["next_backfill"]:
         lines.append(
             f"Backfill resumes on the next run from {report['next_backfill']}.",
         )

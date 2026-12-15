@@ -18,6 +18,25 @@ from zipfile import ZipFile
 Payload = dict[str, Any]
 _SECOND = timedelta(seconds=1)
 _ATTEMPTS = 3
+_RESERVE = 10
+_FIELDS = {
+    "workflow_runs": {
+        "id",
+        "workflow_id",
+        "name",
+        "path",
+        "conclusion",
+        "run_attempt",
+        "created_at",
+        "run_started_at",
+        "updated_at",
+    },
+    "jobs": {"id", "name", "conclusion", "started_at", "completed_at"},
+}
+
+
+class BudgetExhaustedError(RuntimeError):
+    """Defer historical work without publishing a partial window."""
 
 
 def _retry_delay(status: int, headers: bytes, body: bytes, attempt: int) -> int | None:
@@ -42,11 +61,32 @@ class Actions:
         """Scope all requests to the current repository."""
         self.root = f"repos/{repository}/actions"
         self.calls = 0
+        self.remaining: int | None = None
+        self.checkpoint: Payload | None = None
+        self.limit: int | None = None
+
+    def has_budget(self, limit: int) -> bool:
+        """Respect both the local request budget and GitHub's shared allowance."""
+        return self.calls < limit and (
+            self.remaining is None or self.remaining > _RESERVE
+        )
+
+    def _record_allowance(self, headers: bytes, status: int) -> None:
+        """Account for redirected downloads without GitHub API response headers."""
+        quota = re.search(rb"^x-ratelimit-remaining:\s*(\d+)", headers, re.I | re.M)
+        if quota:
+            self.remaining = int(quota[1])
+        elif self.remaining is not None:
+            self.remaining = max(0, self.remaining - 1)
+        if status in {403, 429} and self.remaining == 0:
+            raise BudgetExhaustedError("GitHub Actions API allowance exhausted")
 
     def get(self, path: str, *, optional: bool = False) -> bytes:
         """Keep logs and signed download URLs out of error messages."""
         attempt = 0
         while True:
+            if self.limit is not None and not self.has_budget(self.limit):
+                raise BudgetExhaustedError("Pausing CI metrics backfill")
             self.calls += 1
             result = subprocess.run(  # nosec B603 B607 - fixed gh subcommand
                 ["gh", "api", f"{self.root}/{path}", "--include"],
@@ -62,6 +102,7 @@ class Actions:
                 raise RuntimeError(f"GitHub Actions API request failed for {path}")
             status = int(match[1])
             headers, body = parts
+            self._record_allowance(headers, status)
             if not result.returncode and 200 <= status < 300:
                 return body
             if optional and status in {404, 410}:
@@ -75,12 +116,28 @@ class Actions:
             f"GitHub Actions API request failed for {path} (HTTP {status})",
         )
 
+    def _page(self, path: str, key: str) -> Payload:
+        """Checkpoint only fields used by the baseline, never full API payloads."""
+        if self.checkpoint is None:
+            return dict(json.loads(self.get(path)))
+        pages = self.checkpoint.setdefault("pages", {})
+        if path not in pages:
+            data = json.loads(self.get(path))
+            pages[path] = {
+                "total_count": data["total_count"],
+                key: [
+                    {k: v for k, v in record.items() if k in _FIELDS[key]}
+                    for record in data[key]
+                ],
+            }
+        return dict(pages[path])
+
     def pages(self, path: str, key: str, **filters: str) -> Iterator[Payload]:
         """Page a listing, also supporting early termination by the caller."""
         page = 1
         while True:
             query = urlencode(dict(filters, page=page, per_page=100))
-            data = json.loads(self.get(f"{path}?{query}"))
+            data = self._page(f"{path}?{query}", key)
             yield from data[key]
             if page * 100 >= data["total_count"]:
                 return
@@ -93,7 +150,7 @@ class Actions:
             {"created": created, "per_page": 100, "exclude_pull_requests": "true"},
         )
         path = f"runs?{query}"
-        first = json.loads(self.get(path))
+        first = self._page(path, "workflow_runs")
         count = first["total_count"]
         if count > 1000:
             middle = start + _SECOND * ((end - start) // _SECOND // 2)
@@ -104,7 +161,9 @@ class Actions:
             return
         yield from first["workflow_runs"]
         for page in range(2, (count + 99) // 100 + 1):
-            yield from json.loads(self.get(f"{path}&page={page}"))["workflow_runs"]
+            yield from self._page(f"{path}&page={page}", "workflow_runs")[
+                "workflow_runs"
+            ]
 
     def log(self, job_id: int) -> str:
         """Job lists contain step names, while diagnostic messages live in logs."""

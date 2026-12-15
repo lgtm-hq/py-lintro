@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -71,6 +71,25 @@ def percentiles(values: Iterable[float | None]) -> tuple[float | None, float | N
     return median(sample), sample[math.ceil(len(sample) * 0.9) - 1]
 
 
+def _signatures(api: Actions, failed: list[Payload]) -> Counter[str]:
+    """Replay completed job counts without downloading or persisting their logs."""
+    totals = Counter(asdict(Signatures()))
+    saved = (
+        api.checkpoint.setdefault("counts", {}) if api.checkpoint is not None else {}
+    )
+    for run in failed:
+        for job in api.pages(f"runs/{run['id']}/jobs", "jobs"):
+            if job["conclusion"] not in {"failure", "cancelled", "timed_out"}:
+                continue
+            key = str(job["id"])
+            if key not in saved:
+                counts = Signatures()
+                counts.count(job, api.log(job["id"]))
+                saved[key] = asdict(counts)
+            totals.update(saved[key])
+    return totals
+
+
 def summarize(api: Actions, runs: Iterable[Payload]) -> list[Payload]:
     """Group by workflow and read jobs and diagnostic logs only for failed runs."""
     groups: dict[int, list[Payload]] = defaultdict(list)
@@ -80,11 +99,6 @@ def summarize(api: Actions, runs: Iterable[Payload]) -> list[Payload]:
     for workflow_id, group in groups.items():
         latest = max(group, key=lambda run: run["created_at"])
         failed = [run for run in group if run["conclusion"] in {"failure", "timed_out"}]
-        signatures = Signatures()
-        for run in failed:
-            for job in api.pages(f"runs/{run['id']}/jobs", "jobs"):
-                if job["conclusion"] in {"failure", "cancelled", "timed_out"}:
-                    signatures.count(job, api.log(job["id"]))
         duration, duration_p90 = percentiles(
             elapsed(run, "run_started_at", "updated_at")
             for run in group
@@ -106,7 +120,7 @@ def summarize(api: Actions, runs: Iterable[Payload]) -> list[Payload]:
                 "queue_p90_s": queue_p90,
                 "rerun_share": sum(run["run_attempt"] > 1 for run in group)
                 / len(group),
-                **asdict(signatures),
+                **_signatures(api, failed),
             },
         )
     return sorted(rows, key=lambda row: row["workflow"])

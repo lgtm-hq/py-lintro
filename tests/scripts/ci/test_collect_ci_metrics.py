@@ -523,3 +523,180 @@ def test_api_retry_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert_that(pauses).is_equal_to([1, 2])
     assert_that(api.calls).is_equal_to(3)
+
+
+@pytest.mark.parametrize("stop", ["budget", "remaining", "primary"])
+def test_baseline_resumes_inside_failed_run(
+    stop: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh process completes the baseline without rereading pages or logs."""
+    today = date(2026, 9, 7)
+    requested: list[str] = []
+    baseline = {"total_count": 1, "workflow_runs": [_RUN]}
+    jobs = {"total_count": 2, "jobs": [dict(_JOB, id=1), dict(_JOB, id=2)]}
+
+    def request(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        url = urlsplit(args[2])
+        path = url.path.removeprefix("repos/org/repo/actions/")
+        if path == "runs" and parse_qs(url.query)["created"][0].startswith(
+            "2026-09-06",
+        ):
+            payload = b'{"total_count":0,"workflow_runs":[]}'
+        else:
+            requested.append(path)
+            payload = {
+                "runs": json.dumps(baseline).encode(),
+                "runs/33956917523/jobs": json.dumps(jobs).encode(),
+                "jobs/1/logs": b"Unable to download artifact",
+                "jobs/2/logs": b"API rate limit exceeded for installation",
+            }[path]
+        if stop == "primary" and path == "jobs/2/logs" and requested.count(path) == 1:
+            raw = b"HTTP/2.0 403 Forbidden\nX-RateLimit-Remaining: 0\r\n\r\n{}"
+            return subprocess.CompletedProcess(args, 1, raw, b"")
+        remaining = 1 if stop == "remaining" and path == "jobs/1/logs" else 900
+        headers = f"HTTP/2.0 200 OK\nX-RateLimit-Remaining: {remaining}\r\n\r\n"
+        return subprocess.CompletedProcess(args, 0, headers.encode() + payload, b"")
+
+    monkeypatch.setattr(subprocess, "run", request)
+    if stop == "budget":
+        monkeypatch.setattr(collector, "_BACKFILL_BUDGET", 4)
+    partial = collector.collect(Actions("org/repo"), today, {}, 1, True)
+    assert_that(partial["baseline_collected"]).is_false()
+    assert_that(partial["windows"]).is_length(1)
+    saved = json.dumps(partial)
+    assert_that(saved).does_not_contain("Unable to download artifact")
+    if stop != "primary":
+        assert_that(requested).does_not_contain("jobs/2/logs")
+    final = collector.collect(Actions("org/repo"), today, json.loads(saved), 1, False)
+    assert_that(final["baseline_collected"]).is_true()
+    row = final["windows"][1]["workflows"][0]
+    assert_that(row["artifact_failures"]).is_equal_to(1)
+    assert_that(row["installation_403s"]).is_equal_to(1)
+    assert_that(row["shutdown_kills"]).is_equal_to(2)
+    assert_that(requested.count("runs")).is_equal_to(1)
+    assert_that(requested.count("runs/33956917523/jobs")).is_equal_to(1)
+    assert_that(requested.count("jobs/1/logs")).is_equal_to(1)
+
+
+@pytest.mark.parametrize(
+    ("route", "error"),
+    [
+        ("artifacts", RuntimeError("unavailable")),
+        ("artifacts/3/zip", subprocess.TimeoutExpired("gh", 90)),
+        ("artifacts/3/zip", OSError("unavailable")),
+    ],
+)
+def test_optional_timing_outage_preserves_publication(
+    route: str,
+    error: Exception,
+    responses: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unavailable artifact endpoint must not prevent daily history publication."""
+    responses["artifacts"] = {
+        "total_count": 1,
+        "artifacts": [
+            {
+                "id": 3,
+                "workflow_run": {"id": _RUN["id"]},
+                "expired": False,
+                "size_in_bytes": 1000,
+                "created_at": "2099-01-01T00:00:00Z",
+            },
+        ],
+    }
+    get = Actions.get
+
+    def unavailable(api: Actions, path: str, **kwargs: Any) -> bytes:
+        if path.split("?")[0] == route:
+            raise error
+        return get(api, path, **kwargs)
+
+    monkeypatch.setattr(Actions, "get", unavailable)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["collect_ci_metrics"])
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("DEFAULT_BRANCH", "main")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    collector.main()
+    output = tmp_path / "ci-metrics"
+    report = json.loads((output / "metrics.json").read_text())
+    assert_that(report["windows"][0]).does_not_contain_key("lint_timings")
+    assert_that((output / "history.csv").read_text()).contains("CI - Docker,1,1,0")
+    assert_that(capsys.readouterr().out).contains("::notice::", "lint-timings")
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_provisional_day_replaced_after_completion(
+    responses: dict[str, Any],
+    status: str,
+    tmp_path: Path,
+) -> None:
+    """Refresh unfinished runs until their final verdict and duration reach CSV."""
+    responses["runs"]["workflow_runs"] = [dict(_RUN, status=status, conclusion=None)]
+    today = date(2026, 9, 10)
+    path = tmp_path / "history.csv"
+    first = collector.collect(Actions("org/repo"), today, {}, 1, False)
+    collector.write_history(path, b"", first, today)
+    responses["runs"]["workflow_runs"] = [_RUN]
+    tomorrow = today + timedelta(days=1)
+    final = collector.collect(Actions("org/repo"), tomorrow, first, 1, False)
+    collector.write_history(path, path.read_bytes(), final, tomorrow)
+    rows = list(csv.DictReader(path.read_text().splitlines()))
+    assert_that(rows).is_length(2)
+    assert_that(rows[0]["start"]).is_equal_to("2026-09-09")
+    assert_that(rows[0]["failures"]).is_equal_to("1")
+    assert_that(rows[0]["duration_median_s"]).is_equal_to("2623.0")
+    assert_that(final["unfinished_days"]).is_empty()
+
+
+@pytest.mark.parametrize("first_dispatch", [False, True])
+def test_expired_cursor_starts_at_cutoff(
+    first_dispatch: bool,
+    responses: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resuming a stale backfill must spend no requests on expired days."""
+    previous = {"baseline_collected": True, "next_backfill": "2026-09-06"}
+    monkeypatch.setattr(collector, "_BACKFILL_BUDGET", 10 if first_dispatch else 7)
+    report = collector.collect(
+        Actions("org/repo"),
+        date(2027, 12, 1),
+        {} if first_dispatch else previous,
+        1,
+        first_dispatch,
+    )
+    assert_that(report["windows"][-1]["start"]).is_equal_to("2026-12-01")
+    assert_that(report["next_backfill"]).is_equal_to("2026-12-02")
+
+
+def test_only_exact_baseline_survives_csv_retention(tmp_path: Path) -> None:
+    """Apply the same rolling cutoff to restored and incoming windows."""
+    path = tmp_path / "history.csv"
+    report = {
+        "windows": [
+            {
+                "start": "2026-09-04",
+                "end": "2026-09-06",
+                "workflows": [{"workflow": "baseline"}],
+            },
+            {
+                "start": "2026-09-06",
+                "end": "2026-09-07",
+                "workflows": [{"workflow": "stale"}],
+            },
+            {
+                "start": "2026-12-01",
+                "end": "2026-12-02",
+                "workflows": [{"workflow": "current"}],
+            },
+        ],
+    }
+    previous = b"start,end,workflow\n2026-09-04,2026-09-05,overlap\n"
+    collector.write_history(path, previous, report, date(2027, 12, 1))
+    rows = list(csv.DictReader(path.read_text().splitlines()))
+    assert_that([row["workflow"] for row in rows]).is_equal_to(["baseline", "current"])
