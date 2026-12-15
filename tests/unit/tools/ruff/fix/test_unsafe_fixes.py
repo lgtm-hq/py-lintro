@@ -15,7 +15,19 @@ if TYPE_CHECKING:
 
 
 #: The Ruff flags that decide which fixes a run applies.
-_FIX_FLAGS: frozenset[str] = frozenset({"--fix", "--unsafe-fixes", "--no-unsafe-fixes"})
+_FIX_FLAGS: frozenset[str] = frozenset(
+    {
+        "--fix",
+        "--no-fix",
+        "--fix-only",
+        "--no-fix-only",
+        "--unsafe-fixes",
+        "--no-unsafe-fixes",
+    },
+)
+
+#: Flags that keep a check read-only whatever Ruff's own config says.
+_READ_ONLY: list[str] = ["--no-fix", "--no-fix-only"]
 
 
 def _unsafe_only_report(filename: str) -> str:
@@ -86,15 +98,15 @@ def _fix_flags(
 @pytest.mark.parametrize(
     ("options", "fix_flags"),
     [
-        pytest.param({}, ["--fix"], id="default-defers-to-ruff"),
+        pytest.param({}, ["--fix", "--no-fix-only"], id="default-defers-to-ruff"),
         pytest.param(
             {"unsafe_fixes": False},
-            ["--fix", "--no-unsafe-fixes"],
+            ["--fix", "--no-unsafe-fixes", "--no-fix-only"],
             id="explicit-off",
         ),
         pytest.param(
             {"unsafe_fixes": True},
-            ["--fix", "--unsafe-fixes"],
+            ["--fix", "--unsafe-fixes", "--no-fix-only"],
             id="opt-in",
         ),
     ],
@@ -108,11 +120,12 @@ def test_fix_argv_applies_unsafe_fixes_only_on_opt_in(
     """The fix path runs one check and one fix, with the unsafe flag as asked.
 
     No other Ruff call is made: a ``--fix --unsafe-fixes`` probe would write
-    the unsafe fixes to disk.
+    the unsafe fixes to disk. The check is read-only even when Ruff's own
+    ``fix`` or ``fix-only`` is set, and the fix pass reports what remains.
     """
     calls, _result = _fix_flags(ruff_plugin, temp_python_file, options)
 
-    assert_that(calls).is_equal_to([[], fix_flags])
+    assert_that(calls).is_equal_to([_READ_ONLY, fix_flags])
 
 
 @pytest.mark.parametrize(

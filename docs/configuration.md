@@ -2459,6 +2459,11 @@ neither set, Ruff applies safe fixes only. Lintro never runs `--unsafe-fixes` to
 out which findings an unsafe fix would remove. It reads that from the fix applicability
 in Ruff's report.
 
+Ruff's own `fix` and `fix-only` settings do not apply under Lintro. Every read-only
+`ruff check` (`lintro check` and the verify pass of `lintro format`) passes
+`--no-fix --no-fix-only`, so it never writes. The fix pass passes `--no-fix-only` so
+Ruff still reports what remains; set `ruff:fix_only=True` to change that.
+
 If Ruff cannot run, for example because it cannot parse `pyproject.toml`, it exits 2 and
 prints only its own error. `lintro format --tools ruff` then fails the run as an
 execution error that quotes Ruff's message. It does not report "No fixes applied." and

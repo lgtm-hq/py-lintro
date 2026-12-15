@@ -128,3 +128,63 @@ def test_fmt_applies_unsafe_fixes_only_when_opted_in(
         ),
     ).is_equal_to((2, 2 - len(remaining), len(remaining)))
     assert_that(folded.success).is_equal_to(unsafe_applied)
+
+
+@pytest.mark.parametrize("native_write", ["fix", "fix-only"])
+def test_native_fix_setting_cannot_bypass_explicit_off(
+    project: Path,
+    native_write: str,
+) -> None:
+    """Ruff's own ``fix`` / ``fix-only`` cannot apply unsafe fixes lintro refused.
+
+    With either set and ``unsafe-fixes = true`` in Ruff's config, a check that
+    is not forced read-only rewrites the file before the fix pass runs, so
+    the unsafe F841 fix lands and nothing is counted. Every read-only call
+    passes ``--no-fix --no-fix-only`` and the fix pass ``--no-fix-only``.
+
+    Args:
+        project: Project holding the file and its Ruff config.
+        native_write: The Ruff setting that makes ``ruff check`` write.
+    """
+    config = project / "ruff.toml"
+    config.write_text(
+        f"{native_write} = true\nunsafe-fixes = true\n" + config.read_text(),
+    )
+
+    folded = _fmt(project, False)
+
+    source = (project / "example.py").read_text()
+    assert_that(source).does_not_contain("import os")
+    assert_that(source).contains("x = 1")
+    assert_that(folded.issues).extracting("code", "fixable").is_equal_to(
+        [("F841", False)],
+    )
+    assert_that(
+        (
+            folded.initial_issues_count,
+            folded.fixed_issues_count,
+            folded.remaining_issues_count,
+        ),
+    ).is_equal_to((2, 1, 1))
+
+
+@pytest.mark.parametrize("native_write", ["fix", "fix-only"])
+def test_check_never_writes_under_native_fix_setting(
+    project: Path,
+    native_write: str,
+) -> None:
+    """``lintro chk`` and the verify pass leave the file as it was.
+
+    Args:
+        project: Project holding the file and its Ruff config.
+        native_write: The Ruff setting that makes ``ruff check`` write.
+    """
+    config = project / "ruff.toml"
+    config.write_text(
+        f"{native_write} = true\nunsafe-fixes = true\n" + config.read_text(),
+    )
+
+    result = RuffPlugin().check([str(project)], {"format_check": False})
+
+    assert_that((project / "example.py").read_text()).is_equal_to(SOURCE)
+    assert_that(result.issues).extracting("code").is_equal_to(["F401", "F841"])
