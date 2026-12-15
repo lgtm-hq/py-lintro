@@ -420,3 +420,45 @@ def test_a_cache_base_others_can_write_is_refused(
     assert_that(private_scratch_dir(None)).is_none()
     assert_that((base / "lintro").exists()).is_false()
     assert_that(oct(base.stat().st_mode & 0o777)).is_equal_to(oct(0o777))
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("sticky", [False, True], ids=["0777", "1777"])
+def test_a_cache_under_a_shared_writable_ancestor_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sticky: bool,
+) -> None:
+    """Like ``/tmp``: others can plant ``AGENTS.md`` beside the cache."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777 if sticky else 0o777)
+    base = shared / "mine" / "cache"
+    monkeypatch.setenv("LINTRO_PR_HEAD_CACHE_DIR", str(base))
+    monkeypatch.setattr(pr_head_cache, "_platform_cache_base", lambda: base)
+
+    assert_that(private_scratch_dir(None)).is_none()
+    assert_that((shared / "mine").exists()).is_false()
+
+
+@_POSIX_ONLY
+def test_a_cache_inside_another_checkout_is_avoided(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrelated clone is still a checkout whose config the CLI would find."""
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    _run(other, "init", "-q")
+    (other / "AGENTS.md").write_text("OTHER-TOKEN\n")
+    safe = tmp_path / "safe"
+    monkeypatch.setenv("LINTRO_PR_HEAD_CACHE_DIR", str(other / "cache"))
+    monkeypatch.setattr(pr_head_cache, "_platform_cache_base", lambda: safe)
+
+    scratch = private_scratch_dir(None)
+
+    if scratch is None:
+        pytest.fail("no workspace although a safe base exists")
+    assert_that(scratch.is_relative_to(safe.resolve())).is_true()
+    assert_that(_reachable_config(scratch)).is_empty()
+    assert_that((other / "cache").exists()).is_false()

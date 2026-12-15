@@ -2257,15 +2257,18 @@ clone that is checked out on the pull request would hand it the files the mask k
 out. The directories lintro creates there are private (`0700`), owned by you and never
 symlinks. An existing one that someone else owns or that group or others can write to is
 refused, never tightened, since files could already be planted in it; lintro moves on to
-the next base. A base inside a working tree of the repository, such as an override that
-points into the clone or a clone that sits where lintro's directory would go, is skipped
-for the platform cache before anything is created or changed there. The empty no-tree
-repository goes through the same check and lives in the same private cache. When no base
-is outside the clone, the head has no tree, and a run that needs the empty workspace is
-refused (`pr-workspace-unsafe`, exit 2) rather than placed in the clone or a shared
-temporary directory. The prune only removes the `<pr>-<oid>-<pid>` entries lintro wrote
-whose owning process no longer holds its lock, so concurrent reviews on one clone keep
-their trees.
+the next base. So is a base with an unsafe ancestor: one inside any git checkout, or one
+that someone other than you or root owns or that group or others can write to, such as
+`/tmp`, where anyone could plant an `AGENTS.md` the Cursor CLI would read. A base inside
+a working tree of the repository, such as an override that points into the clone or a
+clone that sits where lintro's directory would go, is skipped for the platform cache
+before anything is created or changed there. The empty no-tree repository goes through
+the same check and lives in the same private cache. When no base is outside the clone,
+the head has no tree, and a run that needs the empty workspace is refused
+(`pr-workspace-unsafe`, exit 2) rather than placed in the clone or a shared temporary
+directory. The prune only removes the `<pr>-<oid>-<pid>` entries lintro wrote whose
+owning process no longer holds its lock, so concurrent reviews on one clone keep their
+trees.
 
 #### Agent CLI isolation on `--pr` reviews
 

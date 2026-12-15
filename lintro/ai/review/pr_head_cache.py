@@ -42,6 +42,10 @@ CACHE_DIR_ENV = "LINTRO_PR_HEAD_CACHE_DIR"
 _KEY_LEN = 16
 #: Owner and mode checks apply where the OS has numeric user ids.
 _POSIX = hasattr(os, "getuid")
+#: Where :func:`_unsafe_ancestor` stops walking up; ``None`` is the
+#: filesystem root. Only the test suite moves it, since its temporary root
+#: sits under a shared ``/tmp`` on Linux.
+_ANCESTOR_ROOT: Path | None = None
 
 
 def _platform_cache_base() -> Path:
@@ -114,6 +118,35 @@ def _inside_a_working_tree(path: Path, repo_root: str) -> bool:
         return True
     roots = {Path(os.path.realpath(tree)) for tree in (*trees, repo_root)}
     return any(path == root or root in path.parents for root in roots)
+
+
+def _unsafe_ancestor(path: Path) -> Path | None:
+    """Find an ancestor that would let others' files reach the agent CLI.
+
+    The Cursor CLI reads rules and instruction files from its working
+    directory and every ancestor, so every existing directory from *path*
+    up to the root must be safe: not inside a git checkout (a ``.git``
+    entry, of this repository or any other), and on POSIX owned by root or
+    the user and not writable by group or others (``/tmp`` fails this).
+
+    Args:
+        path: The candidate directory; it need not exist yet.
+
+    Returns:
+        The first unsafe directory, or ``None`` when the chain is safe.
+    """
+    resolved = Path(os.path.realpath(path))
+    for directory in (resolved, *resolved.parents):
+        if directory.is_dir():
+            if os.path.lexists(directory / ".git"):
+                return directory
+            if _POSIX:
+                info = os.stat(directory)
+                if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+                    return directory
+        if _ANCESTOR_ROOT is not None and directory == _ANCESTOR_ROOT:
+            break
+    return None
 
 
 def _safe_base(base: Path) -> bool:
@@ -209,6 +242,7 @@ def private_dir(parts: tuple[str, ...], *, repo_root: str | None) -> Path | None
     :func:`_cache_bases` is tried in turn; a base, or the directory under
     it, that lies inside a working tree of the repository is skipped before
     anything is created or changed there, and checked again once created.
+    So is a base with an unsafe ancestor (:func:`_unsafe_ancestor`).
 
     Args:
         parts: The components lintro owns below the base.
@@ -234,8 +268,17 @@ def private_dir(parts: tuple[str, ...], *, repo_root: str | None) -> Path | None
                     base,
                 )
                 continue
+            unsafe = _unsafe_ancestor(base)
+            if unsafe is not None:
+                logger.warning(
+                    "The review cache under {} has an unsafe ancestor {} (shared, "
+                    "writable by others, or a git checkout); not using it.",
+                    base,
+                    unsafe,
+                )
+                continue
             current = _make_private(base, parts)
-            if current is None:
+            if current is None or _unsafe_ancestor(current) is not None:
                 continue
             if repo_root and _inside_a_working_tree(current, repo_root):
                 logger.warning(

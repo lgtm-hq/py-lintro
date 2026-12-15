@@ -146,6 +146,12 @@ def _private_pr_head_cache(
         "lintro.ai.review.pr_head_cache._platform_cache_base",
         lambda: platform_base,
     )
+    # The temporary root sits under a shared /tmp on Linux: stop the
+    # ancestor walk at pytest's own private base directory.
+    monkeypatch.setattr(
+        "lintro.ai.review.pr_head_cache._ANCESTOR_ROOT",
+        Path(os.path.realpath(tmp_path_factory.getbasetemp())),
+    )
 
 
 @pytest.fixture(autouse=True)
