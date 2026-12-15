@@ -419,17 +419,17 @@ class CursorProvider(BaseAIProvider):
         ]
 
         candidates: list[OptionalArg] = []
-        # Known limit (#2925): on a ``--pr`` review the workspace is the PR
-        # head's worktree, and the ``agent`` CLI offers no option that stops
-        # it loading the workspace's project configuration -- rules,
-        # ``AGENTS.md`` / ``CLAUDE.md`` and the project hooks files
-        # (``.cursor/hooks.json``, ``.claude/settings.json``). Withholding
+        # On a ``--pr`` review the workspace is the PR head's worktree, and
+        # the ``agent`` CLI offers no option that stops it loading the
+        # workspace's project configuration -- rules, ``AGENTS.md`` /
+        # ``CLAUDE.md`` and the project hooks files (``.cursor/hooks.json``,
+        # ``.claude/settings.json``) (#2925). The head is therefore checked
+        # out with those paths masked off disk (#3759,
+        # :mod:`lintro.ai.review.pr_head_mask`), which is this lane's only
+        # layer; a fork PR needs ``--allow-unisolated-cli``. Withholding
         # ``--trust`` is no isolation: an untrusted workspace refuses to run
-        # under ``--print``, and the head worktree inherits the trust of the
-        # clone it lives in. ``--approve-mcps`` is never sent, but whether
-        # the CLI starts a workspace's ``.cursor/mcp.json`` servers without
-        # it was not verified. Documented in docs/ai-features.md, "Agent CLI
-        # isolation on --pr reviews".
+        # under ``--print``. ``--approve-mcps`` is never sent. Documented in
+        # docs/ai-features.md, "Agent CLI isolation on --pr reviews".
         if self._trust_workspace:
             candidates.append(OptionalArg(flag="--trust"))
         if resume_session and self._session_id is not None:

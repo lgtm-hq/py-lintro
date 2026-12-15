@@ -157,6 +157,9 @@ class ReviewCommandOptions:
         uncommitted: Whether ``--uncommitted`` was passed.
         pr: ``--pr`` value, or None.
         repo: ``--repo`` value, or None.
+        allow_unisolated_cli: Whether ``--allow-unisolated-cli`` was passed
+            (#3759). Deliberately not a config key: a pull request can change
+            the config, never the command line.
         depth: ``--depth`` value, or None for ``review.depth``.
         strictness: ``--strictness`` value, or None for ``review.strictness``.
         semantic_chunks: Whether ``--semantic-chunks`` was passed.
@@ -189,6 +192,7 @@ class ReviewCommandOptions:
     uncommitted: bool = False
     pr: int | None = None
     repo: str | None = None
+    allow_unisolated_cli: bool = False
     depth: int | None = None
     strictness: str | None = None
     semantic_chunks: bool = False
@@ -542,6 +546,16 @@ def _advisory_provider_error(
     "--repo",
     default=None,
     help="GitHub repository (owner/name) when using --pr.",
+)
+@click.option(
+    "--allow-unisolated-cli",
+    is_flag=True,
+    help=(
+        "With --pr: run the agent CLI even when the PR head's agent "
+        "configuration (hooks, rules, skills) cannot be kept from it -- a head "
+        "that could not be masked, or a fork PR on the Cursor CLI. "
+        "Command line only."
+    ),
 )
 @click.option(
     "--depth",
@@ -1149,6 +1163,7 @@ def _prepare(
         semantic_chunks=options.semantic_chunks,
         timeout=options.timeout,
         custom_agent_mode=lintro_config.review.custom_agents,
+        allow_unisolated_cli=options.allow_unisolated_cli,
     )
     try:
         prepared = prepare_review(request, resolved=resolved_ai)
@@ -1184,6 +1199,10 @@ def _prepare(
                 )
         if prepared.lint_note and options.output_format == "terminal":
             logger.warning(prepared.lint_note)
+        if prepared.pr_head is not None and options.output_format == "terminal":
+            # Before any provider is built or called (#3759).
+            for is_warning, line in prepared.pr_head.notices():
+                (logger.warning if is_warning else logger.info)(line)
     return prepared
 
 

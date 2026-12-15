@@ -12,8 +12,8 @@ name: AI Review - Dogfood
 # so PR-controlled lintro code never runs with a provider credential in
 # scope. The PR is still reviewed — `lintro review --pr <N>` fetches the diff
 # through `gh` (GitHub API), so the PR's lintro/** changes are reviewed as
-# data. Exception: the Cursor lane cannot disable the head's project hooks
-# (#2925). See the security note on the job below.
+# data. The head is checked out with its agent config (hooks, rules,
+# skills) masked off disk (#3759). See the security note on the job below.
 #
 # REVIEW LANES (ADR-0011, #2869/#2870): where the review goes is a named row
 # in the committed manifest scripts/ci/ai_review_lanes.json, and nowhere
@@ -353,15 +353,16 @@ jobs:
     # temporary worktree under .git/ (#2733) that the agent reads as data;
     # lintro itself runs nothing from it. Because that worktree is the
     # agent's cwd, lintro starts the
-    # agent CLI there with project config disabled (#2925): the Claude lanes
-    # pass `--setting-sources user --strict-mcp-config`, so the head's
-    # CLAUDE.md, .claude/settings*.json hooks and .mcp.json do not load; the
-    # Codex lane skips AGENTS.md and the project .codex/config.toml. The
-    # Cursor CLI has no such switch and still reads the head's rules and
-    # AGENTS.md, and can run hooks the head declares in .cursor/hooks.json or
-    # .claude/settings.json with the lane's credential in scope (a documented
-    # limit, docs/ai-features.md). The Codex lane still discovers the head's
-    # .agents/skills (prompt steering only; also documented).
+    # agent CLI there with project config kept from it. The worktree is
+    # checked out with the head's agent config masked off disk (#3759):
+    # .cursor/, .agents/, .codex/, .claude/, .mcp.json, AGENTS*.md and
+    # CLAUDE*.md at any depth, case-folded, with no git hook run and no
+    # symlink out of the tree. On top of that (#2925) the Claude lanes pass
+    # `--setting-sources user --strict-mcp-config` and the Codex lane
+    # `-c project_doc_max_bytes=0`. The Cursor CLI has no switch of its own,
+    # so the mask is its only layer; fork PRs on Cursor are refused without
+    # --allow-unisolated-cli, which this workflow never passes. A head that
+    # cannot be masked fails the review (exit 2) instead of running unmasked.
     # Trade-off: a PR that breaks the review code itself won't be caught by this
     # job (that is covered by the unit tests in tests/), which is the correct
     # security posture. The credential is therefore safe to enable.

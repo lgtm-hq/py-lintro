@@ -182,6 +182,13 @@ class ReviewMetadata:
             had secret values replaced by ``[REDACTED]`` before it was sent
             (#3485), each with its redaction count, sorted by path. Empty
             when nothing was scrubbed.
+        cli_isolation (str): How a ``--pr`` run kept the agent CLI from the
+            PR head's configuration (#3759): ``cli-enforced``,
+            ``workspace-masked`` or ``unisolated``. Empty off ``--pr`` and
+            when no agent CLI read a head tree.
+        agent_config_changes (tuple[str, ...]): Agent configuration files
+            (hooks, rules, skills, instruction files) a ``--pr`` run's pull
+            request adds or changes, found before any model ran (#3759).
     """
 
     model: str
@@ -252,6 +259,8 @@ class ReviewMetadata:
     lint_facts_note: str = ""
     diff_source: str = ""
     scrubbed_files: tuple[ScrubbedFile, ...] = field(default_factory=tuple)
+    cli_isolation: str = ""
+    agent_config_changes: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def findings_coverage_complete(self) -> bool:

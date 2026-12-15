@@ -100,7 +100,9 @@
         "path": "src/auth/session.py",
         "redactions": 1
       }
-    ]
+    ],
+    "cli_isolation": "",
+    "agent_config_changes": []
   },
   "summary": "",
   "findings": [

@@ -69,7 +69,9 @@
     "cost_reported": false,
     "lint_facts_note": "",
     "diff_source": "",
-    "scrubbed_files": []
+    "scrubbed_files": [],
+    "cli_isolation": "",
+    "agent_config_changes": []
   },
   "summary": "",
   "findings": [

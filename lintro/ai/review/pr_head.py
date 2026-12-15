@@ -7,7 +7,10 @@ for size. It fetches ``refs/pull/<n>/head`` into a private ref and requires
 it to match the head SHA reported by GitHub. The worktree becomes
 ``repo_root`` for provider calls and is removed when the run ends. When a
 worktree is unavailable, the agent runs without tools
-(:attr:`ReviewCheckout.NONE`), never against the ambient tree.
+(:attr:`ReviewCheckout.NONE`), never against the ambient tree. The tree is
+checked out with the head's agent configuration masked
+(:mod:`lintro.ai.review.pr_head_mask`, #3759); when that fails the run is
+refused unless the user passed ``--allow-unisolated-cli``.
 
 Ownership of the tree, from creation to removal, is split three ways:
 :class:`~lintro.ai.review.pr_head_guard.RemoveOnError` covers everything
@@ -27,10 +30,8 @@ import atexit
 import contextlib
 import os
 import shutil
-import stat
-import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
@@ -41,10 +42,18 @@ from lintro.ai.review.context.git_ops import _run_git, fetch_pr_head
 from lintro.ai.review.enums.coverage_degradation_reason import (
     CoverageDegradationReason,
 )
+from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
 from lintro.ai.review.exceptions import ReviewContextError
 from lintro.ai.review.models.coverage_degradation import (
     CARRIED_CHUNK_INDEX,
     CoverageDegradation,
+)
+from lintro.ai.review.pr_head_lock import open_lock, release_lock, try_lock
+from lintro.ai.review.pr_head_mask import (
+    NO_HOOKS,
+    WorkspaceMaskError,
+    mask_worktree,
+    unmask_worktree,
 )
 
 if TYPE_CHECKING:
@@ -144,86 +153,18 @@ class PrHeadWorktree:
         repo_root: The repository the worktree belongs to (for removal).
         head_oid: The commit checked out, verified against the PR's head.
         lock: The held lock file, released on removal.
+        masked: Whether the head's agent configuration was left off disk
+            (#3759). False for the empty workspace and for a head checked
+            out in full under ``--allow-unisolated-cli``.
+        masked_paths: The index paths the mask left off disk.
     """
 
     path: str
     repo_root: str
     head_oid: str
     lock: IO[str] | None = field(default=None, compare=False, repr=False)
-
-
-def _open_lock(worktree_path: Path) -> IO[str] | None:
-    """Open the lock file beside a worktree, kept open for as long as it is held.
-
-    The lock name is predictable (PR, head, pid), so a checkout could plant
-    a symlink there and have the run write through it: the open never
-    follows a symlink, and anything but a regular file is refused.
-
-    Args:
-        worktree_path: The worktree the lock guards.
-
-    Returns:
-        The open lock file (:func:`_release` closes it), or ``None`` when
-        the path is a symlink or not a regular file.
-    """
-    lock_path = f"{worktree_path}.lock"
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(lock_path, flags, 0o600)
-    except OSError as exc:
-        logger.warning("Cannot open {} as a lock file: {}", lock_path, exc)
-        return None
-    if not stat.S_ISREG(os.fstat(fd).st_mode) or Path(lock_path).is_symlink():
-        os.close(fd)
-        logger.warning("{} is not a regular file; refusing it as a lock.", lock_path)
-        return None
-    return os.fdopen(fd, "r+", encoding="utf-8")
-
-
-def _try_lock(fh: IO[str]) -> bool:
-    """Take an exclusive, non-blocking lock on ``fh``.
-
-    Args:
-        fh: An open lock file.
-
-    Returns:
-        True when the lock was taken; False when another process holds it.
-    """
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
-def _release(fh: IO[str] | None) -> None:
-    """Release and close a lock file, tolerating one already closed.
-
-    Args:
-        fh: The lock file, or ``None``.
-    """
-    if fh is None or fh.closed:
-        return
-    with contextlib.suppress(OSError):
-        if sys.platform == "win32":
-            import msvcrt
-
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    with contextlib.suppress(OSError):
-        fh.close()
+    masked: bool = False
+    masked_paths: tuple[str, ...] = ()
 
 
 def checkout_pr_head(
@@ -231,20 +172,26 @@ def checkout_pr_head(
     pr_number: int,
     head_oid: str,
     head_fetched: bool = False,
+    allow_unmasked: bool = False,
 ) -> PrHeadWorktree | None:
-    """Fetch the PR head and check it out in a temporary worktree.
+    """Fetch the PR head and check it out, masked, in a temporary worktree.
 
     Args:
         pr_number: The pull request number, for ``refs/pull/<n>/head``.
         head_oid: The head commit ``gh`` reported; the fetched ref must
             resolve to it, or the worktree is not created.
         head_fetched: Whether the diff fallback already verified the head fetch.
+        allow_unmasked: ``--allow-unisolated-cli``: when masking fails, check
+            the head out in full instead of refusing the run.
 
     Returns:
         The worktree, or ``None`` when the command does not run inside a
         git repository, the fetch is refused, or the fetched head is not
         the one ``gh`` reported. ``None`` means "no tree": the caller runs
-        without tools rather than against the ambient tree.
+        without tools rather than against the ambient tree. A head that was
+        checked out but could not be masked raises ``ReviewContextError``
+        (``PR_HEAD_UNMASKED``) from :func:`_mask_failed` unless
+        *allow_unmasked* is on.
     """
     try:
         root = _run_git(args=["rev-parse", "--show-toplevel"], check=False)
@@ -261,10 +208,10 @@ def checkout_pr_head(
         if base is None:
             return None
         path = base / f"{pr_number}-{head_oid[:_OID_PREFIX_LEN]}-{os.getpid()}"
-        lock = _open_lock(path)
+        lock = open_lock(path)
         if lock is None:
             return None
-        if not _try_lock(lock):
+        if not try_lock(lock):
             # Only this process can hold a lock at this pid-unique path; a
             # held one is a prior incarnation still winding down. Do not race.
             lock.close()
@@ -278,7 +225,8 @@ def checkout_pr_head(
         lock.write(f"{os.getpid()}\n")
         lock.flush()
         added = _run_git(
-            args=["worktree", "add", "--detach", str(path), head_oid],
+            args=[*NO_HOOKS, "worktree", "add", "--no-checkout", "--detach"]
+            + [str(path), head_oid],
             check=False,
         )
         if added.returncode != 0:
@@ -287,7 +235,7 @@ def checkout_pr_head(
                 "runs without a tree.",
                 added.stderr.strip()[:200],
             )
-            _release(lock)
+            release_lock(lock)
             with contextlib.suppress(OSError):
                 Path(f"{path}.lock").unlink(missing_ok=True)
             return None
@@ -297,19 +245,66 @@ def checkout_pr_head(
             exc,
         )
         return None
-    logger.info(
-        "Reviewing PR #{} against its head {} at {}",
-        pr_number,
-        head_oid[:12],
-        path,
-    )
-    return _owned(
+    worktree = _owned(
         PrHeadWorktree(
             path=str(path),
             repo_root=repo_root,
             head_oid=head_oid,
             lock=lock,
         ),
+    )
+    try:
+        masked_paths = mask_worktree(worktree.path)
+    except (WorkspaceMaskError, OSError) as exc:
+        return _mask_failed(worktree, reason=str(exc), allow_unmasked=allow_unmasked)
+    logger.info(
+        "Reviewing PR #{} against its head {} at {} ({} agent-config path(s) masked)",
+        pr_number,
+        head_oid[:12],
+        path,
+        len(masked_paths),
+    )
+    return _owned(replace(worktree, masked=True, masked_paths=masked_paths))
+
+
+def _mask_failed(
+    worktree: PrHeadWorktree,
+    *,
+    reason: str,
+    allow_unmasked: bool,
+) -> PrHeadWorktree:
+    """Refuse an unmaskable head, or check it out in full when the user allows it.
+
+    Args:
+        worktree: The head worktree whose masking failed.
+        reason: Why masking failed.
+        allow_unmasked: Whether ``--allow-unisolated-cli`` was passed.
+
+    Returns:
+        The worktree, unmasked, when *allow_unmasked* is on.
+
+    Raises:
+        ReviewContextError: Otherwise, after removing the worktree.
+    """
+    if allow_unmasked:
+        try:
+            unmask_worktree(worktree.path)
+        except (WorkspaceMaskError, OSError) as exc:
+            reason = f"{reason}; full checkout also failed: {exc}"
+        else:
+            logger.warning(
+                "Could not mask the PR head's agent configuration ({}); "
+                "--allow-unisolated-cli: the agent CLI runs on the full head.",
+                reason,
+            )
+            return worktree
+    remove_pr_head(worktree)
+    raise ReviewContextError(
+        "Refusing to review: the pull request head could not be checked out "
+        f"with its agent configuration masked ({reason}). An agent CLI run "
+        "there could load hooks, rules or skills the pull request planted. "
+        "Re-run with --allow-unisolated-cli to accept that risk.",
+        code=ReviewContextErrorCode.PR_HEAD_UNMASKED,
     )
 
 
@@ -398,7 +393,7 @@ def remove_pr_head(worktree: PrHeadWorktree | None) -> None:
         logger.warning("{} is a symlink; not removing it.", worktree.path)
     else:
         shutil.rmtree(worktree.path, ignore_errors=True)
-    _release(worktree.lock)
+    release_lock(worktree.lock)
     with contextlib.suppress(OSError):
         Path(f"{worktree.path}.lock").unlink(missing_ok=True)
 
@@ -432,10 +427,10 @@ def prune_stale_pr_worktrees(*, repo_root: str) -> None:
             continue
         if not _is_owned_name(stale.name):
             continue
-        probe = _open_lock(stale)
+        probe = open_lock(stale)
         if probe is None:
             continue
-        if not _try_lock(probe):
+        if not try_lock(probe):
             probe.close()
             continue  # a live run owns it
         remove_pr_head(

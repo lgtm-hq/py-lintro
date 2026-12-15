@@ -2258,19 +2258,61 @@ The head worktree is pull-request content, read as data: lintro runs nothing fro
 is also the agent CLI's working directory, and each CLI would otherwise load project
 configuration from there, so anyone who can open the pull request could steer the
 reviewer through a `CLAUDE.md` or `AGENTS.md`, or plant hooks and MCP servers that run
-commands where the review's credentials live (#2925). When a `--pr` run checked out the
-PR head (`ReviewCheckout.HEAD` with a head worktree), the run marks every provider call
-as running in an untrusted directory, and each CLI is started as follows:
+commands where the review's credentials live (#2925). Two layers keep that configuration
+from the agent, and every `--pr` run prints which one it had before any model runs.
 
-| CLI              | On a `--pr` head worktree                         | What it stops                                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude`         | `--setting-sources user --strict-mcp-config`      | Project and local settings (hooks, `apiKeyHelper`, `env`, `enableAllProjectMcpServers`), project memory (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`), project rules and skills, and `.mcp.json`. User and managed settings stay. |
-| `codex exec`     | `-c project_doc_max_bytes=0 --ignore-user-config` | `AGENTS.md`, and the project `.codex/config.toml` (instructions, MCP servers, hooks). Not repository skills (below).                                                                                                                      |
-| `agent` (Cursor) | unchanged: the CLI has no switch for it           | Nothing. This is a known limit, described below.                                                                                                                                                                                          |
+**The masked head (#3759).** The head is checked out with its agent configuration left
+off disk. Any path with a component that names `.cursor/`, `.cursorrules`,
+`.cursorignore`, `.cursorindexingignore`, `.agents/`, `.codex/`, `.claude/`,
+`.mcp.json`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.local.md` is
+masked, at any depth. Names are compared the way a case-insensitive or normalising
+filesystem would compare them: case, Unicode compatibility forms, the code points HFS+
+ignores, trailing dots and spaces, and NTFS stream suffixes all fold. Lintro creates the
+worktree with `--no-checkout` and `core.hooksPath=/dev/null`, so no repository hook
+runs, marks the masked paths skip-worktree, and writes everything else. Symlinks whose
+target is absolute, leaves the tree, or lands on a masked path are left off disk the
+same way. A final walk of the tree refuses the mask if any masked name or escaping link
+is still there. `git status` stays clean, every other file reads as usual, and masked
+files still read as git objects (`git show HEAD:AGENTS.md`). The review prompt's diff
+comes from GitHub or git objects, never this tree, so a change to a masked file is still
+reviewed as text.
+
+**The CLI's own switches (#2925).** When a `--pr` run checked out the PR head
+(`ReviewCheckout.HEAD` with a head worktree), every provider call is marked as running
+in an untrusted directory:
+
+| CLI              | On a `--pr` head worktree                                                   | Isolation status   |
+| ---------------- | --------------------------------------------------------------------------- | ------------------ |
+| `claude`         | `--setting-sources user --strict-mcp-config`, on the masked head            | `cli-enforced`     |
+| `codex exec`     | `-c project_doc_max_bytes=0` on the masked head; your `config.toml` applies | `workspace-masked` |
+| `agent` (Cursor) | unchanged argv (no switch exists) on the masked head                        | `workspace-masked` |
+| any              | the head could not be masked and `--allow-unisolated-cli` was passed        | `unisolated`       |
 
 Branch and `--uncommitted` reviews run in your own checkout and are unchanged: your
 project configuration loads as before. That includes a branch review whose checkout is
-the head of its range: only a `--pr` head worktree is isolated.
+the head of its range: only a `--pr` head worktree is masked and isolated.
+
+**What the run shows.** Before the review, the terminal prints
+`Agent CLI isolation: <status>` with what it means and how many paths were masked. When
+the pull request adds or changes agent configuration (a hook, rule, skill, instruction
+or MCP file) the run also warns and names the files. The check reads the diff metadata,
+deterministically, before any provider is built. It changes nothing about review depth.
+`--output json` carries the same facts as `metadata.cli_isolation` and
+`metadata.agent_config_changes`.
+
+**When the run is refused.** `--allow-unisolated-cli` exists only on the command line.
+No config key or environment variable sets it, because a pull request can change the
+config. Without it, two cases end the review with exit code 2 before any model runs:
+
+- The head could not be masked (`pr-head-unmasked`): a git step failed, or the final
+  walk found a masked name on disk. With the flag, the head is checked out in full and
+  the status is `unisolated` (for Claude, still `cli-enforced`). Codex then also gets
+  `--ignore-user-config`, as before #3759.
+- A fork pull request on the Cursor CLI (`pr-head-unisolated`). Cursor cannot switch
+  project hooks off, so the mask is its only layer, and the mask is a list of the paths
+  Cursor is known to read. A fork's author needs no write access to the repository, so
+  that is not enough by default. With the flag the run proceeds on the masked head and
+  says so. Same-repository pull requests on Cursor need no flag.
 
 - **Claude.** Both flags are required on these calls. A `claude` binary whose `--help`
   does not list them is refused before any session starts, as for `--tools`, rather than
@@ -2282,32 +2324,25 @@ the head of its range: only a `--pr` head worktree is isolated.
   cannot switch `--bare` on. An OAuth session (`LINTRO_CLI_BARE=never`, #1838) keeps
   working because user settings still load. Verified against claude 2.1.318 and 2.1.347
   with a planted head tree.
-- **Codex.** `project_doc_max_bytes=0` stops the `AGENTS.md` read. The project
-  `.codex/config.toml` loads only for a trusted project, but codex resolves a linked
-  worktree's trust to the clone it belongs to, so a clone you trust would trust every PR
-  head lintro checks out inside it. `--ignore-user-config` is the only switch that stops
-  that, and it also skips your own `$CODEX_HOME/config.toml` on these calls: a custom
-  `model_provider`, profiles and other user settings do not apply to a `--pr` review.
-  Authentication still comes from `CODEX_HOME`. A `codex` binary without
-  `--ignore-user-config` is refused. Verified against codex 0.159.2 and 0.177.4.
-- **Codex repository skills (known limit).** codex discovers skills under the head's
-  `.agents/skills/` from its working directory whatever the config layers say, and loads
-  a skill's instructions when the prompt names it — and the prompt carries the PR's
-  diff, so the pull request can name its own skill. codex 0.159.2 has no switch that
-  turns repository skills off: `skills.include_instructions=false` only hides the
-  catalog, and the only disable rule (`skills.config`) matches one exact skill path or
-  name, which lintro would have to predict by mirroring codex's directory walk and which
-  fails open on any mismatch. The verified exposure is prompt steering: a planted
-  skill's instructions reached the model under both isolation flags. Commands still run
-  inside `--sandbox read-only`. Whether a skill's declared MCP-server dependencies can
-  be installed without a prompt in `codex exec` was not verified.
-- **Cursor (known limit).** The `agent` CLI loads the workspace's rules, `AGENTS.md` /
-  `CLAUDE.md` and project hooks files (`.cursor/hooks.json`, `.claude/settings.json`)
-  and offers no option to skip them. Withholding `--trust` does not help: under
-  `--print` an untrusted workspace refuses to run, and the head worktree inherits the
-  trust of the clone it lives in. Lintro never sends `--approve-mcps`. Treat a Cursor
-  `--pr` review as one where the pull request can steer the reviewer and run its hooks,
-  and prefer the Claude or Codex lane for pull requests you do not trust.
+- **Codex.** `project_doc_max_bytes=0` stops the `AGENTS.md` read. codex loads a project
+  `.codex/config.toml` (instructions, MCP servers, hooks) for a trusted project, and
+  resolves a linked worktree's trust to the clone it belongs to. It also discovers
+  repository skills under `.agents/skills/` whatever the config says, and has no switch
+  that turns them off. On the masked head neither directory exists, so lintro no longer
+  sends `--ignore-user-config`, and your own `$CODEX_HOME/config.toml` (a custom
+  `model_provider`, proxy settings, profiles) applies to `--pr` reviews again. Verified
+  against codex 0.159.2 and 0.177.4 in a worktree of a trusted clone with a planted
+  head. On the full head without the flag, the head's `developer_instructions` and both
+  planted skills (one spelled `.Agents/`) reached the model, and its MCP server started.
+  With `--ignore-user-config` the skills still did. On the masked head without the flag,
+  none of them did, and the file under review still read normally.
+- **Cursor.** The `agent` CLI loads the workspace's rules, `AGENTS.md` / `CLAUDE.md` and
+  project hooks files (`.cursor/hooks.json`, `.claude/settings.json`) and offers no
+  option to skip them. All of those are masked. Withholding `--trust` would not help:
+  under `--print` an untrusted workspace refuses to run. Lintro never sends
+  `--approve-mcps`. The residual risk is a configuration path Cursor starts reading that
+  the mask does not yet list, which is why fork pull requests need the opt-in. A live
+  run of the Cursor CLI on a planted head has not been recorded yet.
 
 ```yaml
 ai:

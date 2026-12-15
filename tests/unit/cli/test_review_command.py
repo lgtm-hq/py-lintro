@@ -983,6 +983,7 @@ def test_review_uncommitted_mode() -> None:
             "repo": None,
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1022,6 +1023,7 @@ def test_review_pr_mode() -> None:
             "repo": "owner/repo",
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1057,6 +1059,7 @@ def test_review_plain_mode() -> None:
             "repo": None,
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1151,6 +1154,7 @@ def test_review_post_with_repo_without_pr() -> None:
             "repo": "owner/repo",
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 

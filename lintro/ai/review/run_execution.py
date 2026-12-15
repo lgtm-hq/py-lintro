@@ -302,7 +302,9 @@ async def execute_run(
     CLIs start with project configuration disabled. ``checkout`` alone is not
     enough: a local branch review is ``HEAD`` too, but runs in the user's own
     checkout, so the head worktree must exist as well. Branch, uncommitted
-    and no-tree runs keep the CLIs' configuration.
+    and no-tree runs keep the CLIs' configuration. The calls also learn
+    whether the head was checked out with its agent configuration masked
+    (#3759), which lets Codex keep the user's own ``config.toml``.
 
     Args:
         context: Collected review diff context (``checkout``,
@@ -314,10 +316,12 @@ async def execute_run(
     Returns:
         The outcome of the run, completed or gracefully stopped.
     """
-    pr_head_cwd = (
-        context.checkout is ReviewCheckout.HEAD and context.head_worktree is not None
-    )
-    with isolate_project_config(pr_head_cwd):
+    worktree = context.head_worktree
+    pr_head_cwd = context.checkout is ReviewCheckout.HEAD and worktree is not None
+    with isolate_project_config(
+        pr_head_cwd,
+        workspace_masked=worktree is not None and worktree.masked,
+    ):
         return await _execute_run(
             context=context,
             options=options,
