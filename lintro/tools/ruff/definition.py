@@ -93,7 +93,8 @@ class RuffPlugin(BaseToolPlugin):
                 "line_length": None,
                 "target_version": None,
                 "fix_only": False,
-                "unsafe_fixes": False,
+                # None defers to Ruff's own ``unsafe-fixes`` setting (#3745).
+                "unsafe_fixes": None,
                 "show_fixes": False,
                 "format_check": True,
                 "format": True,
@@ -159,7 +160,9 @@ class RuffPlugin(BaseToolPlugin):
             line_length: Line length limit.
             target_version: Python version target.
             fix_only: Only apply fixes, don't report remaining issues.
-            unsafe_fixes: Include unsafe fixes.
+            unsafe_fixes: Apply Ruff's unsafe fixes in ``fix`` (``True``) or
+                never (``False``). Unset defers to Ruff's own
+                ``unsafe-fixes`` setting, which defaults to safe fixes only.
             show_fixes: Show enumeration of fixes applied.
             format: Whether to run `ruff format` during fix.
             lint_fix: Whether to run `ruff check --fix` during fix.

@@ -114,12 +114,23 @@ def build_ruff_check_command(
     # Fix options
     if fix:
         cmd.append("--fix")
-        if tool.options.get("unsafe_fixes"):
-            cmd.append("--unsafe-fixes")
+        # Unset (the default) passes neither flag, so Ruff's own
+        # ``unsafe-fixes`` setting decides and Ruff's default is safe fixes
+        # only. An explicit lintro option overrides that setting (#3745).
+        unsafe_fixes = tool.options.get("unsafe_fixes")
+        if unsafe_fixes is not None:
+            cmd.append("--unsafe-fixes" if unsafe_fixes else "--no-unsafe-fixes")
         if tool.options.get("show_fixes"):
             cmd.append("--show-fixes")
-        if tool.options.get("fix_only"):
-            cmd.append("--fix-only")
+        # Ruff's own ``fix-only = true`` would suppress the diagnostics the
+        # fix pass counts as remaining, so only lintro's option enables it.
+        cmd.append("--fix-only" if tool.options.get("fix_only") else "--no-fix-only")
+    else:
+        # A read-only check must not write. Ruff's own ``fix = true`` or
+        # ``fix-only = true`` would apply fixes, unsafe ones included when its
+        # config enables them, before the fix pass's flags take effect.
+        # ``--no-fix`` alone still writes under ``fix-only`` (#3745).
+        cmd.extend(["--no-fix", "--no-fix-only"])
 
     # Output format
     cmd.extend(["--output-format", RUFF_OUTPUT_FORMAT])

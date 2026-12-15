@@ -123,7 +123,7 @@ def test_fix_rejects_incomplete_diagnostics(
     ).is_equal_to((0, 0, 0, 0))
 
 
-@pytest.mark.parametrize("stage", ["format-check", "lint-fix", "unsafe", "format"])
+@pytest.mark.parametrize("stage", ["format-check", "lint-fix", "format"])
 def test_fix_retains_parse_failures_across_timeouts(
     ruff_plugin: RuffPlugin,
     temp_python_file: str,
@@ -135,10 +135,8 @@ def test_fix_retains_parse_failures_across_timeouts(
     ]
     if stage == "format":
         reports.append((True, ""))  # Initial format check
-    if stage in ("unsafe", "format"):
-        reports.append((False, _MIXED_REPORT))  # Lint fix
     if stage == "format":
-        reports.append((True, "[{}]"))  # Unsafe probe
+        reports.append((False, _MIXED_REPORT))  # Lint fix
     reports.append(subprocess.TimeoutExpired(cmd=["ruff"], timeout=30))
     with (
         patch(
@@ -152,48 +150,12 @@ def test_fix_retains_parse_failures_across_timeouts(
             {"format": stage in ("format-check", "format"), "unsafe_fixes": False},
         )
 
-    expected_failures = {"format-check": 1, "lint-fix": 1, "unsafe": 2, "format": 3}
+    expected_failures = {"format-check": 1, "lint-fix": 1, "format": 2}
     assert_that(result.parse_failures_count).is_equal_to(expected_failures[stage])
     assert_that(result.success).is_false()
-    # The unsafe probe's timeout is optional; its earlier parse evidence is not.
-    assert_that(result.timed_out).is_equal_to(stage != "unsafe")
+    assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.issues).extracting("code").is_equal_to([""])
-
-
-@pytest.mark.parametrize("report", [_MIXED_REPORT, f'{{"filename":\n{_SYNTAX_ERROR}'])
-def test_fix_accumulates_unsafe_probe_rejections(
-    ruff_plugin: RuffPlugin,
-    temp_python_file: str,
-    report: str,
-) -> None:
-    """An unusable unsafe report cannot erase the remaining syntax error."""
-    with (
-        patch(
-            "lintro.plugins.execution_preparation.verify_tool_version",
-            return_value=None,
-        ),
-        patch.object(
-            ruff_plugin,
-            "_run_subprocess",
-            side_effect=[
-                (False, report),
-                (False, report),
-                (True, "[{}, null]"),
-            ],
-        ),
-    ):
-        result = ruff_plugin.fix(
-            [temp_python_file],
-            {"format": False, "unsafe_fixes": False},
-        )
-
-    assert_that(result.parse_failures_count).is_equal_to(4)
-    assert_that(result.success).is_false()
-    assert_that(result.remaining_issues_count).is_equal_to(1)
-    assert_that(result.issues).extracting("message").is_equal_to(
-        ["Expected expression"],
-    )
 
 
 @pytest.mark.parametrize("fixed", [True, False])
@@ -290,7 +252,7 @@ def test_fix_suffix_retains_measurements_and_failure_evidence(
     failures_per_report: int,
     ansi: bool,
 ) -> None:
-    """Initial, final and unsafe reads retain findings without hiding bad suffixes."""
+    """Initial and final reads retain findings without hiding bad suffixes."""
     if ansi:
         suffix = f"\x1b[1;33m{suffix}\x1b[0m\n"
     initial = [
@@ -311,7 +273,7 @@ def test_fix_suffix_retains_measurements_and_failure_evidence(
                     json.dumps(items, indent=2),
                     suffix,
                 )
-                for items in (initial, initial[1:], initial[1:])
+                for items in (initial, initial[1:])
             ],
         ),
     ):
@@ -325,7 +287,7 @@ def test_fix_suffix_retains_measurements_and_failure_evidence(
     assert_that(result.issues).extracting("code", "message").is_equal_to(
         [("F821", "undefined name")],
     )
-    assert_that(result.parse_failures_count).is_equal_to(3 * failures_per_report)
+    assert_that(result.parse_failures_count).is_equal_to(2 * failures_per_report)
     assert_that(
         (
             result.initial_issues_count,

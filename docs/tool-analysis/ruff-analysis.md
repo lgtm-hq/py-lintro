@@ -29,7 +29,8 @@ Ruff provides extensive linting and formatting capabilities including:
 
 - ✅ **Linting capability**: Full preservation through `ruff check` command
 - ✅ **Formatting capability**: Full preservation through `ruff format` command
-- ✅ **Auto-fixing**: Supports `--fix` with safe and unsafe fix options
+- ✅ **Auto-fixing**: Applies safe fixes by default; unsafe fixes only on opt-in
+  (`ruff:unsafe_fixes=True` or Ruff's own `unsafe-fixes` setting)
 - ✅ **Rule selection**: Supports `--select`, `--ignore`, `--extend-select`,
   `--extend-ignore`
 - ✅ **Configuration files**: Respects `pyproject.toml` and `ruff.toml`
@@ -154,7 +155,8 @@ native configuration or the native CLI for the corresponding behavior.
 **Smart Fix Handling:**
 
 - ✅ **Fix reporting**: Shows number of issues fixed vs remaining
-- ✅ **Unsafe fix detection**: Warns about issues that could be fixed with unsafe fixes
+- ✅ **Unsafe fix detection**: Warns about issues that could be fixed with unsafe fixes,
+  read from the fix applicability in Ruff's report without running `--unsafe-fixes`
 - ✅ **Fix-only mode**: Option to only apply fixes without reporting remaining issues
 - ✅ **Format integration**: Automatic formatting when enabled
 
