@@ -169,3 +169,25 @@ def test_linked_pnpm_shim_that_resolves_symlinks_reads_its_real_directory(
     version = resolve_npm_package_version(link, "vue-tsc")
 
     assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+
+
+def test_launch_with_a_trailing_redirection_reads_nothing(tmp_path: Path) -> None:
+    """``exec node ... "$@" >/dev/null`` still launches; the shim is refused.
+
+    The shell runs the first ``exec`` (the 3.0.0 store); a reader that skips
+    the redirected line would take the second launch, the decoy 3.4.1.
+    """
+    bin_dir = _project(tmp_path)
+    store = layouts.write_package(
+        tmp_path / "store" / "node_modules" / "vue-tsc",
+        version="3.0.0",
+    )
+    decoy = tmp_path / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js"
+    shim = _write(
+        bin_dir / "vue-tsc",
+        "#!/bin/sh\n"
+        f'exec node "{store}" "$@" >/dev/null\n'
+        f'exec node "{decoy}" "$@"\n',
+    )
+
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
