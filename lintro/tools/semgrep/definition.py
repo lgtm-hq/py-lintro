@@ -52,6 +52,13 @@ from lintro.tools.semgrep.rule_source import (
     validate_config,
 )
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
+from lintro.tools.semgrep.size_limit import (
+    SizeFilter,
+    drop_oversized_files,
+    only_oversized_reason,
+    parse_size,
+    size_note,
+)
 from lintro.tools.semgrep.symlinks import (
     SymlinkFilter,
     classify_links,
@@ -137,8 +144,9 @@ def _validate_native_options(
         if rules is not None and not all(rule.strip() for rule in rules):
             raise ValueError("exclude_rule entries must be non-empty rule ids")
         updates["exclude_rule"] = rules
-    # Semgrep owns the size grammar: lintro checks only the type and passes the
-    # value through, so every form Semgrep accepts stays usable.
+    # Only the type is checked here. An unparseable size fails the run in
+    # check(), as it did when Semgrep rejected it, instead of being dropped as
+    # an invalid YAML value and scanning with no limit (#3650).
     size = updates.get("max_target_bytes")
     if size is not None:
         if isinstance(size, bool) or not isinstance(size, int | str):
@@ -186,10 +194,8 @@ def _native_flag_args(options: dict[str, object], uses_auto: bool) -> list[str]:
     if isinstance(exclude_rules, list):
         for rule in exclude_rules:
             args.extend(["--exclude-rule", str(rule)])
-    max_target_bytes = options.get("max_target_bytes")
-    if max_target_bytes is not None:
-        # One argument, so a leading sign is not read as an option.
-        args.append(f"--max-target-bytes={str(max_target_bytes).strip()}")
+    # max_target_bytes is not passed: Semgrep ignores it for the files lintro
+    # names, so lintro applies it to the target list instead (#3650).
     metrics = options.get("metrics")
     if metrics is not None:
         if metrics == SemgrepMetrics.OFF and uses_auto:
@@ -545,8 +551,9 @@ class SemgrepPlugin(BaseToolPlugin):
                 ``rule_timeout`` (``--timeout``, seconds per rule per file),
                 ``rule_timeout_threshold`` (``--timeout-threshold``, rule
                 timeouts before a file is skipped), ``exclude_rule`` (rule ids
-                for ``--exclude-rule``), ``max_target_bytes``
-                (``--max-target-bytes``) and ``metrics`` (``--metrics``).
+                for ``--exclude-rule``), ``max_target_bytes`` (files larger
+                than this are not handed to Semgrep; lintro applies it with
+                Semgrep's size grammar) and ``metrics`` (``--metrics``).
 
         Raises:
             ValueError: If an option value is invalid.
@@ -645,7 +652,7 @@ class SemgrepPlugin(BaseToolPlugin):
         if severity_opt is not None:
             cmd.extend(["--severity", str(severity_opt)])
 
-        # Rule timeouts, rule exclusions, target size and metrics
+        # Rule timeouts, rule exclusions and metrics
         cmd.extend(_native_flag_args(self.options, source.uses_auto))
 
         # Parallel jobs
@@ -686,6 +693,49 @@ class SemgrepPlugin(BaseToolPlugin):
             return DocUrlTemplate.SEMGREP.format(code=url_quote(code, safe=""))
         return None
 
+    def _size_limit(self) -> int | None:
+        """Read the ``max_target_bytes`` option with Semgrep's size grammar.
+
+        A value Semgrep rejects raises ``ValueError`` from ``parse_size``,
+        which fails the run, as Semgrep's own rejection did when lintro
+        passed the flag.
+
+        Returns:
+            The limit in bytes, or None when unset.
+        """
+        size = self.options.get("max_target_bytes")
+        return None if size is None else parse_size(size)  # type: ignore[arg-type]
+
+    def _oversized_skip(
+        self,
+        sized: SizeFilter,
+        targets: SymlinkFilter,
+        cwd: str,
+    ) -> ToolResult:
+        """Skip a run whose every file left is over ``max_target_bytes``.
+
+        Args:
+            sized: The size-filtered targets; none is left.
+            targets: The symlink-filtered targets, holding the dropped links.
+            cwd: Directory Semgrep would run from.
+
+        Returns:
+            A skipped result. The summary table shows only a skip's reason, so
+            the reason also carries the dropped links' coverage; the notes keep
+            both in full for the JSON output.
+        """
+        handed = replace(targets, files=[], rel_files=[])
+        links = symlink_note(classify_links(handed, cwd=cwd, scanned=None))
+        reason = only_oversized_reason(sized)
+        if links is not None:
+            reason = f"{reason}; {links.summary}"
+        notes = [note for note in (size_note(sized), links) if note is not None]
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Skipped(reason)),
+            name=self.definition.name,
+            metadata=with_tool_notes({}, notes),
+        )
+
     def _hidden_pack_reason(
         self,
         ctx: PreparedExecution,
@@ -723,10 +773,23 @@ class SemgrepPlugin(BaseToolPlugin):
             runtime_options: dict[str, Any] = dict(options)
             execution.set_options(**runtime_options)
             return execution.check(paths=paths, options={})
+        # An unparseable size fails here, before anything runs (#3650).
+        size_limit = self._size_limit()
         # Use shared preparation for version check, path validation, file discovery
         prepared = self.prepare(paths=paths, options=options)
         if isinstance(prepared, ToolResult):
             return prepared
+
+        # Flags only; each batch appends its files (#3655), so every batch
+        # loads the same rules. Built before any skip below, so a ValueError
+        # from conflicting options fails the run, as it always has, instead
+        # of being hidden behind a skip.
+        source = self._rule_source(prepared.cwd)
+        prefix = self._build_check_command(
+            files=[],
+            cwd=prepared.cwd,
+            source=source,
+        )
 
         # Semgrep refuses a named symlink and then scans nothing (#3654).
         targets = drop_symlinked_files(prepared.files, prepared.rel_files)
@@ -738,13 +801,15 @@ class SemgrepPlugin(BaseToolPlugin):
                 name=self.definition.name,
                 metadata=self._link_metadata({}, targets, prepared.cwd, None),
             )
-        ctx = replace(prepared, files=targets.files, rel_files=targets.rel_files)
+        # Semgrep ignores --max-target-bytes for named files (#3650).
+        sized = drop_oversized_files(targets.files, targets.rel_files, size_limit)
+        if not sized.files:
+            return self._oversized_skip(sized, targets, prepared.cwd)
+        size_notes = [note for note in [size_note(sized)] if note is not None]
+        # Links are classified against the files Semgrep is actually handed.
+        targets = replace(targets, files=sized.files, rel_files=sized.rel_files)
+        ctx = replace(prepared, files=sized.files, rel_files=sized.rel_files)
 
-        # Flags only; each batch appends its files (#3655), so every batch
-        # loads the same rules. A ValueError from conflicting options
-        # propagates, as it always has.
-        source = self._rule_source(ctx.cwd)
-        prefix = self._build_check_command(files=[], cwd=ctx.cwd, source=source)
         # A rule URL can carry credentials or a signed token: only Semgrep's
         # argv gets it whole; logs and Semgrep's echoed output get the host.
         shown = " ".join(redact_argv(prefix[:10]))
@@ -769,7 +834,10 @@ class SemgrepPlugin(BaseToolPlugin):
             result = self._batched_result(scan, ctx=ctx, paths=paths)
         # Name the rule source on every outcome, so a clean result shows
         # which rules it is clean against (#3614).
-        metadata = with_tool_notes(result.metadata, [source.note(ctx.cwd)])
+        metadata = with_tool_notes(
+            result.metadata,
+            [source.note(ctx.cwd), *size_notes],
+        )
         if scan is not None:
             metadata = self._link_metadata(
                 metadata,

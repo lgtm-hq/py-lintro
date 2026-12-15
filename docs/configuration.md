@@ -2637,7 +2637,7 @@ rules.
 | `rule_timeout_threshold` | int            | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                    |
 | `timeout_threshold`      | int            | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                       |
 | `exclude_rule`           | list           | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                       |
-| `max_target_bytes`       | int or string  | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                            |
+| `max_target_bytes`       | int or string  | Files larger than this are not scanned and are named in a note (see below). Bytes, or a size such as `1.5MB` or `512KiB`; `0` or a negative value disables the limit. Unset scans every file      |
 | `metrics`                | string         | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` fails the run, naming the conflict, whenever the registry `auto` ruleset is in effect from any source |
 | `jobs`                   | int            | Number of parallel jobs                                                                                                                                                                           |
 
@@ -2662,6 +2662,22 @@ report (no rule for its language, or its batch failed or did not run). When ever
 discovered file is a link, Semgrep does not run and the tool is reported as skipped,
 naming the links. Dangling links and links to directories are left out by file discovery
 for every tool.
+
+**Large files:** Semgrep's `--max-target-bytes` applies only to files Semgrep finds in a
+directory, not to files named on its command line, so lintro applies `max_target_bytes`
+itself and does not pass the flag. It accepts exactly the values the `semgrep`
+executable accepts during directory discovery: whole bytes (`2000`, `1_000`, `-1`), or a
+number followed by `B`, `KB`, `MB`, `GB`, `TB` (powers of 1000) or `KiB`, `MiB`, `GiB`,
+`TiB` (powers of 1024), in any ASCII case, where the number may have a fraction or
+exponent (`1.5MB`, `1e3KB`). A fraction or exponent without a unit (`1.5`, `1e6`) is
+rejected, as Semgrep rejects it, and limits past `semgrep-core`'s directory-discovery
+upper bound (such as `1e20MB`) are rejected too. A value Semgrep rejects fails the run.
+A exactly the limit is scanned. The result then carries a note, shown in the summary
+table and the JSON output, naming the files skipped for size (up to five, then a count).
+When every file is over the limit, Semgrep does not run and the tool is reported as
+skipped; the skip reason also names any symlinks left out. Unset, no file is left out:
+Semgrep's own 1 MB default never applied to files lintro names. To keep particular files
+out regardless of size, use `exclude`.
 
 **Example Usage:**
 

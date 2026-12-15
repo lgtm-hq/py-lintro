@@ -358,11 +358,6 @@ def test_build_check_command_with_jobs(semgrep_plugin: SemgrepPlugin) -> None:
             ["--exclude-rule", "rule.one", "--exclude-rule", "rule.two"],
         ),
         ({"exclude_rule": "rule.only"}, ["--exclude-rule", "rule.only"]),
-        ({"max_target_bytes": " 1.5MB "}, ["--max-target-bytes=1.5MB"]),
-        ({"max_target_bytes": 0}, ["--max-target-bytes=0"]),
-        ({"max_target_bytes": "1_000"}, ["--max-target-bytes=1_000"]),
-        ({"max_target_bytes": "+100"}, ["--max-target-bytes=+100"]),
-        ({"max_target_bytes": -1}, ["--max-target-bytes=-1"]),
         ({"metrics": "ON"}, ["--metrics", "on"]),
         ({"metrics": True}, ["--metrics", "on"]),
         ({"config": "p/python", "metrics": False}, ["--metrics", "off"]),
@@ -378,11 +373,6 @@ def test_build_check_command_with_jobs(semgrep_plugin: SemgrepPlugin) -> None:
         "rule_timeout_threshold_zero",
         "exclude_rule_repeated",
         "exclude_rule_single_string",
-        "max_target_bytes_suffix",
-        "max_target_bytes_zero",
-        "max_target_bytes_underscore_passes_through",
-        "max_target_bytes_plus_sign_passes_through",
-        "max_target_bytes_negative_passes_through",
         "metrics_lowercased",
         "metrics_yaml_true_is_on",
         "metrics_yaml_false_is_off",
@@ -582,7 +572,7 @@ def test_build_check_command_with_all_options(semgrep_plugin: SemgrepPlugin) -> 
     assert_that(cmd).contains("--timeout")
     assert_that(cmd).contains("--timeout-threshold")
     assert_that(cmd).contains("--exclude-rule")
-    assert_that(cmd).contains("--max-target-bytes=2MB")
+    assert_that([arg for arg in cmd if arg.startswith("--max-target")]).is_empty()
     assert_that(cmd).contains("--metrics")
     assert_that(cmd).contains("--jobs")
     assert_that(cmd).contains("--verbose")
