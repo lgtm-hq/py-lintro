@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import subprocess  # nosec B404 - only its exception type is used
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -29,6 +30,7 @@ from lintro.tools.core.verify_pass import (
     VerifyScope,
     VerifyStatus,
     fold_verify_results,
+    run_verify_pass,
 )
 from lintro.utils.config_priority import mark_inherited_line_length
 from tests.unit.tools.subprocess_helpers import subprocess_result
@@ -41,6 +43,7 @@ class _Run:
     result: ToolResult
     black: list[list[str]]
     supplement: list[tuple[list[str], int | None]]
+    outcome: VerifyOutcome | None = None
 
     def black_files(self) -> list[list[str]]:
         """Return the file names each Black invocation was given.
@@ -103,6 +106,56 @@ def _tree(root: Path, projects: dict[str, int | None]) -> None:
             )
 
 
+@dataclass
+class _Recording:
+    """Every Black argv and E501 pass a patched plugin made."""
+
+    black: list[list[str]]
+    supplement: list[tuple[list[str], int | None]]
+
+
+@contextmanager
+def _recording(
+    plugin: BlackPlugin,
+    *,
+    enforce: int | None,
+    findings: Callable[[list[str]], list[LineLengthViolation]] | None,
+    black_result: Callable[[list[str]], SubprocessResult] | None,
+) -> Iterator[_Recording]:
+    """Patch Black and the E501 pass, recording what the plugin hands them.
+
+    Args:
+        plugin: Black plugin under test.
+        enforce: ``enforce.line_length``, or None.
+        findings: Violations for a supplement pass, given its files.
+        black_result: Black's native result for a command, or None for clean.
+
+    Yields:
+        _Recording: The recording, filled as the plugin runs.
+    """
+    recording = _Recording([], [])
+
+    def fake_black(*, cmd: list[str], **_kwargs: object) -> SubprocessResult:
+        recording.black.append(list(cmd))
+        return black_result(cmd) if black_result else subprocess_result(True, "")
+
+    def fake_supplement(**kwargs: Any) -> list[LineLengthViolation]:
+        files = list(kwargs["files"])
+        recording.supplement.append((files, kwargs["line_length"]))
+        return findings(files) if findings else []
+
+    config = LintroConfig(enforce=EnforceConfig(line_length=enforce))
+    with (
+        patch.object(plugin, "_get_lintro_config", return_value=config),
+        patch.object(plugin, "_run_subprocess_result", side_effect=fake_black),
+        patch(
+            "lintro.tools.black.definition.check_line_length_violations",
+            side_effect=fake_supplement,
+        ),
+    ):
+        yield recording
+
+
 def _run(
     plugin: BlackPlugin,
     action: str,
@@ -130,29 +183,54 @@ def _run(
         The result with every Black argv and supplement call.
     """
     monkeypatch.chdir(cwd or root)
-    black_calls: list[list[str]] = []
-    supplement_calls: list[tuple[list[str], int | None]] = []
-
-    def fake_black(*, cmd: list[str], **_kwargs: object) -> SubprocessResult:
-        black_calls.append(list(cmd))
-        return black_result(cmd) if black_result else subprocess_result(True, "")
-
-    def fake_supplement(**kwargs: Any) -> list[LineLengthViolation]:
-        files = list(kwargs["files"])
-        supplement_calls.append((files, kwargs["line_length"]))
-        return findings(files) if findings else []
-
-    config = LintroConfig(enforce=EnforceConfig(line_length=enforce))
-    with (
-        patch.object(plugin, "_get_lintro_config", return_value=config),
-        patch.object(plugin, "_run_subprocess_result", side_effect=fake_black),
-        patch(
-            "lintro.tools.black.definition.check_line_length_violations",
-            side_effect=fake_supplement,
-        ),
-    ):
+    with _recording(
+        plugin,
+        enforce=enforce,
+        findings=findings,
+        black_result=black_result,
+    ) as recording:
         result = getattr(plugin, action)([str(root)], {})
-    return _Run(result, black_calls, supplement_calls)
+    return _Run(result, recording.black, recording.supplement)
+
+
+def _run_verify(
+    plugin: BlackPlugin,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: VerifyScope,
+    *,
+    findings: Callable[[list[str]], list[LineLengthViolation]],
+) -> _Run:
+    """Run the plugin's check through ``run_verify_pass`` over a scope.
+
+    Args:
+        plugin: Black plugin under test.
+        root: Working directory of the run.
+        monkeypatch: Moves the working directory to ``root``.
+        scope: The files the verify pass covers.
+        findings: Violations for a supplement pass, given its files.
+
+    Returns:
+        The verify result and outcome, with every Black and supplement call.
+    """
+    monkeypatch.chdir(root)
+    with _recording(
+        plugin,
+        enforce=None,
+        findings=findings,
+        black_result=None,
+    ) as recording:
+        outcome = run_verify_pass(
+            tools_to_run=["black"],
+            scope=scope,
+            configure=lambda tool_name: plugin,
+        )[0]
+    return _Run(
+        cast(ToolResult, outcome.result),
+        recording.black,
+        recording.supplement,
+        outcome,
+    )
 
 
 @pytest.mark.parametrize("action", ["check", "fix"])
@@ -783,3 +861,69 @@ def test_requested_length_still_overrides_a_nested_project(
 
     assert_that(run.black_files()).is_equal_to([["other_mod.py", "pkg_mod.py"]])
     assert_that(set(run.supplement_lengths().values())).is_equal_to({88})
+
+
+def test_verify_pass_and_fold_keep_one_finding_per_file_when_one_group_skips(
+    black_plugin: BlackPlugin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A measured group replaces its own finding; a skipped one keeps its own.
+
+    Each group starts with one unchanged E501. Group A's E501 pass runs and
+    reports it again, group B's has no Ruff. Marking E501 unmeasured for the
+    whole run would keep A's original beside A's new finding (three from two).
+
+    Args:
+        black_plugin: Black plugin under test.
+        tmp_path: Repository.
+        monkeypatch: Working-directory isolation.
+    """
+    _tree(tmp_path, {"a": 100, "b": 120})
+    first = tmp_path / "a" / "a_mod.py"
+    second = tmp_path / "b" / "b_mod.py"
+
+    def a_measured_b_skipped(files: list[str]) -> list[LineLengthViolation]:
+        if any(name.endswith("b_mod.py") for name in files):
+            raise RuffNotFoundError("Ruff not found in PATH")
+        return [LineLengthViolation(str(first), 1, 9, "Line too long (110 > 100)")]
+
+    scope = VerifyScope(files=(str(first), str(second)), narrowed=True)
+    run = _run_verify(
+        black_plugin,
+        tmp_path,
+        monkeypatch,
+        scope,
+        findings=a_measured_b_skipped,
+    )
+    before = [_e501(first), _e501(second)]
+    mutation = ToolResult.from_outcome(
+        ToolOutcome(
+            execution=Checked(success=False, inspected_files=True),
+            accounting=FixMeasured(initial=2, fixed=0, remaining=2),
+            issues_count=2,
+        ),
+        name="black",
+        issues=before,
+        initial_issues=before,
+        cwd=str(tmp_path),
+    )
+    results = [mutation]
+
+    assert_that(run.outcome).is_not_none()
+    assert_that(cast(VerifyOutcome, run.outcome).status).is_equal_to(
+        VerifyStatus.VERIFIED,
+    )
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=[cast(VerifyOutcome, run.outcome)],
+        scope=scope,
+    )
+
+    folded = results[0]
+    assert_that(sorted(Path(i.file).name for i in folded.issues)).is_equal_to(
+        ["a_mod.py", "b_mod.py"],
+    )
+    assert_that(folded.initial_issues_count).is_equal_to(2)
+    assert_that(folded.fixed_issues_count).is_equal_to(0)
+    assert_that(folded.remaining_issues_count).is_equal_to(2)

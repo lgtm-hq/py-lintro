@@ -26,7 +26,33 @@ if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
     from lintro.parsers.base_issue import BaseIssue
 
-__all__ = ["not_auto_fixable", "superseded_by_verify"]
+__all__ = ["left_unmeasured", "not_auto_fixable", "superseded_by_verify"]
+
+
+def left_unmeasured(
+    path: str,
+    issue: BaseIssue,
+    *,
+    verify: ToolResult | None,
+) -> bool:
+    """Report whether the verify ``CHECK`` could not re-measure a finding.
+
+    Args:
+        path: Absolute path of the file the pre-fix finding names.
+        issue: The pre-fix finding.
+        verify: The answered verify result, or ``None`` when it did not answer.
+
+    Returns:
+        True when the check names this file and code as unmeasured, so the
+        pre-fix finding stays as remaining beside the check's own findings.
+    """
+    code = getattr(issue, "code", None)
+    return (
+        verify is not None
+        and bool(path)
+        and isinstance(code, str)
+        and (path, code) in verify.unmeasured_findings
+    )
 
 
 def superseded_by_verify(

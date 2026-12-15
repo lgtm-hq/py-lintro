@@ -93,6 +93,7 @@ from lintro.models.core.tool_outcome import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 from lintro.tools.core.verify_survivors import (
+    left_unmeasured,
     not_auto_fixable,
     superseded_by_verify,
 )
@@ -1133,12 +1134,15 @@ def _fold_one(
         verify=verify if answered else None,
         fallback_cwd=mutation.cwd,
     )
-    unmeasured = verify.unmeasured_codes if answered and verify else frozenset()
     survivors: list[BaseIssue] = [
         issue
         for issue in carried
-        # A code the check did not measure is not re-examined (#3079).
-        if getattr(issue, "code", None) in unmeasured
+        # A file and code the check did not measure is not re-examined (#3079).
+        if left_unmeasured(
+            _issue_path(issue, cwd=mutation.cwd),
+            issue,
+            verify=verify if answered else None,
+        )
         or not superseded_by_verify(
             _issue_path(issue, cwd=mutation.cwd),
             verified_paths=verified_paths,

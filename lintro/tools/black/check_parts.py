@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from lintro.models.core.subprocess_result import SubprocessResult
@@ -178,4 +180,27 @@ def supplement_failure_result(
         output=output,
         issues=issues,
         cwd=cwd,
+    )
+
+
+def unmeasured_e501(
+    group_files: Sequence[Sequence[str]],
+    checks: Sequence[GroupCheck],
+) -> frozenset[tuple[str, str]]:
+    """Name the files whose E501 pass did not run.
+
+    Args:
+        group_files: Absolute paths of each group's files, in group order.
+        checks: Each group's check, in the same order.
+
+    Returns:
+        ``(path, "E501")`` for every file of a group whose supplement was
+        skipped, so the verify fold keeps those files' earlier E501 findings
+        as remaining and replaces every other file's with the measured ones.
+    """
+    return frozenset(
+        (os.path.normpath(file), "E501")
+        for files, check in zip(group_files, checks, strict=True)
+        if check.supplement.skipped
+        for file in files
     )

@@ -42,6 +42,7 @@ from lintro.tools.black.check_parts import (
     report_output,
     supplement_failure_result,
     union_inspected,
+    unmeasured_e501,
 )
 from lintro.tools.black.config_groups import (
     BlackConfigError,
@@ -500,9 +501,7 @@ class BlackPlugin(BaseToolPlugin):
             uninspected_codes=frozenset({"E501"}),
             # A skipped supplement measured no E501, so the verify fold must
             # keep the E501s found before the fix as remaining (#3079).
-            unmeasured_codes=(
-                frozenset({"E501"}) if supplement.skipped else frozenset()
-            ),
+            unmeasured_findings=unmeasured_e501([g.files for g in groups], checks),
             output=result_output,
             issues=all_issues,
             cwd=ctx.cwd,
