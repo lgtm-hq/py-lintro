@@ -208,6 +208,14 @@ class ToolResult:
     # project, so the verify fold may supersede every pre-fix finding (#3366).
     checked_units: UnitCoverage | None = field(default=None, kw_only=True)
 
+    # Issue classes a fix result's fix pass did not attempt because that stage
+    # was disabled, such as Ruff lint findings under ``lint_fix=False``. The
+    # verify fold leaves their ``fixable`` flag as the parser set it (#3366).
+    fix_skipped_issue_types: frozenset[type[BaseIssue]] = field(
+        default_factory=frozenset,
+        kw_only=True,
+    )
+
     @classmethod
     def from_outcome(cls, outcome: ToolOutcome, **payload: Any) -> ToolResult:
         """Construct legacy-compatible fields from explicit producer evidence.

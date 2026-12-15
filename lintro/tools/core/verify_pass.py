@@ -1148,8 +1148,9 @@ def _fold_one(
         # findings from the roots that finished, but every pre-fix finding is
         # already being carried above, so appending them would double-count.
         survivors.extend(list(verify.issues))
-    # Every survivor outlived this run's fix pass, so none is auto-fixable.
-    survivors = [not_auto_fixable(issue) for issue in survivors]
+    # A survivor outlived this run's fix pass, so it is not auto-fixable,
+    # unless its fix stage was disabled and nothing tried to fix it.
+    survivors = [not_auto_fixable(issue, mutation=mutation) for issue in survivors]
 
     residual = len(survivors)
     initial = accounting.initial

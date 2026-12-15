@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess  # nosec B404 - subprocess used safely to resolve ruff rule names
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loguru import logger
@@ -19,6 +19,8 @@ from lintro.enums.doc_url_template import DocUrlTemplate
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
+from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
+from lintro.parsers.ruff.ruff_issue import RuffIssue
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import ToolDefinition
 from lintro.plugins.registry import register_tool
@@ -291,4 +293,15 @@ class RuffPlugin(BaseToolPlugin):
 
         from lintro.tools.ruff.fix import execute_ruff_fix
 
-        return with_line_length_conflict_note(self, execute_ruff_fix(self, paths))
+        result = with_line_length_conflict_note(self, execute_ruff_fix(self, paths))
+        # A disabled stage attempted nothing, so the verify fold must keep
+        # its findings' fixable flags (#3366).
+        skipped = {
+            issue_type
+            for option, issue_type in (
+                ("lint_fix", RuffIssue),
+                ("format", RuffFormatIssue),
+            )
+            if not self.options.get(option, True)
+        }
+        return replace(result, fix_skipped_issue_types=frozenset(skipped))

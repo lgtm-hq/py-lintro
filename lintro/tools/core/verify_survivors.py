@@ -9,9 +9,12 @@ was measured (#3366):
   project, unless its result names the units it ran over in
   ``checked_units``: clippy with ``-p`` lints only the packages of the files
   it was handed, so a finding in another package survives.
-* Every finding the fold keeps outlived this run's fix pass, so it is not
+* A finding the fold keeps outlived this run's fix pass, so it is not
   auto-fixable, whatever its parser assumed. dotenv-linter, black, rustfmt,
-  shfmt and ruff's format issues mark every finding fixable by default.
+  shfmt and ruff's format issues mark every finding fixable by default. The
+  exception is a finding whose fix stage was disabled (Ruff lint findings
+  under ``lint_fix=False``), named by the fix result's
+  ``fix_skipped_issue_types``: nothing tried to fix it, so its flag stands.
 """
 
 from __future__ import annotations
@@ -55,18 +58,21 @@ def superseded_by_verify(
     return units is None or (bool(path) and units.covers(path))
 
 
-def not_auto_fixable(issue: BaseIssue) -> BaseIssue:
-    """Return an issue that is not marked auto-fixable.
+def not_auto_fixable(issue: BaseIssue, *, mutation: ToolResult) -> BaseIssue:
+    """Return an issue that is not marked auto-fixable, if its fix stage ran.
 
     Args:
         issue: A finding that survived the fix pass.
+        mutation: The tool's fix result, naming the issue classes whose fix
+            stage was disabled.
 
     Returns:
-        ``issue`` itself when it is not marked fixable, otherwise a copy with
-        ``fixable`` cleared. The original is left alone because the mutation
-        result's detected findings may share it.
+        ``issue`` itself when it is not marked fixable or its class's fix stage
+        never ran, otherwise a copy with ``fixable`` cleared. The original is
+        left alone because the mutation result's detected findings may share
+        it.
     """
-    if not issue.fixable:
+    if not issue.fixable or type(issue) in mutation.fix_skipped_issue_types:
         return issue
     survivor = copy.copy(issue)
     survivor.fixable = False

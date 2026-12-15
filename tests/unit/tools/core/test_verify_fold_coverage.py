@@ -460,3 +460,168 @@ def test_a_check_naming_no_units_folds_as_before(name: str, tmp_path: Path) -> N
         (2, 2, 0) if project else (2, 1, 1),
     )
     assert_that(folded.success).is_equal_to(project)
+
+
+_GOLANGCI_FIXABLE = (
+    '{"Issues":[{"FromLinter":"errcheck","Text":"Error return value of '
+    '`os.Open` is not checked","Pos":{"Filename":"main.go","Line":3,"Column":1}}],'
+    '"Report":{"Linters":[]}}'
+)
+
+
+def _module_diagnostic(text: str) -> str:
+    """Build a golangci-lint report holding one position-less finding.
+
+    Args:
+        text: The finding's message.
+
+    Returns:
+        JSON in golangci-lint's report shape, with an empty ``Pos``.
+    """
+    return (
+        '{"Issues":[{"FromLinter":"typecheck","Text":"'
+        + text
+        + '","Pos":{}}],"Report":{"Linters":[]}}'
+    )
+
+
+def _nested_go_modules(root: Path) -> tuple[Path, Path]:
+    """Create a root Go module with a nested module inside it.
+
+    Args:
+        root: Directory of the root module.
+
+    Returns:
+        The root module's ``main.go`` and the nested module's directory.
+    """
+    nested = root / "nested"
+    nested.mkdir()
+    for module, name in ((root, "root"), (nested, "nested")):
+        (module / "go.mod").write_text(f"module example.com/{name}\n\ngo 1.21\n")
+        (module / "main.go").write_text("package main\n\nfunc main() {}\n")
+    return root / "main.go", nested
+
+
+@pytest.mark.parametrize(
+    ("verify_report", "expected"),
+    [
+        (_GOLANGCI_CLEAN, (2, 1, 1)),
+        (_module_diagnostic("root module cannot be loaded"), (2, 0, 2)),
+    ],
+    ids=["clean-root", "root-reports-another-module-finding"],
+)
+def test_golangci_module_finding_keeps_the_module_it_came_from(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unversioned: object,
+    verify_report: str,
+    expected: tuple[int, int, int],
+) -> None:
+    """A position-less finding of an unchecked nested module is not fixed.
+
+    The fix runs over the root module (one fixable finding) and a nested
+    module whose ``(module)`` finding persists. Only the root's file changes,
+    so the verify check runs in the root module alone, from the process
+    directory the run started in. Neither a clean root nor a different
+    position-less finding from the root may stand in for the nested one.
+
+    Args:
+        tmp_path: Directory of the root Go module.
+        monkeypatch: Runs the fold from the root module's directory.
+        unversioned: Version-probe bypass.
+        verify_report: What the root module's verify check reports.
+        expected: Folded ``(initial, fixed, remaining)``.
+    """
+    del unversioned
+    monkeypatch.chdir(tmp_path)
+    root_main, nested = _nested_go_modules(tmp_path)
+    persistent = _module_diagnostic("nested module cannot be loaded")
+    plugin = GolangciLintPlugin()
+    with patch.object(
+        plugin,
+        "_run_subprocess",
+        side_effect=[
+            (False, _GOLANGCI_FIXABLE),
+            (True, _GOLANGCI_CLEAN),
+            (True, _GOLANGCI_CLEAN),
+            (False, persistent),
+            (False, persistent),
+            (False, persistent),
+        ],
+    ):
+        mutation = plugin.fix([str(tmp_path)], {})
+    with patch.object(
+        plugin,
+        "_run_subprocess",
+        return_value=(verify_report == _GOLANGCI_CLEAN, verify_report),
+    ):
+        verify = plugin.check([str(root_main)], {})
+
+    folded = _fold(mutation, verify, root_main)
+
+    assert_that(_accounting(mutation)).is_equal_to((2, 1, 1))
+    assert_that(_accounting(folded)).is_equal_to(expected)
+    assert_that(folded.issues).extracting("file").contains(str(nested / "(module)"))
+
+
+@pytest.mark.parametrize(
+    ("options", "lint_fixable"),
+    [({"lint_fix": False}, True), ({}, False)],
+    ids=["format-only", "lint-fix-ran"],
+)
+def test_ruff_lint_finding_keeps_fixable_when_its_fix_stage_was_off(
+    tmp_path: Path,
+    options: dict[str, object],
+    lint_fixable: bool,
+) -> None:
+    """Only a finding whose fix stage ran is marked not auto-fixable.
+
+    ``lintro fmt --tool-options ruff:lint_fix=False`` formats without running
+    Ruff's lint fixes, so an F401 the verify check reports was never
+    attempted: a normal ``lintro fmt`` removes it at once. A format finding
+    that outlived the format stage is still not auto-fixable.
+
+    Args:
+        tmp_path: Directory holding the Python file.
+        options: Ruff options for the fix run.
+        lint_fixable: Whether the F401 survivor stays marked fixable.
+    """
+    from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
+    from lintro.parsers.ruff.ruff_issue import RuffIssue
+    from lintro.tools.ruff.definition import RuffPlugin
+
+    target = tmp_path / "example.py"
+    target.write_text("import os\n\nx = 1\n")
+    unused = RuffIssue(
+        file=str(target),
+        line=1,
+        column=8,
+        code="F401",
+        message="`os` imported but unused",
+        fixable=True,
+    )
+    unformatted = RuffFormatIssue(file=str(target))
+    plugin = RuffPlugin()
+    with patch(
+        "lintro.tools.ruff.fix.execute_ruff_fix",
+        return_value=_mutation(
+            "ruff",
+            detected=[unused, unformatted],
+            remaining=[],
+            cwd=str(tmp_path),
+        ),
+    ):
+        mutation = plugin.fix([str(target)], options)
+    verify = ToolResult.from_outcome(
+        ToolOutcome(execution=Checked(success=False), issues_count=2),
+        name="ruff",
+        issues=[unused, unformatted],
+        cwd=str(tmp_path),
+    )
+
+    folded = _fold(mutation, verify, target)
+
+    assert_that(_accounting(folded)).is_equal_to((2, 0, 2))
+    assert_that(folded.issues).extracting("fixable").is_equal_to(
+        [lint_fixable, False],
+    )

@@ -23,6 +23,7 @@ from lintro.tools.core.verify_pass import (
     run_verify_pass,
 )
 from lintro.tools.dotenv_linter.definition import DotenvLinterPlugin
+from lintro.tools.ruff.definition import RuffPlugin
 from tests.conftest import run_git
 from tests.integration._tools import require_command, require_tool
 
@@ -144,3 +145,22 @@ def test_dotenv_finding_a_fix_left_is_not_auto_fixable(tmp_path: Path) -> None:
     assert_that(_counts(folded)).is_equal_to((2, 1, 1))
     assert_that(folded.issues).extracting("code").is_equal_to(["LeadingCharacter"])
     assert_that(folded.issues).extracting("fixable").is_equal_to([False])
+
+
+@require_tool("ruff")
+def test_ruff_lint_finding_stays_fixable_when_lint_fix_was_off(tmp_path: Path) -> None:
+    """A format-only Ruff run never tried the lint fix, so F401 stays fixable.
+
+    Args:
+        tmp_path: Directory holding the Python file.
+    """
+    target = tmp_path / "example.py"
+    target.write_text("import os\n\nx=1\n")
+    plugin = RuffPlugin()
+    plugin.set_options(lint_fix=False)
+
+    folded = _fmt(plugin, tmp_path)
+
+    assert_that(target.read_text()).contains("x = 1")
+    unused = [issue for issue in folded.issues if issue.get_code() == "F401"]
+    assert_that(unused).extracting("fixable").is_equal_to([True])
