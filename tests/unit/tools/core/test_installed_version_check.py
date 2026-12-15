@@ -264,3 +264,73 @@ def test_main_exits_with_the_refusal_status(
         _REASON,
         f"Install osv-scanner {_PIN} from its release page",
     )
+
+
+@pytest.mark.parametrize(
+    ("strict", "refused"),
+    [(True, True), (False, False)],
+    ids=["replace", "default"],
+)
+def test_allowed_version_other_than_the_pin_is_refused_only_when_strict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    strict: bool,
+    refused: bool,
+) -> None:
+    """A replacement must leave the pin; a plain run accepts any allowed release.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Per-test temporary directory.
+        strict: Whether the check runs for a replacement.
+        refused: Whether the tool is reported.
+    """
+    exe = _on_path(monkeypatch, tmp_path, "osv-scanner version: 1.4.0")
+
+    problems = check_installed(
+        ["osv-scanner"],
+        [_TOOL],
+        strict=strict,
+        manual_step=_manual_step,
+    )
+
+    assert_that(bool(problems)).is_equal_to(refused)
+    if refused:
+        assert_that(problems[0]).contains(
+            f"osv-scanner at {exe}",
+            f"Version 1.4.0 is not the pinned {_PIN}",
+        )
+
+
+def test_cargo_subcommand_is_found_as_its_own_binary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``cargo audit`` is reported at cargo-audit, never at cargo."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cargo = bin_dir / "cargo"
+    cargo.write_text("#!/bin/sh\necho 'cargo-audit-audit 0.0.1'\n", encoding="utf-8")
+    cargo.chmod(0o755)
+    audit = bin_dir / "cargo-audit"
+    audit.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    audit.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    tool = ManifestTool(
+        name="cargo_audit",
+        version=_PIN,
+        min_version=_MINIMUM,
+        install_type="cargo",
+        version_command=("cargo", "audit", "--version"),
+    )
+
+    problems = check_installed(
+        ["cargo-audit"],
+        [tool],
+        strict=False,
+        manual_step=_manual_step,
+    )
+
+    assert_that(problems).is_length(1)
+    assert_that(problems[0]).starts_with(f"cargo-audit at {audit}:")
+    assert_that(problems[0]).does_not_contain(f"{cargo}:")

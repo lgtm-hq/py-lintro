@@ -1198,29 +1198,35 @@ is older than the pin, a pre-release of it, or newer than it. The dry run
 command and the reason the version is refused. Each command installs exactly the pinned
 version:
 
-| Install type | Command                                                                        |
-| ------------ | ------------------------------------------------------------------------------ |
-| pip (uv)     | `uv pip install --reinstall-package <pkg> '<pkg>==<pin>'`                      |
-| pip          | `pip install --force-reinstall '<pkg>==<pin>'`                                 |
-| npm          | `<manager> add/install <pkg>@<pin>`, global or in the project as for installs  |
-| cargo        | `cargo install --locked --force --version <pin> <pkg>`                         |
-| binary       | `install-tools.sh --replace --tools <tool>` (checksum-verified pinned release) |
+| Install type | Command                                                                       |
+| ------------ | ----------------------------------------------------------------------------- |
+| pip (uv)     | `uv pip install --reinstall-package <pkg> '<pkg>==<pin>'`                     |
+| pip          | `pip install --force-reinstall '<pkg>==<pin>'`                                |
+| npm          | `<manager> add/install <pkg>@<pin>`, global or in the project as for installs |
+| cargo        | `cargo install --locked --force --version <pin> <pkg>`                        |
+| binary       | `install-tools.sh --replace --tools <tool>` (the pinned release download)     |
 
-Homebrew installs whatever version its formula ships, so lintro does not use it to
-replace a known-bad version. Where no command can install the pin (Homebrew only, no
-`install-tools.sh`, a rustup component, or a project `package.json` whose declaration
-allows the refused version, which lintro does not rewrite), the tool is listed under
-manual installation with a step that names the pinned version.
+The binary downloads are the same ones a fresh install uses: checked against the
+release's checksums where the project publishes them, and fetched directly otherwise
+(shfmt). Homebrew installs whatever version its formula ships, so lintro does not use it
+to replace a known-bad version. Where no command can install the pin (Homebrew only, no
+`install-tools.sh`, cppcheck, which the script gets from brew or apt, a rustup
+component, or a project `package.json` whose declaration allows the refused version,
+which lintro does not rewrite), the tool is listed under manual installation with a step
+that names the pinned version.
 
-After the command runs, lintro reads the version again. If a refused version is still
-the one found, for example because another install comes first on `PATH`, the action is
-reported as `REFUSED` with the path found and the manual step, and `lintro install`
-exits 1. The same applies when the version cannot be read after a replacement.
+After the command runs, lintro reads the version again. A replacement must leave exactly
+the pinned version (or, for an npm tool the project pins, a version its declaration
+allows). If a refused version is still the one found, another release is found instead,
+for example because another install comes first on `PATH`, or the version cannot be
+read, the action is reported as `REFUSED` with the path found and the manual step, and
+`lintro install` exits 1.
 
 `scripts/utils/install-tools.sh --replace --tools <tools>` installs the pinned release
 even when the tool is already on `PATH`; without `--replace` a tool already on `PATH` is
 kept. After any `--tools` run the script checks each tool it finds on `PATH` against the
-minimum and the known-bad list and exits non-zero when one is refused.
+minimum and the known-bad list (and, under `--replace`, against the pin). It exits 42
+when a version is refused, 1 when anything else fails, and 0 otherwise.
 
 ### Strict Mode for Missing Tools
 

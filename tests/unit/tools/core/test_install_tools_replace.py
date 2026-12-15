@@ -17,6 +17,7 @@ exit status.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess  # nosec B404 - fixed argv, shell=False, controlled test input
 import sys
@@ -27,6 +28,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro._tool_versions import get_tool_version
+from lintro.tools.core.install_hints import SCRIPT_REPLACEABLE_TOOLS
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _INSTALL_TOOLS = _REPO_ROOT / "scripts" / "utils" / "install-tools.sh"
@@ -102,10 +104,20 @@ def _modern_bash() -> str | None:
 
 _BASH = _modern_bash()
 
-pytestmark = pytest.mark.skipif(
-    _BASH is None,
-    reason="install-tools.sh requires bash >= 4 (associative arrays)",
-)
+#: install-tools.sh exit status for a refused version (see its header).
+_EXIT_REFUSED = 42
+
+
+@pytest.fixture
+def bash() -> str:
+    """Return a bash that can run the installer, or skip the test.
+
+    Returns:
+        Path to a bash >= 4 interpreter.
+    """
+    if _BASH is None:
+        pytest.skip("install-tools.sh requires bash >= 4 (associative arrays)")
+    return _BASH
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,7 @@ def _scanner(version: str) -> str:
 
 
 def _run(
+    bash: str,
     tmp_path: Path,
     *args: str,
     existing: str,
@@ -161,6 +174,7 @@ def _run(
     """Run ``install-tools.sh --local --tools osv-scanner`` hermetically.
 
     Args:
+        bash: Bash interpreter to run the installer with.
         tmp_path: Per-test temporary directory.
         *args: Extra installer flags, such as ``--replace``.
         existing: Version the already-installed osv-scanner reports.
@@ -173,7 +187,6 @@ def _run(
     Returns:
         The installer outcome.
     """
-    assert _BASH is not None  # nosec B101 - guarded by pytestmark
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     for name in _REAL_TOOLS:
@@ -211,7 +224,7 @@ def _run(
     order = [bin_dir, old] if bin_dir_first else [old, bin_dir]
 
     result = subprocess.run(  # nosec B603 - fixed argv in a controlled test
-        [_BASH, str(_INSTALL_TOOLS), "--local", *args, "--tools", "osv-scanner"],
+        [bash, str(_INSTALL_TOOLS), "--local", *args, "--tools", "osv-scanner"],
         capture_output=True,
         check=False,
         text=True,
@@ -233,9 +246,12 @@ def _run(
     )
 
 
-def test_default_mode_keeps_an_accepted_existing_install(tmp_path: Path) -> None:
+def test_default_mode_keeps_an_accepted_existing_install(
+    bash: str,
+    tmp_path: Path,
+) -> None:
     """Without --replace a tool on PATH is kept and passes the check."""
-    run = _run(tmp_path, existing=_VERSION)
+    run = _run(bash, tmp_path, existing=_VERSION)
 
     assert_that(run.returncode).is_equal_to(0)
     assert_that(run.output).contains("osv-scanner already installed")
@@ -244,11 +260,14 @@ def test_default_mode_keeps_an_accepted_existing_install(tmp_path: Path) -> None
     assert_that(run.installed.exists()).is_false()
 
 
-def test_default_mode_refuses_a_kept_version_lintro_refuses(tmp_path: Path) -> None:
+def test_default_mode_refuses_a_kept_version_lintro_refuses(
+    bash: str,
+    tmp_path: Path,
+) -> None:
     """A kept install below the minimum fails the run instead of passing."""
-    run = _run(tmp_path, existing=_TOO_OLD)
+    run = _run(bash, tmp_path, existing=_TOO_OLD)
 
-    assert_that(run.returncode).is_not_equal_to(0)
+    assert_that(run.returncode).is_equal_to(_EXIT_REFUSED)
     assert_that(run.output).contains("osv-scanner already installed")
     assert_that(run.output).contains(f"osv-scanner at {run.existing}")
     assert_that(run.output).contains(f"Version {_TOO_OLD} is below the minimum")
@@ -256,10 +275,11 @@ def test_default_mode_refuses_a_kept_version_lintro_refuses(tmp_path: Path) -> N
 
 
 def test_replace_installs_the_checksummed_pin_over_an_existing_one(
+    bash: str,
     tmp_path: Path,
 ) -> None:
     """--replace downloads and verifies the pinned release despite the old one."""
-    run = _run(tmp_path, "--replace", existing=_TOO_OLD)
+    run = _run(bash, tmp_path, "--replace", existing=_TOO_OLD)
 
     assert_that(run.returncode).is_equal_to(0)
     assert_that(run.calls).is_equal_to(
@@ -273,11 +293,14 @@ def test_replace_installs_the_checksummed_pin_over_an_existing_one(
     assert_that(run.installed.read_text(encoding="utf-8")).contains(_VERSION)
 
 
-def test_replace_fails_while_another_install_shadows_the_pin(tmp_path: Path) -> None:
+def test_replace_fails_while_another_install_shadows_the_pin(
+    bash: str,
+    tmp_path: Path,
+) -> None:
     """The pin lands, but the old binary comes first on PATH: exit non-zero."""
-    run = _run(tmp_path, "--replace", existing=_TOO_OLD, bin_dir_first=False)
+    run = _run(bash, tmp_path, "--replace", existing=_TOO_OLD, bin_dir_first=False)
 
-    assert_that(run.returncode).is_not_equal_to(0)
+    assert_that(run.returncode).is_equal_to(_EXIT_REFUSED)
     assert_that(run.installed.exists()).is_true()
     assert_that(run.output).contains(
         f"osv-scanner at {run.existing}",
@@ -286,23 +309,53 @@ def test_replace_fails_while_another_install_shadows_the_pin(tmp_path: Path) -> 
     )
 
 
-def test_replace_keeps_the_checksum_requirement(tmp_path: Path) -> None:
+def test_replace_refuses_a_shadowing_allowed_version_that_is_not_the_pin(
+    bash: str,
+    tmp_path: Path,
+) -> None:
+    """A newer, unlisted release first on PATH means the pin did not land."""
+    newer = f"{_VERSION}.1"
+    run = _run(bash, tmp_path, "--replace", existing=newer, bin_dir_first=False)
+
+    assert_that(run.returncode).is_equal_to(_EXIT_REFUSED)
+    assert_that(run.installed.exists()).is_true()
+    assert_that(run.output).contains(
+        f"osv-scanner at {run.existing}",
+        f"Version {newer} is not the pinned {_VERSION}",
+        f"Install osv-scanner {_VERSION} from its release page",
+    )
+
+
+def test_default_mode_keeps_an_allowed_version_that_is_not_the_pin(
+    bash: str,
+    tmp_path: Path,
+) -> None:
+    """Without --replace only the refusal rules apply, as for lintro check."""
+    run = _run(bash, tmp_path, existing=f"{_VERSION}.1")
+
+    assert_that(run.returncode).is_equal_to(0)
+    assert_that(run.output).contains("Versions accepted")
+
+
+def test_replace_keeps_the_checksum_requirement(bash: str, tmp_path: Path) -> None:
     """A checksum mismatch still stops the install under --replace."""
     run = _run(
+        bash,
         tmp_path,
         "--replace",
         existing=_TOO_OLD,
         sums=f"{'0' * 64}  {_ASSET}\n",
     )
 
-    assert_that(run.returncode).is_not_equal_to(0)
+    assert_that(run.returncode).is_equal_to(1)
     assert_that(run.output).contains("Checksum mismatch for osv-scanner")
     assert_that(run.installed.exists()).is_false()
 
 
-def test_replace_fails_on_a_refusal_from_the_check(tmp_path: Path) -> None:
+def test_replace_fails_on_a_refusal_from_the_check(bash: str, tmp_path: Path) -> None:
     """Exit 3 from lintro's check (a known-bad release) fails the run."""
     run = _run(
+        bash,
         tmp_path,
         "--replace",
         existing=_TOO_OLD,
@@ -310,11 +363,11 @@ def test_replace_fails_on_a_refusal_from_the_check(tmp_path: Path) -> None:
             "#!/bin/sh\n"
             'echo "check args: $*" >> "$STUB_LOG"\n'
             'echo "osv-scanner: known-bad release" >&2\n'
-            "exit 3\n"
+            f"exit {_EXIT_REFUSED}\n"
         ),
     )
 
-    assert_that(run.returncode).is_not_equal_to(0)
+    assert_that(run.returncode).is_equal_to(_EXIT_REFUSED)
     assert_that(run.calls).contains(
         "check args: -m lintro.tools.core.installed_version_check --strict osv-scanner",
     )
@@ -333,6 +386,7 @@ def test_replace_fails_on_a_refusal_from_the_check(tmp_path: Path) -> None:
     ids=["replace-fails", "default-warns"],
 )
 def test_a_check_that_cannot_run(
+    bash: str,
     tmp_path: Path,
     flags: tuple[str, ...],
     returncode: int,
@@ -341,12 +395,14 @@ def test_a_check_that_cannot_run(
     """Under --replace an unrunnable check fails closed; otherwise it warns.
 
     Args:
+        bash: Bash interpreter to run the installer with.
         tmp_path: Per-test temporary directory.
         flags: Installer flags.
         returncode: Expected installer exit status.
         message: Expected message.
     """
     run = _run(
+        bash,
         tmp_path,
         *flags,
         existing=_VERSION,
@@ -357,9 +413,9 @@ def test_a_check_that_cannot_run(
     assert_that(run.output).contains(message)
 
 
-def test_dry_run_replace_downloads_nothing(tmp_path: Path) -> None:
+def test_dry_run_replace_downloads_nothing(bash: str, tmp_path: Path) -> None:
     """A dry run with --replace says what it would do and touches nothing."""
-    run = _run(tmp_path, "--dry-run", "--replace", existing=_TOO_OLD)
+    run = _run(bash, tmp_path, "--dry-run", "--replace", existing=_TOO_OLD)
 
     assert_that(run.returncode).is_equal_to(0)
     assert_that(run.calls).is_empty()
@@ -377,16 +433,20 @@ def test_dry_run_replace_downloads_nothing(tmp_path: Path) -> None:
     ],
     ids=["no-tools", "unpinned-tool"],
 )
-def test_replace_refuses_what_it_cannot_pin(args: list[str], message: str) -> None:
+def test_replace_refuses_what_it_cannot_pin(
+    bash: str,
+    args: list[str],
+    message: str,
+) -> None:
     """--replace needs named tools whose install path pins the release.
 
     Args:
+        bash: Bash interpreter to run the installer with.
         args: Installer arguments.
         message: Expected error.
     """
-    assert _BASH is not None  # nosec B101 - guarded by pytestmark
     result = subprocess.run(  # nosec B603 - fixed argv in a controlled test
-        [_BASH, str(_INSTALL_TOOLS), *args],
+        [bash, str(_INSTALL_TOOLS), *args],
         capture_output=True,
         check=False,
         text=True,
@@ -395,3 +455,14 @@ def test_replace_refuses_what_it_cannot_pin(args: list[str], message: str) -> No
 
     assert_that(result.returncode).is_equal_to(1)
     assert_that(result.stderr).contains(message)
+
+
+def test_replaceable_tools_match_the_planner() -> None:
+    """The script's --replace allowlist is the set the planner sends to it."""
+    script = _INSTALL_TOOLS.read_text(encoding="utf-8")
+    start = script.index("REPLACEABLE_TOOLS=(")
+    block = script[start : script.index(")", start)]
+    names = set(re.findall(r'"([a-z0-9-]+)"', block))
+
+    assert_that(names).is_equal_to(set(SCRIPT_REPLACEABLE_TOOLS))
+    assert_that(names).does_not_contain("cppcheck")

@@ -26,12 +26,14 @@ from lintro.cli_utils.commands.install import install_command
 from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.enums.install_outcome import InstallOutcome
 from lintro.tools.core.install_context import RuntimeContext
+from lintro.tools.core.install_hints import SCRIPT_REPLACEABLE_TOOLS
 from lintro.tools.core.install_plan import InstallPlan
 from lintro.tools.core.install_strategies import package_names
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
 from lintro.tools.core.install_strategies.node_project import detect_node_project
 from lintro.tools.core.manifest_models import KnownBadVersion, ManifestTool
 from lintro.tools.core.tool_installer import (
+    SCRIPT_EXIT_REFUSED,
     SCRIPT_PYTHON_ENV,
     SCRIPT_REPLACE_FLAG,
     ToolInstaller,
@@ -135,7 +137,8 @@ def _plan(
         installed: Version the probe reports.
         context: Runtime context; all managers by default.
         upgrade: Whether ``--upgrade`` was given.
-        script: Whether ``install-tools.sh`` ships with this install.
+        script: Whether ``install-tools.sh`` ships with this install; the
+            synthetic tool is then one the script can replace.
 
     Returns:
         The plan.
@@ -145,6 +148,10 @@ def _plan(
     with (
         patch.object(installer, "_get_installed_version", return_value=installed),
         patch.object(ToolInstaller, "_has_install_script", return_value=script),
+        patch(
+            "lintro.tools.core.tool_installer.SCRIPT_REPLACEABLE_TOOLS",
+            SCRIPT_REPLACEABLE_TOOLS | {"faketool"},
+        ),
     ):
         installer._plan_tool(plan, tool, upgrade=upgrade)
     return plan
@@ -516,3 +523,196 @@ def test_install_exits_non_zero_while_the_refused_release_is_found() -> None:
     assert_that(output).starts_with("exit=1 ")
     assert_that(output).contains("REFUSED", "1 still a refused version")
     assert_that(output).does_not_contain("All 1 tools installed")
+
+
+def test_replacement_that_leaves_another_allowed_release_is_refused() -> None:
+    """An unlisted release other than the pin means the replacement failed."""
+    outcome, message = _run_replacement("1.4.0")
+
+    assert_that(outcome).is_equal_to(InstallOutcome.REFUSED)
+    assert_that(message).contains(
+        "faketool 1.4.0 is the version found at /shadow/bin/faketool",
+        f"install exactly {_PIN}",
+        "remove it",
+    )
+
+
+def test_cli_exits_non_zero_when_another_release_is_found() -> None:
+    """``lintro install`` fails when an allowed but unpinned release remains."""
+    output = _invoke(["faketool"], found=[_POSITIONS["above"], "1.4.0"])
+
+    assert_that(output).starts_with("exit=1 ")
+    assert_that(output).contains("REFUSED", "did not take effect")
+
+
+def test_project_declared_version_is_accepted_after_a_restore(
+    tmp_path: Path,
+) -> None:
+    """An npm project pin wins: its declared version, not lintro's, is the target."""
+    (tmp_path / "package.json").write_text(
+        f'{{"devDependencies": {{"{_PACKAGE}": "1.1.5"}}}}',
+        encoding="utf-8",
+    )
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+    bad = _POSITIONS["above"]
+    tool = _tool("npm", bad)
+    context = _context(node_project_root=tmp_path)
+    plan = _plan(tool, bad, context=context)
+    installer = ToolInstaller(MagicMock(), context)
+
+    with (
+        patch("lintro.tools.core.tool_installer.subprocess.run") as run,
+        patch(
+            "lintro.tools.core.tool_installer.shutil.which",
+            return_value="/project/node_modules/.bin/faketool",
+        ),
+        patch.object(installer, "_get_installed_version", return_value="1.1.5"),
+    ):
+        run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        (result,) = installer.execute(plan)
+
+    assert_that(plan.to_install[0][1]).is_equal_to("npm install")
+    assert_that(result.outcome).is_equal_to(InstallOutcome.SUCCESS)
+
+
+def _run_script(
+    tmp_path: Path,
+    *,
+    returncode: int,
+    found_after: str | None,
+) -> tuple[InstallOutcome, str]:
+    """Run a planned script replacement that exits with ``returncode``.
+
+    Args:
+        tmp_path: Per-test temporary directory.
+        returncode: The script's exit status.
+        found_after: Version lintro's own probe reads afterwards.
+
+    Returns:
+        The result's outcome and message.
+    """
+    bad = _POSITIONS["above"]
+    tool = _tool("binary", bad)
+    plan = _plan(tool, bad, script=True)
+    installer = ToolInstaller(MagicMock(), _context())
+    script = tmp_path / "install-tools.sh"
+    script.touch()
+    stderr = (
+        "faketool at /shadow/bin/faketool: Version 1.3.0 is refused because it "
+        "is known to give wrong results\n"
+        "✗ lintro refuses the version found on PATH.\n"
+    )
+    with (
+        patch(
+            "lintro.tools.core.tool_installer.install_script_path",
+            return_value=script,
+        ),
+        patch("lintro.tools.core.tool_installer.subprocess.run") as run,
+        patch(
+            "lintro.tools.core.tool_installer.shutil.which",
+            return_value="/shadow/bin/faketool",
+        ),
+        patch.object(installer, "_get_installed_version", return_value=found_after),
+    ):
+        run.return_value = MagicMock(returncode=returncode, stdout="", stderr=stderr)
+        (result,) = installer.execute(plan)
+    return result.outcome, result.message
+
+
+def test_script_refusal_is_reported_as_refused_with_the_path(tmp_path: Path) -> None:
+    """Exit 42 from the script is REFUSED, not FAILED, and names the path."""
+    outcome, message = _run_script(
+        tmp_path,
+        returncode=SCRIPT_EXIT_REFUSED,
+        found_after=_POSITIONS["above"],
+    )
+
+    assert_that(outcome).is_equal_to(InstallOutcome.REFUSED)
+    assert_that(message).contains(
+        "at /shadow/bin/faketool",
+        _REASON,
+        f"Install {_PACKAGE} {_PIN} from its release page",
+    )
+
+
+def test_script_refusal_stands_when_lintro_probe_disagrees(tmp_path: Path) -> None:
+    """The script's refusal is kept, with its check output, if lintro sees the pin."""
+    outcome, message = _run_script(
+        tmp_path,
+        returncode=SCRIPT_EXIT_REFUSED,
+        found_after=_PIN,
+    )
+
+    assert_that(outcome).is_equal_to(InstallOutcome.REFUSED)
+    assert_that(message).contains("faketool at /shadow/bin/faketool: Version 1.3.0")
+    assert_that(message).does_not_contain("lintro refuses the version found")
+
+
+def test_script_failure_stays_failed(tmp_path: Path) -> None:
+    """A download or checksum failure (exit 1) is FAILED, not REFUSED."""
+    outcome, _message = _run_script(tmp_path, returncode=1, found_after=None)
+
+    assert_that(outcome).is_equal_to(InstallOutcome.FAILED)
+
+
+@pytest.mark.parametrize(
+    ("version_command", "found", "absent"),
+    [
+        (
+            ("cargo", "audit", "--version"),
+            "at /home/u/.cargo/bin/cargo-audit",
+            "/usr/bin/cargo:",
+        ),
+        (("bash", "scripts/tool-version.sh"), None, "remove it"),
+    ],
+    ids=["cargo-subcommand", "wrapper"],
+)
+def test_removal_advice_names_the_tool_binary_never_a_wrapper(
+    version_command: tuple[str, ...],
+    found: str | None,
+    absent: str,
+) -> None:
+    """``cargo audit`` resolves to cargo-audit; a bash wrapper names no path.
+
+    Args:
+        version_command: The tool's version command.
+        found: Fragment naming the executable, or None when none is named.
+        absent: Fragment that must not appear.
+    """
+    bad = _POSITIONS["above"]
+    tool = _tool("cargo", bad, version_command=version_command)
+    plan = _plan(tool, bad)
+    installer = ToolInstaller(MagicMock(), _context())
+    paths = {
+        "cargo-audit": "/home/u/.cargo/bin/cargo-audit",
+        "cargo": "/usr/bin/cargo",
+        "bash": "/bin/bash",
+    }
+    with (
+        patch("lintro.tools.core.tool_installer.subprocess.run") as run,
+        patch(
+            "lintro.tools.core.tool_installer.shutil.which",
+            side_effect=paths.get,
+        ),
+        patch.object(installer, "_get_installed_version", return_value=bad),
+    ):
+        run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        (result,) = installer.execute(plan)
+
+    assert_that(result.outcome).is_equal_to(InstallOutcome.REFUSED)
+    if found is not None:
+        assert_that(result.message).contains(found)
+    assert_that(result.message).does_not_contain(absent)
+    assert_that(result.message).contains(f"--version {_PIN} {_PACKAGE}")
+
+
+def test_cppcheck_is_a_manual_step_not_a_script_replacement() -> None:
+    """The script cannot pin cppcheck, so the plan does not promise it."""
+    bad = _POSITIONS["above"]
+    tool = _tool("binary", bad, name="cppcheck", install_package="cppcheck")
+
+    plan = _plan(tool, bad, script=True)
+
+    assert_that(plan.to_upgrade).is_empty()
+    assert_that(plan.manual[0][1]).starts_with(f"Install cppcheck {_PIN}")
+    assert_that(plan.manual[0][1]).does_not_contain("install-tools.sh")

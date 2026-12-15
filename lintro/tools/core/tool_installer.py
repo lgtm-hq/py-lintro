@@ -42,6 +42,7 @@ from lintro.tools.core.install_destination import (
 )
 from lintro.tools.core.install_hints import (
     SCRIPT_HINT_PREFIX,
+    SCRIPT_REPLACEABLE_TOOLS,
     has_install_script,
     install_script_path,
     is_brew_managed,
@@ -80,6 +81,56 @@ SCRIPT_REPLACE_FLAG = "--replace"
 #: Environment variable telling ``install-tools.sh`` which Python runs its
 #: post-install version check, so the check reads the same lintro.
 SCRIPT_PYTHON_ENV = "LINTRO_PYTHON"
+
+#: Exit status ``install-tools.sh`` and its post-install check use for "the
+#: install ran, but the version found on PATH is refused". Every other
+#: non-zero status is a failed install (download, checksum, usage). An
+#: unusual value, so a stray command status under ``set -e`` is unlikely to
+#: be read as a refusal.
+SCRIPT_EXIT_REFUSED = 42
+
+
+def tool_executable(command: Sequence[str]) -> str | None:
+    """Return the executable a version command probes, if it names one.
+
+    ``cargo audit --version`` runs ``cargo-audit``, so that is the binary to
+    find; ``sh``/``bash`` wrappers and a bare ``cargo`` name no tool binary.
+
+    Args:
+        command: A tool's version command, as resolved for this run.
+
+    Returns:
+        The tool's own executable name or path, or None when only a wrapper
+        is known.
+    """
+    if not command:
+        return None
+    main = command[0]
+    if main == "cargo":
+        if len(command) > 1 and not command[1].startswith("-"):
+            return f"cargo-{command[1]}"
+        return None
+    if main in _INDIRECT_PROBE_COMMANDS:
+        return None
+    return main
+
+
+def versions_equal(left: str, right: str) -> bool:
+    """Report whether two version strings name the same release.
+
+    Args:
+        left: One version.
+        right: The other.
+
+    Returns:
+        True when they compare equal; False when they differ or cannot be
+        compared.
+    """
+    try:
+        return compare_versions(left, right) == 0
+    except ValueError:
+        return False
+
 
 #: Version-probe entrypoints that run a wrapper or host binary rather than the
 #: tool's own executable, so they cannot prove the tool is on PATH.
@@ -631,9 +682,11 @@ class ToolInstaller:
         """Return the command that replaces an installed release with the pin.
 
         A binary tool goes through ``install-tools.sh --replace`` when the
-        script ships with this install: it downloads the pinned release and
-        checks its checksum, where Homebrew would install whatever its
-        formula ships.
+        script ships with this install and can install exactly the pin there
+        (:data:`SCRIPT_REPLACEABLE_TOOLS`; not cppcheck, which comes from
+        brew or apt): it downloads the pinned release, checksum-verified
+        where the release publishes checksums, where Homebrew would install
+        whatever its formula ships.
 
         Args:
             tool: Tool to replace.
@@ -641,7 +694,11 @@ class ToolInstaller:
         Returns:
             The command, the script marker, or a manual-action message.
         """
-        if tool.install_type == "binary" and self._has_install_script(tool):
+        if (
+            tool.install_type == "binary"
+            and script_tool_name(tool.name) in SCRIPT_REPLACEABLE_TOOLS
+            and self._has_install_script(tool)
+        ):
             return f"{SCRIPT_HINT_PREFIX} {SCRIPT_REPLACE_FLAG} ({tool.name})"
         return self._pinned_hint(tool)
 
@@ -1392,7 +1449,15 @@ class ToolInstaller:
         *,
         replacing: bool,
     ) -> str | None:
-        """Explain why an install that exited zero left a refused release.
+        """Explain why an install that exited zero did not leave what it should.
+
+        Any install fails when the version found is on the known-bad list. A
+        replacement must also leave exactly the pinned version: another
+        release, even an allowed one, means the command did not take effect
+        (a shadowing install, a resolver that kept a newer release), and an
+        unreadable version cannot be confirmed. A replacement that restores
+        an npm project's own declaration is checked against that
+        declaration instead (#3644).
 
         Args:
             tool: Tool that was installed.
@@ -1401,32 +1466,107 @@ class ToolInstaller:
 
         Returns:
             The message naming the executable found and the pinned manual
-            step, or None when the version found is not refused.
+            step, or None when the result is accepted.
         """
-        if installed is not None:
-            if find_known_bad_version(installed, tool.known_bad_versions) is None:
+        if installed is None:
+            if not replacing:
                 return None
-            refusal = version_refusal(
-                installed,
-                minimum=tool.min_version,
-                known_bad=tool.known_bad_versions,
-            )
-            state = f"{tool.name} {installed} is still the version found"
-        elif replacing:
+            state = f"{tool.name} is installed"
             refusal = (
                 "its version could not be read, so lintro cannot confirm the "
                 "known-bad release is gone"
             )
-            state = f"{tool.name} is installed"
+        elif find_known_bad_version(installed, tool.known_bad_versions) is not None:
+            state = f"{tool.name} {installed} is still the version found"
+            refusal = (
+                version_refusal(
+                    installed,
+                    minimum=tool.min_version,
+                    known_bad=tool.known_bad_versions,
+                )
+                or ""
+            )
+        elif (
+            replacing
+            and project_pin(self._context.environment, tool) is None
+            and not versions_equal(installed, tool.version)
+        ):
+            state = f"{tool.name} {installed} is the version found"
+            refusal = (
+                f"the replacement was to install exactly {tool.version}, so "
+                f"it did not take effect"
+            )
         else:
             return None
-        command = self._resolved_version_command(tool)
-        found = shutil.which(command[0]) if command else None
-        where = f" at {found}" if found else ""
+        return self._refusal_message(tool, state, refusal)
+
+    def _refusal_message(self, tool: ManifestTool, state: str, refusal: str) -> str:
+        """Word a refused install result with where the tool was found.
+
+        Args:
+            tool: Tool that was installed.
+            state: What was found, e.g. ``"ruff 0.1.0 is the version found"``.
+            refusal: Why that is refused.
+
+        Returns:
+            The message. It names the executable and advises removing a
+            shadowing install only when the tool's own executable is known,
+            never a wrapper such as ``cargo``.
+        """
+        executable = tool_executable(self._resolved_version_command(tool))
+        found = shutil.which(executable) if executable is not None else None
+        step = self.manual_pinned_step(tool)
+        if found is None:
+            return f"Install command succeeded but {state}: {refusal}. {step}"
         return (
-            f"Install command succeeded but {state}{where}, and lintro "
-            f"refuses it: {refusal}. Another install may come first on PATH; "
-            f"remove it. {self.manual_pinned_step(tool)}"
+            f"Install command succeeded but {state} at {found}: {refusal}. "
+            f"Another install may come first on PATH; remove it. {step}"
+        )
+
+    def _script_refusal(
+        self,
+        tool: ManifestTool,
+        proc_stderr: str,
+        *,
+        command: str,
+        duration: float,
+        replacing: bool,
+    ) -> InstallResult:
+        """Classify ``install-tools.sh`` exiting with :data:`SCRIPT_EXIT_REFUSED`.
+
+        The script installed, then its check refused the version on PATH.
+        The result is re-derived here so it names the path and the pinned
+        step; when lintro's own probe would accept it, the script's refusal
+        still stands and its check output is the message.
+
+        Args:
+            tool: Tool the script installed.
+            proc_stderr: The script's stderr.
+            command: The script command that ran.
+            duration: Elapsed seconds.
+            replacing: Whether the run replaced a known-bad release.
+
+        Returns:
+            A non-success result: REFUSED unless lintro's probe found a more
+            specific problem (not discoverable, below the minimum).
+        """
+        result = self._verified_result(
+            tool=tool,
+            command=command,
+            message="Installed via install-tools.sh",
+            duration=duration,
+            replacing=replacing,
+        )
+        if not result.success:
+            return result
+        lines = [line for line in proc_stderr.splitlines() if " at " in line]
+        detail = "; ".join(lines) or "install-tools.sh refused the version found"
+        return InstallResult(
+            tool=tool,
+            outcome=InstallOutcome.REFUSED,
+            message=f"{detail}. {self.manual_pinned_step(tool)}",
+            duration_seconds=duration,
+            command=command,
         )
 
     @staticmethod
@@ -1491,6 +1631,14 @@ class ToolInstaller:
                     tool=tool,
                     command=command,
                     message="Installed via install-tools.sh",
+                    duration=duration,
+                    replacing=replace,
+                )
+            if proc.returncode == SCRIPT_EXIT_REFUSED:
+                return self._script_refusal(
+                    tool,
+                    proc.stderr,
+                    command=command,
                     duration=duration,
                     replacing=replace,
                 )

@@ -9,9 +9,11 @@ never finishes green while ``lintro check`` would refuse what it left on
 Each ``TOOL`` is a name ``install-tools.sh --tools`` accepts. A tool whose
 executable is not on ``PATH`` is left to the script's own availability
 report. A version below the manifest minimum or on the tool's known-bad list
-is refused (see :func:`~lintro.tools.core.version_parsing.version_refusal`),
-and so, with ``--strict``, is a version that cannot be read. Each refusal is
-printed with the step that installs the pinned version by hand.
+is refused (see :func:`~lintro.tools.core.version_parsing.version_refusal`).
+``--strict``, which the script passes under ``--replace``, also refuses a
+version that cannot be read and any version other than the pin: a replacement
+that left another release first on ``PATH`` did not take effect. Each refusal
+is printed with the step that installs the pinned version by hand.
 
 Exit status: 0 when nothing is refused, :data:`EXIT_REFUSED` when something
 is, and anything else when the check itself could not run, so the script can
@@ -30,7 +32,12 @@ from dataclasses import dataclass
 from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_strategies.package_names import script_tool_name
 from lintro.tools.core.manifest_models import ManifestTool
-from lintro.tools.core.tool_installer import ToolInstaller
+from lintro.tools.core.tool_installer import (
+    SCRIPT_EXIT_REFUSED,
+    ToolInstaller,
+    tool_executable,
+    versions_equal,
+)
 from lintro.tools.core.tool_registry import ManifestRegistry
 from lintro.tools.core.update_channels import WRAPPER_PROBE_NAMES
 from lintro.tools.core.version_parsing import (
@@ -38,8 +45,9 @@ from lintro.tools.core.version_parsing import (
     version_refusal,
 )
 
-#: Exit status for "a tool found on PATH is refused".
-EXIT_REFUSED = 3
+#: Exit status for "a tool found on PATH is refused"; ``install-tools.sh``
+#: exits with the same status, which the installer reports as REFUSED.
+EXIT_REFUSED = SCRIPT_EXIT_REFUSED
 
 #: Seconds a version command may take before it counts as unreadable.
 _PROBE_TIMEOUT_SECONDS = 10
@@ -50,11 +58,12 @@ class ProbedVersion:
     """What a tool's version command found on ``PATH``.
 
     Attributes:
-        path: The executable the command resolved to.
+        path: The tool's own executable, or None when the version command
+            runs through a wrapper whose target cannot be named.
         version: The version it reported, or None when unreadable.
     """
 
-    path: str
+    path: str | None
     version: str | None
 
 
@@ -66,14 +75,18 @@ def probe_on_path(tool: ManifestTool) -> ProbedVersion | None:
 
     Returns:
         None when the tool's executable is not on ``PATH``; otherwise where
-        it was found and the version it reported.
+        it was found and the version it reported. ``cargo audit`` is found
+        as ``cargo-audit``, never as ``cargo``.
     """
     command = list(tool.version_command)
     if not command:
         return None
-    found = shutil.which(command[0])
+    executable = tool_executable(command)
+    found = shutil.which(executable if executable is not None else command[0])
     if found is None:
         return None
+    if executable is None:
+        found = None
     try:
         result = subprocess.run(  # nosec B603 - manifest argv, shell=False
             command,
@@ -128,8 +141,8 @@ def check_installed(
     Args:
         names: Tool names as ``install-tools.sh`` knows them.
         tools: Manifest entries.
-        strict: Also refuse a tool whose version cannot be read, which a
-            replacement cannot confirm.
+        strict: Also refuse a tool whose version cannot be read or is not
+            exactly the pin, which a replacement must leave.
         manual_step: Returns the step that installs a tool's pinned
             version by hand.
 
@@ -158,12 +171,23 @@ def check_installed(
                 minimum=tool.min_version,
                 known_bad=tool.known_bad_versions,
             )
+            if (
+                found is None
+                and strict
+                and not versions_equal(
+                    probed.version,
+                    tool.version,
+                )
+            ):
+                found = (
+                    f"Version {probed.version} is not the pinned {tool.version}, "
+                    f"so the replacement did not take effect"
+                )
             if found is None:
                 continue
             refusal = found
-        problems.append(
-            f"{name} at {probed.path}: {refusal}. {manual_step(tool)}",
-        )
+        where = f"{name} at {probed.path}" if probed.path else name
+        problems.append(f"{where}: {refusal}. {manual_step(tool)}")
     return problems
 
 

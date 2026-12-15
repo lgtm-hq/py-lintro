@@ -116,8 +116,9 @@ class BinaryStrategy(InstallStrategy):
         A binary tool has no package manager command that pins a version:
         Homebrew installs whatever its formula ships. The planner prefers
         ``install-tools.sh --replace``, which downloads the pinned release
-        and checks its checksum; this manual step is the fallback when the
-        script is not available (#3567).
+        (checked against the release's checksums where it publishes them);
+        this manual step is the fallback when the script is not available or
+        cannot pin the tool (#3567).
 
         Args:
             env: The current install environment.

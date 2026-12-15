@@ -9,6 +9,15 @@ set -euo pipefail
 # Usage:
 #   ./scripts/install-tools.sh [--help] [--dry-run] [--verbose] [--local|--docker]
 #                              [--tools tool1,tool2,...] [--replace]
+#
+# Exit status (lintro install relies on it, #3567):
+#   0   every requested tool is installed and, after a --tools run, accepted
+#       by lintro's post-install version check
+#   42  the install ran, but the version found on PATH is refused: below the
+#       minimum, on the known-bad list, or (under --replace) not the pin or
+#       unreadable; lintro install reports this as REFUSED
+#   1   anything else failed: usage, download, checksum, or a version check
+#       that could not run under --replace (lintro install reports FAILED)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -165,6 +174,9 @@ VERBOSE="${VERBOSE:-0}"
 TOOL_FILTER=""
 # --replace: install the pinned release over a tool already on PATH (#3567).
 REPLACE=0
+# Exit status for a refused version; see the header. lintro's check module
+# exits with the same status.
+EXIT_REFUSED=42
 
 # Parse flags and collect positional args
 POSITIONAL=()
@@ -311,12 +323,13 @@ keep_installed() {
 
 # Check each named tool found on PATH the way `lintro check` does: a version
 # below the manifest minimum or on the tool's known-bad list is refused, and
-# the run exits non-zero (#3567). The check runs lintro's own module, under
-# LINTRO_PYTHON when lintro passes the Python it runs with. The module exits
-# 3 for a refusal; any other failure means the check could not run (no
-# Python that imports lintro, no generated manifest). Under --replace the
-# check is required, so that fails the run too, as does a version that
-# cannot be read; otherwise an unrunnable check is skipped with a warning.
+# the run exits $EXIT_REFUSED (#3567). Under --replace (the module's --strict)
+# a version that cannot be read, or any version other than the pin, is
+# refused too. The check runs lintro's own module, under LINTRO_PYTHON when
+# lintro passes the Python it runs with. The module exits $EXIT_REFUSED for a
+# refusal; any other failure means the check could not run (no Python that
+# imports lintro, no generated manifest). Under --replace that fails the run
+# (exit 1); otherwise it is skipped with a warning.
 check_installed_versions() {
 	[[ $# -eq 0 ]] && return 0
 	if [ "$DRY_RUN" -eq 1 ]; then
@@ -337,10 +350,10 @@ check_installed_versions() {
 	0)
 		echo -e "${GREEN}✓ Versions accepted${NC}"
 		;;
-	3)
+	"$EXIT_REFUSED")
 		echo -e "${RED}✗ lintro refuses the version found on PATH.${NC}" >&2
 		echo -e "${RED}  This run installs into $BIN_DIR. If another install comes first on PATH, remove it or put $BIN_DIR first.${NC}" >&2
-		exit 1
+		exit "$EXIT_REFUSED"
 		;;
 	*)
 		if [[ $REPLACE -eq 1 ]]; then

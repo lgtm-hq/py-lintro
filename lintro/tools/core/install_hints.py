@@ -16,6 +16,29 @@ from lintro.tools.core.manifest_models import ManifestTool
 #: Marker the planner uses for script-backed binary installs.
 SCRIPT_HINT_PREFIX = "via install-tools.sh"
 
+#: Tools ``install-tools.sh --replace`` accepts: their install path puts
+#: exactly the pinned release in place (a release download, or ``uv tool
+#: install`` for checkov). Mirrors ``REPLACEABLE_TOOLS`` in the script, which a
+#: test keeps in step. cppcheck is absent: brew and apt install whatever
+#: version they ship, so a known-bad cppcheck is a manual step (#3567).
+SCRIPT_REPLACEABLE_TOOLS: frozenset[str] = frozenset(
+    {
+        "actionlint",
+        "buf",
+        "checkov",
+        "dotenv-linter",
+        "gitleaks",
+        "golangci-lint",
+        "hadolint",
+        "osv-scanner",
+        "shellcheck",
+        "shfmt",
+        "taplo",
+        "trufflehog",
+        "vale",
+    },
+)
+
 #: Semgrep lives in an isolated lockfile venv (#2104); never pip into the
 #: project environment.
 SEMGREP_ISOLATED_INSTALL_HINT = (
