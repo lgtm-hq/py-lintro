@@ -129,6 +129,10 @@ def _private_pr_head_cache(
 ) -> None:
     """Keep ``--pr`` head worktrees out of the real user cache (#3759).
 
+    Both bases lintro tries are pinned: the override, and the platform cache
+    it falls back to when the override is unusable. A test that exercises
+    the fallback patches ``_platform_cache_base`` itself.
+
     Args:
         tmp_path_factory: Pytest's temporary directory factory.
         monkeypatch: Pytest monkeypatch fixture.
@@ -136,6 +140,11 @@ def _private_pr_head_cache(
     monkeypatch.setenv(
         "LINTRO_PR_HEAD_CACHE_DIR",
         str(tmp_path_factory.mktemp("pr-head-cache")),
+    )
+    platform_base = tmp_path_factory.mktemp("platform-cache")
+    monkeypatch.setattr(
+        "lintro.ai.review.pr_head_cache._platform_cache_base",
+        lambda: platform_base,
     )
 
 

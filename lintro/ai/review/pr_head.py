@@ -37,7 +37,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import IO, TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, NoReturn
 
 from loguru import logger
 
@@ -52,8 +52,8 @@ from lintro.ai.review.models.coverage_degradation import (
     CARRIED_CHUNK_INDEX,
     CoverageDegradation,
 )
+from lintro.ai.review.pr_head_cache import CACHE_DIR_ENV, private_scratch_dir
 from lintro.ai.review.pr_head_cache import pr_head_cache_dir as _cache_dir
-from lintro.ai.review.pr_head_cache import private_scratch_dir
 from lintro.ai.review.pr_head_lock import open_lock, release_lock, try_lock
 from lintro.ai.review.pr_head_mask import (
     SAFE_GIT_CONFIG,
@@ -319,24 +319,45 @@ def empty_workspace() -> PrHeadWorktree:
     Every CLI transport runs its agent in ``repo_root``, and only some can
     have their tools switched off, so a run without a tree confines the
     agent to an empty directory rather than whatever ``cwd`` happens to be.
-    :func:`remove_pr_head` removes it like a head worktree.
+    It lives where the head worktrees do, outside every working tree of the
+    repository (#3759): an agent CLI that reads its ancestors' rules must
+    find none of the clone's. :func:`remove_pr_head` removes it like a head
+    worktree. With no safe place for it, ``ReviewContextError``
+    (``PR_WORKSPACE_UNSAFE``) is raised from :func:`_no_safe_workspace`.
 
     Returns:
         The workspace handle; ``repo_root`` and ``head_oid`` are empty.
     """
-    # In the user's private cache, not a shared temporary directory: an
-    # agent CLI that reads its ancestors' rules must find none planted there.
-    scratch = private_scratch_dir()
-    path = tempfile.mkdtemp(
-        prefix="lintro-review-no-tree-",
-        dir=str(scratch) if scratch is not None else None,
-    )
+    try:
+        top = _run_git(args=["rev-parse", "--show-toplevel"], check=False)
+        repo_root = top.stdout.strip() if top.returncode == 0 else None
+    except ReviewContextError:
+        repo_root = None
+    scratch = private_scratch_dir(repo_root)
+    if scratch is None:
+        _no_safe_workspace()
+    path = tempfile.mkdtemp(prefix="lintro-review-no-tree-", dir=str(scratch))
     # An empty *repository*: the Codex CLI refuses to run outside one
     # ("Not inside a trusted directory"), and an empty history offers the
     # agent nothing more than an empty directory did.
     with contextlib.suppress(ReviewContextError):
         _run_git(args=["-C", path, "init", "-q"], check=False)
     return _owned(PrHeadWorktree(path=path, repo_root="", head_oid=""))
+
+
+def _no_safe_workspace() -> NoReturn:
+    """Refuse a run that has nowhere private, outside the clone, to work.
+
+    Raises:
+        ReviewContextError: Always.
+    """
+    raise ReviewContextError(
+        "Refusing to review: there is no private directory outside the "
+        "repository's working trees for the agent's workspace (the cache base "
+        f"is inside the clone or unusable). Set {CACHE_DIR_ENV} to a directory "
+        "outside the clone.",
+        code=ReviewContextErrorCode.PR_WORKSPACE_UNSAFE,
+    )
 
 
 def remove_pr_head(worktree: PrHeadWorktree | None) -> None:

@@ -2255,10 +2255,14 @@ on Windows, or `$XDG_CACHE_HOME` / `~/.cache`, under
 instruction files from its working directory and every ancestor, so a tree nested in a
 clone that is checked out on the pull request would hand it the files the mask keeps
 out. The directories lintro creates there are private (`0700`), owned by you and never
-symlinks, and a cache that would land inside a working tree is refused (the run then has
-no tree); the empty no-tree repository lives in the same private cache. The prune only
-removes the `<pr>-<oid>-<pid>` entries lintro wrote whose owning process no longer holds
-its lock, so concurrent reviews on one clone keep their trees.
+symlinks. A base inside a working tree of the repository, such as an override that
+points into the clone, is skipped for the platform cache. The empty no-tree repository
+goes through the same check and lives in the same private cache. When no base is outside
+the clone, the head has no tree, and a run that needs the empty workspace is refused
+(`pr-workspace-unsafe`, exit 2) rather than placed in the clone or a shared temporary
+directory. The prune only removes the `<pr>-<oid>-<pid>` entries lintro wrote whose
+owning process no longer holds its lock, so concurrent reviews on one clone keep their
+trees.
 
 #### Agent CLI isolation on `--pr` reviews
 

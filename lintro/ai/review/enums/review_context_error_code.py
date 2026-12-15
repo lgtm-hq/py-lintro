@@ -30,3 +30,4 @@ class ReviewContextErrorCode(StrEnum):
     DIFF_TOO_LARGE = "diff-too-large"
     PR_HEAD_UNMASKED = "pr-head-unmasked"
     PR_HEAD_UNISOLATED = "pr-head-unisolated"
+    PR_WORKSPACE_UNSAFE = "pr-workspace-unsafe"

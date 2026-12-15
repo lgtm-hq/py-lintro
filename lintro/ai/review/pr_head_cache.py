@@ -12,7 +12,8 @@ one subdirectory per repository:
 
 ``<user cache>`` is ``$LINTRO_PR_HEAD_CACHE_DIR`` when set, else
 ``~/Library/Caches`` (macOS), ``%LOCALAPPDATA%`` (Windows), or
-``$XDG_CACHE_HOME`` / ``~/.cache``. Its ancestors are the user's home and
+``$XDG_CACHE_HOME`` / ``~/.cache``; an override inside the clone is
+skipped in favour of the platform's. Its ancestors are the user's home and
 the filesystem root, never a shared temporary directory. The three
 components lintro adds are created private (``0700``), may not be symlinks,
 must be owned by the user, and the result may not lie inside any working
@@ -21,8 +22,10 @@ tree of the repository; otherwise no cache is used and the run has no tree.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -31,23 +34,22 @@ from loguru import logger
 from lintro.ai.review.context.git_ops import _run_git
 from lintro.ai.review.exceptions import ReviewContextError
 
-__all__ = ["CACHE_DIR_ENV", "pr_head_cache_dir", "private_scratch_dir"]
+__all__ = ["CACHE_DIR_ENV", "pr_head_cache_dir", "private_dir", "private_scratch_dir"]
 
 #: Environment variable overriding the user cache directory.
 CACHE_DIR_ENV = "LINTRO_PR_HEAD_CACHE_DIR"
 
 _KEY_LEN = 16
+#: Owner and mode checks apply where the OS has numeric user ids.
+_POSIX = hasattr(os, "getuid")
 
 
-def _user_cache_base() -> Path:
-    """Return the user's cache directory for this platform.
+def _platform_cache_base() -> Path:
+    """Return the platform's per-user cache directory, ignoring any override.
 
     Returns:
         The base directory; it may not exist yet.
     """
-    override = os.environ.get(CACHE_DIR_ENV, "").strip()
-    if override:
-        return Path(override).expanduser()
     platform = str(sys.platform)  # a plain string: every branch type-checks
     if platform == "darwin":
         return Path.home() / "Library" / "Caches"
@@ -56,6 +58,27 @@ def _user_cache_base() -> Path:
         return Path(local) if local else Path.home() / "AppData" / "Local"
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
     return Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".cache"
+
+
+def _cache_bases() -> list[Path]:
+    """Return the bases to try, in order: the override, then the platform's.
+
+    The shared temporary directory is never one of them: an agent CLI that
+    reads its ancestors' rules would find whatever another local user put
+    there.
+
+    Returns:
+        The candidate bases, without duplicates.
+    """
+    bases = [_platform_cache_base()]
+    override = os.environ.get(CACHE_DIR_ENV, "").strip()
+    if override:
+        bases.insert(0, Path(override).expanduser())
+    unique: list[Path] = []
+    for base in bases:
+        if base not in unique:
+            unique.append(base)
+    return unique
 
 
 def _git_lines(repo_root: str, *args: str) -> list[str]:
@@ -93,6 +116,133 @@ def _inside_a_working_tree(path: Path, repo_root: str) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
+def _safe_base(base: Path) -> bool:
+    """Tell whether *base* may hold lintro's private directories.
+
+    The base is the user's (or the override's) directory, so lintro does not
+    change its mode; on POSIX it must belong to the user and must not be
+    writable by group or others, who could otherwise swap lintro's own
+    directory under it for a symlink.
+
+    Args:
+        base: The cache base, created when missing.
+
+    Returns:
+        True when it is safe; False (logged) otherwise.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    if not _POSIX:
+        return True
+    info = os.stat(base)
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        logger.warning(
+            "{} is not yours or is writable by others; not using it for a "
+            "review workspace.",
+            base,
+        )
+        return False
+    return True
+
+
+def _own_dir(path: Path) -> bool:
+    """Create or check one lintro-owned directory: a real, private directory.
+
+    Checked with ``lstat``, so a symlink at the path is refused rather than
+    followed. An existing directory of the user's that others can reach is
+    tightened to ``0700``; one that belongs to someone else is refused.
+
+    Args:
+        path: The directory.
+
+    Returns:
+        True when *path* is now a private directory of the user's.
+    """
+    with contextlib.suppress(FileExistsError):
+        path.mkdir(mode=0o700)
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        logger.warning("{} is not a plain directory; refusing it.", path)
+        return False
+    if not _POSIX:
+        return True
+    if info.st_uid != os.getuid():
+        logger.warning("{} is not yours; refusing it for a review workspace.", path)
+        return False
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        path.chmod(stat.S_IRWXU)  # owner only: tightening, never loosening
+        if stat.S_IMODE(os.lstat(path).st_mode) & 0o077:
+            logger.warning("Cannot make {} private; refusing it.", path)
+            return False
+    return True
+
+
+def _make_private(base: Path, parts: tuple[str, ...]) -> Path | None:
+    """Create ``base/<parts>`` with every lintro-owned component private.
+
+    Args:
+        base: The cache base.
+        parts: The components lintro owns below it.
+
+    Returns:
+        The resolved directory, or ``None`` when the base is unsafe or a
+        component is a symlink, not a directory, or not the user's.
+    """
+    if not _safe_base(base):
+        return None
+    current = base
+    for part in parts:
+        current = current / part
+        if not _own_dir(current):
+            return None
+    return Path(os.path.realpath(current))
+
+
+def private_dir(parts: tuple[str, ...], *, repo_root: str | None) -> Path | None:
+    """Return a private directory outside every working tree of *repo_root*.
+
+    The one helper behind both the head worktree cache and the no-tree
+    workspace, so the two cannot drift apart (#3759). Each base from
+    :func:`_cache_bases` is tried in turn; a base, or the directory under
+    it, that lies inside a working tree of the repository is skipped before
+    anything is created there.
+
+    Args:
+        parts: The components lintro owns below the base.
+        repo_root: The repository whose working trees must not contain the
+            directory; ``None`` outside a repository.
+
+    Returns:
+        The directory, or ``None`` when no base gives a safe one.
+    """
+    for base in _cache_bases():
+        try:
+            if repo_root and _inside_a_working_tree(
+                Path(os.path.realpath(base)),
+                repo_root,
+            ):
+                logger.warning(
+                    "The review cache base {} is inside a working tree of the "
+                    "repository; not using it.",
+                    base,
+                )
+                continue
+            current = _make_private(base, parts)
+            if current is None:
+                continue
+            if repo_root and _inside_a_working_tree(current, repo_root):
+                logger.warning(
+                    "The review cache {} is inside a working tree of the "
+                    "repository; not using it.",
+                    current,
+                )
+                continue
+        except (ReviewContextError, OSError) as exc:
+            logger.warning("Cannot use the review cache under {} ({}).", base, exc)
+            continue
+        return current
+    return None
+
+
 def pr_head_cache_dir(repo_root: str) -> Path | None:
     """Resolve, and create, the worktree cache directory for *repo_root*.
 
@@ -100,9 +250,9 @@ def pr_head_cache_dir(repo_root: str) -> Path | None:
         repo_root: The repository the cache belongs to.
 
     Returns:
-        The private per-repository cache directory; ``None`` when the git
-        directory cannot be resolved, a lintro-owned component is a symlink
-        or not the user's, or the directory would lie in a working tree.
+        ``<base>/lintro/pr-heads/<repo key>``; ``None`` when the git
+        directory cannot be resolved or no base gives a safe directory (the
+        run then has no tree).
     """
     try:
         common = _git_lines(
@@ -111,60 +261,23 @@ def pr_head_cache_dir(repo_root: str) -> Path | None:
             "--path-format=absolute",
             "--git-common-dir",
         )
-        if not common:
-            return None
-        digest = hashlib.sha256(os.path.realpath(common[0]).encode()).hexdigest()
-        base = _user_cache_base()
-        base.mkdir(parents=True, exist_ok=True)
-        current = base
-        for part in ("lintro", "pr-heads", digest[:_KEY_LEN]):
-            current = current / part
-            if current.is_symlink():
-                logger.warning(
-                    "{} is a symlink; refusing to use it for PR head worktrees.",
-                    current,
-                )
-                return None
-            current.mkdir(mode=0o700, exist_ok=True)
-            if hasattr(os, "getuid") and current.stat().st_uid != os.getuid():
-                logger.warning(
-                    "{} is not yours; refusing it for PR head worktrees.",
-                    current,
-                )
-                return None
-        resolved = Path(os.path.realpath(current))
-        if _inside_a_working_tree(resolved, repo_root):
-            logger.warning(
-                "The PR head cache {} is inside a working tree of the repository; "
-                "the review runs without a tree.",
-                resolved,
-            )
-            return None
-    except (ReviewContextError, OSError) as exc:
-        # An unwritable cache is no reason to fail the review: the run
-        # degrades to no tree like any other checkout failure.
+    except ReviewContextError as exc:
         logger.warning("Cannot use the PR head cache ({}); no tree for the run.", exc)
         return None
-    return resolved
+    if not common:
+        return None
+    digest = hashlib.sha256(os.path.realpath(common[0]).encode()).hexdigest()
+    return private_dir(("lintro", "pr-heads", digest[:_KEY_LEN]), repo_root=repo_root)
 
 
-def private_scratch_dir() -> Path | None:
-    """Return ``<user cache>/lintro/no-tree``, created private, for empty workspaces.
+def private_scratch_dir(repo_root: str | None) -> Path | None:
+    """Return ``<base>/lintro/no-tree`` for empty workspaces, outside the clone.
+
+    Args:
+        repo_root: The repository the review runs in, if any.
 
     Returns:
-        The directory, or ``None`` when it cannot be created safely; the
-        caller then falls back to the system temporary directory.
+        The directory, or ``None`` when no base gives a safe one; the caller
+        then refuses the run rather than use a shared temporary directory.
     """
-    try:
-        current = _user_cache_base()
-        current.mkdir(parents=True, exist_ok=True)
-        for part in ("lintro", "no-tree"):
-            current = current / part
-            if current.is_symlink():
-                return None
-            current.mkdir(mode=0o700, exist_ok=True)
-            if hasattr(os, "getuid") and current.stat().st_uid != os.getuid():
-                return None
-    except OSError:
-        return None
-    return current
+    return private_dir(("lintro", "no-tree"), repo_root=repo_root)

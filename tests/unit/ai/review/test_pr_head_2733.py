@@ -133,6 +133,18 @@ def _cache(root: Path) -> Path:
     return cache
 
 
+def _no_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the platform cache the override, leaving no other base to try.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(
+        "lintro.ai.review.pr_head_cache._platform_cache_base",
+        lambda: Path(os.environ[CACHE_DIR_ENV]),
+    )
+
+
 def _pr_context(scratch: dict[str, Any]) -> ReviewContext:
     """The context ``gh`` would have collected for PR 1.
 
@@ -569,6 +581,7 @@ def test_a_symlinked_cache_path_is_never_used_or_swept(
 ) -> None:
     """A symlinked per-repository cache directory must not be followed."""
     monkeypatch.chdir(scratch["work"])
+    _no_fallback(monkeypatch)
     root = Path(_git(scratch["work"], "rev-parse", "--show-toplevel"))
     cache = _cache(root)
     cache.rmdir()
@@ -786,6 +799,7 @@ def test_an_unusable_cache_directory_degrades_to_no_tree(
     blocker = tmp_path / "in-the-way"
     blocker.write_text("a file, not a directory\n")
     monkeypatch.setenv(CACHE_DIR_ENV, str(blocker / "cache"))
+    _no_fallback(monkeypatch)
 
     assert_that(checkout_pr_head(pr_number=1, head_oid=scratch["head"])).is_none()
 
