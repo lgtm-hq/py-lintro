@@ -1,5 +1,5 @@
 {
-  "description": "Whole-file templates of the shims npm's cmd-shim (2.1.0 to 9.0.2) and pnpm's @zkochan/cmd-shim (4.3.0 to 9.0.8) generate, derived from the verbatim copies in test_samples/fixtures/npm_shims (#3758). {{SCRIPT}} is the launched script relative to the shim's directory, {{NODE_PATH}} a NODE_PATH value and {{TARGET}} pnpm's generation-time target note.",
+  "description": "Whole-file templates of the shims npm's cmd-shim (2.1.0 to 9.0.2) and pnpm's @zkochan/cmd-shim (4.3.0 to 9.0.8) generate, derived from the verbatim copies in test_samples/fixtures/npm_shims (#3758). {{SCRIPT}} is the launched script relative to the shim's directory, {{NODE_PATH}} a quoted NODE_PATH path list, {{BATCH_PATH}} an unquoted batch NODE_PATH path list and {{TARGET}} pnpm's generation-time target note.",
   "templates": {
     "sh": [
       {
@@ -54,7 +54,7 @@
       {
         "generated_by": ["pnpm-cmd-shim-5.4.1-nodepath/vue-tsc"],
         "resolves_symlinks": false,
-        "text": "#!/bin/sh\nbasedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")\n\ncase `uname` in\n    *CYGWIN*) basedir=`cygpath -w \"$basedir\"`;;\nesac\n\nif [ -z \"$NODE_PATH\" ]; then\n  export NODE_PATH=\"{{NODE_PATH}}\"\nelse\n  export NODE_PATH=\"{{NODE_PATH}}$NODE_PATH:/p/node_modules/vue-tsc/node_modules:/p/node_modules/.pnpm/node_modules\"\nfi\nif [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\"  \"$basedir/{{SCRIPT}}\" \"$@\"\nelse\n  exec node  \"$basedir/{{SCRIPT}}\" \"$@\"\nfi\n"
+        "text": "#!/bin/sh\nbasedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")\n\ncase `uname` in\n    *CYGWIN*) basedir=`cygpath -w \"$basedir\"`;;\nesac\n\nif [ -z \"$NODE_PATH\" ]; then\n  export NODE_PATH=\"{{NODE_PATH}}\"\nelse\n  export NODE_PATH=\"$NODE_PATH:{{NODE_PATH}}\"\nfi\nif [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\"  \"$basedir/{{SCRIPT}}\" \"$@\"\nelse\n  exec node  \"$basedir/{{SCRIPT}}\" \"$@\"\nfi\n"
       },
       {
         "generated_by": ["pnpm-cmd-shim-7.0.0-local/vue-tsc"],
@@ -107,7 +107,7 @@
       {
         "generated_by": ["pnpm-cmd-shim-4.3.0-nodepath/vue-tsc.cmd"],
         "resolves_symlinks": false,
-        "text": "@SET NODE_PATH=\\p\\node_modules\\vue-tsc\\node_modules;\\p\\node_modules\\.pnpm\\node_modules\n@IF EXIST \"%~dp0\\node.exe\" (\n  \"%~dp0\\node.exe\"  \"%~dp0\\{{SCRIPT}}\" %*\n) ELSE (\n  @SETLOCAL\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\n  node  \"%~dp0\\{{SCRIPT}}\" %*\n)"
+        "text": "@SET NODE_PATH={{BATCH_PATH}}\n@IF EXIST \"%~dp0\\node.exe\" (\n  \"%~dp0\\node.exe\"  \"%~dp0\\{{SCRIPT}}\" %*\n) ELSE (\n  @SETLOCAL\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\n  node  \"%~dp0\\{{SCRIPT}}\" %*\n)"
       },
       {
         "generated_by": [
@@ -122,7 +122,7 @@
       {
         "generated_by": ["pnpm-cmd-shim-5.4.1-nodepath/vue-tsc.cmd"],
         "resolves_symlinks": false,
-        "text": "@SETLOCAL\n@IF NOT DEFINED NODE_PATH (\n  @SET \"NODE_PATH={{NODE_PATH}}\"\n) ELSE (\n  @SET \"NODE_PATH={{NODE_PATH}}%NODE_PATH%;\\p\\node_modules\\vue-tsc\\node_modules;\\p\\node_modules\\.pnpm\\node_modules\"\n)\n@IF EXIST \"%~dp0\\node.exe\" (\n  \"%~dp0\\node.exe\"  \"%~dp0\\{{SCRIPT}}\" %*\n) ELSE (\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\n  node  \"%~dp0\\{{SCRIPT}}\" %*\n)\n"
+        "text": "@SETLOCAL\n@IF NOT DEFINED NODE_PATH (\n  @SET \"NODE_PATH={{NODE_PATH}}\"\n) ELSE (\n  @SET \"NODE_PATH=%NODE_PATH%;{{NODE_PATH}}\"\n)\n@IF EXIST \"%~dp0\\node.exe\" (\n  \"%~dp0\\node.exe\"  \"%~dp0\\{{SCRIPT}}\" %*\n) ELSE (\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\n  node  \"%~dp0\\{{SCRIPT}}\" %*\n)\n"
       },
       {
         "generated_by": [
@@ -161,7 +161,7 @@
       {
         "generated_by": ["pnpm-cmd-shim-4.3.0-nodepath/vue-tsc.ps1"],
         "resolves_symlinks": false,
-        "text": "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n\n$exe=\"\"\n$env_node_path=$env:NODE_PATH\n$env:NODE_PATH=\"\\p\\node_modules\\vue-tsc\\node_modules;\\p\\node_modules\\.pnpm\\node_modules\"\nif ($PSVersionTable.PSVersion -lt \"6.0\" -or $IsWindows) {\n  # Fix case when both the Windows and Linux builds of Node\n  # are installed in the same directory\n  $exe=\".exe\"\n} else {\n  $env:NODE_PATH=\"/p/node_modules/vue-tsc/node_modules:/p/node_modules/.pnpm/node_modules\"\n}\n$ret=0\nif (Test-Path \"$basedir/node$exe\") {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"$basedir/node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  } else {\n    & \"$basedir/node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  }\n  $ret=$LASTEXITCODE\n} else {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  } else {\n    & \"node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  }\n  $ret=$LASTEXITCODE\n}\n$env:NODE_PATH=$env_node_path\nexit $ret\n"
+        "text": "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n\n$exe=\"\"\n$env_node_path=$env:NODE_PATH\n$env:NODE_PATH=\"{{NODE_PATH}}\"\nif ($PSVersionTable.PSVersion -lt \"6.0\" -or $IsWindows) {\n  # Fix case when both the Windows and Linux builds of Node\n  # are installed in the same directory\n  $exe=\".exe\"\n} else {\n  $env:NODE_PATH=\"{{NODE_PATH}}\"\n}\n$ret=0\nif (Test-Path \"$basedir/node$exe\") {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"$basedir/node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  } else {\n    & \"$basedir/node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  }\n  $ret=$LASTEXITCODE\n} else {\n  # Support pipeline input\n  if ($MyInvocation.ExpectingInput) {\n    $input | & \"node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  } else {\n    & \"node$exe\"  \"$basedir/{{SCRIPT}}\" $args\n  }\n  $ret=$LASTEXITCODE\n}\n$env:NODE_PATH=$env_node_path\nexit $ret\n"
       },
       {
         "generated_by": ["pnpm-cmd-shim-5.4.1-nodepath/vue-tsc.ps1"],

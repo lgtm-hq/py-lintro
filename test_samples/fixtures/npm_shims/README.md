@@ -33,7 +33,9 @@ for pnpm (plus `nodePath: [...]` for the `-nodepath` sets).
 
 Each template is its source file with CRLF turned into LF and three kinds of text replaced
 by placeholders: the script path after the shim's directory token (`{{SCRIPT}}`, which must
-repeat identically), `NODE_PATH` values (`{{NODE_PATH}}`), and the path in pnpm 9.0.8's
-`# cmd-shim-target=` note (`{{TARGET}}`). Identical results are kept once, listing every
+repeat identically), `NODE_PATH` path lists (`{{NODE_PATH}}`, and `{{BATCH_PATH}}` for
+cmd-shim 4.3.0's unquoted batch assignment, which admits path text only), and the path in
+pnpm 9.0.8's `# cmd-shim-target=` note (`{{TARGET}}`). Environment references and
+separators around a path list (`$NODE_PATH:`, `%NODE_PATH%;`) stay literal. Identical results are kept once, listing every
 source in `generated_by`. Every version writes the script operand quoted whole
 (`"$basedir/../x.js"`); none writes `"$basedir"/../x.js`.

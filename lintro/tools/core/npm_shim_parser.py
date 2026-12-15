@@ -6,8 +6,9 @@ npm's ``cmd-shim`` (2.1.0 to 9.0.2) or pnpm's ``@zkochan/cmd-shim`` (4.3.0 to
 PowerShell ``.ps1``. The templates live in ``lintro/tools/
 npm_shim_templates.json``, derived from the verbatim generator output in
 ``test_samples/fixtures/npm_shims``. Their only placeholders are the launched
-script's path relative to the shim's directory, ``NODE_PATH`` values and
-pnpm's generation-time target note. Line endings are the only thing
+script's path relative to the shim's directory, ``NODE_PATH`` path lists
+(which pnpm writes with the project's absolute paths) and pnpm's
+generation-time target note. Line endings are the only thing
 normalised (CRLF to LF). Any other file, including a generated shim with a
 line added, removed or changed, gives None, so an unrecognised shim never
 reads as some other installation.
@@ -54,7 +55,10 @@ TEMPLATES_PATH = Path(__file__).resolve().parent.parent / "npm_shim_templates.js
 #: must repeat verbatim; the others match any text of their line.
 _PLACEHOLDERS = {
     "{{SCRIPT}}": '(?P<script>[^"\\n]+)',
-    "{{NODE_PATH}}": '[^"\\n$%`]*',
+    "{{NODE_PATH}}": '[^"\\n$%`]+',
+    # cmd-shim 4.3.0's unquoted ``@SET NODE_PATH=...``: path text only, so no
+    # command separator, pipe, redirection or expansion can follow.
+    "{{BATCH_PATH}}": '[^"\\n%&|<>^`]+',
     "{{TARGET}}": "[^\\n]*",
 }
 

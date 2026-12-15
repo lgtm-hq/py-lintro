@@ -133,3 +133,35 @@ def test_templates_cover_exactly_the_stored_shims() -> None:
     )
 
     assert_that(sources).is_equal_to(stored)
+
+
+NODEPATH_CASES = [case for case in CASES if case[0].endswith("-nodepath")]
+
+
+@pytest.mark.parametrize(
+    ("generated", "shim"),
+    NODEPATH_CASES,
+    ids=[f"{generated}/{shim}" for generated, shim in NODEPATH_CASES],
+)
+def test_templates_do_not_depend_on_the_fixture_project_root(
+    tmp_path: Path,
+    generated: str,
+    shim: str,
+) -> None:
+    """A shim generated for another project root still matches and resolves.
+
+    pnpm writes the project's absolute ``NODE_PATH`` list into every shim;
+    only the launched script path is relative to the shim.
+    """
+    placed = _install(tmp_path, generated, shim)
+    text = placed.read_bytes().decode("utf-8")
+    moved = text.replace("/p/node_modules/", "/work/app/node_modules/").replace(
+        "\\p\\node_modules\\",
+        "\\work\\app\\node_modules\\",
+    )
+    placed.write_bytes(moved.encode("utf-8"))
+
+    version = resolve_npm_package_version(placed, "vue-tsc")
+
+    assert_that(moved).is_not_equal_to(text)
+    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
