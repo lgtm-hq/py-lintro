@@ -382,8 +382,11 @@ pytest-timeout is installed. These bounds apply only to YAML.
 Semgrep also accepts `jobs`, `rule_timeout`, `rule_timeout_threshold`,
 `max_target_bytes`, `verbose` and `quiet`. The example above passes `--jobs 2` and gives
 the process 120 seconds to finish. Use `rule_timeout` for the limit per rule per file.
-Semgrep's `metrics` and `config` options must still be set together outside YAML when
-disabling metrics, because the default `config=auto` requires metrics.
+Semgrep's `config` option is not read from YAML yet; set it with `--tool-options` or
+`[tool.lintro.semgrep]`, or let lintro pick the rules (see
+[Semgrep Configuration](#semgrep-configuration)). `metrics: off` fails the run whenever
+the registry `auto` ruleset is in effect, because Semgrep fetches it only with metrics
+enabled.
 
 typos also accepts `fix_code`; see
 [what `lintro format` writes](#what-lintro-format-writes).
@@ -879,10 +882,10 @@ The rule for recording a file is fail closed:
 
 Tools whose result depends on data that changes independently of the files declare
 `incremental_cacheable=False` and are never narrowed: `cargo_audit`, `cargo_deny`,
-`osv_scanner` and `pip_audit` (advisory databases), `semgrep` (its default
-`--config auto` fetches registry rules) and `commitlint` (it checks the commit message,
-not files). Under `--incremental` they check every file in scope and their output says
-so. `--diff` still narrows them.
+`osv_scanner` and `pip_audit` (advisory databases), `semgrep` (registry rules, including
+its default `auto`, are fetched at run time) and `commitlint` (it checks the commit
+message, not files). Under `--incremental` they check every file in scope and their
+output says so. `--diff` still narrows them.
 
 Records written by lintro before this rule existed could list files no tool had checked.
 They carry no format version and are discarded the first time each tool runs, so the
@@ -2523,7 +2526,7 @@ files are excluded, the run is an ordinary one.
 Semgrep is an open-source static analysis tool for security scanning and code quality
 enforcement across many languages.
 
-**File:** `.semgrep.yaml` or `.semgrep.yml`
+**File:** `.semgrep.yml`, `.semgrep.yaml` or a `.semgrep/` directory of rule files
 
 ```yaml
 rules:
@@ -2534,22 +2537,57 @@ rules:
     severity: ERROR
 ```
 
+**Which rules run.** lintro resolves the rule source once per scan, from the directory
+Semgrep runs in, and every batch uses the same one. The first source that is set wins:
+
+| Precedence | Source                                                                         | What lintro passes                                                |
+| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| 1          | `config` option (`--tool-options` or `[tool.lintro.semgrep]`)                  | One `--config` per entry; an explicit `auto` stays `auto`         |
+| 2          | `SEMGREP_RULES` environment variable, when it holds at least one entry         | No `--config`; Semgrep reads the variable itself                  |
+| 3          | `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/` in Semgrep's working directory | One `--config` per file or directory found; no `auto`             |
+| 4          | Nothing set                                                                    | No `--config`; Semgrep's own default, the registry `auto` ruleset |
+
+Tiers 1, 2 and 4 follow Semgrep's own rules. Tier 3 is lintro policy: Semgrep stopped
+reading these files by itself in 1.38.0 and now aborts when one is present and no
+`--config` is given. A `.semgrep/` directory counts only when it holds rule YAML; when
+it also holds Semgrep's `settings.yml`, lintro passes each rule file instead of the
+directory, because Semgrep rejects the settings file as a rule file. Beside a
+`.semgrep/` with no rule YAML, tier 4 passes `--config auto` explicitly, so Semgrep does
+not abort. Configs in a parent directory are not used.
+
+Packaged rule packs (`rule_packs`) add one `--config` each in every tier. Any `--config`
+makes Semgrep ignore `SEMGREP_RULES`, so with packs lintro splits the variable the way
+Semgrep does (on whitespace, without shell quoting) and passes each entry. With packs
+and no other source, only the packs run, without registry rules.
+
+A missing or invalid config is never replaced by another ruleset: Semgrep's error fails
+the run. Each result carries a note, shown after the tool's output and in the JSON
+report's `notes`, naming the rule source and any registry or remote rules in use. A rule
+URL is passed to Semgrep exactly as given, but notes, logs and Semgrep's echoed errors
+show only its scheme and host: credentials, path, query and fragment can grant access to
+private rules, so lintro never writes them to a report.
+
+Upgrading: a project with a `.semgrep.yml` or rule files in `.semgrep/` and no `config`
+option used to get the registry `auto` rules. It now gets its own rules instead. Set
+`config` to `auto`, or to a list such as `auto|.semgrep.yml`, to keep the registry
+rules.
+
 **Available Options via `--tool-options`:**
 
-| Option                   | Type          | Description                                                                                                                                                                                               |
-| ------------------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config`                 | string        | Rule config: `auto`, `p/python`, `p/javascript`, or path                                                                                                                                                  |
-| `exclude`                | list          | Patterns to exclude from scanning                                                                                                                                                                         |
-| `include`                | list          | Patterns to include in scanning                                                                                                                                                                           |
-| `severity`               | string        | Minimum severity: `INFO`, `WARNING`, `ERROR`                                                                                                                                                              |
-| `timeout`                | int           | Seconds lintro lets the whole Semgrep scan run before stopping it (default 300). One deadline shared by every batch (see below)                                                                           |
-| `rule_timeout`           | int           | Semgrep `--timeout`: seconds one rule may run on one file; `0` means no limit. Unset keeps Semgrep's default (5 seconds) or `SEMGREP_TIMEOUT`                                                             |
-| `rule_timeout_threshold` | int           | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                            |
-| `timeout_threshold`      | int           | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                               |
-| `exclude_rule`           | list          | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                               |
-| `max_target_bytes`       | int or string | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                                    |
-| `metrics`                | string        | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` cannot be combined with `config=auto`, which is also the default; lintro fails the run and names the conflict |
-| `jobs`                   | int           | Number of parallel jobs                                                                                                                                                                                   |
+| Option                   | Type           | Description                                                                                                                                                                                       |
+| ------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config`                 | string or list | Rule sources, each passed as `--config`: `auto`, a ruleset such as `p/python`, or a rule file or directory. A pipe list (`a.yml\|p/python`) passes several. Overrides every other source          |
+| `exclude`                | list           | Patterns to exclude from scanning                                                                                                                                                                 |
+| `include`                | list           | Patterns to include in scanning                                                                                                                                                                   |
+| `severity`               | string         | Minimum severity: `INFO`, `WARNING`, `ERROR`                                                                                                                                                      |
+| `timeout`                | int            | Seconds lintro lets the whole Semgrep scan run before stopping it (default 300). One deadline shared by every batch (see below)                                                                   |
+| `rule_timeout`           | int            | Semgrep `--timeout`: seconds one rule may run on one file; `0` means no limit. Unset keeps Semgrep's default (5 seconds) or `SEMGREP_TIMEOUT`                                                     |
+| `rule_timeout_threshold` | int            | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                    |
+| `timeout_threshold`      | int            | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                       |
+| `exclude_rule`           | list           | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                       |
+| `max_target_bytes`       | int or string  | Semgrep `--max-target-bytes`: skip larger files. Bytes, or a size such as `1.5MB` or `512KiB`; `0` disables the limit. Passed to Semgrep unchanged, which validates it                            |
+| `metrics`                | string         | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` fails the run, naming the conflict, whenever the registry `auto` ruleset is in effect from any source |
+| `jobs`                   | int            | Number of parallel jobs                                                                                                                                                                           |
 
 **Large trees:** lintro passes each discovered file to Semgrep on the command line. When
 the list does not fit in one command line (the OS `ARG_MAX` limit), lintro runs Semgrep
@@ -2558,8 +2596,8 @@ Semgrep's open-source engine analyses each file on its own, so the findings are 
 as one invocation. `timeout` is one deadline for the whole scan: each batch gets only
 the time left, so the worst case is still `timeout`, not `timeout` per batch. If any
 batch fails, times out or is not started before the deadline, the scan fails; findings
-from the batches that finished are still reported. With `config=auto` every batch
-fetches the registry rules again, so lintro keeps batches as large as the limit allows.
+from the batches that finished are still reported. With registry rules every batch
+fetches them again, so lintro keeps batches as large as the limit allows.
 
 **Symlinked files:** Semgrep refuses a symbolic link named on its command line and then
 scans nothing, so lintro leaves symlinked files out of the list, as Semgrep does when it

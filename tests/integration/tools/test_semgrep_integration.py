@@ -320,14 +320,14 @@ def test_symlinked_file_does_not_stop_the_scan(
     assert_that(
         sorted((issue.file, getattr(issue, "check_id", "")) for issue in result.issues),
     ).is_equal_to([("src/app.py", "no-eval"), ("src/other.py", "no-eval")])
-    notes = result.metadata.get("notes", [])
-    assert_that(notes).is_length(1)
-    assert_that(notes[0]["summary"]).is_equal_to(
+    rule_note, link_note = result.metadata.get("notes", [])
+    assert_that(rule_note["summary"]).is_equal_to("rules: lintro config")
+    assert_that(link_note["summary"]).is_equal_to(
         "symlinks not passed to semgrep: src/alias.js, src/link_out.py, "
         "src/link_to_app.py; target not scanned: src/link_out.py; "
         "target scan unconfirmed: src/alias.js",
     )
-    assert_that(notes[0]["message"]).contains(
+    assert_that(link_note["message"]).contains(
         "Target scanned under its own path (1): src/link_to_app.py.",
     )
 

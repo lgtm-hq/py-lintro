@@ -64,7 +64,7 @@ from lintro.plugins.subprocess_executor import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from lintro.plugins.file_processor import AggregatedResult, FileProcessingResult
     from lintro.utils.incremental_record import PendingCheck
@@ -424,6 +424,7 @@ class BaseToolPlugin(ABC):
         stdin: int | None = None,
         *,
         input_bytes: bytes | None = None,
+        redact_urls: Sequence[str] = (),
     ) -> SubprocessResult:
         """Run a subprocess command, returning separated output streams.
 
@@ -441,6 +442,8 @@ class BaseToolPlugin(ABC):
             input_bytes: Bytes piped to the tool's stdin unchanged, for a tool
                 that reads its input from stdin (#3620). Cannot be combined
                 with ``stdin``.
+            redact_urls: URLs the tool reads that may carry credentials, kept
+                out of the failure log even when not on the command line.
 
         Returns:
             SubprocessResult with the return code and separated stdout/stderr.
@@ -455,27 +458,17 @@ class BaseToolPlugin(ABC):
         # Only a plugin that asks for another decoding passes one, so every
         # other call is made exactly as before.
         decode_errors = self._subprocess_decode_errors()
+        # Keyword arguments only when set, so every other call is made
+        # exactly as before.
+        extra: dict[str, Any] = {}
+        if input_bytes is not None:
+            extra["input_bytes"] = input_bytes
+        if decode_errors is not None:
+            extra["decode_errors"] = decode_errors
+        if redact_urls:
+            extra["redact_urls"] = tuple(redact_urls)
         try:
-            if input_bytes is not None:
-                return run_subprocess(
-                    cmd,
-                    effective_timeout,
-                    cwd,
-                    env,
-                    stdin,
-                    decode_errors=decode_errors,
-                    input_bytes=input_bytes,
-                )
-            if decode_errors is not None:
-                return run_subprocess(
-                    cmd,
-                    effective_timeout,
-                    cwd,
-                    env,
-                    stdin,
-                    decode_errors=decode_errors,
-                )
-            return run_subprocess(cmd, effective_timeout, cwd, env, stdin)
+            return run_subprocess(cmd, effective_timeout, cwd, env, stdin, **extra)
         except UnsafeCommandError as exc:
             # An npx fallback whose cache fails its integrity check (#3406).
             self._record_command_refusal(exc)

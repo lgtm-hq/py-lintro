@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shlex
 
+from lintro.utils.url_redaction import redact_argv
+
 
 def format_subprocess_failure(
     *,
@@ -33,7 +35,8 @@ def format_subprocess_failure(
     if combined.strip():
         return combined
 
-    cmd_preview = shlex.join(cmd[:8]) + (" ..." if len(cmd) > 8 else "")
+    # A URL argument can carry credentials or a signed token.
+    cmd_preview = shlex.join(redact_argv(cmd[:8])) + (" ..." if len(cmd) > 8 else "")
     lines = [
         f"{tool_name} execution failed (exit code {returncode}).",
         f"Command: {cmd_preview}",

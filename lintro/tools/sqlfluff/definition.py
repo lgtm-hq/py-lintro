@@ -7,6 +7,7 @@ It parses SQL into an AST and performs linting rules on top of it.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import PurePath
 from typing import Any
@@ -312,6 +313,7 @@ class SqlfluffPlugin(BaseToolPlugin):
         stdin: int | None = None,
         *,
         input_bytes: bytes | None = None,
+        redact_urls: Sequence[str] = (),
     ) -> SubprocessResult:
         """Keep lint JSON separate from diagnostics for the per-file runners.
 
@@ -322,6 +324,7 @@ class SqlfluffPlugin(BaseToolPlugin):
             env: Environment variables for the subprocess.
             stdin: Optional stdin handle.
             input_bytes: Optional bytes piped to the subprocess's stdin.
+            redact_urls: URLs kept out of the runner's failure log.
 
         Returns:
             Native status and streams, with lint stdout alone as the parser
@@ -332,18 +335,13 @@ class SqlfluffPlugin(BaseToolPlugin):
                 the per-file runner records an execution error naming
                 SQLFluff's own message instead of parsing it.
         """
-        result = (
-            super()._run_subprocess_result(cmd, timeout, cwd, env, stdin)
-            if input_bytes is None
-            else super()._run_subprocess_result(
-                cmd,
-                timeout,
-                cwd,
-                env,
-                stdin,
-                input_bytes=input_bytes,
-            )
-        )
+        # Optional arguments only when set, so other calls are unchanged.
+        extra: dict[str, Any] = {}
+        if input_bytes is not None:
+            extra["input_bytes"] = input_bytes
+        if redact_urls:
+            extra["redact_urls"] = redact_urls
+        result = super()._run_subprocess_result(cmd, timeout, cwd, env, stdin, **extra)
         if cmd[1:2] != ["lint"]:
             return result
         if not result.stdout.strip():

@@ -116,6 +116,7 @@ def test_pack_augments_native_config(tmp_path: Path, native: str) -> None:
     config = tmp_path / native
     if native.endswith("/"):
         config.mkdir()
+        (config / "rules.yml").write_text("rules: []\n", encoding="utf-8")
     else:
         config.write_text("rules: []\n", encoding="utf-8")
     plugin = SemgrepPlugin()
@@ -124,7 +125,8 @@ def test_pack_augments_native_config(tmp_path: Path, native: str) -> None:
     configs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--config"]
 
     assert_that(configs).is_length(2).does_not_contain("auto")
-    assert_that(Path(configs[0])).is_equal_to(config)
+    # Relative to Semgrep's working directory, so rule ids carry no host path.
+    assert_that(tmp_path / configs[0]).is_equal_to(config)
     assert_that(Path(configs[1]).is_file()).is_true()
     assert_that(Path(configs[1]).as_posix()).ends_with(f"rules/{PACK}.yaml")
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import warnings
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote as url_quote
 
@@ -38,7 +37,6 @@ from lintro.tools.core.option_validators import (
     filter_none_options,
     normalize_str_or_list,
     validate_list,
-    validate_str,
 )
 from lintro.tools.core.readable_paths import with_unread_paths
 from lintro.tools.semgrep.batching import (
@@ -48,6 +46,11 @@ from lintro.tools.semgrep.batching import (
     run_batches,
     summarize_batches,
 )
+from lintro.tools.semgrep.rule_source import (
+    RuleSource,
+    resolve_rule_source,
+    validate_config,
+)
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
 from lintro.tools.semgrep.symlinks import (
     SymlinkFilter,
@@ -56,8 +59,8 @@ from lintro.tools.semgrep.symlinks import (
     only_links_reason,
     symlink_note,
 )
-from lintro.utils.option_paths import option_path_value
 from lintro.utils.tool_metadata import with_tool_notes
+from lintro.utils.url_redaction import redact_argv, scrub_urls
 
 # Constants for Semgrep configuration
 SEMGREP_DEFAULT_TIMEOUT: int = 300  # Semgrep needs more time on larger codebases
@@ -76,6 +79,8 @@ SEMGREP_FILE_PATTERNS: list[str] = [
     "*.rs",
 ]
 SEMGREP_OUTPUT_FORMAT: str = "json"
+# The config option's default. It is not passed to Semgrep: an unset config
+# falls through SEMGREP_RULES and local configs to Semgrep's own default (#3614).
 SEMGREP_DEFAULT_CONFIG: str = "auto"
 _TIMEOUT_THRESHOLD_DEPRECATION = (
     "semgrep option timeout_threshold is deprecated and will be removed in a "
@@ -153,12 +158,13 @@ def _validate_native_options(
         updates["metrics"] = SemgrepMetrics(metrics.lower()).value
 
 
-def _native_flag_args(options: dict[str, object], configs: list[str]) -> list[str]:
+def _native_flag_args(options: dict[str, object], uses_auto: bool) -> list[str]:
     """Build the Semgrep passthrough flags lintro does not interpret itself.
 
     Args:
         options: Validated plugin options.
-        configs: The ``--config`` values this run passes to Semgrep.
+        uses_auto: Whether the run loads the registry ``auto`` ruleset,
+            whichever source selected it.
 
     Returns:
         Flag arguments; Semgrep's own defaults (and ``SEMGREP_TIMEOUT``)
@@ -186,45 +192,30 @@ def _native_flag_args(options: dict[str, object], configs: list[str]) -> list[st
         args.append(f"--max-target-bytes={str(max_target_bytes).strip()}")
     metrics = options.get("metrics")
     if metrics is not None:
-        if metrics == SemgrepMetrics.OFF and SEMGREP_DEFAULT_CONFIG in configs:
+        if metrics == SemgrepMetrics.OFF and uses_auto:
             raise ValueError(
                 "semgrep options conflict: metrics=off cannot be combined with "
                 "config=auto, because Semgrep fetches auto rules from its "
-                "registry only with metrics enabled; set config to a ruleset "
-                "or rule file, or set metrics to auto or on",
+                "registry only with metrics enabled; auto applies when it is "
+                "configured, listed in SEMGREP_RULES, or nothing else selects "
+                "rules. Set config or SEMGREP_RULES to a ruleset or rule file, "
+                "add a .semgrep.yml, or set metrics to auto or on",
             )
         args.extend(["--metrics", str(metrics)])
     return args
 
 
-def _rule_configs(
-    options: dict[str, object],
-    cwd: str | None,
-    config_explicit: bool,
-) -> list[str]:
-    """Combine explicit or native Semgrep configuration with packaged rules.
+def _scrub(text: str | None, remote_urls: tuple[str, ...]) -> str | None:
+    """Scrub rule URLs from text a result shows, leaving None as is.
 
     Args:
-        options: Validated plugin options.
-        cwd: Scan project root, used to locate native configuration.
-        config_explicit: Whether the caller explicitly selected a configuration.
+        text: Displayed result text, such as failure output.
+        remote_urls: The rule URLs Semgrep was given.
 
     Returns:
-        Configuration arguments, preserving the default when no pack is enabled.
+        The text with each URL and its access-granting parts removed.
     """
-    packs = validate_rule_packs(options.get("rule_packs", []))
-    config = options.get("config", SEMGREP_DEFAULT_CONFIG)
-    configs = [str(config)] if config is not None else []
-    if packs and config == SEMGREP_DEFAULT_CONFIG and not config_explicit:
-        # An opt-in pack replaces implicit registry access, retaining local rules.
-        root = Path(cwd) if cwd is not None else Path.cwd()
-        configs = [
-            str(root / native)
-            for native in (".semgrep.yaml", ".semgrep.yml", ".semgrep")
-            if (root / native).exists()
-        ]
-    configs.extend(str(resolve_rule_pack(name)) for name in packs)
-    return configs
+    return scrub_urls(text, remote_urls) if text and remote_urls else text
 
 
 def _restore_pack_rule_ids(data: dict[str, Any], packs: list[str]) -> None:
@@ -488,7 +479,7 @@ class SemgrepPlugin(BaseToolPlugin):
             ],
             reads_tree=True,
             partitionable=True,
-            # The default ``--config auto`` fetches registry rules that change upstream.
+            # Registry rules (Semgrep's default auto) change upstream.
             incremental_cacheable=False,
             native_configs=[".semgrep.yaml", ".semgrep.yml", ".semgrep/"],
             version_command=["semgrep", "--version"],
@@ -524,7 +515,7 @@ class SemgrepPlugin(BaseToolPlugin):
 
     def set_options(
         self,
-        config: str | None = None,
+        config: str | list[str] | None = None,
         exclude: list[str] | None = None,
         include: list[str] | None = None,
         severity: str | SemgrepSeverity | None = None,
@@ -537,7 +528,10 @@ class SemgrepPlugin(BaseToolPlugin):
         """Set Semgrep-specific options.
 
         Args:
-            config: Config string (auto, p/python, p/javascript, path to YAML).
+            config: Rule source, or a list of them, each passed as its own
+                ``--config`` (auto, p/python, a rule file or directory). Set,
+                it takes precedence over ``SEMGREP_RULES`` and the
+                repository's ``.semgrep*`` configs.
             exclude: Patterns to exclude from scanning.
             include: Patterns to include in scanning.
             severity: Minimum severity level (INFO, WARNING, ERROR).
@@ -557,7 +551,7 @@ class SemgrepPlugin(BaseToolPlugin):
         Raises:
             ValueError: If an option value is invalid.
         """
-        validate_str(config, "config")
+        config = validate_config(config)
         validate_list(exclude, "exclude")
         validate_list(include, "include")
         if "rule_packs" in kwargs:
@@ -587,30 +581,52 @@ class SemgrepPlugin(BaseToolPlugin):
         if config is not None:
             self._config_explicit = True
 
+    def _rule_source(self, cwd: str | None) -> RuleSource:
+        """Resolve the rules this scan loads (see ``rule_source``).
+
+        Args:
+            cwd: Directory Semgrep runs from.
+
+        Returns:
+            The rule source and its ``--config`` arguments.
+        """
+        packs = validate_rule_packs(self.options.get("rule_packs", []))
+        return resolve_rule_source(
+            config=self.options.get("config"),
+            config_explicit=self._config_explicit,
+            packs=packs,
+            pack_paths=[str(resolve_rule_pack(name)) for name in packs],
+            cwd=cwd,
+        )
+
     def _build_check_command(
         self,
         files: list[str],
         cwd: str | None = None,
+        source: RuleSource | None = None,
     ) -> list[str]:
         """Build the semgrep check command.
 
         Args:
             files: List of files to check.
-            cwd: Scan project root for native configuration discovery.
+            cwd: Directory Semgrep runs from, where local configs are found.
+            source: Rules already resolved for this scan; resolved from
+                ``cwd`` when omitted.
 
         Returns:
             List of command arguments. A ``ValueError`` from the native flag
-            builder propagates when metrics are off with ``auto`` config.
+            builder propagates when metrics are off with ``auto`` rules.
         """
         cmd: list[str] = self._get_executable_command("semgrep") + ["scan"]
 
         # Output format - always use JSON for reliable parsing
         cmd.extend([f"--{SEMGREP_OUTPUT_FORMAT}"])
 
-        # Config option (required for semgrep to know what rules to use)
-        configs = _rule_configs(self.options, cwd, self._config_explicit)
-        for config in configs:
-            cmd.extend(["--config", option_path_value(config)])
+        # Rule sources; none when Semgrep reads SEMGREP_RULES or its default.
+        if source is None:
+            source = self._rule_source(cwd)
+        for config in source.configs:
+            cmd.extend(["--config", config])
 
         # Exclude patterns
         exclude_opt = self.options.get("exclude")
@@ -630,7 +646,7 @@ class SemgrepPlugin(BaseToolPlugin):
             cmd.extend(["--severity", str(severity_opt)])
 
         # Rule timeouts, rule exclusions, target size and metrics
-        cmd.extend(_native_flag_args(self.options, configs))
+        cmd.extend(_native_flag_args(self.options, source.uses_auto))
 
         # Parallel jobs
         jobs_opt = self.options.get("jobs")
@@ -724,15 +740,25 @@ class SemgrepPlugin(BaseToolPlugin):
             )
         ctx = replace(prepared, files=targets.files, rel_files=targets.rel_files)
 
-        # Flags only; each batch appends its files (#3655). A ValueError from
-        # conflicting options propagates, as it always has.
-        prefix = self._build_check_command(files=[], cwd=ctx.cwd)
-        logger.debug(f"[semgrep] Running: {' '.join(prefix[:10])}... (cwd={ctx.cwd})")
+        # Flags only; each batch appends its files (#3655), so every batch
+        # loads the same rules. A ValueError from conflicting options
+        # propagates, as it always has.
+        source = self._rule_source(ctx.cwd)
+        prefix = self._build_check_command(files=[], cwd=ctx.cwd, source=source)
+        # A rule URL can carry credentials or a signed token: only Semgrep's
+        # argv gets it whole; logs and Semgrep's echoed output get the host.
+        shown = " ".join(redact_argv(prefix[:10]))
+        logger.debug(f"[semgrep] Running: {shown}... (cwd={ctx.cwd})")
         runs = run_batches(
             ctx.rel_files,
             prefix=prefix,
             timeout=ctx.timeout,
-            run=lambda cmd, timeout: self._run_semgrep(cmd, timeout, ctx.cwd),
+            run=lambda cmd, timeout: self._run_semgrep(
+                cmd,
+                timeout,
+                ctx.cwd,
+                source.remote_urls,
+            ),
         )
         # A single invocation is classified as it always was; the merged
         # account is needed for batches, and for links' coverage.
@@ -741,15 +767,26 @@ class SemgrepPlugin(BaseToolPlugin):
             result = self._single_result(runs[0], ctx=ctx, paths=paths)
         else:
             result = self._batched_result(scan, ctx=ctx, paths=paths)
-        if scan is None:
-            return result
-        return replace(
-            result,
-            metadata=self._link_metadata(
-                result.metadata,
+        # Name the rule source on every outcome, so a clean result shows
+        # which rules it is clean against (#3614).
+        metadata = with_tool_notes(result.metadata, [source.note(ctx.cwd)])
+        if scan is not None:
+            metadata = self._link_metadata(
+                metadata,
                 targets,
                 ctx.cwd,
                 confirmed_scanned(scan),
+            )
+        # The report was parsed as Semgrep wrote it; only the text shown to
+        # people is scrubbed of rule URLs, so a URL part that matches a JSON
+        # key cannot corrupt the findings.
+        return replace(
+            result,
+            metadata=metadata,
+            output=_scrub(result.output, source.remote_urls),
+            failure_besides_timeout=_scrub(
+                result.failure_besides_timeout,
+                source.remote_urls,
             ),
         )
 
@@ -796,6 +833,7 @@ class SemgrepPlugin(BaseToolPlugin):
         cmd: list[str],
         timeout: float,
         cwd: str | None,
+        remote_urls: tuple[str, ...],
     ) -> tuple[int, str]:
         """Run one Semgrep invocation.
 
@@ -803,11 +841,21 @@ class SemgrepPlugin(BaseToolPlugin):
             cmd: Full command line.
             timeout: Seconds the invocation may take.
             cwd: Working directory (the scan project root).
+            remote_urls: Rule URLs the runner keeps out of its failure log.
 
         Returns:
-            The exit status and stripped combined output.
+            The exit status and stripped combined output, unscrubbed so the
+            report parses as Semgrep wrote it.
         """
-        proc = self._run_subprocess_result(cmd=cmd, timeout=timeout, cwd=cwd)
+        # SEMGREP_RULES URLs are not on the command line, so name them for
+        # the runner's failure log as well; other runs are called as before.
+        extra: dict[str, Any] = {"redact_urls": remote_urls} if remote_urls else {}
+        proc = self._run_subprocess_result(
+            cmd=cmd,
+            timeout=timeout,
+            cwd=cwd,
+            **extra,
+        )
         return proc.returncode, proc.output.strip()
 
     def _timeout_message(self, timeout: float) -> str:
