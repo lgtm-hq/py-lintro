@@ -163,6 +163,15 @@ def test_replace_keeps_a_classified_definition_working() -> None:
     assert_that(sorted(copy.run_options)).is_equal_to(["jobs", "timeout"])
 
 
+def test_replace_rederives_run_options_from_new_option_kinds() -> None:
+    """Derive run_options again when replace changes the classification."""
+    copy = dataclasses.replace(
+        _classified(),
+        option_kinds={"timeout": RUN, "jobs": RULE},
+    )
+    assert_that(sorted(copy.run_options)).is_equal_to(["timeout"])
+
+
 def test_option_kinds_is_a_read_only_snapshot() -> None:
     """Keep run_options in step when the caller's dict changes later."""
     kinds = {"timeout": RUN, "jobs": RUN}

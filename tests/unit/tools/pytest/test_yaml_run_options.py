@@ -15,6 +15,7 @@ from lintro.cli import cli
 from lintro.config import load_config
 from lintro.enums.action import Action
 from lintro.tools import tool_manager
+from lintro.tools.pytest.collection import load_flaky_test_history
 from lintro.tools.pytest.pytest_command_builder import build_check_command
 from lintro.utils.config import clear_pyproject_cache
 from lintro.utils.execution.tool_configuration import (
@@ -23,6 +24,20 @@ from lintro.utils.execution.tool_configuration import (
 )
 from lintro.utils.unified_config import UnifiedConfigManager
 
+# Every marker lintro's is_ci_environment() checks.
+CI_ENVIRONMENT_VARIABLES = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "CIRCLE_CI",
+    "CIRCLECI",
+    "TRAVIS",
+    "AZURE_HTTP_USER_AGENT",
+    "TEAMCITY_VERSION",
+    "BUILDKITE",
+    "DRONE",
+)
 _SUITE = "def test_ok():\n    pass\n\n\ndef test_bad():\n    assert 1 == 2\n"
 
 
@@ -171,3 +186,25 @@ def test_invalid_timeout_method_warns_instead_of_breaking_argv(
     assert_that(finding).contains_entry({"code": "invalid_type"})
     assert_that(finding["message"]).contains("timeout_method must be one of")
     assert_that(_argv()).does_not_contain("1")
+
+
+def test_local_run_records_passing_tests_for_flaky_analytics(
+    project: Path,
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Feed the automatic report.xml to flaky analytics outside CI.
+
+    Args:
+        project: Isolated config path.
+        cli_runner: CLI runner.
+        monkeypatch: Removes the CI markers analytics would otherwise use.
+    """
+    for name in CI_ENVIRONMENT_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    cli_runner.invoke(cli, ["test", "tests"])
+    history = load_flaky_test_history()
+    passed = {node: counts for node, counts in history.items() if "test_ok" in node}
+    assert_that(list(passed.values())).is_equal_to(
+        [{"passed": 1, "failed": 0, "error": 0}],
+    )

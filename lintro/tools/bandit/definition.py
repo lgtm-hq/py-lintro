@@ -371,9 +371,11 @@ class BanditPlugin(BaseToolPlugin):
         ):
             return
         defaults = self.definition.default_options
-        for key, value in self._native_options.items():
-            if self.options.get(key) == value:
-                self.options[key] = defaults.get(key)
+        # Only keys still inherited from the discovered file are dropped;
+        # set_options removes a key from _native_options once it is set
+        # explicitly, even to the same value.
+        for key in self._native_options:
+            self.options[key] = defaults.get(key)
         self.exclude_patterns = [
             pattern
             for pattern in self.exclude_patterns
@@ -445,6 +447,19 @@ class BanditPlugin(BaseToolPlugin):
         }
         options = {k: v for k, v in options.items() if v is not None}
         super().set_options(**options, **kwargs)
+        # An explicitly set option is no longer inherited from the discovered
+        # pyproject.toml, so a later configfile must not drop it (#3676).
+        explicit = {*options, *kwargs}
+        self._native_options = {
+            key: value
+            for key, value in self._native_options.items()
+            if key not in explicit
+        }
+        patterns = kwargs.get("exclude_patterns")
+        if isinstance(patterns, list):
+            self._native_excludes = [
+                pattern for pattern in self._native_excludes if pattern not in patterns
+            ]
 
     def _build_check_command(self, files: list[str]) -> list[str]:
         """Build the bandit check command.

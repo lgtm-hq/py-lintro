@@ -93,6 +93,17 @@ def is_compatible_api_version(declared: object) -> bool:
 COMMON_RUN_OPTIONS = frozenset({"timeout"})
 
 
+class _DerivedRunOptions(frozenset[str]):
+    """Run options computed from ``option_kinds``, not declared by a plugin.
+
+    ``dataclasses.replace`` hands every field back to the constructor. The
+    marker lets ``ToolDefinition.__post_init__`` tell that stale derived value
+    from a plugin's own ``run_options`` and derive it again (#3676).
+    """
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True)
 class OptionSpec:
     """Classification of one per-tool option (#3676).
@@ -260,8 +271,10 @@ class ToolDefinition:
 
         ``option_kinds`` is copied into a read-only mapping, so a caller that
         later mutates its own dict cannot leave ``run_options`` stale.
-        ``dataclasses.replace`` passes the derived ``run_options`` back in,
-        which is accepted because it matches the classification.
+        ``dataclasses.replace`` passes the previously derived ``run_options``
+        back in; it is recognised and derived again from the new
+        ``option_kinds``, so replacing any field, the classification included,
+        works.
 
         Raises:
             ValueError: If name is empty, or ``run_options`` disagrees with
@@ -271,12 +284,15 @@ class ToolDefinition:
             raise ValueError("Tool name cannot be empty")
         kinds = MappingProxyType(dict(self.option_kinds))
         object.__setattr__(self, "option_kinds", kinds)
+        stale = isinstance(self.run_options, _DerivedRunOptions)
         if not kinds:
+            if stale:
+                object.__setattr__(self, "run_options", COMMON_RUN_OPTIONS)
             return
-        derived = frozenset(
+        derived = _DerivedRunOptions(
             name for name, spec in kinds.items() if spec.applies_from_yaml
         )
-        if self.run_options not in (COMMON_RUN_OPTIONS, derived):
+        if not stale and self.run_options not in (COMMON_RUN_OPTIONS, derived):
             raise ValueError(
                 f"{self.name}: declare run options in option_kinds, not run_options",
             )

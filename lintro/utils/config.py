@@ -371,7 +371,9 @@ def load_mypy_config(
     """
     root = base_dir or Path.cwd()
     if config_file is not None:
-        selected = config_file if config_file.is_absolute() else root / config_file
+        # Match option_path_value(), which hands mypy the expanded path.
+        expanded = config_file.expanduser()
+        selected = expanded if expanded.is_absolute() else root / expanded
         return _read_selected_mypy_config(selected), selected
 
     # Try pyproject.toml first

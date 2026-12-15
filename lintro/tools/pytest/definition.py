@@ -421,6 +421,7 @@ class PytestPlugin(BaseToolPlugin):
                 return_code=return_code,
                 issues=issues,
                 total_available_tests=total_available_tests,
+                junitxml_path=auto_junitxml_path,
             )
 
             # Build result using result processor

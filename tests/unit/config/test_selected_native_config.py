@@ -191,3 +191,44 @@ def test_generated_tables_hold_no_inline_html() -> None:
         for row in rows
     ]
     assert_that([cell for cell in prose if "<" in cell or ">" in cell]).is_empty()
+
+
+def test_mypy_selected_config_under_home_sets_the_scope(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expand ~ in config_file, as the mypy command line does.
+
+    Args:
+        project: Isolated config path.
+        monkeypatch: Points HOME at a temporary directory.
+    """
+    home = project.parent / "home"
+    (home / "cfg").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for folder, body in (("legacy", 'x: int = "s"\n'), ("src", "y: int = 1\n")):
+        (project.parent / folder).mkdir()
+        (project.parent / folder / "mod.py").write_text(body)
+    project.with_name("mypy.ini").write_text("[mypy]\nfiles = legacy\n")
+    (home / "cfg" / "custom.ini").write_text("[mypy]\nfiles = src\n")
+    project.write_text("tools:\n  mypy:\n    config_file: ~/cfg/custom.ini\n")
+    result = _configured("mypy").check(["."], {})
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.success).is_true()
+
+
+def test_bandit_explicit_value_equal_to_discovered_survives_configfile(
+    project: Path,
+) -> None:
+    """Keep an explicit skip even when it matches pyproject's value.
+
+    Args:
+        project: Isolated config path.
+    """
+    tool = _bandit_project(project, "pyproject.toml").copy_for_execution()
+    tool.reset_options()
+    tool.set_options(skips="B101")
+    tool.set_options(configfile="custom.yaml")
+    argv = tool._build_check_command(["a.py"])
+    assert_that(argv[argv.index("-s") + 1]).is_equal_to("B101")
+    assert_that(tool.exclude_patterns).does_not_contain("legacy/*")
