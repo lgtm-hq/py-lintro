@@ -15,7 +15,7 @@
 # Built from docker/tools.Dockerfile and published by docker-tools-publish.yml
 # (cosign-signed, SBOM + provenance). Renovate manages the digest bump (#1360).
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:3641543d1046a7e05b808404ecb7732c801eb63a9fcb4b8263ced8b138031504 AS tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:8272be81b93b95c6a249ab7aab11174e274e005ffbe6f9ac8d5c46f33882707f AS tools
 
 # -----------------------------------------------------------------------------
 # Stage: full — lintro application (default target)
@@ -72,12 +72,12 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # cppcheck and checkov here so dogfood and the manifest-vs-image gate run
 # them instead of failing with binary_missing. Also refresh markdownlint from
 # this build's version source: uv sync does not replace the older global Bun
-# package inherited from the pinned tools image (#3100). commitlint is bridged
-# for the launcher install-tools.sh now puts in front of it, which keeps bun
-# from auto-installing an unpinned preset at lint time; the pinned tools image
-# predates it.
+# package inherited from the pinned tools image (#3100). commitlint is not
+# bridged: the pinned tools image runs it on real Node.js, which resolves the
+# preset bundled beside the CLI offline, for root and non-root runs alike
+# (#3607, #3619).
 RUN chmod +x /app/scripts/utils/install-tools.sh && \
-    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint,commitlint && \
+    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint && \
     rm -rf /var/lib/apt/lists/*
 
 # Refresh the decoder even while FROM still pins an older tools image.
@@ -126,7 +126,11 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # shim on PATH and whose interpreter live in different trees (/usr/local/bin and
 # its uv-tool venv under /opt/uv-tools), so root being able to run it says
 # nothing about `lintro`.
+#
+# node must be real Node.js (#3619): Bun as node auto-installs packages at lint
+# time, and a non-root run reaches bun's raw commitlint link first (#3607).
 RUN echo "Smoke-testing tools as non-root user..." && \
+    node -e 'process.exit(process.versions.bun ? 1 : 0)' && \
     gosu lintro prettier --version && \
     gosu lintro cargo clippy --version && \
     gosu lintro semgrep --version && \

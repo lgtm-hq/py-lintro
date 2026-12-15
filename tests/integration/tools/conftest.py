@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -60,3 +63,21 @@ def registry_requests(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def shared_tmp() -> Iterator[Path]:
+    """Create a scratch directory any uid can use.
+
+    pytest's ``tmp_path`` lives under a 0700 directory, which a dropped uid
+    cannot enter.
+
+    Yields:
+        Path: A world-accessible directory, removed afterwards.
+    """
+    path = Path(tempfile.mkdtemp(prefix="lintro-shared-"))
+    path.chmod(0o777)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
