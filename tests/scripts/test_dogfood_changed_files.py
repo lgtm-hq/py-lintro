@@ -176,7 +176,7 @@ def test_lints_only_changed_files(
     docker_lines = args_log.read_text().splitlines()
     run_lines = [line for line in docker_lines if line.startswith("run ")]
     assert_that(run_lines).is_length(1)
-    assert_that(run_lines[0]).contains("chk")
+    assert_that(run_lines[0]).contains("chk --profile")
     assert_that(run_lines[0]).contains("--output-format grid -- changed.py")
     assert_that(run_lines[0]).contains("--tool-options pydoclint:timeout=120")
     assert_that(run_lines[0]).does_not_contain("unchanged.py")
