@@ -101,6 +101,33 @@ def test_semgrep_yaml_command(project: Path) -> None:
     assert_that(tool._get_effective_timeout()).is_equal_to(123)
 
 
+@pytest.mark.parametrize("value", ['"1.5"', "bogus"], ids=["fraction", "not_a_size"])
+def test_semgrep_yaml_size_semgrep_rejects_fails_the_run(
+    project: Path,
+    value: str,
+) -> None:
+    """Keep an unparseable YAML size so the run fails instead of skipping.
+
+    Semgrep rejected these sizes when lintro passed the flag. The value must
+    not be dropped as invalid (scanning with no limit) or read as 1 byte
+    (skipping every file); check raises, which the executor reports as a
+    failed tool (#3650).
+
+    Args:
+        project: Isolated config path.
+        value: YAML scalar Semgrep rejects as a size.
+    """
+    project.write_text(f"tools:\n  semgrep:\n    max_target_bytes: {value}\n")
+    (project.parent / "big.py").write_text("print(111)\n")
+    tool = _semgrep()
+
+    assert_that(tool.options.get("max_target_bytes")).is_equal_to(value.strip('"'))
+    assert_that(tool.check).raises(ValueError).when_called_with(
+        [str(project.parent / "big.py")],
+        {},
+    ).contains("is not a size Semgrep accepts")
+
+
 def test_semgrep_precedence(project: Path) -> None:
     """Check all three sources and fallback for a rejected key.
 

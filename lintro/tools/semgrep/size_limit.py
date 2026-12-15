@@ -9,10 +9,12 @@ the flag did nothing under lintro.
 Lintro therefore applies the limit itself, before the command is built, with
 Semgrep's own rules as the pinned release implements them:
 
-- the size grammar of ``semgrep/bytesize.py``: a number, optionally followed
-  by ``B``, ``KB``/``MB``/``GB``/``TB`` (powers of 1000) or
+- the size grammar the ``semgrep`` executable accepts: whole bytes, or a
+  number followed by ``B``, ``KB``/``MB``/``GB``/``TB`` (powers of 1000) or
   ``KiB``/``MiB``/``GiB``/``TiB`` (powers of 1024), case-insensitive, with
-  the product truncated to whole bytes;
+  the product truncated to whole bytes (``bytesize.py``);
+- a value the executable rejects fails the run, as it did when semgrep was
+  handed it, rather than being read some other way;
 - a file is skipped when it is larger than the limit; a file of exactly the
   limit is scanned;
 - a zero or negative limit disables the filter.
@@ -35,6 +37,7 @@ from lintro.utils.tool_metadata import ToolNote
 
 __all__ = [
     "MAX_NOTE_FILES",
+    "MAX_SIZE_BYTES",
     "SizeFilter",
     "drop_oversized_files",
     "only_oversized_reason",
@@ -47,7 +50,6 @@ MAX_NOTE_FILES: int = 5
 
 # Semgrep 1.189.0, semgrep/bytesize.py UNITS.
 _UNITS: dict[str, int] = {
-    "": 1,
     "B": 1,
     "KIB": 2**10,
     "MIB": 2**20,
@@ -58,41 +60,70 @@ _UNITS: dict[str, int] = {
     "GB": 10**9,
     "TB": 10**12,
 }
-_UNIT_START = re.compile(r"([BKMGT][A-Z]*)")
+# The semgrep executable parses the value twice, first in its OCaml command
+# line (osemgrep) and then in bytesize.py, and accepts only what passes both.
+# These patterns are that intersection, measured against the pinned release:
+# a value without a unit is a whole number ('1.5' and '1e6' are rejected);
+# with a unit the number may have a fraction and an exponent; '_' may only
+# separate digits; spaces (not tabs) may sit between number and unit.
+_DIGITS = r"[0-9](?:_?[0-9])*"
+_WHOLE = re.compile(rf"[+-]?{_DIGITS}")
+_WITH_UNIT = re.compile(
+    rf"(?P<number>[+-]?(?:{_DIGITS}(?:\.(?:{_DIGITS})?)?|\.{_DIGITS})"
+    rf"(?:[eE][+-]?{_DIGITS})?) *(?P<unit>B|[KMGT]I?B)",
+    re.IGNORECASE,
+)
+# Larger limits make semgrep-core fail with 'Failed to obtain target files':
+# the value travels as a JSON number and rounds past OCaml's max_int above this.
+MAX_SIZE_BYTES: int = 2**62 - 257
+
+
+def _invalid(value: object) -> str:
+    """Describe a size Semgrep would not accept.
+
+    Args:
+        value: The rejected option value.
+
+    Returns:
+        The error message.
+    """
+    return (
+        f"max_target_bytes {value!r} is not a size Semgrep accepts: use whole "
+        "bytes, or a number with B, KB, MB, GB, TB, KiB, MiB, GiB or TiB, such "
+        "as '1.5MB' or '512KiB'"
+    )
 
 
 def parse_size(value: int | str) -> int:
-    """Read a ``max_target_bytes`` value as Semgrep does.
+    """Read a ``max_target_bytes`` value as the semgrep executable does.
 
     Args:
         value: Bytes as an integer, or a size string such as ``1.5MB``.
+            Surrounding whitespace is ignored, as lintro always stripped it
+            before passing the value on.
 
     Returns:
         The limit in bytes; zero or negative means no limit.
 
     Raises:
-        ValueError: If the value is not a size Semgrep accepts.
+        ValueError: If the value is not a size the semgrep executable accepts.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"Invalid representation for a number of bytes: {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        raise ValueError(_invalid(value))
     if isinstance(value, int):
-        return value
-    # Same steps as semgrep/bytesize.py parse_size: a unit starts at the first
-    # B/K/M/G/T, so '1e6' stays one number.
-    tokens = _UNIT_START.sub(r" \1", value.upper()).split()
-    if len(tokens) == 1:
-        number, unit = tokens[0], ""
-    elif len(tokens) == 2:
-        number, unit = tokens
+        size = value
+    elif _WHOLE.fullmatch(text := value.strip()):
+        size = int(text)
+    elif match := _WITH_UNIT.fullmatch(text):
+        amount = float(match["number"]) * _UNITS[match["unit"].upper()]
+        if not math.isfinite(amount):
+            raise ValueError(_invalid(value))
+        size = int(amount)
     else:
-        number, unit = "", "?"
-    try:
-        amount = float(number) * _UNITS[unit]
-    except (KeyError, ValueError):
-        amount = math.nan
-    if not math.isfinite(amount):
-        raise ValueError(f"Invalid representation for a number of bytes: {value!r}")
-    return int(amount)
+        raise ValueError(_invalid(value))
+    if abs(size) > MAX_SIZE_BYTES:
+        raise ValueError(_invalid(value))
+    return size
 
 
 @dataclass(frozen=True)

@@ -2665,14 +2665,18 @@ for every tool.
 
 **Large files:** Semgrep's `--max-target-bytes` applies only to files Semgrep finds in a
 directory, not to files named on its command line, so lintro applies `max_target_bytes`
-itself and does not pass the flag. It reads the value as Semgrep does: a number,
-optionally followed by `B`, `KB`, `MB`, `GB`, `TB` (powers of 1000) or `KiB`, `MiB`,
-`GiB`, `TiB` (powers of 1024), in any case. A file larger than the limit is left out; a
-file of exactly the limit is scanned. The result then carries a note, shown in the
-summary table and the JSON output, naming the files skipped for size (up to five, then a
-count). When every file is over the limit, Semgrep does not run and the tool is reported
-as skipped. Unset, no file is left out: Semgrep's own 1 MB default never applied to
-files lintro names. To keep particular files out regardless of size, use `exclude`.
+itself and does not pass the flag. It accepts exactly the values the `semgrep`
+executable accepts: whole bytes (`2000`, `1_000`, `-1`), or a number followed by `B`,
+`KB`, `MB`, `GB`, `TB` (powers of 1000) or `KiB`, `MiB`, `GiB`, `TiB` (powers of 1024),
+in any case, where the number may have a fraction or exponent (`1.5MB`, `1e3KB`). A
+fraction or exponent without a unit (`1.5`, `1e6`) is rejected, as Semgrep rejects it. A
+value Semgrep rejects fails the run. A file larger than the limit is left out; a file of
+exactly the limit is scanned. The result then carries a note, shown in the summary table
+and the JSON output, naming the files skipped for size (up to five, then a count). When
+every file is over the limit, Semgrep does not run and the tool is reported as skipped;
+the skip reason also names any symlinks left out. Unset, no file is left out: Semgrep's
+own 1 MB default never applied to files lintro names. To keep particular files out
+regardless of size, use `exclude`.
 
 **Example Usage:**
 

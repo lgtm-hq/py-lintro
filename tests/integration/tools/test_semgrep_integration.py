@@ -6,6 +6,7 @@ They verify the SemgrepPlugin definition, check command, and set_options method.
 
 from __future__ import annotations
 
+import subprocess  # nosec B404 - runs the pinned semgrep for a differential check
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 from assertpy import assert_that
 
+from lintro.tools.semgrep.size_limit import parse_size
 from tests.integration._tools import require_tool
 
 if TYPE_CHECKING:
@@ -401,3 +403,53 @@ def test_max_target_bytes_skips_an_explicit_large_file(
         assert_that(summaries).contains(
             "skipped for size (over 1000 bytes): src/big.py",
         )
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2000", "1_000", "1.5MB", "1e3KB", "1.5", "1e6", " 1KB", "1e20MB"],
+)
+def test_size_grammar_matches_the_semgrep_executable(
+    tmp_path: Path,
+    value: str,
+) -> None:
+    """Lintro accepts a max_target_bytes value exactly when semgrep does.
+
+    The semgrep executable parses the value twice (its OCaml command line,
+    then bytesize.py) and semgrep-core fails past its integer range; lintro's
+    parser must agree with all three, since it no longer passes the flag.
+    Lintro strips surrounding whitespace, as it always did, so ' 1KB' is
+    compared stripped.
+
+    Args:
+        tmp_path: Directory for the scan.
+        value: Size string to compare.
+    """
+    (tmp_path / "rules.yml").write_text(_EVAL_RULE)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("eval('1')\n")
+    native = subprocess.run(  # nosec B603 B607 - fixed argv, pinned tool
+        [
+            "semgrep",
+            "scan",
+            "--json",
+            "--metrics=off",
+            "--config=rules.yml",
+            f"--max-target-bytes={value.strip()}",
+            "src",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    try:
+        parse_size(value)
+        lintro_accepts = True
+    except ValueError:
+        lintro_accepts = False
+
+    assert_that(lintro_accepts).described_as(native.stderr[-400:]).is_equal_to(
+        native.returncode == 0,
+    )

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -25,50 +26,81 @@ from lintro.tools.semgrep.size_limit import (
 )
 from lintro.utils.json_output import serialize_tool_result
 from lintro.utils.summary_tables import print_summary_table
-from lintro.utils.tool_metadata import tool_notes
+from lintro.utils.tool_metadata import ToolNote, tool_notes
 
 
+# Every case was run through the pinned ``semgrep scan --max-target-bytes``:
+# the accepted values scan, the rejected ones exit 2 (or 1 for infinity)
+# before or while selecting targets.
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
         (2000, 2000),
         ("2000", 2000),
-        ("1.5MB", 1_500_000),
-        ("1.5mb", 1_500_000),
-        ("512KiB", 524_288),
-        ("2 GiB", 2 * 2**30),
-        ("1TB", 10**12),
-        ("100B", 100),
-        ("1e6", 1_000_000),
         ("1_000", 1000),
         ("+100", 100),
+        ("00", 0),
         ("0", 0),
         (0, 0),
         ("-1", -1),
         (-5, -5),
-        ("1.9", 1),
+        (" 100 ", 100),
+        ("1.5MB", 1_500_000),
+        ("1.5mb", 1_500_000),
+        ("1.5kB", 1500),
+        ("1.5B", 1),
+        ("1 b", 1),
+        ("512KiB", 524_288),
+        ("1Mib", 2**20),
+        ("2 GiB", 2 * 2**30),
+        ("1  MB", 1_000_000),
+        ("1TB", 10**12),
+        ("1e3KB", 1_000_000),
+        ("1.5E+3kb", 1_500_000),
+        ("1e-3KB", 1),
+        (".5KB", 500),
+        ("5.KB", 5000),
+        ("-.5KB", -500),
+        ("1_0KB", 10_000),
+        ("1.95KiB", 1996),
+        ("-1MB", -1_000_000),
+        (2**62 - 257, 2**62 - 257),
     ],
     ids=[
         "int",
         "digits",
-        "decimal_unit",
-        "lowercase_unit",
-        "binary_unit",
-        "space_before_unit",
-        "terabytes",
-        "bytes_unit",
-        "exponent_is_a_number",
         "underscore",
         "plus_sign",
+        "leading_zero",
         "zero_string",
         "zero_int",
         "negative_string",
         "negative_int",
-        "fraction_truncated",
+        "surrounding_space_stripped",
+        "decimal_unit",
+        "lowercase_unit",
+        "mixed_case_unit",
+        "fraction_of_a_byte_truncated",
+        "space_and_lowercase_b",
+        "binary_unit",
+        "binary_unit_lowercase_ib",
+        "space_before_unit",
+        "two_spaces_before_unit",
+        "terabytes",
+        "exponent_with_unit",
+        "signed_exponent_with_unit",
+        "negative_exponent_with_unit",
+        "leading_point",
+        "trailing_point",
+        "negative_fraction",
+        "underscore_with_unit",
+        "binary_fraction_truncated",
+        "negative_with_unit",
+        "largest_accepted",
     ],
 )
-def test_parse_size_matches_semgrep_grammar(value: int | str, expected: int) -> None:
-    """Read every form the pinned Semgrep's ``parse_size`` accepts, as it does.
+def test_parse_size_reads_what_semgrep_accepts(value: int | str, expected: int) -> None:
+    """Read every form the pinned semgrep executable accepts, as it does.
 
     Args:
         value: Option value.
@@ -79,11 +111,77 @@ def test_parse_size_matches_semgrep_grammar(value: int | str, expected: int) -> 
 
 @pytest.mark.parametrize(
     "value",
-    ["1.5XB", "MB", "5 MB B", "", "infMB", "nan", True],
-    ids=["unknown_unit", "unit_only", "three_tokens", "empty", "inf", "nan", "bool"],
+    [
+        "1.5",
+        "1.0",
+        "1e6",
+        "1E6",
+        "-1.5",
+        "1e3",
+        "0x10",
+        "0b1",
+        "_1",
+        "1__0",
+        "1_",
+        "1.5_KB",
+        "1._5KB",
+        ".KB",
+        "1.5.5KB",
+        "1\tKB",
+        "1k",
+        "1M",
+        "1KBB",
+        "5 MB B",
+        "MB",
+        "1.5XB",
+        "infKB",
+        "nanMB",
+        "1e400MB",
+        "1e20MB",
+        "9e18B",
+        str(2**62 - 1),
+        10**350,
+        "",
+        True,
+        1.5,
+    ],
+    ids=[
+        "unitless_fraction",
+        "unitless_point_zero",
+        "unitless_exponent",
+        "unitless_upper_exponent",
+        "unitless_negative_fraction",
+        "unitless_small_exponent",
+        "hex",
+        "binary_literal",
+        "leading_underscore",
+        "double_underscore",
+        "trailing_underscore",
+        "underscore_before_unit",
+        "underscore_after_point",
+        "point_only",
+        "two_points",
+        "tab_before_unit",
+        "k_without_b",
+        "m_without_b",
+        "doubled_unit",
+        "three_tokens",
+        "unit_only",
+        "unknown_unit",
+        "infinity",
+        "nan",
+        "overflow_to_infinity",
+        "past_semgrep_core_limit_with_unit",
+        "past_semgrep_core_limit_in_bytes",
+        "max_int_rounds_past_the_limit",
+        "huge_int",
+        "empty",
+        "bool",
+        "float",
+    ],
 )
-def test_parse_size_rejects_what_semgrep_rejects(value: int | str) -> None:
-    """Reject a value Semgrep refuses or cannot turn into bytes.
+def test_parse_size_rejects_what_semgrep_rejects(value: object) -> None:
+    """Reject every value the pinned semgrep executable refuses or fails on.
 
     Args:
         value: Option value.
@@ -158,10 +256,10 @@ def test_note_caps_the_named_files(tmp_path: Path) -> None:
     """
     files, rel = _sized(tmp_path, {f"f{i}.py": 50 for i in range(7)})
 
-    note = size_note(drop_oversized_files(files, rel, 10))
+    found = size_note(drop_oversized_files(files, rel, 10))
+    assert_that(found).is_not_none()
+    note = cast(ToolNote, found)
 
-    assert_that(note).is_not_none()
-    assert note is not None  # narrows for mypy
     assert_that(note.summary).is_equal_to(
         "skipped for size (over 10 bytes): f0.py, f1.py, f2.py, f3.py, f4.py "
         "and 2 more",
@@ -338,3 +436,115 @@ def test_link_to_an_oversized_file_reports_its_target_unscanned(
         "skipped for size (over 1000 bytes): big.py",
         "symlinks not passed to semgrep: alias.py; target not scanned: alias.py",
     )
+
+
+@pytest.mark.parametrize(
+    "limit",
+    ["1.5", "1e6", "bogus", "1e20MB"],
+    ids=["unitless_fraction", "unitless_exponent", "not_a_size", "too_large"],
+)
+def test_unparseable_size_fails_the_run_instead_of_skipping(
+    semgrep_plugin: SemgrepPlugin,
+    project: Path,
+    limit: str,
+) -> None:
+    """Fail on a size Semgrep rejects, as Semgrep did; never skip or pass.
+
+    Setting the option keeps the value, so a YAML value is not dropped with
+    a warning and scanned with no limit. The run then fails before Semgrep
+    starts, and the executor reports the error as a failed tool.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        project: Project with a small and a large file.
+        limit: A value the pinned semgrep executable rejects.
+    """
+    semgrep_plugin.set_options(max_target_bytes=limit)
+    handed: list[list[str]] = []
+
+    with patch.object(
+        semgrep_plugin,
+        "_run_subprocess_result",
+        side_effect=lambda cmd, **_kwargs: handed.append(cmd),
+    ):
+        assert_that(semgrep_plugin.check).raises(ValueError).when_called_with(
+            [str(project)],
+            {},
+        ).contains(f"max_target_bytes {limit!r} is not a size Semgrep accepts")
+
+    assert_that(semgrep_plugin.options["max_target_bytes"]).is_equal_to(limit)
+    assert_that(handed).is_empty()
+
+
+def test_skip_row_keeps_the_symlink_coverage(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """Name the dropped link in the SKIP row when no regular file fits.
+
+    The summary table shows only a skipped tool's reason, so the link's
+    coverage rides in the reason, once, after the size list.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Project root.
+    """
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "big.py").write_text("print(111)\n")
+    (tmp_path / "alias.py").symlink_to("big.py")
+    semgrep_plugin.set_options(max_target_bytes=10)
+
+    result, handed = _scan(semgrep_plugin, tmp_path)
+    table, wire = _rendered(result)
+    reason = (
+        "every file to scan is larger than max_target_bytes (10 bytes); "
+        "not scanned: big.py; symlinks not passed to semgrep: alias.py; "
+        "target not scanned: alias.py"
+    )
+
+    assert_that(handed).is_empty()
+    assert_that(wire).contains_entry({"skip_reason": reason})
+    assert_that(table).contains("SKIP", "target not scanned: alias.py")
+    assert_that(table.count("big.py")).is_equal_to(1)
+    assert_that([n["summary"] for n in tool_notes(result.metadata)]).is_equal_to(
+        [
+            "skipped for size (over 10 bytes): big.py",
+            "symlinks not passed to semgrep: alias.py; target not scanned: alias.py",
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["big.py", "alias.py"],
+    ids=["every_file_oversized", "only_a_symlink"],
+)
+def test_option_conflict_fails_before_any_skip(
+    semgrep_plugin: SemgrepPlugin,
+    project: Path,
+    target: str,
+) -> None:
+    """Fail on metrics=off with auto rules even when nothing would be scanned.
+
+    The conflict is found while the command is built; a skip must not hide it.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        project: Project with a small and a large file.
+        target: The file scanned: over the limit, or a symlink.
+    """
+    (project / "alias.py").symlink_to("big.py")
+    semgrep_plugin.set_options(config="auto", metrics="off", max_target_bytes=1)
+    handed: list[list[str]] = []
+
+    with patch.object(
+        semgrep_plugin,
+        "_run_subprocess_result",
+        side_effect=lambda cmd, **_kwargs: handed.append(cmd),
+    ):
+        assert_that(semgrep_plugin.check).raises(ValueError).when_called_with(
+            [str(project / target)],
+            {},
+        ).contains("metrics=off cannot be combined with config=auto")
+
+    assert_that(handed).is_empty()
