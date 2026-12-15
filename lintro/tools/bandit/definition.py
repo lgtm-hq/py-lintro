@@ -30,7 +30,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.bandit.bandit_issue import BanditIssue
 from lintro.parsers.bandit.bandit_parser import parse_bandit_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.utils.config import load_bandit_config
@@ -234,6 +234,28 @@ class BanditPlugin(BaseToolPlugin):
                 "quiet": False,
             },
             default_timeout=BANDIT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "severity": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+                "confidence": RUN.because(
+                    "a confidence threshold that gates the run is lintro's policy",
+                ),
+                "tests": RULE,
+                "skips": RULE,
+                "profile": RUN.because("selects a named test profile, a rule source"),
+                "configfile": RUN.because(
+                    "selects the native config file the tool loads",
+                ),
+                "baseline": RUN.because(
+                    "a baseline of known findings is a gating input, not a rule",
+                ),
+                "ignore_nosec": RULE,
+                "aggregate": RUN,
+                "verbose": RUN,
+                "quiet": RUN,
+            },
         )
 
     def __post_init__(self) -> None:

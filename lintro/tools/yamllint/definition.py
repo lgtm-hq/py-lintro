@@ -28,7 +28,7 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.yamllint.yamllint_parser import parse_yamllint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -145,6 +145,23 @@ class YamllintPlugin(BaseToolPlugin):
                 "no_warnings": False,
             },
             default_timeout=YAMLLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "format": RUN,
+                "config_file": RUN.because(
+                    "selects the native config file the tool loads",
+                ),
+                "config_data": RULE,
+                "strict": RUN.because(
+                    "whether warnings fail the run is lintro's gating policy",
+                ),
+                "relaxed": RULE.because(
+                    "a rule set; its native spelling is extends: relaxed",
+                ),
+                "no_warnings": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+            },
         )
 
     def set_options(

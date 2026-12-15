@@ -30,7 +30,7 @@ from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.semgrep.semgrep_parser import parse_semgrep_output
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import COMMON_RUN_OPTIONS, ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
 from lintro.rules import resolve_rule_pack, rule_pack_info, validate_rule_packs
 from lintro.tools.core.option_validators import (
@@ -508,14 +508,30 @@ class SemgrepPlugin(BaseToolPlugin):
                 "quiet": False,
             },
             default_timeout=SEMGREP_DEFAULT_TIMEOUT,
-            run_options=COMMON_RUN_OPTIONS
-            | {
-                "jobs",
-                "rule_timeout",
-                "rule_timeout_threshold",
-                "max_target_bytes",
-                "verbose",
-                "quiet",
+            option_kinds={
+                "timeout": RUN,
+                "config": RUN.because(
+                    "selects the rule source: auto, a registry pack or a file",
+                ),
+                "rule_packs": RUN.because(
+                    "selects packaged rules; set by tools.semgrep.rule_packs",
+                ),
+                "exclude": RUN.because("scopes the files lintro hands the tool"),
+                "include": RUN.because("scopes the files lintro hands the tool"),
+                "severity": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+                "rule_timeout": RUN,
+                "rule_timeout_threshold": RUN,
+                "timeout_threshold": RUN.because("deprecated alias of rule_timeout"),
+                "exclude_rule": no_native_home(
+                    "no semgrep config file can drop a rule from a registry pack",
+                ),
+                "max_target_bytes": RUN,
+                "metrics": RUN,
+                "jobs": RUN,
+                "verbose": RUN,
+                "quiet": RUN,
             },
         )
 

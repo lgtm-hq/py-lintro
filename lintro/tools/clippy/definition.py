@@ -37,7 +37,7 @@ from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.clippy.clippy_issue import ClippyIssue
 from lintro.parsers.clippy.clippy_parser import parse_clippy_diagnostics
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.cargo import (
     CARGO_MANIFEST,
@@ -182,6 +182,9 @@ class ClippyPlugin(BaseToolPlugin):
                 "timeout": CLIPPY_DEFAULT_TIMEOUT,
             },
             default_timeout=CLIPPY_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def _verify_tool_version(

@@ -21,7 +21,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.oxfmt.oxfmt_issue import OxfmtIssue
 from lintro.parsers.oxfmt.oxfmt_parser import parse_oxfmt_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -121,6 +121,21 @@ class OxfmtPlugin(BaseToolPlugin):
                 "verbose_fix_output": False,
             },
             default_timeout=OXFMT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "verbose_fix_output": RUN,
+                "exclude_patterns": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+                "include_venv": RUN.because(
+                    "lintro sets include_venv on every tool from --include-venv after "
+                    "per-tool options, so a tools.<name> value would be "
+                    "overwritten",
+                    cli_only=True,
+                ),
+                "config": RUN.because("selects the native config file the tool loads"),
+                "ignore_path": RUN.because("selects the ignore file, a scope setting"),
+            },
         )
 
     def set_options(

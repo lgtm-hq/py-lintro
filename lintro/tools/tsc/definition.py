@@ -44,7 +44,7 @@ from lintro.parsers.tsc.tsc_parser import (
     extract_missing_modules,
     parse_tsc_output,
 )
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.ts_checker.base import TypeScriptCheckerPlugin
 
@@ -121,6 +121,17 @@ class TscPlugin(TypeScriptCheckerPlugin):
                 "use_project_files": False,
             },
             default_timeout=TSC_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "project": RUN.because(
+                    "selects the tsconfig, which also decides what is compiled",
+                ),
+                "strict": RULE,
+                "skip_lib_check": RULE,
+                "use_project_files": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+            },
         )
 
     def _get_tsc_command(self, cwd: Path | None = None) -> list[str]:

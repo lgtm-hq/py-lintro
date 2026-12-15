@@ -85,6 +85,14 @@ DOC_SPECS: tuple[DocSpec, ...] = (
         "Configuration",
         "setup",
     ),
+    DocSpec(
+        "tool-options.md",
+        "guides",
+        "tool-options",
+        15,
+        "Per-tool options",
+        "setup",
+    ),
     DocSpec("watch-mode.md", "guides", "watch-mode", 20, "Watch mode", "setup"),
     DocSpec(
         "guides/baseline.md",

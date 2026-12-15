@@ -30,7 +30,7 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pylint.pylint_parser import parse_pylint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.utils.option_paths import option_safe_path
 
@@ -301,6 +301,14 @@ class PylintPlugin(BaseToolPlugin):
                 "include": None,
             },
             default_timeout=PYLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "disable": RULE,
+                "enable": RULE,
+                "include": RUN.because(
+                    "scopes pylint's files and the duplicate-code gate",
+                ),
+            },
         )
 
     def set_options(

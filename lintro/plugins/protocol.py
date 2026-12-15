@@ -36,10 +36,12 @@ Example:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from lintro.enums.execution_class import ExecutionClass
+from lintro.enums.option_kind import OptionKind
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 
@@ -91,6 +93,78 @@ COMMON_RUN_OPTIONS = frozenset({"timeout"})
 
 
 @dataclass(frozen=True)
+class OptionSpec:
+    """Classification of one per-tool option (#3676).
+
+    Attributes:
+        kind: Whether lintro or the tool owns the option.
+        reason: One line explaining a judgement call. Required for a rule
+            without a native home and for a ``cli_only`` option.
+        cli_only: The option cannot be set under ``tools.<name>`` even
+            though it is lintro's; it stays reachable through
+            ``--tool-options``. ``reason`` says why.
+    """
+
+    kind: OptionKind
+    reason: str = ""
+    cli_only: bool = False
+
+    def __post_init__(self) -> None:
+        """Require a reason wherever the classification is a judgement call.
+
+        Raises:
+            ValueError: If a reason is missing, or a rule is marked cli_only.
+        """
+        needs_reason = self.cli_only or (
+            self.kind is OptionKind.RULE_WITHOUT_NATIVE_HOME
+        )
+        if needs_reason and not self.reason.strip():
+            raise ValueError(f"a {self.kind} option needs a one-line reason")
+        if self.cli_only and self.kind is OptionKind.RULE:
+            raise ValueError("a rule is never read from tools.<name>")
+
+    @property
+    def applies_from_yaml(self) -> bool:
+        """Report whether ``tools.<name>.<option>`` is forwarded to the plugin.
+
+        Returns:
+            True for run options and rules without a native home, unless the
+            option is ``cli_only``.
+        """
+        return self.kind is not OptionKind.RULE and not self.cli_only
+
+    def because(self, reason: str, *, cli_only: bool = False) -> OptionSpec:
+        """Return this classification with the reason for a judgement call.
+
+        Args:
+            reason: One line saying why the option was classified this way.
+            cli_only: Keep the option out of ``tools.<name>``.
+
+        Returns:
+            A copy carrying the reason.
+        """
+        return replace(self, reason=reason, cli_only=cli_only)
+
+
+def no_native_home(reason: str) -> OptionSpec:
+    """Classify a rule that the tool cannot read from any config file.
+
+    Args:
+        reason: One line saying why the tool has no native home for it.
+
+    Returns:
+        A rule kept under ``tools.<name>`` in ``.lintro-config.yaml``.
+    """
+    return OptionSpec(OptionKind.RULE_WITHOUT_NATIVE_HOME, reason)
+
+
+#: A run option that needs no explanation: lintro owns it.
+RUN = OptionSpec(OptionKind.RUN)
+#: A rule that belongs in the tool's own config file.
+RULE = OptionSpec(OptionKind.RULE)
+
+
+@dataclass(frozen=True)
 class ToolDefinition:
     """Metadata describing a Lintro tool.
 
@@ -135,7 +209,11 @@ class ToolDefinition:
         min_version: Minimum required version string.
         default_options: Default tool-specific options.
         default_timeout: Default execution timeout in seconds.
-        run_options: Options accepted under tools.<name> in YAML.
+        run_options: Options accepted under tools.<name> in YAML. Derived
+            from ``option_kinds`` when a plugin classifies its options.
+        option_kinds: Classification of every option the plugin accepts,
+            keyed by option name. Keyword-only. Every builtin tool declares
+            one; a test fails when an option is missing (#3676).
     """
 
     # Identity
@@ -171,15 +249,35 @@ class ToolDefinition:
     default_options: dict[str, object] = field(default_factory=dict)
     default_timeout: int = 30
     run_options: frozenset[str] = COMMON_RUN_OPTIONS
+    option_kinds: Mapping[str, OptionSpec] = field(
+        default_factory=dict,
+        kw_only=True,
+    )
 
     def __post_init__(self) -> None:
-        """Validate tool definition.
+        """Validate tool definition and derive its YAML run options.
 
         Raises:
-            ValueError: If name is empty.
+            ValueError: If name is empty, or ``run_options`` is given next to
+                ``option_kinds``, which then is the only declaration.
         """
         if not self.name:
             raise ValueError("Tool name cannot be empty")
+        if not self.option_kinds:
+            return
+        if self.run_options != COMMON_RUN_OPTIONS:
+            raise ValueError(
+                f"{self.name}: declare run options in option_kinds, " "not run_options",
+            )
+        object.__setattr__(
+            self,
+            "run_options",
+            frozenset(
+                name
+                for name, spec in self.option_kinds.items()
+                if spec.applies_from_yaml
+            ),
+        )
 
     @property
     def is_advisory(self) -> bool:

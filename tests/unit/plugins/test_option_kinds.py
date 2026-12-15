@@ -1,0 +1,178 @@
+"""Every per-tool option is classified as a run option or a rule (#3676)."""
+
+import dataclasses
+import inspect
+from typing import Any
+
+import pytest
+from assertpy import assert_that
+
+from lintro.enums.option_kind import OptionKind
+from lintro.plugins.discovery import discover_builtin_tools
+from lintro.plugins.protocol import (
+    RULE,
+    RUN,
+    OptionSpec,
+    ToolDefinition,
+    no_native_home,
+)
+from lintro.plugins.registry import ToolRegistry
+from lintro.tools.pytest.pytest_config import PytestConfiguration
+from lintro.utils.run_options import CONFIG_SELECTORS
+
+
+def _builtin_tools() -> dict[str, Any]:
+    """Load every builtin plugin.
+
+    Returns:
+        Plugins keyed by registered name.
+    """
+    discover_builtin_tools()
+    return {name: ToolRegistry.get(name) for name in ToolRegistry.get_names()}
+
+
+def _declared_options(tool: Any) -> set[str]:
+    """Collect the options a plugin advertises without a classification.
+
+    Args:
+        tool: Registered plugin.
+
+    Returns:
+        Its ``default_options`` keys and explicit ``set_options`` parameters.
+    """
+    parameters = inspect.signature(tool.set_options).parameters.values()
+    explicit = {
+        parameter.name
+        for parameter in parameters
+        if parameter.kind
+        in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+    }
+    return set(tool.definition.default_options) | explicit
+
+
+def test_every_builtin_option_is_classified() -> None:
+    """Fail when a plugin adds an option without saying who owns it."""
+    unclassified = {
+        f"{name}.{key}"
+        for name, tool in _builtin_tools().items()
+        for key in _declared_options(tool) - set(tool.definition.option_kinds)
+    }
+    assert_that(sorted(unclassified)).is_empty()
+
+
+def test_classified_options_are_accepted_by_the_plugin() -> None:
+    """Reject a classification for an option the plugin cannot receive."""
+    stray = {
+        f"{name}.{key}"
+        for name, tool in _builtin_tools().items()
+        for key in set(tool.definition.option_kinds) - _declared_options(tool)
+        if not any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in inspect.signature(tool.set_options).parameters.values()
+        )
+    }
+    assert_that(sorted(stray)).is_empty()
+
+
+def test_every_pytest_setting_is_classified() -> None:
+    """Cover the pytest settings that arrive through ``**kwargs``."""
+    kinds = _builtin_tools()["pytest"].definition.option_kinds
+    fields = {field.name for field in dataclasses.fields(PytestConfiguration)}
+    assert_that(sorted(fields - set(kinds))).is_empty()
+
+
+def test_config_selectors_are_run_options() -> None:
+    """Keep every verified native-config selector settable under tools.<name>."""
+    tools = _builtin_tools()
+    kinds = {
+        name: tools[name].definition.option_kinds[selector].kind
+        for name, selector in CONFIG_SELECTORS.items()
+    }
+    assert_that(set(kinds.values())).is_equal_to({OptionKind.RUN})
+
+
+def test_yaml_run_options_follow_the_classification() -> None:
+    """Forward exactly the run options and the rules with no native home."""
+    tool = _builtin_tools()["semgrep"]
+    assert_that(sorted(tool.definition.run_options)).contains(
+        "config",
+        "metrics",
+        "exclude_rule",
+        "severity",
+    )
+    assert_that(_builtin_tools()["ruff"].definition.run_options).does_not_contain(
+        "select",
+        "line_length",
+    )
+
+
+def test_definition_derives_run_options_from_option_kinds() -> None:
+    """Leave rules and command-line-only options out of the YAML set."""
+    definition = ToolDefinition(
+        name="probe",
+        description="Probe",
+        option_kinds={
+            "timeout": RUN,
+            "rules": RULE,
+            "ignore": no_native_home("the probe reads no config file"),
+            "deadline": RUN.because("means two things", cli_only=True),
+        },
+    )
+    assert_that(sorted(definition.run_options)).is_equal_to(["ignore", "timeout"])
+
+
+def test_definition_keeps_run_options_for_unclassified_plugins() -> None:
+    """Keep a third-party plugin's own run_options when it classifies nothing."""
+    definition = ToolDefinition(
+        name="probe",
+        description="Probe",
+        run_options=frozenset({"timeout", "jobs"}),
+    )
+    assert_that(sorted(definition.run_options)).is_equal_to(["jobs", "timeout"])
+
+
+def test_definition_rejects_two_declarations() -> None:
+    """Refuse run_options next to option_kinds, which is then the only source."""
+    with pytest.raises(ValueError, match="declare run options in option_kinds"):
+        ToolDefinition(
+            name="probe",
+            description="Probe",
+            run_options=frozenset({"timeout", "jobs"}),
+            option_kinds={"timeout": RUN, "jobs": RUN},
+        )
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"kind": OptionKind.RULE_WITHOUT_NATIVE_HOME},
+        {"kind": OptionKind.RUN, "cli_only": True},
+        {"kind": OptionKind.RULE_WITHOUT_NATIVE_HOME, "reason": "  "},
+    ],
+    ids=["no-native-home", "cli-only", "blank-reason"],
+)
+def test_judgement_calls_need_a_reason(spec: dict[str, Any]) -> None:
+    """Require the one-line reason the issue asks for.
+
+    Args:
+        spec: OptionSpec fields without a usable reason.
+    """
+    with pytest.raises(ValueError, match="needs a one-line reason"):
+        OptionSpec(**spec)
+
+
+def test_rule_is_never_cli_only() -> None:
+    """Refuse a rule marked cli_only, since rules are never read from YAML."""
+    with pytest.raises(ValueError, match="never read from tools"):
+        OptionSpec(OptionKind.RULE, "reason", cli_only=True)
+
+
+def test_reserved_key_collisions_are_recorded() -> None:
+    """Record how the two reserved tools.<name> keys reach their plugins."""
+    tools = _builtin_tools()
+    enabled = tools["idiom-review"].definition.option_kinds["enabled"]
+    rule_packs = tools["semgrep"].definition.option_kinds["rule_packs"]
+    assert_that(enabled.cli_only).is_true()
+    assert_that(enabled.reason).contains("tools.idiom-review.enabled")
+    assert_that(rule_packs.applies_from_yaml).is_true()
+    assert_that(rule_packs.reason).contains("tools.semgrep.rule_packs")

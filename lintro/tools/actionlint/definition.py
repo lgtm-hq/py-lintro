@@ -23,7 +23,7 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.actionlint.actionlint_parser import parse_actionlint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 
 # Constants for Actionlint configuration
@@ -68,6 +68,9 @@ class ActionlintPlugin(BaseToolPlugin):
                 "timeout": ACTIONLINT_DEFAULT_TIMEOUT,
             },
             default_timeout=ACTIONLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def set_options(

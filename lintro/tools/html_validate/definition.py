@@ -47,7 +47,7 @@ from lintro.parsers.html_validate.html_validate_parser import (
     parse_html_validate_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.incomplete_run import (
@@ -344,6 +344,9 @@ class HtmlValidatePlugin(BaseToolPlugin):
                 "timeout": HTML_VALIDATE_DEFAULT_TIMEOUT,
             },
             default_timeout=HTML_VALIDATE_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def doc_url(self, code: str) -> str | None:

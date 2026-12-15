@@ -26,7 +26,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.gitleaks.gitleaks_issue import GitleaksIssue
 from lintro.parsers.gitleaks.gitleaks_parser import parse_gitleaks_output
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -87,6 +87,18 @@ class GitleaksPlugin(BaseToolPlugin):
                 "max_target_megabytes": None,
             },
             default_timeout=GITLEAKS_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "no_git": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+                "baseline_path": RUN.because(
+                    "a baseline of known findings is a gating input, not a rule",
+                ),
+                "redact": RUN,
+                "max_target_megabytes": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+            },
         )
 
     def set_options(

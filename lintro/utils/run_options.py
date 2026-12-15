@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from difflib import get_close_matches
 from typing import Any
 
+from lintro.enums.option_kind import OptionKind
 from lintro.enums.validation_code import ValidationCode
 from lintro.utils.config import _find_pyproject
 
@@ -152,13 +153,47 @@ def _known_option(tool: Any, key: str) -> bool:
     Returns:
         Whether the plugin advertises this option.
     """
-    if key in tool.definition.default_options:
+    if key in tool.definition.default_options or key in _option_kinds(tool):
         return True
     parameter = inspect.signature(tool.set_options).parameters.get(key)
     return parameter is not None and parameter.kind in {
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
         inspect.Parameter.KEYWORD_ONLY,
     }
+
+
+def _option_kinds(tool: Any) -> Mapping[str, Any]:
+    """Return a plugin's option classification, empty when it has none.
+
+    Args:
+        tool: Registered plugin.
+
+    Returns:
+        The plugin's ``option_kinds`` declaration. Values are
+        ``lintro.plugins.protocol.OptionSpec``; ``lintro.utils`` sits below
+        ``lintro.plugins`` and must not import it.
+    """
+    return getattr(tool.definition, "option_kinds", None) or {}
+
+
+def _rule_message(tool: Any, key: str) -> str:
+    """Explain that a rule belongs in the tool's own config.
+
+    Args:
+        tool: Registered plugin.
+        key: Option classified as a rule.
+
+    Returns:
+        A message naming the native config files the tool reads.
+    """
+    name = tool.definition.name
+    native = ", ".join(tool.definition.native_configs[:3])
+    home = f"{name}'s native config ({native})" if native else f"{name}'s config"
+    return (
+        f"a rule, not applied from .lintro-config.yaml. Set it in {home}. "
+        f"--tool-options {name}:{key}=… and [tool.lintro.{name}] still apply "
+        "it for now"
+    )
 
 
 def _ignored_option(tool: Any, key: str) -> tuple[ValidationCode, str, str | None]:
@@ -178,6 +213,16 @@ def _ignored_option(tool: Any, key: str) -> tuple[ValidationCode, str, str | Non
             DEPRECATED_KEYS[key],
         )
     name = tool.definition.name
+    spec = _option_kinds(tool).get(key)
+    if spec is not None and spec.kind is OptionKind.RULE:
+        return ValidationCode.IGNORED_OPTION, _rule_message(tool, key), None
+    if spec is not None and spec.cli_only:
+        return (
+            ValidationCode.IGNORED_OPTION,
+            f"not applied from .lintro-config.yaml: {spec.reason}. "
+            f"Use --tool-options {name}:{key}=… instead",
+            None,
+        )
     if _known_option(tool, key):
         return (
             ValidationCode.IGNORED_OPTION,
@@ -226,14 +271,10 @@ def retired_key_finding(tool: Any, key: str) -> dict[str, str]:
     selector = CONFIG_SELECTORS.get(name)
     if selector is None:
         message += " Remove this key. Use native config discovery where supported."
-    elif selector in tool.definition.run_options:
-        message += f" To choose a config file, set tools.{name}.{selector}."
     else:
-        message += (
-            f" To choose a config file, use {name}'s own '{selector}' option: "
-            f"--tool-options {name}:{selector}=<path> or "
-            f"[tool.lintro.{name}] {selector}."
-        )
+        # Every selector is a classified run option (#3676), so the key it
+        # replaces lives under tools.<name> too.
+        message += f" To choose a config file, set tools.{name}.{selector}."
     return {
         "code": str(ValidationCode.DEPRECATED_OPTION),
         "location": f"tools.{name}.{key}",

@@ -37,7 +37,7 @@ from lintro.parsers.trufflehog.trufflehog_errors import (
 )
 from lintro.parsers.trufflehog.trufflehog_parser import parse_trufflehog_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.argv_batching import argv_cost, chunk_paths
 from lintro.tools.core.option_validators import (
@@ -125,6 +125,20 @@ class TrufflehogPlugin(BaseToolPlugin):
                 "concurrency": None,
             },
             default_timeout=TRUFFLEHOG_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "no_verification": RUN.because(
+                    "controls outbound verification, not detection",
+                ),
+                "results": RUN.because(
+                    "which result types fail the run is lintro's gating policy",
+                ),
+                "config": RUN.because(
+                    "selects the custom detector file, the rule source",
+                ),
+                "exclude_paths": RUN.because("scopes the files lintro hands the tool"),
+                "concurrency": RUN,
+            },
         )
 
     def set_options(
