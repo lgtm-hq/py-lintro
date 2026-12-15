@@ -55,14 +55,14 @@ def _shim(path: Path, body: str) -> Path:
     return path
 
 
-def test_unquoted_store_target_is_followed(tmp_path: Path) -> None:
-    """``exec node /abs/store/...js`` reads the store package, not the sibling."""
+def test_hand_written_unquoted_target_reads_nothing(tmp_path: Path) -> None:
+    """``exec node /abs/store/...js`` is no generated shape: never the sibling."""
     bin_dir = _project_with_sibling(tmp_path)
     store = tmp_path / "store" / "node_modules" / "vue-tsc"
     entry = layouts.write_package(store, version="3.0.0")
     shim = _shim(bin_dir / "vue-tsc", f'exec node {entry} "$@"\n')
 
-    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_equal_to("3.0.0")
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
 
 
 def test_unquoted_missing_target_reads_nothing(tmp_path: Path) -> None:
@@ -74,8 +74,10 @@ def test_unquoted_missing_target_reads_nothing(tmp_path: Path) -> None:
     assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
 
 
-def test_inline_comment_never_names_the_target(tmp_path: Path) -> None:
-    """``true # "...sibling..."`` is a comment; the real target wins."""
+def test_hand_written_shim_with_inline_comment_reads_nothing(
+    tmp_path: Path,
+) -> None:
+    """``true # "...sibling..."`` plus a launch is no generated shape."""
     bin_dir = _project_with_sibling(tmp_path)
     sibling_entry = tmp_path / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js"
     entry = layouts.write_package(tmp_path / "store" / "node_modules" / "vue-tsc")
@@ -84,9 +86,7 @@ def test_inline_comment_never_names_the_target(tmp_path: Path) -> None:
         f'true # "{sibling_entry}"\nexec node "{entry}" "$@"\n',
     )
 
-    version = resolve_npm_package_version(shim, "vue-tsc")
-
-    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
 
 
 @pytest.mark.parametrize(

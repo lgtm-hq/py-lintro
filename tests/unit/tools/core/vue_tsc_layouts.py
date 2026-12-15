@@ -11,10 +11,21 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 #: The vue-tsc release the layouts install.
 VUE_TSC_VERSION = "3.3.14"
+
+#: Verbatim npm/pnpm generator output (see its README).
+GENERATED_SHIMS = (
+    Path(__file__).resolve().parents[4] / "test_samples" / "fixtures" / "npm_shims"
+)
+
+#: Where pnpm stores the fixture's vue-tsc, relative to the project root.
+PNPM_STORE_PACKAGE = Path(
+    "node_modules/.pnpm/vue-tsc@3.3.14_typescript@6.0.3/node_modules/vue-tsc",
+)
 
 #: What ``vue-tsc --version`` prints: the bundled TypeScript's version.
 TYPESCRIPT_VERSION = "6.0.3"
@@ -120,65 +131,51 @@ def npm_global(root: Path) -> Path:
     return _link(root / "bin" / "vue-tsc", entry)
 
 
+def generated_shim(generated: str, name: str, destination: Path) -> Path:
+    """Copy one verbatim generated shim from ``test_samples``.
+
+    Args:
+        generated: Fixture set under ``test_samples/fixtures/npm_shims``.
+        name: Shim file in that set (``vue-tsc``, ``vue-tsc.cmd``, ...).
+        destination: Directory to place it in.
+
+    Returns:
+        The placed, executable shim.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    shim = Path(shutil.copy(GENERATED_SHIMS / generated / name, destination / name))
+    shim.chmod(0o755)
+    return shim
+
+
 def pnpm_shim(root: Path) -> Path:
-    """Lay out a pnpm project: a shell shim and the content-addressed store.
+    """Lay out a pnpm 10 project: its real shell shim and the store.
 
     Args:
         root: Project root.
 
     Returns:
-        ``node_modules/.bin/vue-tsc``, a shell script naming the store path.
+        ``node_modules/.bin/vue-tsc``, the shim pnpm 10.34.10 wrote.
     """
-    store = (
-        root
-        / "node_modules"
-        / ".pnpm"
-        / "vue-tsc@3.3.14_typescript@6.0.3"
-        / "node_modules"
-        / "vue-tsc"
+    write_package(root / PNPM_STORE_PACKAGE)
+    return generated_shim(
+        "pnpm-10.34.10-install",
+        "vue-tsc",
+        root / "node_modules" / ".bin",
     )
-    write_package(store)
-    shim = root / "node_modules" / ".bin" / "vue-tsc"
-    shim.parent.mkdir(parents=True, exist_ok=True)
-    shim.write_text(
-        "#!/bin/sh\n"
-        'basedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")\n'
-        'export NODE_PATH="$basedir/../.pnpm/node_modules"\n'
-        'if [ -x "$basedir/node" ]; then\n'
-        '  exec "$basedir/node"  "$basedir/../.pnpm/vue-tsc@3.3.14_typescript@6.0.3'
-        '/node_modules/vue-tsc/bin/vue-tsc.js" "$@"\n'
-        "else\n"
-        '  exec node  "$basedir/../.pnpm/vue-tsc@3.3.14_typescript@6.0.3'
-        '/node_modules/vue-tsc/bin/vue-tsc.js" "$@"\n'
-        "fi\n",
-        encoding="utf-8",
-    )
-    shim.chmod(0o755)
-    return shim
 
 
 def windows_cmd_shim(root: Path) -> Path:
     r"""Lay out npm's ``.cmd`` shim for a global install on Windows.
 
     Args:
-        root: npm prefix (``%APPDATA%\\npm``).
+        root: npm prefix (``%APPDATA%\npm``).
 
     Returns:
-        ``vue-tsc.cmd``.
+        ``vue-tsc.cmd``, as npm's cmd-shim 9.0.2 writes it.
     """
     write_package(root / "node_modules" / "vue-tsc")
-    shim = root / "vue-tsc.cmd"
-    shim.write_text(
-        "@ECHO off\r\n"
-        "SETLOCAL\r\n"
-        'IF EXIST "%dp0%\\node.exe" (\r\n'
-        '  SET "_prog=%dp0%\\node.exe"\r\n'
-        ")\r\n"
-        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
-        '"%dp0%\\node_modules\\vue-tsc\\bin\\vue-tsc.js" %*\r\n',
-        encoding="utf-8",
-    )
-    return shim
+    return generated_shim("npm-cmd-shim-9.0.2-global", "vue-tsc.cmd", root)
 
 
 def windows_ps1_shim(root: Path) -> Path:
@@ -188,17 +185,11 @@ def windows_ps1_shim(root: Path) -> Path:
         root: Project root.
 
     Returns:
-        ``node_modules/.bin/vue-tsc.ps1``.
+        ``node_modules/.bin/vue-tsc.ps1``, as npm's cmd-shim 9.0.2 writes it.
     """
     write_package(root / "node_modules" / "vue-tsc")
-    shim = root / "node_modules" / ".bin" / "vue-tsc.ps1"
-    shim.parent.mkdir(parents=True, exist_ok=True)
-    shim.write_text(
-        "#!/usr/bin/env pwsh\n"
-        "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n"
-        'if (Test-Path "$basedir/node$exe") {\n'
-        '  & "$basedir/node$exe"  "$basedir/../vue-tsc/bin/vue-tsc.js" $args\n'
-        "}\n",
-        encoding="utf-8",
+    return generated_shim(
+        "npm-cmd-shim-9.0.2-local",
+        "vue-tsc.ps1",
+        root / "node_modules" / ".bin",
     )
-    return shim

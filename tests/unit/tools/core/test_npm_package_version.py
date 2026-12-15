@@ -279,12 +279,12 @@ def test_symlink_to_a_differently_named_package_is_not_read(
     ],
     ids=["sh-hash", "cmd-rem", "cmd-double-colon"],
 )
-def test_commented_out_entry_point_is_ignored(
+def test_hand_written_shim_with_comments_reads_nothing(
     tmp_path: Path,
     shim_name: str,
     body: str,
 ) -> None:
-    """Only a path on an active shim line is followed."""
+    """A hand-written shim is no generated shape, so neither path is read."""
     modules = tmp_path / "node_modules"
     layouts.write_package(modules / "old", version="9.9.9")
     layouts.write_package(modules / "vue-tsc")
@@ -292,9 +292,7 @@ def test_commented_out_entry_point_is_ignored(
     shim.parent.mkdir(parents=True)
     shim.write_text(body, encoding="utf-8")
 
-    version = resolve_npm_package_version(shim, "vue-tsc")
-
-    assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+    assert_that(resolve_npm_package_version(shim, "vue-tsc")).is_none()
 
 
 @posix_only

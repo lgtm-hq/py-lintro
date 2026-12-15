@@ -1,17 +1,16 @@
 """Read the script a package-manager shim launches, without running it (#3758).
 
-Only the shapes real generators emit are recognised: npm's ``cmd-shim`` and
-pnpm's ``@zkochan/cmd-shim`` (cmd-shim 2.1 to 9, @zkochan/cmd-shim 4 to 9),
-each as a POSIX shell script, a Windows ``.cmd`` and a PowerShell ``.ps1``.
-Verbatim generated copies live in ``test_samples/fixtures/npm_shims``. A shim
-is read only from its launch lines (``[exec] <node> <script> "$@"``,
-``<node> <script> %*``, ``& <node> <script> $args``); every other line, such
-as a file test or an ``export``, is ignored. No generator writes a script
-operand split around a quoted variable (``"$basedir"/../x.js``), so that form
-is not recognised either. Every launch line must name the same script, written
-relative to the shim's own directory or as an absolute path. Anything else
-(a launch line of another shape, a variable target, two targets) gives None,
-so an unrecognised shim never reads as some other installation.
+A shim is recognised only when the whole file matches a template of what
+npm's ``cmd-shim`` (2.1.0 to 9.0.2) or pnpm's ``@zkochan/cmd-shim`` (4.3.0 to
+9.0.8) generates, as a POSIX shell script, a Windows ``.cmd`` or a
+PowerShell ``.ps1``. The templates live in ``lintro/tools/
+npm_shim_templates.json``, derived from the verbatim generator output in
+``test_samples/fixtures/npm_shims``. Their only placeholders are the launched
+script's path relative to the shim's directory, ``NODE_PATH`` values and
+pnpm's generation-time target note. Line endings are the only thing
+normalised (CRLF to LF). Any other file, including a generated shim with a
+line added, removed or changed, gives None, so an unrecognised shim never
+reads as some other installation.
 
 Bun writes no text shim: on POSIX its bin entry is a symlink to the package
 script, and on Windows it is a compiled ``.exe``, which :func:`classify`
@@ -23,10 +22,13 @@ module by file path, next to ``npm_package_version.py``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 #: Largest launcher read. Generated shims are a few kilobytes.
 MAX_SHIM_BYTES = 64 * 1024
@@ -45,38 +47,26 @@ _BINARY_MAGIC = (
     b"MZ",
 )
 
-#: ``[exec] <node> <script> "$@"`` in a ``cmd-shim`` shell script (``exec``
-#: since cmd-shim 4; 2 and 3 run Node, then exit with its status).
-_SH_LAUNCH = re.compile(
-    r'^(?:exec +)?(?:"\$PROG_EXE"|"\$basedir/node(?:\.exe)?"|node(?:\.exe)?) +'
-    r'(?P<script>"[^"]+"|[^\s"\']+) +"\$@"$',
-)
+#: The generated-shim templates, beside the tool manifest.
+TEMPLATES_PATH = Path(__file__).resolve().parent.parent / "npm_shim_templates.json"
 
-#: ``<node> <script> %*`` at the end of a ``cmd-shim`` ``.cmd`` line.
-_CMD_LAUNCH = re.compile(
-    r'(?:^|[ &])(?:"%_prog%"|"%~dp0\\node\.exe"|"%dp0%\\node\.exe"|node) +'
-    r'(?P<script>"[^"]+") +%\*$',
-)
-
-#: ``& <node> <script> $args`` in a ``cmd-shim`` ``.ps1``.
-_PS1_LAUNCH = re.compile(
-    r'^(?:\$input \| )?& +(?:"\$basedir/node\$exe"|"node\$exe") +'
-    r'(?P<script>"[^"]+") +\$args$',
-)
-
-#: A whole-line comment: ``REM``/``::`` in ``.cmd``, ``#`` in ``.ps1``.
-_COMMENT = {
-    "cmd": re.compile(r"^(?:::|@?rem(?:\s|$))", re.IGNORECASE),
-    "ps1": re.compile(r"^#"),
-    "sh": re.compile(r"^#"),
+#: Regex for each template placeholder. The script path is captured once and
+#: must repeat verbatim; the others match any text of their line.
+_PLACEHOLDERS = {
+    "{{SCRIPT}}": '(?P<script>[^"\\n]+)',
+    "{{NODE_PATH}}": '[^"\\n$%`]*',
+    "{{TARGET}}": "[^\\n]*",
 }
 
-#: How each shim dialect spells the shim's own directory.
-_DIR_TOKENS = {
-    "sh": ("$basedir_win", "$basedir"),
-    "cmd": ("%~dp0", "%dp0%"),
-    "ps1": ("$basedir",),
-}
+#: Characters that would let the shell or cmd expand the script path.
+_EXPANSIONS = ("$", "%", "`")
+
+
+class _Template(NamedTuple):
+    """One generated shim shape, compiled."""
+
+    pattern: re.Pattern[str]
+    resolves_symlinks: bool
 
 
 class LauncherKind(Enum):
@@ -159,7 +149,7 @@ def shim_entry_point(
     *,
     spelled_dir: Path,
 ) -> Path | None:
-    """Return the one script a generated shim launches.
+    """Return the script a generated shim launches.
 
     Args:
         shim: Resolved shim.
@@ -168,57 +158,78 @@ def shim_entry_point(
             ``%~dp0`` and ``$MyInvocation`` name even through a symlink.
 
     Returns:
-        The absolute script path, or None when the shim is not a recognised
-        generated shape or does not name exactly one placeable script.
+        The absolute script path when the whole file matches a generated
+        template and its script path is a literal relative path; else None.
     """
     suffix = shim.suffix.lower()
-    text = head.decode("utf-8")
-    if suffix in (".cmd", ".bat"):
-        dialect, pattern, marker = "cmd", _CMD_LAUNCH, "%*"
-    elif suffix == ".ps1":
-        dialect, pattern, marker = "ps1", _PS1_LAUNCH, "$args"
-    elif text.startswith("#!/bin/sh\n"):
-        dialect, pattern, marker = "sh", _SH_LAUNCH, '"$@"'
-    else:
-        return None
-    # pnpm's current shim resolves $0 through symlinks before using it.
-    base = shim.parent if dialect == "sh" and "readlink" in text else spelled_dir
-    scripts: set[Path] = set()
-    for raw in text.splitlines():
-        line = raw.strip()
-        if _COMMENT[dialect].match(line):
+    dialect = {".cmd": "cmd", ".bat": "cmd", ".ps1": "ps1"}.get(suffix, "sh")
+    text = head.decode("utf-8").replace("\r\n", "\n")
+    for template in _templates().get(dialect, ()):
+        match = template.pattern.fullmatch(text)
+        if match is None:
             continue
-        if not line.endswith(marker):
-            continue
-        match = pattern.search(line)
-        script = _expand(match.group("script"), dialect, base) if match else None
-        if script is None:
-            return None
-        scripts.add(script)
-    return scripts.pop() if len(scripts) == 1 else None
+        # pnpm's current shim resolves $0 through symlinks first.
+        base = shim.parent if template.resolves_symlinks else spelled_dir
+        return _place(match.group("script"), base)
+    return None
 
 
-def _expand(spelled: str, dialect: str, base: Path) -> Path | None:
-    """Place a launch line's script operand.
+@lru_cache(maxsize=1)
+def _templates() -> dict[str, tuple[_Template, ...]]:
+    """Load and compile the generated-shim templates.
+
+    Returns:
+        Compiled templates per dialect (``sh``, ``cmd``, ``ps1``); empty when
+        the data file cannot be read, so no shim is recognised.
+    """
+    try:
+        data = json.loads(TEMPLATES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        dialect: tuple(
+            _Template(_compile(entry["text"]), bool(entry["resolves_symlinks"]))
+            for entry in entries
+        )
+        for dialect, entries in data["templates"].items()
+    }
+
+
+def _compile(text: str) -> re.Pattern[str]:
+    """Turn one template into a whole-file pattern.
 
     Args:
-        spelled: The operand as written, possibly quoted.
-        dialect: ``sh``, ``cmd`` or ``ps1``.
+        text: Template text with ``{{...}}`` placeholders.
+
+    Returns:
+        A pattern matching the template literally except at placeholders,
+        where the script path must repeat its first capture.
+    """
+    pattern = re.escape(text)
+    for placeholder, regex in _PLACEHOLDERS.items():
+        escaped = re.escape(placeholder)
+        if placeholder == "{{SCRIPT}}":
+            pattern = pattern.replace(escaped, regex, 1)
+            regex = "(?P=script)"
+        pattern = pattern.replace(escaped, regex)
+    return re.compile(pattern)
+
+
+def _place(script: str, base: Path) -> Path | None:
+    """Place a template's captured script path.
+
+    Args:
+        script: Path after the shim's directory token and separator.
         base: The shim's directory.
 
     Returns:
-        The absolute script path, or None when the operand is not a script
-        or depends on anything but the shim's directory.
+        The absolute script path, or None when the path is not a script or
+        holds anything the shell or cmd would expand. Checked before any
+        ``..`` is resolved, so an expansion can never be cancelled out.
     """
-    operand = spelled.strip('"')
-    if not operand.lower().endswith(SCRIPT_SUFFIXES):
+    if any(token in script for token in _EXPANSIONS):
         return None
-    for token in _DIR_TOKENS[dialect]:
-        if operand.startswith(token):
-            rest = operand[len(token) :]
-            parts = [part for part in re.split(r"[/\\]", rest) if part]
-            return Path(os.path.normpath(base.joinpath(*parts)))
-    if "$" in operand or "%" in operand:
+    if not script.lower().endswith(SCRIPT_SUFFIXES):
         return None
-    path = Path(operand)
-    return path if path.is_absolute() else None
+    parts = [part for part in re.split(r"[/\\]", script) if part]
+    return Path(os.path.normpath(base.joinpath(*parts)))
