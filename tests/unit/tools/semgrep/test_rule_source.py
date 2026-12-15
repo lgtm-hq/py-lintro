@@ -151,8 +151,27 @@ def test_local_configs_are_probed_only_where_semgrep_runs(tmp_path: Path) -> Non
             [".semgrep/sub/r.yaml", ".semgrep/top.yml"],
         ),
         ({"sub/r.yml": RULE_YAML, ".hidden/x.yml": RULE_YAML}, [".semgrep/"]),
+        (
+            {
+                "settings.yml": "a: 1\n",
+                "top.yml": RULE_YAML,
+                "top.test.yml": "x = 1\n",
+                "top.test.yaml": "x = 1\n",
+                "sub/r.fixed.yml": "x = 1\n",
+                "sub/r.fixed.yaml": "x = 1\n",
+            },
+            [".semgrep/top.yml"],
+        ),
+        ({"r.test.yml": "x = 1\n", "r.fixed.yaml": "x = 1\n"}, ["auto"]),
     ],
-    ids=["settings-only", "empty", "settings-beside-rules", "rules-only"],
+    ids=[
+        "settings-only",
+        "empty",
+        "settings-beside-rules",
+        "rules-only",
+        "settings-beside-rules-and-fixtures",
+        "fixtures-only",
+    ],
 )
 def test_semgrep_dir_without_rules_never_drops_config(
     tmp_path: Path,

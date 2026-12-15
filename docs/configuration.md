@@ -2562,7 +2562,10 @@ and no other source, only the packs run, without registry rules.
 
 A missing or invalid config is never replaced by another ruleset: Semgrep's error fails
 the run. Each result carries a note, shown after the tool's output and in the JSON
-report's `notes`, naming the rule source and any registry rules in use.
+report's `notes`, naming the rule source and any registry or remote rules in use. A rule
+URL is passed to Semgrep exactly as given, but notes, logs and Semgrep's echoed errors
+show only its scheme and host: credentials, path, query and fragment can grant access to
+private rules, so lintro never writes them to a report.
 
 Upgrading: a project with a `.semgrep.yml` or rule files in `.semgrep/` and no `config`
 option used to get the registry `auto` rules. It now gets its own rules instead. Set

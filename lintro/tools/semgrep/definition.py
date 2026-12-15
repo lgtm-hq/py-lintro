@@ -60,6 +60,7 @@ from lintro.tools.semgrep.symlinks import (
     symlink_note,
 )
 from lintro.utils.tool_metadata import with_tool_notes
+from lintro.utils.url_redaction import redact_argv, scrub_urls
 
 # Constants for Semgrep configuration
 SEMGREP_DEFAULT_TIMEOUT: int = 300  # Semgrep needs more time on larger codebases
@@ -731,12 +732,20 @@ class SemgrepPlugin(BaseToolPlugin):
         # propagates, as it always has.
         source = self._rule_source(ctx.cwd)
         prefix = self._build_check_command(files=[], cwd=ctx.cwd, source=source)
-        logger.debug(f"[semgrep] Running: {' '.join(prefix[:10])}... (cwd={ctx.cwd})")
+        # A rule URL can carry credentials or a signed token: only Semgrep's
+        # argv gets it whole; logs and Semgrep's echoed output get the host.
+        shown = " ".join(redact_argv(prefix[:10]))
+        logger.debug(f"[semgrep] Running: {shown}... (cwd={ctx.cwd})")
         runs = run_batches(
             ctx.rel_files,
             prefix=prefix,
             timeout=ctx.timeout,
-            run=lambda cmd, timeout: self._run_semgrep(cmd, timeout, ctx.cwd),
+            run=lambda cmd, timeout: self._run_semgrep(
+                cmd,
+                timeout,
+                ctx.cwd,
+                source.remote_urls,
+            ),
         )
         # A single invocation is classified as it always was; the merged
         # account is needed for batches, and for links' coverage.
@@ -800,6 +809,7 @@ class SemgrepPlugin(BaseToolPlugin):
         cmd: list[str],
         timeout: float,
         cwd: str | None,
+        remote_urls: tuple[str, ...],
     ) -> tuple[int, str]:
         """Run one Semgrep invocation.
 
@@ -807,12 +817,13 @@ class SemgrepPlugin(BaseToolPlugin):
             cmd: Full command line.
             timeout: Seconds the invocation may take.
             cwd: Working directory (the scan project root).
+            remote_urls: Rule URLs to shorten wherever Semgrep echoes them.
 
         Returns:
             The exit status and stripped combined output.
         """
         proc = self._run_subprocess_result(cmd=cmd, timeout=timeout, cwd=cwd)
-        return proc.returncode, proc.output.strip()
+        return proc.returncode, scrub_urls(proc.output.strip(), remote_urls)
 
     def _timeout_message(self, timeout: float) -> str:
         """Describe a scan stopped on its deadline.

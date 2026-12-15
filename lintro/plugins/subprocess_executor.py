@@ -26,6 +26,7 @@ from lintro.utils.npx_call import (
     npx_shell_safe_command,
 )
 from lintro.utils.npx_integrity import NpxExit
+from lintro.utils.url_redaction import redact_argv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -399,7 +400,7 @@ def run_subprocess(
     if stdin is not None and input_bytes is not None:
         raise ValueError("stdin and input_bytes cannot both be given")
 
-    cmd_str = " ".join(cmd[:5]) + ("..." if len(cmd) > 5 else "")
+    cmd_str = " ".join(redact_argv(cmd[:5])) + ("..." if len(cmd) > 5 else "")
     logger.debug(f"Running subprocess: {cmd_str} (timeout={timeout}s, cwd={cwd})")
 
     # Merge custom env with os.environ to preserve PATH, HOME, etc.
@@ -530,7 +531,7 @@ def run_subprocess_streaming(
     """
     validate_subprocess_command(cmd)
 
-    cmd_str = " ".join(cmd[:5]) + ("..." if len(cmd) > 5 else "")
+    cmd_str = " ".join(redact_argv(cmd[:5])) + ("..." if len(cmd) > 5 else "")
     logger.debug(
         f"Running subprocess (streaming): {cmd_str} (timeout={timeout}s, cwd={cwd})",
     )

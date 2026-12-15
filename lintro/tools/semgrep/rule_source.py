@@ -32,6 +32,7 @@ from pathlib import Path
 from lintro.tools.core.option_validators import normalize_str_or_list
 from lintro.utils.option_paths import option_path_value, option_safe_path
 from lintro.utils.tool_metadata import ToolNote
+from lintro.utils.url_redaction import display_url, is_url
 
 SEMGREP_RULES_ENV: str = "SEMGREP_RULES"
 REGISTRY_AUTO: str = "auto"
@@ -41,7 +42,14 @@ LOCAL_CONFIG_DIR: str = ".semgrep"
 # Semgrep's settings file is not a rule file: a directory holding nothing
 # else is not a rule configuration, and passing one that holds it fails.
 _SETTINGS_FILES: frozenset[str] = frozenset({"settings.yml", "settings.yaml"})
-_REGISTRY_PREFIXES: tuple[str, ...] = ("p/", "r/", "s/", "http://", "https://")
+_REGISTRY_PREFIXES: tuple[str, ...] = ("p/", "r/", "s/")
+# Rule test fixtures, which Semgrep's directory loader does not load.
+_FIXTURE_SUFFIXES: tuple[str, ...] = (
+    ".test.yml",
+    ".test.yaml",
+    ".fixed.yml",
+    ".fixed.yaml",
+)
 
 
 class RuleOrigin(StrEnum):
@@ -80,6 +88,15 @@ class RuleSource:
         """
         return REGISTRY_AUTO in self.rules
 
+    @property
+    def remote_urls(self) -> tuple[str, ...]:
+        """The exact rule URLs Semgrep is given, which may carry secrets.
+
+        Returns:
+            Every rule entry and ``--config`` value that is a URL.
+        """
+        return tuple(entry for entry in (*self.rules, *self.configs) if is_url(entry))
+
     def note(self, cwd: str | None) -> ToolNote:
         """Describe the rule source for the result's notes.
 
@@ -89,9 +106,11 @@ class RuleSource:
 
         Returns:
             A note naming the source, its entries, any packs, and whether
-            registry rules are in use.
+            registry or remote rules are in use. A URL is shown by scheme
+            and host only: its userinfo, path, query and fragment can hold
+            credentials or a signed token, and only Semgrep's argv gets them.
         """
-        named = ", ".join(self.rules)
+        named = ", ".join(display_url(rule) for rule in self.rules)
         where = {
             RuleOrigin.LINTRO_CONFIG: f"the lintro config option ({named})",
             RuleOrigin.SEMGREP_RULES: f"{SEMGREP_RULES_ENV} ({named})",
@@ -109,6 +128,9 @@ class RuleSource:
         registry = registry_entries(self.rules, cwd)
         if registry:
             sentences.append(f"Registry rules in use: {', '.join(registry)}.")
+        remote = [display_url(rule) for rule in self.rules if is_url(rule)]
+        if remote:
+            sentences.append(f"Remote rules in use: {', '.join(remote)}.")
         summary = {
             RuleOrigin.LINTRO_CONFIG: "rules: lintro config",
             RuleOrigin.SEMGREP_RULES: f"rules: {SEMGREP_RULES_ENV}",
@@ -122,6 +144,8 @@ class RuleSource:
         }[self.origin]
         if registry and self.origin is not RuleOrigin.SEMGREP_DEFAULT:
             summary += " (registry)"
+        if remote:
+            summary += " (remote)"
         return ToolNote(summary=summary, message=" ".join(sentences))
 
 
@@ -134,7 +158,7 @@ def registry_entries(rules: Sequence[str], cwd: str | None) -> list[str]:
             there is a local file, whatever its prefix.
 
     Returns:
-        ``auto``, ``p/``, ``r/`` and ``s/`` rulesets and URLs, in order.
+        ``auto`` and the ``p/``, ``r/`` and ``s/`` rulesets, in order.
     """
     root = Path(cwd) if cwd is not None else Path.cwd()
     return [
@@ -190,8 +214,10 @@ def _rule_files(directory: Path) -> list[Path]:
         directory: Candidate configuration directory.
 
     Returns:
-        Sorted ``.yml`` and ``.yaml`` files, skipping hidden entries and
-        the top-level settings file; empty when ``directory`` is not one.
+        Sorted ``.yml`` and ``.yaml`` files, skipping hidden entries, rule
+        test fixtures (``*.test.yml``, ``*.fixed.yml`` and their ``.yaml``
+        forms, which Semgrep's directory loader skips) and the top-level
+        settings file; empty when ``directory`` is not one.
     """
     if not directory.is_dir():
         return []
@@ -200,6 +226,7 @@ def _rule_files(directory: Path) -> list[Path]:
         for path in directory.rglob("*")
         if path.suffix in {".yml", ".yaml"}
         and path.is_file()
+        and not path.name.endswith(_FIXTURE_SUFFIXES)
         and not any(part.startswith(".") for part in path.relative_to(directory).parts)
         and not (path.parent == directory and path.name in _SETTINGS_FILES)
     )
