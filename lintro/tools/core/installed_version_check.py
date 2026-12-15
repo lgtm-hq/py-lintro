@@ -35,6 +35,8 @@ from lintro.tools.core.manifest_models import ManifestTool
 from lintro.tools.core.tool_installer import (
     SCRIPT_EXIT_REFUSED,
     ToolInstaller,
+    package_json_source,
+    package_json_version,
     tool_executable,
     versions_equal,
 )
@@ -87,6 +89,12 @@ def probe_on_path(tool: ManifestTool) -> ProbedVersion | None:
         return None
     if executable is None:
         found = None
+    if package_json_source(tool) is not None:
+        # The tool's own package.json, never its --version (#3758).
+        return ProbedVersion(
+            path=found,
+            version=package_json_version(tool, [found] if found else command),
+        )
     try:
         result = subprocess.run(  # nosec B603 - manifest argv, shell=False
             command,

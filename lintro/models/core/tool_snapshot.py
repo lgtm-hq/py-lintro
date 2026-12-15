@@ -88,6 +88,11 @@ class ToolSnapshot:
         probed_at: Original probe time, preserved across subset cache writes.
         probe_failure: Structured cause of a failed probe, when known.
         probe_seconds: Wall-clock seconds a timed-out probe spent, or None.
+        version_source_stamp: Fingerprint of the ``package.json`` the version
+            was read from, for a tool whose version is not asked of the
+            executable (#3758); empty for every other tool. The cache is
+            stale when it changes, which an in-place upgrade behind a shim
+            does without touching the executable.
     """
 
     name: str
@@ -108,6 +113,7 @@ class ToolSnapshot:
     probed_at: float = 0.0
     probe_failure: ProbeFailure | None = None
     probe_seconds: float | None = None
+    version_source_stamp: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the snapshot for JSON cache / API output.
@@ -136,6 +142,7 @@ class ToolSnapshot:
                 None if self.probe_failure is None else str(self.probe_failure)
             ),
             "probe_seconds": self.probe_seconds,
+            "version_source_stamp": self.version_source_stamp,
         }
 
     @classmethod
@@ -165,7 +172,13 @@ class ToolSnapshot:
         for key in ("version", "probe_error", "remediation_hint"):
             if values[key] is not None and not isinstance(values[key], str):
                 raise ValueError(f"{key} must be a string or null")
-        for key in ("name", "binary_path", "min_version", "recommended_version"):
+        for key in (
+            "name",
+            "binary_path",
+            "min_version",
+            "recommended_version",
+            "version_source_stamp",
+        ):
             if not isinstance(values[key], str):
                 raise ValueError(f"{key} must be a string")
         for key in ("binary_mtime", "probed_at"):
@@ -218,6 +231,7 @@ class ToolSnapshot:
                 None if probe_failure is None else ProbeFailure(probe_failure)
             ),
             probe_seconds=None if probe_seconds is None else float(probe_seconds),
+            version_source_stamp=values["version_source_stamp"],
         )
 
     def cache_key_matches(

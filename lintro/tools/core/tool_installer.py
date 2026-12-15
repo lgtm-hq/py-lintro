@@ -65,6 +65,10 @@ from lintro.tools.core.install_strategies.npm_strategy import (
 from lintro.tools.core.install_strategies.package_names import script_tool_name
 from lintro.tools.core.manifest_models import KnownBadVersion
 from lintro.tools.core.node_fallback import REGISTRY_RUNNERS
+from lintro.tools.core.npm_package_version import (
+    package_json_source,
+    package_json_version,
+)
 from lintro.tools.core.tool_registry import ManifestRegistry, ManifestTool
 from lintro.tools.core.update_channels import WRAPPER_PROBE_NAMES
 from lintro.tools.core.version_parsing import (
@@ -144,6 +148,8 @@ __all__ = [
     "ToolInstaller",
     "has_path_separator",
     "is_resolved_command_discoverable",
+    "package_json_source",
+    "package_json_version",
     "resolve_version_command",
 ]
 
@@ -973,6 +979,9 @@ class ToolInstaller:
             and not shutil.which(main_cmd)
         ):
             return None
+        if package_json_source(tool) is not None:
+            # Read from the tool's own package.json, never run (#3758).
+            return package_json_version(tool, command)
 
         try:
             result = subprocess.run(  # nosec B603 - argv is an internally-built list run with shell=False; binary resolved from a known command, no user shell input

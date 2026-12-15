@@ -3942,6 +3942,14 @@ npm install -D vue-tsc
 Vue-tsc uses your project's `tsconfig.json` for configuration. No additional
 configuration is needed for Lintro.
 
+**Version:** lintro requires vue-tsc 3.2.4 or newer (`min_version` in
+`lintro/tools/manifest.src.json`), the release its adapter was added against. It reads
+the installed version from the `package.json` of the `vue-tsc` package the executable
+belongs to, never from `vue-tsc --version`, which prints the bundled TypeScript's
+version instead. When that `package.json` cannot be found or read, `lintro doctor` shows
+vue-tsc as `UNKNOWN`, `lintro check` treats the version as unreadable, and the strict
+post-install check of `install-tools.sh` refuses it.
+
 **Available Options via `--tool-options`:**
 
 | Option              | Type    | Description                                                       |

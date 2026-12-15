@@ -34,6 +34,12 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
+from lintro.enums.tool_name import tool_name_aliases
+from lintro.tools.core.npm_package_version import (
+    package_json_source,
+    resolve_npm_package_version,
+)
+
 # Default timeout for version checks (seconds)
 VERSION_CHECK_TIMEOUT: int = 5
 
@@ -44,6 +50,7 @@ class _ToolProbeInfo:
 
     version_command: tuple[str, ...]
     executable: str | None = None
+    package_json: str | None = None
 
 
 def _get_tool_probe_info() -> dict[str, _ToolProbeInfo] | None:
@@ -61,6 +68,7 @@ def _get_tool_probe_info() -> dict[str, _ToolProbeInfo] | None:
             tool.name: _ToolProbeInfo(
                 version_command=tool.version_command,
                 executable=tool.install_bin,
+                package_json=package_json_source(tool),
             )
             for tool in registry.all_tools(include_dev=True)
             if tool.version_command
@@ -178,7 +186,17 @@ def discover_tool(
             error_message="registry unavailable",
         )
 
-    probe = probe_info_map.get(tool_name)
+    # Manifest keys mix spellings (``vue_tsc``) with plugin names
+    # (``vue-tsc``); a miss would fall back to a generic ``--version`` probe,
+    # which for vue-tsc reports TypeScript's version (#3758).
+    probe = next(
+        (
+            probe_info_map[alias]
+            for alias in tool_name_aliases(tool_name)
+            if alias in probe_info_map
+        ),
+        None,
+    )
     version_cmd = probe.version_command if probe else [tool_name, "--version"]
 
     # Prefer the registry-provided executable (install_bin) over deriving
@@ -220,20 +238,27 @@ def discover_tool(
     version: str | None = None
     probe_ok = False
 
-    try:
-        proc_result = subprocess.run(  # nosec B603 - argv is an internally-built list run with shell=False; binary resolved from a known command, no user shell input
-            version_cmd,
-            capture_output=True,
-            text=True,
-            timeout=VERSION_CHECK_TIMEOUT,
-        )
-        if proc_result.returncode == 0:
-            version = _extract_version(proc_result.stdout or proc_result.stderr)
-            probe_ok = True
-    except subprocess.TimeoutExpired:
-        logger.debug(f"Version check for {tool_name} timed out")
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.debug(f"Failed to get version for {tool_name}: {e}")
+    if probe is not None and probe.package_json is not None:
+        # Read from the tool's own package.json, never run (#3758). The
+        # executable is on PATH; unreadable metadata leaves the version
+        # unknown, as unparseable --version output does for other tools.
+        version = resolve_npm_package_version(path, probe.package_json)
+        probe_ok = True
+    else:
+        try:
+            proc_result = subprocess.run(  # nosec B603 - argv is an internally-built list run with shell=False; binary resolved from a known command, no user shell input
+                version_cmd,
+                capture_output=True,
+                text=True,
+                timeout=VERSION_CHECK_TIMEOUT,
+            )
+            if proc_result.returncode == 0:
+                version = _extract_version(proc_result.stdout or proc_result.stderr)
+                probe_ok = True
+        except subprocess.TimeoutExpired:
+            logger.debug(f"Version check for {tool_name} timed out")
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.debug(f"Failed to get version for {tool_name}: {e}")
 
     discovered = DiscoveredTool(
         name=tool_name,

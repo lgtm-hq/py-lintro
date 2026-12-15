@@ -36,6 +36,7 @@ from lintro.tools.core.manifest_models import (
     ManifestTool,
     ProfileDefinition,
 )
+from lintro.tools.core.npm_package_version import VERSION_SOURCES
 
 # Re-export so existing ``from lintro.tools.core.tool_registry import ManifestTool``
 # continues to work.
@@ -156,6 +157,43 @@ def _parse_companions(
             CompanionPackage(package=item["package"], version=item["version"]),
         )
     return tuple(companions)
+
+
+def _parse_version_source(
+    name: str,
+    install_type: str,
+    raw: object,
+) -> str | None:
+    """Read a tool's ``version_source`` from the manifest (#3758).
+
+    An unknown value fails the load: ignored, it would fall back to running
+    a ``--version`` that reports another package's version.
+
+    Args:
+        name: Tool name, for the error.
+        install_type: The tool's install type.
+        raw: The manifest value.
+
+    Returns:
+        The version source, or None when the entry declares none.
+
+    Raises:
+        ManifestError: If the value is unknown or the tool is not installed
+            from npm.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or raw not in VERSION_SOURCES:
+        raise ManifestError(
+            f"Tool {name!r}: version_source must be one of "
+            f"{sorted(VERSION_SOURCES)}, got {raw!r}",
+        )
+    if install_type != "npm":
+        raise ManifestError(
+            f"Tool {name!r}: version_source {raw!r} needs an npm install, "
+            f"not {install_type!r}",
+        )
+    return str(raw)
 
 
 class ManifestRegistry:
@@ -364,6 +402,11 @@ class ManifestRegistry:
                 str(name),
                 str(install_type),
                 install.get("companions"),
+            ),
+            version_source=_parse_version_source(
+                str(name),
+                str(install_type),
+                entry.get("version_source"),
             ),
         )
 

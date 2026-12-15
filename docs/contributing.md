@@ -247,6 +247,11 @@ version source locally, run `just generate` to refresh them.
 - Each manifest tool entry has `version` (recommended/tested) and optional `min_version`
   (hard parser compatibility floor). If you change a parser, verify whether
   `min_version` must be bumped. Renovate updates `version` only.
+- An npm tool whose `--version` prints another package's version (vue-tsc prints
+  TypeScript's) declares `"version_source": "npm-package-json"` and a `version_command`
+  that names only the executable. Every version check then reads the `version` of the
+  tool's own `package.json` and never runs the tool; the generator and the registry both
+  reject the field on a non-npm tool or with an unknown value.
 
 4. Docs checklist
 

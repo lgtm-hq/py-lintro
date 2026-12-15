@@ -89,7 +89,10 @@ class VueTscPlugin(TypeScriptCheckerPlugin):
             reads_tree=True,
             partitionable=False,
             native_configs=["tsconfig.json", "tsconfig.app.json"],
-            version_command=["vue-tsc", "--version"],
+            # Only the executable: `vue-tsc --version` prints TypeScript's
+            # version, so the version is read from vue-tsc's package.json
+            # (manifest version_source, #3758) and this is never run.
+            version_command=["vue-tsc"],
             min_version=get_min_version(ToolName.VUE_TSC),
             default_options={
                 "timeout": VUE_TSC_DEFAULT_TIMEOUT,

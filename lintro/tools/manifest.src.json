@@ -582,6 +582,7 @@
     },
     {
       "name": "vue_tsc",
+      "min_version": "3.2.4",
       "install": {
         "type": "npm",
         "package": "vue-tsc",
@@ -589,7 +590,8 @@
       },
       "tier": "tools",
       "category": "npm",
-      "version_command": ["bash", "scripts/ci/resolve-vue-tsc-version.sh"],
+      "version_command": ["vue-tsc"],
+      "version_source": "npm-package-json",
       "languages": ["vue"],
       "tags": ["linter", "type_checker"]
     },

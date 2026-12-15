@@ -47,6 +47,7 @@ from .outputs import (
 )
 from .paths import GeneratorPaths
 from .seed import Seed, parse_seed
+from .version_source import validate_version_sources
 
 # Pypi seed packages whose version is read from a requirements*.txt file
 # rather than pyproject.toml. Values are paths relative to the repo root.
@@ -121,6 +122,7 @@ def collect_outputs(seed: Seed, paths: GeneratorPaths) -> tuple[str, str]:
             f"manifest.src.json is not valid JSON: {exc}",
         ) from exc
     validate_known_bad_versions(manifest_src_data)
+    validate_version_sources(manifest_src_data)
     target_versions = build_target_versions(
         manifest_data=manifest_src_data,
         npm_versions=npm_versions,
