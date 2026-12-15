@@ -187,6 +187,7 @@ def _run_verifier(
     monkeypatch: pytest.MonkeyPatch,
     *,
     pin: str,
+    overrides: dict[str, object] | None = None,
 ) -> int:
     """Run the image verifier on a one-tool manifest pinning vue-tsc.
 
@@ -194,6 +195,7 @@ def _run_verifier(
         tmp_path: Directory holding the Bun install under ``bun``.
         monkeypatch: Pytest monkeypatch fixture.
         pin: Version the manifest pins.
+        overrides: Entry keys to replace.
 
     Returns:
         The verifier's exit status.
@@ -208,7 +210,9 @@ def _run_verifier(
     entry = next(tool for tool in source["tools"] if tool["name"] == "vue_tsc")
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
-        json.dumps({"version": 2, "tools": [{**entry, "version": pin}]}),
+        json.dumps(
+            {"version": 2, "tools": [{**entry, **(overrides or {}), "version": pin}]},
+        ),
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -289,3 +293,25 @@ def test_legacy_cached_version_without_stamp_is_reprobed(
 
     assert_that(snapshot.version).is_none()
     assert_that(snapshot.version_unreadable).is_true()
+
+
+@posix_only
+@pytest.mark.parametrize("source", [[], {}], ids=["list", "object"])
+def test_image_verifier_reports_a_non_string_version_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: object,
+) -> None:
+    """An unhashable ``version_source`` is a failed check, not a TypeError."""
+    layouts.bun_global(tmp_path / "bun")
+
+    exit_status = _run_verifier(
+        tmp_path,
+        monkeypatch,
+        pin=layouts.VUE_TSC_VERSION,
+        overrides={"version_source": source},
+    )
+
+    assert_that(exit_status).is_equal_to(1)
+    assert_that(capsys.readouterr().out).contains("unknown version_source")

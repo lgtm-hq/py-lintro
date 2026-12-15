@@ -72,7 +72,8 @@ def read_package_version(
     """
     resolver = load_module(RESOLVER_PATH, "_verify_manifest_npm_package_version")
     source = tool_entry.get("version_source")
-    if source not in resolver.VERSION_SOURCES:
+    # A JSON list or object is unhashable; test the type before membership.
+    if not isinstance(source, str) or source not in resolver.VERSION_SOURCES:
         return 1, f"unknown version_source {source!r}", False
     install = tool_entry.get("install")
     package = install.get("package") if isinstance(install, dict) else None

@@ -19,7 +19,11 @@ from click.testing import CliRunner
 from lintro.cli_utils.commands.versions import versions_command
 from lintro.enums.install_context import InstallContext, PackageManager
 from lintro.enums.tool_status import ToolStatus
-from lintro.tools.core import installed_version_check, runtime_discovery
+from lintro.tools.core import (
+    installed_version_check,
+    runtime_discovery,
+    version_parsing,
+)
 from lintro.tools.core import tool_installer as tool_installer_module
 from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
@@ -327,3 +331,25 @@ def test_versions_json_uses_the_local_install_throughout(
     assert_that(entry["current_version"]).is_equal_to(layouts.VUE_TSC_VERSION)
     assert_that(entry["binary_path"]).is_equal_to(str(project))
     assert_that(entry["advisory"]["update_command"]).does_not_contain("-g")
+
+
+def test_version_is_read_from_the_executable_already_selected(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check reads the install it reported, without a second lookup.
+
+    The lookup answers only once, as an install removed mid-check would; a
+    second lookup would report the tool missing despite the path shown.
+    """
+    answers = [str(project)]
+    monkeypatch.setattr(
+        version_parsing,
+        "_package_json_executable",
+        lambda command, *, cwd: answers.pop() if answers else None,
+    )
+
+    info = check_tool_version("vue-tsc", ["vue-tsc"], append_version=False)
+
+    assert_that(info.binary_path).is_equal_to(str(project))
+    assert_that(info.current_version).is_equal_to(layouts.VUE_TSC_VERSION)

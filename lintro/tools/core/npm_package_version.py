@@ -8,15 +8,15 @@ for its version. Every version check reads the ``package.json`` of the
 package the resolved executable belongs to instead, through
 :func:`resolve_npm_package_version`.
 
-The resolver never runs the executable or a shim. An executable that is a
-symlink, or a text shim (pnpm shell scripts, Windows ``.cmd``/``.ps1``) whose
-active lines name an entry point, is followed to that entry point strictly:
-the package that owns it must be the expected one, or no version is read.
-Only an opaque launcher (Bun's compiled ``.exe``), which names no entry point
-this module can read, falls back to the sibling layouts package managers
-leave beside it. A ``package.json`` counts only when its ``name`` is the
-expected package and its ``version`` is a complete npm semver; anything else
-returns None, which callers report as an unreadable version, never as a pass.
+The resolver never runs the executable or a shim. A JavaScript entry point
+(directly or through symlinks) and a readable text shim (pnpm shell scripts,
+Windows ``.cmd``/``.ps1``) are followed to the one script they launch, and the
+package owning that script must be the expected one, or no version is read.
+Only a compiled launcher (Bun's ``.exe``), which names no script this module
+can read, falls back to the sibling layouts package managers leave beside it.
+A ``package.json`` counts only when its ``name`` is the expected package and
+its ``version`` is a complete npm semver; anything else returns None, which
+callers report as an unreadable version, never as a pass.
 
 This module imports only the standard library: ``scripts/ci/
 verify-manifest-tools.py`` loads it by file path inside images whose own
@@ -53,25 +53,38 @@ _MAX_ANCESTOR_STEPS = 8
 #: hundred bytes; a larger file is a compiled launcher or the entry itself.
 _MAX_SHIM_BYTES = 64 * 1024
 
-#: A quoted script path in a shim, e.g. ``"$basedir/../vue-tsc/bin/x.js"``
-#: (pnpm, npm ``.ps1``) or ``"%dp0%\\..\\vue-tsc\\bin\\x.js"`` (npm ``.cmd``).
-_QUOTED_SCRIPT = re.compile(r"""["']([^"'\r\n]+?\.[cm]?js)["']""")
+#: One shell word of a shim line: double-quoted, single-quoted or bare.
+_SHIM_WORD = re.compile(r""""([^"]*)"|'([^']*)'|([^\s"']+)""")
+
+#: Suffixes of the JavaScript entry point a shim hands to Node.
+_SCRIPT_SUFFIXES = (".js", ".cjs", ".mjs")
+
+#: Leading bytes of compiled executables (ELF, Mach-O, fat Mach-O, PE).
+_BINARY_MAGIC = (
+    b"\x7fELF",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"MZ",
+)
 
 #: Spellings shims use for their own directory.
 _SHIM_DIR_TOKENS = ("${basedir}", "$basedir", "%~dp0", "%dp0%")
 
-#: A shim line that is a comment in sh/PowerShell (``#``) or cmd (``REM``,
-#: ``::``); a path quoted there is never launched.
-_SHIM_COMMENT = re.compile(r"^\s*(?:#|::|@?rem(?:\s|$))", re.IGNORECASE)
+#: A whole-line comment in a cmd shim (``REM``, ``@REM``, ``::``).
+_CMD_COMMENT = re.compile(r"^\s*(?:::|@?rem(?:\s|$))", re.IGNORECASE)
 
 #: A complete npm semver (semver 2.0.0): ``MAJOR.MINOR.PATCH`` with optional
-#: pre-release and build identifiers. ``999``, ``3.4.1+`` and ``v3.4.1`` are
-#: not versions npm publishes, so they are not read as one.
+#: pre-release and build identifiers, ASCII digits only. ``999``, ``3.4.1+``
+#: and ``v3.4.1`` are not versions npm publishes, so they are not read as one.
 _SEMVER = re.compile(
-    r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-    r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
-    r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+    re.ASCII,
 )
 
 
@@ -175,26 +188,28 @@ def resolve_npm_package_json(
     launcher = Path(executable).absolute()
     try:
         target = launcher.resolve(strict=True)
-        unlinked = launcher.parent.resolve(strict=True) / launcher.name
     except (OSError, RuntimeError):
         return None
-    if target != unlinked:
-        # A symlink names its entry point: only the package owning it counts.
+    head = _read_head(target)
+    if head is None:
+        return None
+    if _is_entry_point(target, head):
+        # The executable is (a link to) the script Node runs: only the
+        # package owning it counts.
         return _owning_manifest(target.parent, package_name)
-    entry = _shim_entry_point(target)
-    if entry is not None:
-        # A text shim names its entry point the same way; a sibling install
-        # is never borrowed when that package's metadata is gone, and a shim
-        # whose entry point is gone cannot run at all.
+    if not _is_opaque(head):
+        # A readable shim, symlinked or not, launches exactly one entry
+        # point; anything it does not name unambiguously reads nothing.
+        entry = _shim_entry_point(target, head, shim_dir=launcher.parent)
+        if entry is None:
+            return None
         try:
             launched = entry.resolve(strict=True)
         except (OSError, RuntimeError):
             return None
         return _owning_manifest(launched.parent, package_name)
-    found, foreign = _climb(target.parent, package_name)
-    if found is not None or foreign:
-        return found
-    # An opaque launcher (Bun's .exe) names no entry point lintro can read.
+    # Only a compiled launcher (Bun's .exe) names no entry point lintro can
+    # read, so only it falls back to the layouts installed beside it.
     for candidate in _sibling_layouts(launcher, target, package_name):
         if _manifest_name(candidate) == package_name:
             return candidate
@@ -261,37 +276,6 @@ def package_json_stamp(
     )
 
 
-def _climb(start: Path, package_name: str) -> tuple[Path | None, bool]:
-    """Walk up from *start* to the first ``package.json`` that names a package.
-
-    Args:
-        start: Directory holding the entry point.
-        package_name: Expected package name.
-
-    Returns:
-        ``(manifest, False)`` when the owning package is *package_name*;
-        ``(None, True)`` when it is another installed package (one under a
-        ``node_modules`` directory), so the executable is not the expected
-        tool; ``(None, False)`` when no owner is found before
-        ``node_modules``, the filesystem root or the step limit, or the
-        nearest ``package.json`` is a project's own, which says nothing
-        about a launcher that merely sits inside that project.
-    """
-    directory = start
-    for _ in range(_MAX_ANCESTOR_STEPS):
-        if directory.name == "node_modules":
-            break
-        name = _manifest_name(directory / "package.json")
-        if name == package_name:
-            return directory / "package.json", False
-        if name is not None:
-            return None, "node_modules" in directory.parts
-        if directory.parent == directory:
-            break
-        directory = directory.parent
-    return None, False
-
-
 def _owning_manifest(start: Path, package_name: str) -> Path | None:
     """Return the ``package.json`` of the package owning an entry point.
 
@@ -347,32 +331,105 @@ def _read_manifest(path: Path) -> dict[str, object]:
     return data if isinstance(data, dict) else {}
 
 
-def _shim_entry_point(shim: Path) -> Path | None:
-    """Return the script a text shim launches, without running it.
+def _read_head(path: Path) -> bytes | None:
+    """Read the start of an executable without running it.
 
     Args:
-        shim: Resolved executable.
+        path: Resolved executable.
 
     Returns:
-        The first absolute entry-point path an active (non-comment) line of
-        the shim names, or None for a binary or unreadable file, or a shim
-        naming no entry point lintro can place.
+        Up to :data:`_MAX_SHIM_BYTES` + 1 bytes, or None when unreadable.
     """
     try:
-        with shim.open("rb") as handle:
-            raw = handle.read(_MAX_SHIM_BYTES + 1)
+        with path.open("rb") as handle:
+            return handle.read(_MAX_SHIM_BYTES + 1)
     except OSError:
         return None
-    if len(raw) > _MAX_SHIM_BYTES or b"\0" in raw:
-        return None
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        if _SHIM_COMMENT.match(line):
-            continue
-        for match in _QUOTED_SCRIPT.finditer(line):
-            entry = _expand_shim_path(match.group(1), shim.parent)
-            if entry is not None:
-                return entry
-    return None
+
+
+def _is_entry_point(path: Path, head: bytes) -> bool:
+    """Return whether a file is the JavaScript Node runs, not a launcher.
+
+    Args:
+        path: Resolved executable.
+        head: Its first bytes.
+
+    Returns:
+        True for a ``.js``/``.cjs``/``.mjs`` file or a ``node`` shebang.
+    """
+    if path.suffix.lower() in _SCRIPT_SUFFIXES:
+        return True
+    first_line = head.split(b"\n", 1)[0]
+    return first_line.startswith(b"#!") and b"node" in first_line
+
+
+def _is_opaque(head: bytes) -> bool:
+    """Return whether a launcher is compiled rather than readable text.
+
+    Args:
+        head: The launcher's first bytes.
+
+    Returns:
+        True for executable magic (ELF, Mach-O, PE), a NUL byte, text that is
+        not UTF-8, or a file too large to be a package-manager shim.
+    """
+    if head.startswith(_BINARY_MAGIC) or b"\0" in head:
+        return True
+    if len(head) > _MAX_SHIM_BYTES:
+        return True
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def _active_words(line: str, *, cmd: bool) -> list[str]:
+    """Split one shim line into the words a shell would run.
+
+    Args:
+        line: One line of the shim.
+        cmd: Whether the shim is a Windows ``.cmd``/``.bat`` script.
+
+    Returns:
+        The line's words, without a whole-line or trailing comment.
+    """
+    if cmd and _CMD_COMMENT.match(line):
+        return []
+    words: list[str] = []
+    for match in _SHIM_WORD.finditer(line):
+        bare = match.group(3)
+        if bare is not None and not cmd and bare.startswith("#"):
+            break
+        words.append(next(group for group in match.groups() if group is not None))
+    return words
+
+
+def _shim_entry_point(shim: Path, head: bytes, *, shim_dir: Path) -> Path | None:
+    """Return the one script a text shim launches, without running it.
+
+    Args:
+        shim: Resolved shim.
+        head: Its contents.
+        shim_dir: Directory the shim runs from (its own spelled location,
+            which ``$0``/``%~dp0`` name even through a symlink).
+
+    Returns:
+        The absolute entry point when the shim's active words name exactly
+        one script lintro can place; None when it names none, more than
+        one, or one behind a variable other than the shim's directory.
+    """
+    cmd = shim.suffix.lower() in (".cmd", ".bat")
+    entries: set[Path] = set()
+    for line in head.decode("utf-8").splitlines():
+        for word in _active_words(line, cmd=cmd):
+            if not word.lower().endswith(_SCRIPT_SUFFIXES):
+                continue
+            entry = _expand_shim_path(word, shim_dir)
+            if entry is None:
+                return None
+            entries.add(entry)
+    return entries.pop() if len(entries) == 1 else None
 
 
 def _expand_shim_path(spelled: str, shim_dir: Path) -> Path | None:

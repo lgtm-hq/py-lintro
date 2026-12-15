@@ -681,29 +681,29 @@ def _package_json_executable(
 
 def _read_package_json_version(
     info: ToolVersionInfo,
-    command: list[str],
+    executable: str | None,
     *,
     package: str,
-    cwd: str | Path | None,
+    spelled: str,
 ) -> bool:
     """Record the version an npm tool's own ``package.json`` declares (#3758).
 
     Args:
         info: Result being built; receives the version or the failure.
-        command: Resolved command prefix, or the manifest's bare name.
+        executable: The executable already selected for this check, or None
+            when the tool is not installed.
         package: npm package whose ``package.json`` is read.
-        cwd: Execution directory for project-local resolution.
+        spelled: The command as requested, for the not-installed message.
 
     Returns:
         True when a readable version was recorded. A missing executable is
         a missing binary; metadata that cannot be read is an unreadable
         version, never a pass.
     """
-    executable = _package_json_executable(command, cwd=cwd)
     if executable is None:
         info.probe_failed = True
         info.probe_failure = ProbeFailure.BINARY_MISSING
-        info.error_message = f"{command[0] if command else package} is not installed"
+        info.error_message = f"{spelled} is not installed"
         return False
     info.binary_path = executable
     info.current_version = _readable_version(
@@ -809,6 +809,8 @@ def check_tool_version(
     except (OSError, KeyError, RuntimeError, ValueError):
         pass
 
+    package_executable: str | None = None
+    spelled = command[0] if command else tool_name
     if package_source is not None:
         # One executable for the version, the reported path and the upgrade
         # advice: a project-local install wins over a global one on PATH, as
@@ -833,9 +835,9 @@ def check_tool_version(
             # The tool's own package.json, never its --version (#3758).
             found = _read_package_json_version(
                 info,
-                command,
+                package_executable,
                 package=package_source,
-                cwd=cwd,
+                spelled=spelled,
             )
         else:
             found = _probe_current_version(
