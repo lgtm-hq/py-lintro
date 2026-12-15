@@ -276,9 +276,10 @@ def review_result_to_dict(*, result: ReviewResult) -> dict[str, Any]:
 
     Secret scrubbing is never silent (#3485): ``metadata.scrubbed_files``
     lists each reviewed file whose diff had values replaced by
-    ``[REDACTED]``, with its count, and ``findings_dropped_scrubbed_line``
-    names every finding dropped for reporting that marker as a defect
-    (counted under ``findings_dropped_by_reason.scrubbed_line``).
+    ``[REDACTED]``, with its count (built-in chunks and custom agents
+    alike), and ``findings_dropped_scrubbed_line`` names every finding
+    dropped because its claim rested on that marker, with the title itself
+    scrubbed (counted under ``findings_dropped_by_reason.scrubbed_line``).
 
     Args:
         result: Review result to serialize.
@@ -343,8 +344,8 @@ def review_result_to_dict(*, result: ReviewResult) -> dict[str, Any]:
         # silent; ``outside_diff`` is the count the issue asked for.
         "findings_dropped_by_reason": {
             "outside_diff": result.metadata.diff_gate.outside_diff,
-            # #3485: findings that reported the scrubber's [REDACTED] marker
-            # as the defect; each is also named below.
+            # #3485: findings whose claim rested on the scrubber's
+            # [REDACTED] marker; each is also named below.
             "scrubbed_line": len(result.metadata.diff_gate.scrubbed_line),
         },
         "findings_dropped_scrubbed_line": [

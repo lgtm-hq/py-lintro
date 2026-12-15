@@ -16,13 +16,15 @@ chunk's diff, every parsed finding is classified by its primary location as
 * ``unanchored``: no line at all (``line <= 0``), kept and counted, since a
   whole-file or deleted-file finding has nothing to bound.
 
-A kept finding is then dropped as ``scrubbed_line`` (#3485) when its primary
-line is one the secret scrubber rewrote before the prompt was sent and the
-finding's own text reports the ``[REDACTED]`` marker: the model is then
-reviewing lintro's placeholder, not the author's code. A ``security`` finding
-on such a line is kept (a committed literal credential is a real defect), and
-so is a finding that does not mention the marker. Every such drop is counted
-and named on the counts, never silent.
+A kept finding is then dropped as ``scrubbed_line`` (#3485) when its final
+line (after any re-anchor) is one the secret scrubber rewrote before the
+prompt was sent and its claim depends on the replacement: it calls the line
+undefined, a placeholder, a syntax error or a missing assignment, or makes
+the marker itself its subject. The model then reviewed lintro's placeholder,
+not the author's code. A ``security`` finding is kept (a committed literal
+credential is a real defect), and so is a finding that only quotes the
+scrubbed code while claiming something else (an overwrite, say). Every drop
+is counted and named, with its title scrubbed, never silently.
 
 A finding on a file the chunk's diff does not cover is left alone: scope is
 the path gate's job, and the resume queue may legitimately widen it.
@@ -44,9 +46,8 @@ from loguru import logger
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.enums.suggestion_drop_reason import SuggestionDropReason
 from lintro.ai.review.models.finding_occurrence import FindingOccurrence
-from lintro.ai.review.response_recovery import UNSTRUCTURED_CATEGORY
-from lintro.ai.secrets import REDACTED_MARKER, redacted_line_indices
-from lintro.enums.review_category import ReviewCategory
+from lintro.ai.review.scrubbed_lines import ScrubbedLineDrop, scrubbed_line_drop
+from lintro.ai.secrets import redacted_line_indices
 
 if TYPE_CHECKING:
     from lintro.ai.review.models.review_finding import ReviewFinding
@@ -60,10 +61,6 @@ __all__ = [
     "ScrubbedLineDrop",
     "hunks_from_diff",
 ]
-
-#: The scrubber's marker as it is matched in finding text, without brackets
-#: so a finding that quotes it as ``REDACTED`` still counts.
-_MARKER_WORD = REDACTED_MARKER.strip("[]")
 
 #: Default distance (in lines) within which a finding is re-anchored rather
 #: than dropped; ``ai.review_diff_gate_lines`` overrides it.
@@ -236,25 +233,6 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
 
 
 @dataclass(frozen=True, slots=True)
-class ScrubbedLineDrop:
-    """A finding dropped because it reported the scrubber's marker (#3485).
-
-    Attributes:
-        file: The finding's file.
-        line: The scrubbed line it cited.
-        title: The finding's title.
-    """
-
-    file: str
-    line: int
-    title: str
-
-    def to_dict(self) -> dict[str, str | int]:
-        """Return the drop as a plain mapping for JSON output."""
-        return {"file": self.file, "line": self.line, "title": self.title}
-
-
-@dataclass(frozen=True, slots=True)
 class DiffGateCounts:
     """How many findings the gate touched, by outcome.
 
@@ -265,8 +243,8 @@ class DiffGateCounts:
             changed line of a hunk within ``near_lines``.
         unanchored: Findings kept with no line to bound (``line <= 0``).
         occurrences_dropped: Secondary occurrences dropped as outside.
-        scrubbed_line: Each finding dropped because it reported the
-            ``[REDACTED]`` marker on a scrubbed line as the defect (#3485).
+        scrubbed_line: Each finding dropped because its claim rested on the
+            ``[REDACTED]`` marker on a scrubbed line (#3485).
     """
 
     outside_diff: int = 0
@@ -335,22 +313,18 @@ class DiffGate:
                     title=finding.title,
                 )
                 continue
-            if self._reports_scrubbed_marker(finding=finding):
-                drop = ScrubbedLineDrop(
-                    file=finding.file,
-                    line=finding.line,
-                    title=finding.title,
-                )
+            file_hunks = self.hunks.get(_normalize_path(finding.file))
+            drop = scrubbed_line_drop(
+                finding=finding,
+                scrubbed_lines=(
+                    file_hunks.scrubbed_lines if file_hunks is not None else frozenset()
+                ),
+                line=line,
+            )
+            if drop is not None:
                 self.counts = replace(
                     self.counts,
                     scrubbed_line=(*self.counts.scrubbed_line, drop),
-                )
-                logger.info(
-                    "Dropped finding that reports the secret scrubber's "
-                    "[REDACTED] marker as a defect: {path}:{line} ({title})",
-                    path=finding.file,
-                    line=finding.line,
-                    title=finding.title,
                 )
                 continue
             if verdict == "unanchored":
@@ -391,38 +365,6 @@ class DiffGate:
                 ),
             )
         return tuple(kept)
-
-    def _reports_scrubbed_marker(self, *, finding: ReviewFinding) -> bool:
-        """Return whether a finding reports a scrubbed line's marker as the defect.
-
-        The finding's primary line must be one the scrubber rewrote, and its
-        title, description, cause or failure scenario must name the
-        ``[REDACTED]`` marker. A ``security`` finding is never dropped: a
-        literal credential committed on that line is a real defect. The
-        prose-recovery finding is never dropped either: its body is the
-        model's whole answer.
-
-        Args:
-            finding: A finding that passed the location check.
-
-        Returns:
-            True when the finding should be dropped as ``scrubbed_line``.
-        """
-        category = finding.category.strip().lower()
-        if category in {ReviewCategory.SECURITY, UNSTRUCTURED_CATEGORY}:
-            return False
-        hunks = self.hunks.get(_normalize_path(finding.file))
-        if hunks is None or finding.line not in hunks.scrubbed_lines:
-            return False
-        text = " ".join(
-            (
-                finding.title,
-                finding.description,
-                finding.cause,
-                finding.failure_scenario,
-            ),
-        )
-        return _MARKER_WORD in text.upper()
 
     def _classify(self, *, path: str, line: int) -> tuple[str, int]:
         """Return the verdict for one location and the line to keep it at."""

@@ -39,9 +39,15 @@ from lintro.ai.prompts.review import (
 from lintro.ai.registry import retired_model_error
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.custom_agents import CustomAgentSpec, SelectedCustomAgent
+from lintro.ai.review.diff_gate import hunks_from_diff
 from lintro.ai.review.finding_parser import parse_findings
 from lintro.ai.review.models.review_finding import ReviewFinding
-from lintro.ai.review.prompt_redaction import redact_prompt_text
+from lintro.ai.review.models.scrubbed_file import ScrubbedFile
+from lintro.ai.review.prompt_redaction import redact_prompt_text, scrubbed_files
+from lintro.ai.review.scrubbed_lines import (
+    ScrubbedLineDrop,
+    drop_scrubbed_line_findings,
+)
 from lintro.ai.review.sensitivity import (
     format_strictness_prompt_section,
     resolve_sensitivity_policy,
@@ -79,6 +85,10 @@ class CustomAgentPassResult:
         input_tokens: Prompt tokens consumed by the pass.
         output_tokens: Completion tokens produced by the pass.
         cost_estimate: Estimated USD cost of the pass.
+        scrubbed_files: Files whose scoped diff had secret values replaced
+            by ``[REDACTED]`` in this pass's prompt (#3485).
+        scrubbed_line_drops: Findings dropped because their claim rested on
+            that marker on a scrubbed line (#3485).
     """
 
     agent_name: str
@@ -87,6 +97,8 @@ class CustomAgentPassResult:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_estimate: float = 0.0
+    scrubbed_files: tuple[ScrubbedFile, ...] = ()
+    scrubbed_line_drops: tuple[ScrubbedLineDrop, ...] = ()
 
 
 def scope_diff_to_files(*, unified_diff: str, files: tuple[str, ...]) -> str:
@@ -369,13 +381,14 @@ async def run_custom_agent_passes(
             if on_agent_failed is not None:
                 on_agent_failed(agent.name)
             continue
+        scoped_diff = scope_diff_to_files(
+            unified_diff=context.unified_diff,
+            files=entry.files,
+        )
         prompt = build_custom_agent_prompt(
             agent=agent,
             files=entry.files,
-            diff=scope_diff_to_files(
-                unified_diff=context.unified_diff,
-                files=entry.files,
-            ),
+            diff=scoped_diff,
         )
         logger.info(
             "Running custom review agent {agent} on {count} file(s)",
@@ -409,6 +422,16 @@ async def run_custom_agent_passes(
                 on_agent_failed(agent.name)
             continue
 
+        # #3485: the prompt carried the scrubbed diff, so a finding whose
+        # claim rests on the [REDACTED] marker is dropped and recorded, as
+        # the built-in chunks' diff gate does.
+        findings, drops = drop_scrubbed_line_findings(
+            findings=findings,
+            scrubbed={
+                path: hunks.scrubbed_lines
+                for path, hunks in hunks_from_diff(diff=scoped_diff).items()
+            },
+        )
         result = CustomAgentPassResult(
             agent_name=agent.name,
             findings=findings,
@@ -416,6 +439,8 @@ async def run_custom_agent_passes(
             input_tokens=response.input_tokens,
             output_tokens=response.output_tokens,
             cost_estimate=response.cost_estimate,
+            scrubbed_files=scrubbed_files(diffs=(scoped_diff,), paths=entry.files),
+            scrubbed_line_drops=drops,
         )
         results.append(result)
         if on_pass_complete is not None:

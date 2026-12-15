@@ -1,13 +1,15 @@
 """Scrub credential values, not whole statements (#3485).
 
-A keyed secret keeps its key, separator and quotes, and only a literal value
-is replaced; an assignment from code (an attribute, a call, a name) carries no
-secret and reaches the model unchanged. Credential-shaped values are built at
+A keyed secret keeps its key, separator, quotes and delimiters, and only the
+literal value is replaced; an assignment from code (an attribute, a call, a
+name) carries no secret and reaches the model unchanged, while a credential
+passed inside such code is still found. Credential-shaped values are built at
 runtime so no committed literal trips a secret scanner.
 """
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -24,8 +26,19 @@ from lintro.ai.secrets import (
 from lintro.ai.transcript import TranscriptDirection, TranscriptWriter
 from tests.unit.ai.conftest import MockAIProvider, MockIssue
 
-#: A 30-character API-key-shaped value (letters and digits, no underscore).
-_KEY_VALUE = "ABCDEFGHIJ" + "KLMNOPQRST" + "1234567890"
+#: A seven-character password-shaped value.
+_PW7 = "hun" + "ter" + "2"
+#: A ten-character password-shaped value.
+_PW = _PW7 + "xyz"
+#: A tail that must never survive next to a scrubbed value.
+_TAIL = "rema" + "ining"
+#: A 20-character API-key-shaped run and a 30-character key.
+_KEY20 = "ABCDEFGHIJ" + "KLMNOPQRST"
+_KEY_VALUE = _KEY20 + "1234567890"
+#: An AWS-secret-shaped value with ``/`` in it.
+_AWS_SECRET = "Fake" + "Aws" + "Value/" + "0123456789/" + "notreal"
+#: An AWS-key-id-shaped value.
+_AWS_ID = "ZZZZ" + "FAKEKEYID" + "0123456"
 #: A JWT-shaped dotted value: three generated segments.
 _JWT_VALUE = ".".join(
     (
@@ -55,8 +68,13 @@ _PEM_BODY = "MIIEpAIBAAKCAQEA" + "nqZ2PZnHk1"
         'password = request.form["password"]',
         "    password=parts.password,",
         "connect(password=password_value)",
+        "connect(password=get_user_password_v2())",
         "token = settings.github_access_token_value",
         "password = hunter_two",
+        "password = hidden",
+        'password: str = ""',
+        "api_key: str | None = None",
+        'label = "password: ", other = "x"',
     ],
     ids=[
         "attribute",
@@ -67,8 +85,13 @@ _PEM_BODY = "MIIEpAIBAAKCAQEA" + "nqZ2PZnHk1"
         "subscript-string-key",
         "multiline-kwarg",
         "inline-kwarg",
+        "call-with-digit-in-name",
         "long-dotted-name",
         "bare-identifier",
+        "six-letter-identifier",
+        "annotation-empty-default",
+        "annotation-none-default",
+        "key-inside-another-string",
     ],
 )
 def test_code_expression_reaches_the_model_unchanged(line: str) -> None:
@@ -88,42 +111,44 @@ def test_code_expression_reaches_the_model_unchanged(line: str) -> None:
 @pytest.mark.parametrize(
     ("line", "expected", "secret"),
     [
-        ('password = "hunter2"', 'password = "[REDACTED]"', "hunter2"),
-        ("password = 'hunter2xyz'", "password = '[REDACTED]'", "hunter2xyz"),
+        (f'password = "{_PW7}"', 'password = "[REDACTED]"', _PW7),
+        (f"password = '{_PW}'", "password = '[REDACTED]'", _PW),
         (
-            'password = "correct horse battery staple"',
+            f'password = "correct horse {_PW}"',
             'password = "[REDACTED]"',
-            "horse",
+            _PW,
         ),
+        (f"api_key = '{_KEY_VALUE}'", "api_key = '[REDACTED]'", _KEY_VALUE),
+        (f'    token: "{_KEY_VALUE}",', '    token: "[REDACTED]",', _KEY_VALUE),
         (
-            f"api_key = '{_KEY_VALUE}'",
-            "api_key = '[REDACTED]'",
-            _KEY_VALUE,
-        ),
-        (
-            f'    token: "{_KEY_VALUE}",',
-            '    token: "[REDACTED]",',
-            _KEY_VALUE,
-        ),
-        (
-            "aws_secret_access_key = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'",
+            f"aws_secret_access_key = '{_AWS_SECRET}'",
             "aws_secret_access_key = '[REDACTED]'",
-            "wJalrXUtnFEMI",
+            "notreal",
         ),
         (
-            'password = "hunter2xyz',
-            'password = "[REDACTED]',
-            "hunter2xyz",
+            f'password = "{_PW}\\"{_TAIL}"',
+            'password = "[REDACTED]"',
+            _TAIL,
+        ),
+        (f'password = "{_PW} {_TAIL}', 'password = "[REDACTED]', _TAIL),
+        (f'password = f"{_PW}"', 'password = f"[REDACTED]"', _PW),
+        (
+            f'password: str = "{_PW}"',
+            'password: str = "[REDACTED]"',
+            _PW,
         ),
     ],
     ids=[
-        "short-double-quoted",
+        "seven-char-double-quoted",
         "single-quoted",
         "passphrase-with-spaces",
         "api-key",
         "token-in-mapping",
         "aws-secret",
+        "escaped-quote",
         "unterminated-quote",
+        "f-string-prefix",
+        "annotated-assignment",
     ],
 )
 def test_quoted_literal_keeps_key_and_quotes(
@@ -131,7 +156,7 @@ def test_quoted_literal_keeps_key_and_quotes(
     expected: str,
     secret: str,
 ) -> None:
-    """A quoted literal is replaced inside its quotes; the key stays.
+    """A quoted literal is replaced up to its real closing quote; the key stays.
 
     Args:
         line: A keyed assignment of a quoted literal.
@@ -150,30 +175,40 @@ def test_quoted_literal_keeps_key_and_quotes(
     ("line", "expected"),
     [
         (f"API_KEY={_KEY_VALUE}", "API_KEY=[REDACTED]"),
+        (f"API_KEY={_KEY20}/{_TAIL}", "API_KEY=[REDACTED]"),
         (f"export API_KEY={_KEY_VALUE}", "export API_KEY=[REDACTED]"),
-        ("+DB_PASSWORD=hunter2xyz", "+DB_PASSWORD=[REDACTED]"),
+        (f"+DB_PASSWORD={_PW}", "+DB_PASSWORD=[REDACTED]"),
+        ("+PASSWORD=abcd1234)", "+PASSWORD=[REDACTED]"),
         ("DB_PASSWORD=parts.password", "DB_PASSWORD=[REDACTED]"),
-        ("password: hunter2xyz", "password: [REDACTED]"),
-        ("  - password: hunter2xyz # prod", "  - password: [REDACTED] # prod"),
+        (f"password={_PW}", "password=[REDACTED]"),
+        (f"password: {_PW}", "password: [REDACTED]"),
+        (f"password: correct{_PW} battery {_TAIL}", "password: [REDACTED]"),
+        (f"  - password: {_PW} # prod", "  - password: [REDACTED] # prod"),
         (f"api-key: {_KEY_VALUE}", "api-key: [REDACTED]"),
         ("client_secret: get_it_from_vault", "client_secret: [REDACTED]"),
+        (f"password: {_PW}\r", "password: [REDACTED]\r"),
     ],
     ids=[
         "env",
+        "env-with-slash-suffix",
         "env-export",
         "env-in-diff",
-        "env-dotted-literal",
+        "env-trailing-paren",
+        "env-upper-dotted-literal",
+        "ini-lower",
         "yaml",
+        "yaml-plain-scalar-with-spaces",
         "yaml-list-with-comment",
         "yaml-api-key",
         "yaml-identifier-shaped",
+        "yaml-crlf",
     ],
 )
-def test_env_and_yaml_literals_are_scrubbed(line: str, expected: str) -> None:
-    """An unquoted env or YAML value is a literal whatever its shape.
+def test_env_and_yaml_values_are_scrubbed_whole(line: str, expected: str) -> None:
+    """An env, INI or YAML value is replaced whole, suffix included.
 
     Args:
-        line: One env or YAML line.
+        line: One config line.
         expected: The scrubbed line.
     """
     assert_that(redact_secrets(line)).is_equal_to(expected)
@@ -183,16 +218,24 @@ def test_env_and_yaml_literals_are_scrubbed(line: str, expected: str) -> None:
     ("line", "expected"),
     [
         (f"token = {_KEY_VALUE}", "token = [REDACTED]"),
-        ("aws_access_key_id = AKIAIOSFODNN7EXAMPLE", "aws_access_key_id = [REDACTED]"),
+        (f"aws_access_key_id = {_AWS_ID}", "aws_access_key_id = [REDACTED]"),
         (f"token = {_JWT_VALUE}", "token = [REDACTED]"),
         ("password = 12345678901", "password = [REDACTED]"),
+        (
+            "connect(password=123456, timeout=5)",
+            "connect(password=[REDACTED], timeout=5)",
+        ),
         (
             f"Authorization token: {_KEY_VALUE} rejected",
             "Authorization token: [REDACTED] rejected",
         ),
         (
-            "https://host/?user=a&password=hunter2xyz",
-            "https://host/?user=a&password=[REDACTED]",
+            f"https://host/?password={_PW}&user=alice",
+            "https://host/?password=[REDACTED]&user=alice",
+        ),
+        (
+            f"https://host/?user=a&password={_PW}#frag",
+            "https://host/?user=a&password=[REDACTED]#frag",
         ),
     ],
     ids=[
@@ -200,21 +243,77 @@ def test_env_and_yaml_literals_are_scrubbed(line: str, expected: str) -> None:
         "aws-key-id",
         "jwt-dotted",
         "number",
+        "argument-keeps-comma",
         "error-message",
-        "url-query",
+        "url-query-keeps-next-param",
+        "url-query-keeps-fragment",
     ],
 )
-def test_unquoted_literal_in_code_or_prose_is_scrubbed(
+def test_unquoted_literal_in_code_or_prose_keeps_its_delimiters(
     line: str,
     expected: str,
 ) -> None:
-    """An unquoted value that does not read as a code expression is scrubbed.
+    """An unquoted literal is replaced up to its delimiter, which stays.
 
     Args:
-        line: A keyed value outside a config file.
+        line: A keyed value outside a config line.
         expected: The scrubbed line.
     """
     assert_that(redact_secrets(line)).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f'password = fn(pwd="{_PW}")', 'password = fn(pwd="[REDACTED]")'),
+        (
+            f'token = client.login(password="{_PW}", user=u)',
+            'token = client.login(password="[REDACTED]", user=u)',
+        ),
+    ],
+    ids=["nested-keyword", "nested-in-other-key"],
+)
+def test_credential_inside_kept_code_is_still_found(
+    line: str,
+    expected: str,
+) -> None:
+    """A call kept as code is still scanned, so a keyed argument is scrubbed.
+
+    Args:
+        line: Code whose value is a call.
+        expected: The scrubbed line.
+    """
+    assert_that(redact_secrets(line)).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    ("value", "scrubbed"),
+    [
+        ("hidden", True),
+        ("string", True),
+        ("public", True),
+        ("secret", True),
+        ("passwd", True),
+        ("******", True),
+        ("short", False),
+        ("[REDACTED]", False),
+    ],
+)
+def test_password_threshold_is_six_characters(value: str, scrubbed: bool) -> None:
+    """A quoted password of six characters or more is scrubbed, five is not.
+
+    An existing marker is never scrubbed or counted again.
+
+    Args:
+        value: The quoted value.
+        scrubbed: Whether it is replaced.
+    """
+    line = f'password = "{value}"'
+
+    result, count = count_redactions(line)
+
+    assert_that(result).is_equal_to('password = "[REDACTED]"' if scrubbed else line)
+    assert_that(count).is_equal_to(1 if scrubbed else 0)
 
 
 # -- self-contained tokens: the whole match is replaced ------------------------
@@ -242,9 +341,23 @@ def test_self_contained_token_is_replaced_whole(text: str, expected: str) -> Non
     assert_that(redact_secrets(text)).is_equal_to(expected)
 
 
+def test_pem_block_opened_by_a_keyed_value_is_replaced_whole() -> None:
+    """A PEM block a keyed literal opens never leaves its body behind."""
+    diff = f'+secret = "{_PEM_BEGIN}\n+{_PEM_BODY}\n+{_PEM_END}"\n'
+
+    result, count = count_redactions(diff)
+
+    assert_that(result).is_equal_to('+secret = "[REDACTED]"\n')
+    assert_that(result).does_not_contain(_PEM_BODY)
+    assert_that(count).is_equal_to(1)
+    assert_that(sorted(redacted_line_indices(diff.splitlines()))).is_equal_to(
+        [0, 1, 2],
+    )
+
+
 def test_scrubbing_is_idempotent_and_counts_only_new_replacements() -> None:
     """Scrubbing twice changes nothing more and counts nothing the second time."""
-    text = f'password = "hunter2"\napi_key = "{_KEY_VALUE}"\nx = parts.password\n'
+    text = f'password = "{_PW7}"\napi_key = "{_KEY_VALUE}"\nx = parts.password\n'
 
     once, first_count = count_redactions(text)
     twice, second_count = count_redactions(once)
@@ -262,19 +375,39 @@ def test_redacted_line_indices_marks_single_lines_and_whole_pem_blocks() -> None
         _PEM_BEGIN,
         _PEM_BODY,
         _PEM_END,
-        'password = "hunter2"',
+        f'password = "{_PW7}"',
         "done = True",
     ]
 
     assert_that(sorted(redacted_line_indices(lines))).is_equal_to([1, 2, 3, 4])
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "+password = parts.password\n" * 20_000,
+        "x" * 16_000 + " password = parts.password\n",
+        ("y" * 300 + "_password=parts.password,\n") * 2_000,
+    ],
+    ids=["many-assignments", "long-preceding-line", "long-key-names"],
+)
+def test_scrubbing_scales_linearly(text: str) -> None:
+    """Redaction stays fast on large diffs; the key context scan is bounded.
+
+    Args:
+        text: A large text with many keyed matches.
+    """
+    started = time.perf_counter()
+
+    count_redactions(text)
+
+    assert_that(time.perf_counter() - started).is_less_than(1.0)
+
+
 # -- callers -------------------------------------------------------------------
 
 
-async def test_fix_prompt_keeps_code_assignments_and_scrubs_literals(
-    tmp_path: Path,
-) -> None:
+async def test_fix_prompt_keeps_code_and_scrubs_literals(tmp_path: Path) -> None:
     """The fix prompt (fix.py via fix_context.py) scrubs values, not statements.
 
     Args:
@@ -282,8 +415,8 @@ async def test_fix_prompt_keeps_code_assignments_and_scrubs_literals(
     """
     source = tmp_path / "conn.py"
     source.write_text(
-        'parts = urlsplit(url)\npassword = parts.password\ndefault = "x"\n'
-        'password = "hunter2xyz"\n',
+        "parts = urlsplit(url)\npassword = parts.password\n"
+        f'password = "{_PW}"\nconn = fn(pwd="{_PW7}{_TAIL}")\n',
     )
     issue = MockIssue(file=str(source), line=2, code="E501", message="Line too long")
     provider = MockAIProvider()
@@ -293,19 +426,21 @@ async def test_fix_prompt_keeps_code_assignments_and_scrubs_literals(
     prompt = provider.calls[0]["prompt"]
     assert_that(prompt).contains("password = parts.password")
     assert_that(prompt).contains('password = "[REDACTED]"')
-    assert_that(prompt).does_not_contain("hunter2xyz")
+    assert_that(prompt).contains('conn = fn(pwd="[REDACTED]")')
+    assert_that(prompt).does_not_contain(_PW7)
 
 
-def test_transcript_keeps_code_assignments_and_scrubs_literals(
-    tmp_path: Path,
-) -> None:
+def test_transcript_keeps_code_and_scrubs_literals(tmp_path: Path) -> None:
     """The transcript writer scrubs values, not statements.
 
     Args:
         tmp_path: Temporary workspace.
     """
     writer = TranscriptWriter(workspace_root=tmp_path, command="review", enabled=True)
-    content = f"password = parts.password\napi_key = '{_KEY_VALUE}'\n"
+    content = (
+        f"password = parts.password\napi_key = '{_KEY_VALUE}'\n"
+        f'password = fn(pwd="{_PW}")\n'
+    )
 
     writer.log(
         provider="openai",
@@ -319,4 +454,6 @@ def test_transcript_keeps_code_assignments_and_scrubs_literals(
     text = path.read_text(encoding="utf-8") if path is not None else ""
     assert_that(text).contains("password = parts.password")
     assert_that(text).contains("api_key = '[REDACTED]'")
+    assert_that(text).contains('password = fn(pwd=\\"[REDACTED]\\")')
     assert_that(text).does_not_contain(_KEY_VALUE)
+    assert_that(text).does_not_contain(_PW)
