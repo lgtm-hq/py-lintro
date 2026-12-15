@@ -274,6 +274,13 @@ def review_result_to_dict(*, result: ReviewResult) -> dict[str, Any]:
     severity), so a consumer can tell a chunk-local claim from a calibrated
     severity. The key is always present, so an unaffected run carries ``0``.
 
+    Secret scrubbing is never silent (#3485): ``metadata.scrubbed_files``
+    lists each reviewed file whose diff had values replaced by
+    ``[REDACTED]``, with its count (built-in chunks and custom agents
+    alike), and ``findings_dropped_scrubbed_line`` names every finding
+    dropped because its claim rested on that marker, with the title itself
+    scrubbed (counted under ``findings_dropped_by_reason.scrubbed_line``).
+
     Args:
         result: Review result to serialize.
 
@@ -337,7 +344,13 @@ def review_result_to_dict(*, result: ReviewResult) -> dict[str, Any]:
         # silent; ``outside_diff`` is the count the issue asked for.
         "findings_dropped_by_reason": {
             "outside_diff": result.metadata.diff_gate.outside_diff,
+            # #3485: findings whose claim rested on the scrubber's
+            # [REDACTED] marker; each is also named below.
+            "scrubbed_line": len(result.metadata.diff_gate.scrubbed_line),
         },
+        "findings_dropped_scrubbed_line": [
+            drop.to_dict() for drop in result.metadata.diff_gate.scrubbed_line
+        ],
         "findings_reanchored": result.metadata.diff_gate.reanchored,
         "findings_unanchored": result.metadata.diff_gate.unanchored,
         # #2720: the per-PR questions the chunks reviewed against, and whether

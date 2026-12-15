@@ -80,7 +80,8 @@
       "outside_diff": 0,
       "reanchored": 0,
       "unanchored": 0,
-      "occurrences_dropped": 0
+      "occurrences_dropped": 0,
+      "scrubbed_line": []
     },
     "context_tokens": 0
   },
@@ -165,7 +166,8 @@
       "outside_diff": 0,
       "reanchored": 0,
       "unanchored": 0,
-      "occurrences_dropped": 0
+      "occurrences_dropped": 0,
+      "scrubbed_line": []
     },
     "context_tokens": 0
   }

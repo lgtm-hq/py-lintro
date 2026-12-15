@@ -112,7 +112,7 @@ index 1111111..2222222 100644
 @@ -1,6 +1,9 @@
  from __future__ import annotations
 
-+[REDACTED]"
++API_KEY = "[REDACTED]"
 +
  def is_active(status: str) -> bool:
 -    return status == "active"

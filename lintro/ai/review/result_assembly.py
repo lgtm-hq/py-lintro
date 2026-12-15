@@ -44,6 +44,7 @@ from lintro.ai.review.models.coverage_degradation import (
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.pr_head import no_tree_degradations
+from lintro.ai.review.prompt_redaction import merge_scrubbed_files, scrubbed_files
 from lintro.ai.review.question_pass import question_pass_degradations
 from lintro.ai.review.resume import carried_truncated_paths, records_for_reviewed
 from lintro.ai.review.severity_gate import apply_cross_chunk_guard
@@ -218,6 +219,7 @@ def assemble_review_result(
         ],
     )
     questions = outcome.questions
+    completed_files = {path for item in outcome.partials for path in item.files}
     metadata = ReviewMetadata(
         model=options.provider.model_name,
         provider=options.provider.name,
@@ -251,7 +253,18 @@ def assemble_review_result(
         stopped_reason=outcome.stopped_reason,
         phase_timings=phase_timings,
         custom_agents_run=len(outcome.custom_results),
-        diff_gate=sum((item.diff_gate for item in outcome.partials), DiffGateCounts()),
+        diff_gate=sum(
+            (item.diff_gate for item in outcome.partials),
+            DiffGateCounts(
+                # #3485: custom-agent passes are not hunk-bounded but drop
+                # scrubbed-line findings the same way; their drops join here.
+                scrubbed_line=tuple(
+                    drop
+                    for item in outcome.custom_results
+                    for drop in item.scrubbed_line_drops
+                ),
+            ),
+        ),
         generated_questions=questions.lines if questions else (),
         questions_diff_trimmed=questions.diff_trimmed if questions else False,
         delta_since=plan.delta.since_sha or "",
@@ -290,9 +303,17 @@ def assemble_review_result(
         synthesis=synthesis.outcome if synthesis is not None else None,
         verification=outcome.verification,
         lint_facts_note=options.lint_note,
+        # #3485: which reviewed files reached the model with scrubbed values,
+        # counted on the same text the chunk prompts embedded.
+        scrubbed_files=merge_scrubbed_files(
+            scrubbed_files(
+                diffs=(chunk.read_diff or chunk.diff for chunk in plan.chunks),
+                paths=completed_files,
+            ),
+            *(item.scrubbed_files for item in outcome.custom_results),
+        ),
     )
 
-    completed_files = {path for item in outcome.partials for path in item.files}
     agent_files = {path for item in outcome.custom_results for path in item.files}
     actually_reviewed = tuple(
         path
