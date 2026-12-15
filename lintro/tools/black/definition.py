@@ -8,7 +8,7 @@ across projects.
 from __future__ import annotations
 
 import subprocess  # nosec B404 - used safely with shell disabled
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from loguru import logger
@@ -20,7 +20,6 @@ from lintro.models.core.tool_outcome import (
     Checked,
     FixMeasured,
     FixPartial,
-    FixUnmeasured,
     TimedOut,
     ToolOutcome,
 )
@@ -37,9 +36,11 @@ from lintro.plugins.registry import register_tool
 from lintro.tools.black.check_parts import (
     GroupCheck,
     LineLengthResult,
+    config_failure_result,
     joined_output,
     merge_supplements,
     report_output,
+    supplement_failure_result,
     union_inspected,
 )
 from lintro.tools.black.config_groups import (
@@ -47,13 +48,14 @@ from lintro.tools.black.config_groups import (
     BlackConfigGroup,
     group_by_black_config,
 )
-from lintro.tools.black.fix_pass import run_fix_pass
+from lintro.tools.black.fix_pass import FixPassEnv, run_fix_pass
 from lintro.tools.core.line_length_checker import (
     LineLengthCheckUnavailableError,
     RuffNotFoundError,
     check_line_length_violations,
 )
 from lintro.tools.core.line_length_resolution import (
+    inherited_line_length,
     resolve_line_length,
     unenforced_option_args,
     with_line_length_conflict_note,
@@ -64,6 +66,7 @@ from lintro.tools.core.option_validators import (
     validate_int,
     validate_str,
 )
+from lintro.utils.config import _find_pyproject
 
 # Constants for Black configuration
 BLACK_DEFAULT_TIMEOUT: int = 30
@@ -336,30 +339,40 @@ class BlackPlugin(BaseToolPlugin):
             read is unusable: it is never replaced by a default length.
         """
         resolved = resolve_line_length(self)
+        inherited = inherited_line_length(self)
         try:
             return group_by_black_config(
                 ctx.files,
                 ctx.rel_files,
-                explicit_length=resolved.value if resolved else None,
+                explicit_length=(
+                    None if inherited is not None or not resolved else resolved.value
+                ),
+                inherited_length=inherited,
+                loaded_pyproject=_find_pyproject(),
             )
         except BlackConfigError as error:
-            return ToolResult.from_outcome(
-                ToolOutcome(
-                    execution=Checked(success=False),
-                    accounting=(
-                        FixUnmeasured(
-                            initial=None,
-                            reason="Black configuration unusable; nothing formatted",
-                        )
-                        if fix
-                        else FixPartial()
-                    ),
-                ),
+            return config_failure_result(
                 name=self.definition.name,
-                execution_failed=True,
-                output=error.message(),
+                message=error.message(),
                 cwd=ctx.cwd,
+                fix=fix,
             )
+
+    def _group_args(self, group: BlackConfigGroup) -> list[str]:
+        """Build Black's common arguments for one group.
+
+        Args:
+            group: Files that share one Black configuration.
+
+        Returns:
+            The common arguments, without an inherited ``--line-length`` when
+            the group's own nested configuration must decide the length.
+        """
+        args = self._build_common_args()
+        if group.drop_length_flag and "--line-length" in args:
+            at = args.index("--line-length")
+            del args[at : at + 2]
+        return args
 
     def _check_group(
         self,
@@ -380,7 +393,7 @@ class BlackPlugin(BaseToolPlugin):
         cmd: list[str] = self._get_executable_command(tool_name="black") + ["--check"]
         if self.options.get("_baseline_coverage", False):
             cmd.append("--verbose")
-        cmd.extend(self._build_common_args())
+        cmd.extend(self._group_args(group))
         cmd.extend(group.rel_files)
 
         logger.debug(f"[BlackPlugin] Running: {' '.join(cmd)} (cwd={cwd})")
@@ -437,7 +450,9 @@ class BlackPlugin(BaseToolPlugin):
         for group in groups:
             check = self._check_group(group, ctx.cwd, ctx.timeout)
             if isinstance(check, ToolResult):
-                return check
+                # Completed groups' findings are real; keep them (#3079).
+                done = [i for c in checks for i in (*c.issues, *c.supplement.issues)]
+                return replace(check, issues=done, issues_count=len(done))
             checks.append(check)
         output = joined_output([check.output for check in checks])
         black_issues = [issue for check in checks for issue in check.issues]
@@ -483,9 +498,40 @@ class BlackPlugin(BaseToolPlugin):
             ),
             # The separate E501 subprocess has its own native exclusions.
             uninspected_codes=frozenset({"E501"}),
+            # A skipped supplement measured no E501, so the verify fold must
+            # keep the E501s found before the fix as remaining (#3079).
+            unmeasured_codes=(
+                frozenset({"E501"}) if supplement.skipped else frozenset()
+            ),
             output=result_output,
             issues=all_issues,
             cwd=ctx.cwd,
+        )
+
+    def _fix_env(self, ctx: PreparedExecution, group: BlackConfigGroup) -> FixPassEnv:
+        """Describe how to run and report one native pass over a group.
+
+        Args:
+            ctx: The prepared execution.
+            group: Files that share one Black configuration.
+
+        Returns:
+            The callables and values a fix pass needs.
+        """
+        return FixPassEnv(
+            name=self.definition.name,
+            cwd=ctx.cwd,
+            files=group.rel_files,
+            run=lambda cmd: self._run_subprocess_result(
+                cmd=cmd,
+                timeout=ctx.timeout,
+                cwd=ctx.cwd,
+            ),
+            on_timeout=lambda count: self._handle_timeout_error(
+                ctx.timeout,
+                count,
+                ctx.cwd,
+            ),
         )
 
     def _check_cmd(self, group: BlackConfigGroup) -> list[str]:
@@ -498,7 +544,7 @@ class BlackPlugin(BaseToolPlugin):
             The native command.
         """
         cmd = self._get_executable_command(tool_name="black") + ["--check"]
-        return [*cmd, *self._build_common_args(), *group.rel_files]
+        return [*cmd, *self._group_args(group), *group.rel_files]
 
     def _initial_fix_check(
         self,
@@ -523,11 +569,11 @@ class BlackPlugin(BaseToolPlugin):
         supplements: list[LineLengthResult] = []
         for group in groups:
             check = run_fix_pass(
-                self,
+                self._fix_env(ctx, group),
                 self._check_cmd(group),
-                ctx=ctx,
-                files=group.rel_files,
-                initial_issues=[],
+                # Earlier groups' findings stay in an unmeasured result.
+                initial_issues=black_issues
+                + [issue for done in supplements for issue in done.issues],
                 initial_count=None,
             )
             if isinstance(check, ToolResult):
@@ -545,23 +591,13 @@ class BlackPlugin(BaseToolPlugin):
         issues = black_issues + supplement.issues
         if not supplement.failed:
             return issues, supplement
-        failure_output = "\n".join(
-            filter(None, (joined_output(outputs).rstrip(), supplement.note)),
-        )
-        return ToolResult.from_outcome(
-            ToolOutcome(
-                execution=(
-                    TimedOut(failure_output)
-                    if supplement.timed_out
-                    else Checked(success=False)
-                ),
-                accounting=FixPartial(initial=len(issues)),
-                issues_count=len(issues),
-            ),
+        return supplement_failure_result(
             name=self.definition.name,
-            execution_failed=True,
-            output=failure_output,
+            output="\n".join(
+                filter(None, (joined_output(outputs).rstrip(), supplement.note)),
+            ),
             issues=issues,
+            supplement=supplement,
             cwd=ctx.cwd,
         )
 
@@ -593,16 +629,15 @@ class BlackPlugin(BaseToolPlugin):
             fix_cmd: list[str] = list(self._get_executable_command(tool_name="black"))
             if diff:
                 fix_cmd.append("--diff")
-            fix_cmd.extend([*self._build_common_args(), *group.rel_files])
+            fix_cmd.extend([*self._group_args(group), *group.rel_files])
             logger.debug(f"[BlackPlugin] Fixing: {' '.join(fix_cmd)} (cwd={ctx.cwd})")
             fix_process = run_fix_pass(
-                self,
+                self._fix_env(ctx, group),
                 fix_cmd,
-                ctx=ctx,
-                files=group.rel_files,
                 initial_issues=initial_issues,
                 initial_count=initial_count,
                 check=False,
+                retained=fixed if diff else None,
             )
             if isinstance(fix_process, ToolResult):
                 return fix_process
@@ -610,10 +645,8 @@ class BlackPlugin(BaseToolPlugin):
         remaining: list[BlackIssue] = []
         for group in groups:
             final_process = run_fix_pass(
-                self,
+                self._fix_env(ctx, group),
                 self._check_cmd(group),
-                ctx=ctx,
-                files=group.rel_files,
                 initial_issues=initial_issues,
                 initial_count=initial_count,
                 retained=fixed if diff else None,

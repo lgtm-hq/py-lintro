@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from lintro.models.core.subprocess_result import SubprocessResult
+from lintro.models.core.tool_outcome import (
+    Checked,
+    FixPartial,
+    FixUnmeasured,
+    TimedOut,
+    ToolOutcome,
+)
+from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.black.black_issue import BlackIssue
 
 BLACK_SILENT_EXIT_NOTE: str = (
@@ -100,3 +108,74 @@ class GroupCheck:
     execution_failed: bool
     supplement: LineLengthResult
     inspected: frozenset[str] | None
+
+
+def config_failure_result(
+    *,
+    name: str,
+    message: str,
+    cwd: str | None,
+    fix: bool,
+) -> ToolResult:
+    """Fail a run whose Black configuration cannot be used.
+
+    Args:
+        name: Tool name.
+        message: What is wrong and which file it affects.
+        cwd: Working directory of the run.
+        fix: Whether this is a fix run, which reports unmeasured accounting.
+
+    Returns:
+        An execution failure; nothing was run or formatted.
+    """
+    accounting = (
+        FixUnmeasured(
+            initial=None,
+            reason="Black configuration unusable; nothing formatted",
+        )
+        if fix
+        else FixPartial()
+    )
+    return ToolResult.from_outcome(
+        ToolOutcome(execution=Checked(success=False), accounting=accounting),
+        name=name,
+        execution_failed=True,
+        output=message,
+        cwd=cwd,
+    )
+
+
+def supplement_failure_result(
+    *,
+    name: str,
+    output: str,
+    issues: list[BlackIssue],
+    supplement: LineLengthResult,
+    cwd: str | None,
+) -> ToolResult:
+    """Abort a fix before any write because an E501 measurement failed.
+
+    Args:
+        name: Tool name.
+        output: Black's reports joined with the supplement's note.
+        issues: Findings measured so far, from every group.
+        supplement: The merged supplement that failed.
+        cwd: Working directory of the run.
+
+    Returns:
+        A failed or timed-out result keeping the pre-fix findings.
+    """
+    return ToolResult.from_outcome(
+        ToolOutcome(
+            execution=(
+                TimedOut(output) if supplement.timed_out else Checked(success=False)
+            ),
+            accounting=FixPartial(initial=len(issues)),
+            issues_count=len(issues),
+        ),
+        name=name,
+        execution_failed=True,
+        output=output,
+        issues=issues,
+        cwd=cwd,
+    )

@@ -66,17 +66,27 @@ def _file(directory: Path, name: str = "mod.py") -> str:
     return str(path)
 
 
-def _groups(*files: str, explicit: int | None = None) -> list[tuple[str, int | None]]:
+def _groups(
+    *files: str,
+    explicit: int | None = None,
+    loaded: Path | None = None,
+) -> list[tuple[str, int | None]]:
     """Group files and summarise each group.
 
     Args:
         *files: Absolute file paths.
         explicit: Explicit length handed to Black, or None.
+        loaded: The ``pyproject.toml`` lintro loaded for the run, or None.
 
     Returns:
         ``(config path relative name, line length)`` per group, in order.
     """
-    groups = group_by_black_config(files, files, explicit_length=explicit)
+    groups = group_by_black_config(
+        files,
+        files,
+        explicit_length=explicit,
+        loaded_pyproject=loaded,
+    )
     return [
         (
             "" if g.config is None else str(g.config.parent.name),
@@ -155,10 +165,77 @@ def test_root_only_project_is_one_group(tmp_path: Path) -> None:
     root = _project(tmp_path / "root", "line-length = 100\n")
     files = [_file(root), _file(root / "x"), _file(root / "x" / "y")]
 
+    groups = group_by_black_config(
+        files,
+        files,
+        explicit_length=None,
+        loaded_pyproject=root / "pyproject.toml",
+    )
+
+    assert_that(groups).is_length(1)
+    assert_that(groups[0].files).is_equal_to(files)
+    # The pyproject lintro loaded keeps its long-standing behaviour (#3079):
+    # the supplement is not handed its length.
+    assert_that(groups[0].line_length).is_none()
+
+
+def test_nested_project_differs_from_the_loaded_pyproject(tmp_path: Path) -> None:
+    """Only a config lintro did not load feeds the supplement its length.
+
+    Args:
+        tmp_path: Project directory.
+    """
+    root = _project(tmp_path / "root", "line-length = 110\n")
+    pkg = root / "pkg"
+    pkg.mkdir()
+    (pkg / "pyproject.toml").write_text("[tool.black]\nline-length = 120\n")
+    files = [_file(root), _file(pkg)]
+
+    summary = _groups(*files, loaded=root / "pyproject.toml")
+
+    assert_that(summary).is_equal_to([("root", None), ("pkg", 120)])
+
+
+def test_separate_git_roots_without_config_are_separate_groups(
+    tmp_path: Path,
+) -> None:
+    """Sibling repositories with no ``pyproject.toml`` are not one batch.
+
+    Black finds no config for each file on its own, but run together it would
+    walk up to the parent's ``[tool.black]``, so the E501 pass and Black would
+    disagree about the length.
+
+    Args:
+        tmp_path: Project directory.
+    """
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    (parent / "pyproject.toml").write_text("[tool.black]\nline-length = 110\n")
+    first = _file(_project(parent / "first", None))
+    second = _file(_project(parent / "second", None))
+
+    groups = group_by_black_config(
+        [first, second],
+        [first, second],
+        explicit_length=None,
+    )
+
+    assert_that([g.files for g in groups]).is_equal_to([[first], [second]])
+    assert_that([g.line_length for g in groups]).is_equal_to([None, None])
+
+
+def test_files_in_one_fallback_root_stay_together(tmp_path: Path) -> None:
+    """The root joins the key only to separate roots, not to split one.
+
+    Args:
+        tmp_path: Project directory.
+    """
+    repo = _project(tmp_path / "repo", None)
+    files = [_file(repo / "a"), _file(repo / "b")]
+
     groups = group_by_black_config(files, files, explicit_length=None)
 
     assert_that(groups).is_length(1)
-    assert_that(groups[0].line_length).is_equal_to(100)
     assert_that(groups[0].files).is_equal_to(files)
 
 
@@ -262,6 +339,8 @@ def test_table_that_is_not_a_table_fails_visibly(tmp_path: Path) -> None:
         ("line-length = 99", 99),
         ("line_length = 98", 98),
         ('line-length = "97"', 97),
+        ('line-length = "+100"', 100),
+        ('line-length = " 96 "', 96),
         ("target-version = ['py311']", None),
     ],
 )
@@ -283,11 +362,14 @@ def test_read_line_length_accepts_black_spellings(
     assert_that(read_line_length(config, "x.py")).is_equal_to(expected)
 
 
-def test_user_level_config_applies_when_no_project_config_exists(
+def test_user_level_config_is_read_but_not_fed_to_the_supplement(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no project config, Black reads ``$XDG_CONFIG_HOME/black``.
+
+    Like the loaded root config, it keeps main's behaviour: the supplement is
+    not handed its length.
 
     Args:
         tmp_path: Project directory.
@@ -299,4 +381,4 @@ def test_user_level_config_applies_when_no_project_config_exists(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     repo = _project(tmp_path / "repo", None)
 
-    assert_that(_groups(_file(repo))).is_equal_to([("xdg", 111)])
+    assert_that(_groups(_file(repo))).is_equal_to([("xdg", None)])

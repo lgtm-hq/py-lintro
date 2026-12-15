@@ -208,6 +208,12 @@ class ToolResult:
     # project, so the verify fold may supersede every pre-fix finding (#3366).
     checked_units: UnitCoverage | None = field(default=None, kw_only=True)
 
+    # Codes this run's check could not measure although it answered for the
+    # rest, such as Black's E501 when Ruff was missing. The verify fold keeps
+    # the pre-fix findings with these codes as remaining instead of
+    # superseding them (#3079).
+    unmeasured_codes: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+
     # Issue classes a fix result's fix pass did not attempt because that stage
     # was disabled, such as Ruff lint findings under ``lint_fix=False``. The
     # verify fold leaves their ``fixable`` flag as the parser set it (#3366).

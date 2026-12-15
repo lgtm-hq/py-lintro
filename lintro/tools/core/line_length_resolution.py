@@ -22,6 +22,7 @@ from loguru import logger
 
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.config import _find_pyproject, load_tool_config_from_pyproject
+from lintro.utils.config_priority import INHERITED_LINE_LENGTH_OPTION
 from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
 if TYPE_CHECKING:
@@ -199,6 +200,29 @@ def resolve_line_length(tool: LineLengthTool) -> ResolvedLineLength | None:
     if option is not None and not isinstance(option, bool):
         return ResolvedLineLength(int(str(option)), "line_length option")
     return None
+
+
+def inherited_line_length(tool: LineLengthTool) -> int | None:
+    """Return a ``line_length`` option that only the native config supplied.
+
+    Config loading fills the option from the tool's own ``[tool.<name>]`` in
+    the working directory's ``pyproject.toml`` when nothing else sets it. That
+    is not a request made to lintro: the tool reads the same file itself, so it
+    must not override a nested project's configuration (#3079).
+
+    Args:
+        tool: The tool plugin about to run.
+
+    Returns:
+        The inherited value, or None when ``enforce`` or an explicit option
+        sets the length, or nothing does.
+    """
+    if tool._get_lintro_config().enforce.line_length is not None:
+        return None
+    option = tool.options.get("line_length")
+    if option is None or isinstance(option, bool):
+        return None
+    return int(str(option)) if tool.options.get(INHERITED_LINE_LENGTH_OPTION) else None
 
 
 def unenforced_option_args(tool: LineLengthTool) -> list[str]:

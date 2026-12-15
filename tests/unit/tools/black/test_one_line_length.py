@@ -105,10 +105,7 @@ def _flag_values(command: list[str], flag: str) -> list[str]:
     ("enforce", "option", "black_native", "expected"),
     [
         pytest.param(EnforceConfig(line_length=100), None, None, 100, id="enforce"),
-        # Black reads [tool.black] itself and gets no flag; the E501 pass is
-        # handed the same number (#3079).
-        pytest.param(EnforceConfig(), None, 100, 100, id="native"),
-        pytest.param(EnforceConfig(), None, None, None, id="nothing-set"),
+        pytest.param(EnforceConfig(), None, 100, None, id="native"),
         pytest.param(EnforceConfig(), 110, 100, 110, id="option"),
         pytest.param(EnforceConfig(line_length=100), 100, 100, 100, id="equal"),
         pytest.param(EnforceConfig(line_length=100), 88, 88, 100, id="conflict"),
@@ -131,7 +128,7 @@ def test_supplement_uses_the_length_black_runs_with(
     black_native: int | None,
     expected: int | None,
 ) -> None:
-    """Every E501 pass gets the length Black formats to.
+    """Every E501 pass gets the explicit length Black formats to.
 
     Args:
         black_plugin: Black plugin under test.
@@ -141,8 +138,8 @@ def test_supplement_uses_the_length_black_runs_with(
         enforce: The run's ``enforce`` section.
         option: Black's ``line_length`` option, as config loading fills it.
         black_native: ``[tool.black] line-length``.
-        expected: The one length every E501 pass must use, or None when it
-            reads its own configuration.
+        expected: The one length every pass must use, or None when every
+            pass reads its own configuration.
     """
     target = _project(tmp_path, monkeypatch, black_native)
     if option is not None:
@@ -158,12 +155,9 @@ def test_supplement_uses_the_length_black_runs_with(
     assert_that(result.success).is_true()
     assert_that(lengths).is_not_empty()
     assert_that(set(lengths)).is_equal_to({expected})
-    # Black is handed a flag only for an explicit length; from [tool.black]
-    # alone it reads the file itself.
-    explicit = enforce.line_length is not None or option is not None
     for command in commands:
         assert_that(_flag_values(command, "--line-length")).is_equal_to(
-            [str(expected)] if explicit else [],
+            [] if expected is None else [str(expected)],
         )
         if enforce.target_python:
             assert_that(_flag_values(command, "--target-version")).is_equal_to(
@@ -202,13 +196,15 @@ def test_without_enforce_black_argv_is_unchanged(
 
 
 @pytest.mark.parametrize("action", ["check", "fix"])
-def test_without_any_black_length_supplement_reads_ruff_config(
+@pytest.mark.parametrize("black_native", [None, 120])
+def test_without_enforce_or_option_supplement_reads_ruff_config(
     black_plugin: BlackPlugin,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     action: str,
+    black_native: int | None,
 ) -> None:
-    """With no enforce, option or Black length, nothing passes a length.
+    """With no enforce and no option, nothing passes an explicit length.
 
     Ruff's E501 supplement then reads its own config (a nested
     ``pyproject.toml`` or a ``ruff.toml``) exactly as before #3068.
@@ -218,8 +214,9 @@ def test_without_any_black_length_supplement_reads_ruff_config(
         tmp_path: Project directory.
         monkeypatch: Working-directory isolation.
         action: ``check`` or ``fix``.
+        black_native: ``[tool.black] line-length``.
     """
-    target = _project(tmp_path, monkeypatch, black_native=None)
+    target = _project(tmp_path, monkeypatch, black_native=black_native)
     (tmp_path / "ruff.toml").write_text("line-length = 120\n")
 
     commands, lengths, _ = _run_black(black_plugin, action, target, LintroConfig())

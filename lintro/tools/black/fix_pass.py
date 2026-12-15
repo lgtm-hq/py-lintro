@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import subprocess  # nosec B404 - used safely with shell disabled
-from dataclasses import replace
-from typing import Protocol
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_outcome import Checked, FixUnmeasured, ToolOutcome
@@ -14,44 +14,35 @@ from lintro.parsers.black.black_parser import (
     black_report_parse_failures,
     parse_black_output,
 )
-from lintro.plugins.execution_preparation import PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
 from lintro.tools.black.check_parts import report_output
 
 
-class _BlackRunner(Protocol):
-    """The part of the Black plugin a fix pass runs through."""
+@dataclass(frozen=True)
+class FixPassEnv:
+    """What a native Black pass needs from the plugin that runs it.
 
-    @property
-    def definition(self) -> ToolDefinition:
-        """Return the tool definition."""
-        ...
+    The plugin hands in callables and plain values, so this module never
+    imports the plugin layer.
 
-    def _run_subprocess_result(
-        self,
-        cmd: list[str],
-        timeout: float,
-        cwd: str | None,
-    ) -> SubprocessResult:
-        """Run a native command."""
-        ...
+    Attributes:
+        name: Tool name for a result this pass builds.
+        cwd: Working directory the report's file identities are relative to.
+        files: Exact file arguments passed to Black, relative to ``cwd``.
+        run: Runs a native command with the run's deadline and ``cwd``.
+        on_timeout: Builds the timeout result, given the initial count.
+    """
 
-    def _handle_timeout_error(
-        self,
-        timeout_val: float,
-        initial_count: int | None = None,
-        cwd: str | None = None,
-    ) -> ToolResult:
-        """Build the timeout result."""
-        ...
+    name: str
+    cwd: str | None
+    files: list[str]
+    run: Callable[[list[str]], SubprocessResult]
+    on_timeout: Callable[[int | None], ToolResult]
 
 
 def run_fix_pass(
-    plugin: _BlackRunner,
+    env: FixPassEnv,
     cmd: list[str],
     *,
-    ctx: PreparedExecution,
-    files: list[str],
     initial_issues: list[BlackIssue],
     initial_count: int | None = None,
     check: bool = True,
@@ -60,11 +51,8 @@ def run_fix_pass(
     """Keep incomplete Black passes from certifying inspection or fix counts.
 
     Args:
-        plugin: The Black plugin that runs the command.
+        env: How to run the command and name its files.
         cmd: Native Black command for this pass.
-        ctx: The prepared execution: its timeout is the subprocess deadline and
-            its cwd anchors the report's file identities.
-        files: Exact file arguments passed to Black, relative to cwd.
         initial_issues: Findings retained from a completed initial check.
         initial_count: Initial count, only when its measurement completed.
         check: Whether exit 1 with findings is a legitimate check verdict.
@@ -77,14 +65,10 @@ def run_fix_pass(
     """
     kept = list(initial_issues if retained is None else retained)
     try:
-        process = plugin._run_subprocess_result(
-            cmd=cmd,
-            timeout=ctx.timeout,
-            cwd=ctx.cwd,
-        )
+        process = env.run(cmd)
     except subprocess.TimeoutExpired:
         return replace(
-            plugin._handle_timeout_error(ctx.timeout, initial_count, ctx.cwd),
+            env.on_timeout(initial_count),
             issues_count=len(kept),
             issues=kept,
             initial_issues=initial_issues,
@@ -94,8 +78,8 @@ def run_fix_pass(
     parse_failures = black_report_parse_failures(
         output,
         issues,
-        files=files,
-        cwd=ctx.cwd,
+        files=env.files,
+        cwd=env.cwd,
     )
     execution_failed = not (
         process.success or (check and process.returncode == 1 and bool(issues))
@@ -124,11 +108,11 @@ def run_fix_pass(
             ),
             issues_count=len(kept),
         ),
-        name=plugin.definition.name,
+        name=env.name,
         execution_failed=execution_failed,
         parse_failures_count=parse_failures or None,
         output=output,
         issues=kept,
         initial_issues=initial_issues,
-        cwd=ctx.cwd,
+        cwd=env.cwd,
     )

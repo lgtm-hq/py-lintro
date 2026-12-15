@@ -77,12 +77,15 @@ class BlackConfigGroup:
             the supplement reads its own.
         files: Absolute paths of the files.
         rel_files: The same files as passed to Black, relative to its cwd.
+        drop_length_flag: Whether Black must not be given an inherited
+            ``--line-length``, so it reads this nested project's own value.
     """
 
     config: Path | None
     line_length: int | None
     files: list[str]
     rel_files: list[str]
+    drop_length_flag: bool = False
 
 
 def _user_config() -> Path | None:
@@ -128,31 +131,32 @@ def _marks_black_root(directory: Path) -> bool:
 
 def _config_for_directory(
     directory: Path,
-    cache: dict[Path, Path | None],
-) -> Path | None:
-    """Return the configuration Black reads for files directly in a directory.
+    cache: dict[Path, tuple[Path, Path | None]],
+) -> tuple[Path, Path | None]:
+    """Return the project root and configuration Black uses for a directory.
 
     Args:
         directory: Resolved directory of a file.
         cache: Answers already found, keyed by directory; extended here.
 
     Returns:
-        The project's ``pyproject.toml`` or the user-level file, else None.
+        The directory where Black's upward search stops, and the project's
+        ``pyproject.toml`` there, else the user-level file, else None.
     """
     walked: list[Path] = []
-    answer: Path | None = None
+    found: tuple[Path, Path | None] = (directory, None)
     for candidate in (directory, *directory.parents):
         if candidate in cache:
-            answer = cache[candidate]
+            found = cache[candidate]
             break
         walked.append(candidate)
         if _marks_black_root(candidate) or candidate == candidate.parent:
             pyproject = candidate / "pyproject.toml"
-            answer = pyproject if pyproject.is_file() else _user_config()
+            found = (candidate, pyproject if pyproject.is_file() else _user_config())
             break
     for visited in walked:
-        cache[visited] = answer
-    return answer
+        cache[visited] = found
+    return found
 
 
 def _black_table(config: Path, sample: str) -> dict[str, Any]:
@@ -196,9 +200,13 @@ def read_line_length(config: Path, sample: str) -> int | None:
     value = _black_table(config, sample).get("line_length")
     if value is None:
         return None
-    if isinstance(value, str) and value.strip().isdecimal():
-        return int(value)
-    if isinstance(value, int) and not isinstance(value, bool):
+    if isinstance(value, str):
+        # Black hands the string to Click, which calls ``int()``: "+100" works.
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    elif isinstance(value, int) and not isinstance(value, bool):
         return value
     raise BlackConfigError(
         config,
@@ -207,13 +215,45 @@ def read_line_length(config: Path, sample: str) -> int | None:
     )
 
 
+def _same_file(first: Path | None, second: Path | None) -> bool:
+    """Tell whether two paths name one existing file.
+
+    Args:
+        first: A path, or None.
+        second: A path, or None.
+
+    Returns:
+        True when both are set and resolve to the same location.
+    """
+    if first is None or second is None:
+        return False
+    try:
+        return first.resolve() == second.resolve()
+    except OSError:
+        return False
+
+
 def group_by_black_config(
     files: Sequence[str],
     rel_files: Sequence[str],
     *,
     explicit_length: int | None,
+    inherited_length: int | None = None,
+    loaded_pyproject: Path | None = None,
 ) -> list[BlackConfigGroup]:
     """Split a run's files by the configuration Black reads for each.
+
+    Black formats at the length of the configuration it reads. The E501
+    supplement takes that length only for a nested project's configuration,
+    which lintro never loads. The ``pyproject.toml`` lintro loaded for the run
+    and the user-level file keep their long-standing behaviour: the supplement
+    reads Ruff's own configuration unless an option carries the length, and an
+    inherited option length still applies to them.
+
+    Files whose configuration is a fallback (no project ``pyproject.toml``, so
+    none or the user-level file) are also split by the project root Black
+    stops at: Black reads each root's own, absent, configuration for them
+    alone, but a parent's table once they share an invocation.
 
     Args:
         files: Absolute paths of the files to run Black on.
@@ -221,6 +261,11 @@ def group_by_black_config(
         explicit_length: The length ``enforce`` or the ``line_length`` option
             gives Black on its command line, or None. It overrides every
             configuration, so the files stay one group and none is read.
+        inherited_length: A length config loading took from the loaded
+            ``[tool.black]``, which nobody asked lintro for. It still applies
+            to files outside a nested project, as before, and gives way to a
+            nested project's own configuration.
+        loaded_pyproject: The ``pyproject.toml`` lintro loaded for the run.
 
     Returns:
         One group per distinct configuration, in first-seen order. A single
@@ -231,19 +276,33 @@ def group_by_black_config(
     if explicit_length is not None:
         return [BlackConfigGroup(None, explicit_length, list(files), list(rel_files))]
 
-    cache: dict[Path, Path | None] = {}
-    members: dict[Path | None, tuple[list[str], list[str]]] = {}
+    cache: dict[Path, tuple[Path, Path | None]] = {}
+    members: dict[tuple[Path | None, Path | None], tuple[list[str], list[str]]] = {}
     for file, rel in zip(files, rel_files, strict=True):
-        config = _config_for_directory(Path(file).resolve().parent, cache)
-        bucket = members.setdefault(config, ([], []))
+        root, config = _config_for_directory(Path(file).resolve().parent, cache)
+        project = config is not None and config.parent == root
+        bucket = members.setdefault((config, None if project else root), ([], []))
         bucket[0].append(file)
         bucket[1].append(rel)
-    return [
-        BlackConfigGroup(
-            config,
-            None if config is None else read_line_length(config, group_files[0]),
-            group_files,
-            group_rel,
+    groups: list[BlackConfigGroup] = []
+    for (config, _root), (group_files, group_rel) in members.items():
+        length = inherited_length
+        nested = False
+        if config is not None:
+            read = read_line_length(config, group_files[0])
+            nested = config.name == "pyproject.toml" and not _same_file(
+                config,
+                loaded_pyproject,
+            )
+            if nested:
+                length = read
+        groups.append(
+            BlackConfigGroup(
+                config,
+                length,
+                group_files,
+                group_rel,
+                drop_length_flag=nested and inherited_length is not None,
+            ),
         )
-        for config, (group_files, group_rel) in members.items()
-    ]
+    return groups

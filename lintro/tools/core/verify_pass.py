@@ -1133,10 +1133,13 @@ def _fold_one(
         verify=verify if answered else None,
         fallback_cwd=mutation.cwd,
     )
+    unmeasured = verify.unmeasured_codes if answered and verify else frozenset()
     survivors: list[BaseIssue] = [
         issue
         for issue in carried
-        if not superseded_by_verify(
+        # A code the check did not measure is not re-examined (#3079).
+        if getattr(issue, "code", None) in unmeasured
+        or not superseded_by_verify(
             _issue_path(issue, cwd=mutation.cwd),
             verified_paths=verified_paths,
             project_verify=verify if answered and project_check else None,

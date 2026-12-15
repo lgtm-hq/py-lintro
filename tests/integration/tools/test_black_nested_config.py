@@ -8,6 +8,7 @@ or xdist workers.
 from __future__ import annotations
 
 import subprocess  # nosec B404 - fixed argv, shell disabled
+import sys
 from collections.abc import Generator, Sequence
 from pathlib import Path
 
@@ -202,12 +203,16 @@ def test_sibling_projects_each_use_their_own_length(
     assert_that(result.issues[0].message).contains("110 > 105")
 
 
-def test_root_only_config_applies_to_every_file(
+def test_root_only_config_leaves_the_supplement_on_ruffs_own_config(
     black_plugin: BlackPlugin,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Control: with one root config, nothing about the batch changes.
+    """Control: a single root config behaves exactly as on main (#3079).
+
+    With no option set, Black formats at the root's 110 but the E501 pass reads
+    Ruff's own configuration, whose default is 88, so both lines are reported.
+    #3079 requires this to stay as it was.
 
     Args:
         black_plugin: A fresh Black plugin, not the shared registry instance.
@@ -224,8 +229,12 @@ def test_root_only_config_applies_to_every_file(
 
     assert_that(
         [(Path(i.file).name, i.code) for i in _black_issues(result.issues)],
-    ).is_equal_to(
-        [("two_mod.py", "E501")],
+    ).is_equal_to([("one_mod.py", "E501"), ("two_mod.py", "E501")])
+    assert_that([i.message for i in result.issues]).is_equal_to(
+        [
+            "Line 1 exceeds line length limit (Line too long (105 > 88))",
+            "Line 1 exceeds line length limit (Line too long (111 > 88))",
+        ],
     )
 
 
@@ -253,3 +262,66 @@ def test_unparseable_nested_config_fails_visibly(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.output).contains(str(broken))
+
+
+def _lintro(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the lintro CLI the way a user does, from a repository root.
+
+    Args:
+        root: Working directory.
+        *args: Arguments after ``lintro``.
+
+    Returns:
+        The finished process, with text output.
+    """
+    return subprocess.run(  # nosec B603 - fixed argv built here, shell disabled
+        [sys.executable, "-m", "lintro", *args],
+        check=False,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def test_cli_nested_length_beats_the_root_length_config_loading_inherits(
+    tmp_path: Path,
+) -> None:
+    """Root ``line-length = 88`` and a nested 120: the nested length governs.
+
+    Config loading copies the root ``[tool.black]`` length into Black's
+    ``line_length`` option; that must not override the nested project.
+
+    Args:
+        tmp_path: Repository location.
+    """
+    root = _repo(tmp_path / "repo")
+    (root / "pyproject.toml").write_text("[tool.black]\nline-length = 88\n")
+    _project(root / "pkg", columns=100, length=120)
+
+    check = _lintro(root, "chk", "pkg", "--tools", "black")
+    fmt = _lintro(root, "fmt", "pkg", "--tools", "black")
+
+    assert_that(check.returncode).described_as(check.stdout).is_equal_to(0)
+    assert_that(check.stdout).does_not_contain("E501")
+    assert_that(fmt.returncode).described_as(fmt.stdout).is_equal_to(0)
+
+
+def test_cli_single_root_length_keeps_main_behaviour(tmp_path: Path) -> None:
+    """Control: one root ``line-length = 110`` flags only the line over 110.
+
+    This is what main's CLI reports; #3079 requires it to stay.
+
+    Args:
+        tmp_path: Repository location.
+    """
+    root = _repo(tmp_path / "repo")
+    (root / "pyproject.toml").write_text("[tool.black]\nline-length = 110\n")
+    _project(root / "one", columns=105)
+    _project(root / "two", columns=111)
+
+    check = _lintro(root, "chk", ".", "--tools", "black")
+
+    assert_that(check.returncode).is_equal_to(1)
+    assert_that(check.stdout).contains("two_mod.py", "111 > 110")
+    assert_that(check.stdout).does_not_contain("one_mod.py")
