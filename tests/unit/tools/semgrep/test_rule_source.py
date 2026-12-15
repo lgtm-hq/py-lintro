@@ -487,3 +487,40 @@ def test_note_names_the_rule_source(
     note = tool_notes(result.metadata)[0]
     assert_that(note["summary"]).is_equal_to(summary)
     assert_that(note["message"]).contains(*phrases)
+
+
+@pytest.mark.parametrize(
+    ("packs", "expected"),
+    [([], []), ([PACK], ["home", 1])],
+    ids=["without-packs", "with-packs"],
+)
+def test_semgrep_rules_home_entry_is_expanded_with_packs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    packs: list[str],
+    expected: list[str | int],
+) -> None:
+    """A ``~/`` entry in ``SEMGREP_RULES`` still names the home directory.
+
+    Without packs Semgrep reads and expands the variable itself; with packs
+    lintro passes the entry, expanded, instead of a literal ``./~`` path.
+
+    Args:
+        tmp_path: Directory Semgrep runs from, holding the fake home.
+        monkeypatch: Sets ``SEMGREP_RULES`` and the home directory.
+        packs: Enabled rule packs.
+        expected: ``--config`` values; ``"home"`` is the expanded entry and
+            ``1`` the pack's file.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("SEMGREP_RULES", "~/rules.yml")
+    plugin = SemgrepPlugin()
+    plugin.set_options(rule_packs=packs)
+
+    cmd = plugin._build_check_command(["a.py"], cwd=str(tmp_path))
+
+    named = {"home": str(home / "rules.yml"), 1: _pack()}
+    assert_that(_configs(cmd)).is_equal_to([named[entry] for entry in expected])

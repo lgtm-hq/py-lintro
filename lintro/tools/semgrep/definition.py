@@ -205,6 +205,19 @@ def _native_flag_args(options: dict[str, object], uses_auto: bool) -> list[str]:
     return args
 
 
+def _scrub(text: str | None, remote_urls: tuple[str, ...]) -> str | None:
+    """Scrub rule URLs from text a result shows, leaving None as is.
+
+    Args:
+        text: Displayed result text, such as failure output.
+        remote_urls: The rule URLs Semgrep was given.
+
+    Returns:
+        The text with each URL and its access-granting parts removed.
+    """
+    return scrub_urls(text, remote_urls) if text and remote_urls else text
+
+
 def _restore_pack_rule_ids(data: dict[str, Any], packs: list[str]) -> None:
     """Remove installation-path prefixes only from marked, shipped rule IDs.
 
@@ -764,7 +777,18 @@ class SemgrepPlugin(BaseToolPlugin):
                 ctx.cwd,
                 confirmed_scanned(scan),
             )
-        return replace(result, metadata=metadata)
+        # The report was parsed as Semgrep wrote it; only the text shown to
+        # people is scrubbed of rule URLs, so a URL part that matches a JSON
+        # key cannot corrupt the findings.
+        return replace(
+            result,
+            metadata=metadata,
+            output=_scrub(result.output, source.remote_urls),
+            failure_besides_timeout=_scrub(
+                result.failure_besides_timeout,
+                source.remote_urls,
+            ),
+        )
 
     def _summarize(self, runs: list[BatchRun]) -> BatchedScan:
         """Fold the invocations into one report and failure account.
@@ -817,10 +841,11 @@ class SemgrepPlugin(BaseToolPlugin):
             cmd: Full command line.
             timeout: Seconds the invocation may take.
             cwd: Working directory (the scan project root).
-            remote_urls: Rule URLs to shorten wherever Semgrep echoes them.
+            remote_urls: Rule URLs the runner keeps out of its failure log.
 
         Returns:
-            The exit status and stripped combined output.
+            The exit status and stripped combined output, unscrubbed so the
+            report parses as Semgrep wrote it.
         """
         # SEMGREP_RULES URLs are not on the command line, so name them for
         # the runner's failure log as well; other runs are called as before.
@@ -831,7 +856,7 @@ class SemgrepPlugin(BaseToolPlugin):
             cwd=cwd,
             **extra,
         )
-        return proc.returncode, scrub_urls(proc.output.strip(), remote_urls)
+        return proc.returncode, proc.output.strip()
 
     def _timeout_message(self, timeout: float) -> str:
         """Describe a scan stopped on its deadline.

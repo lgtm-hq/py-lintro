@@ -30,7 +30,7 @@ from enum import StrEnum, auto
 from pathlib import Path
 
 from lintro.tools.core.option_validators import normalize_str_or_list
-from lintro.utils.option_paths import option_path_value, option_safe_path
+from lintro.utils.option_paths import option_path_value
 from lintro.utils.tool_metadata import ToolNote
 from lintro.utils.url_redaction import display_url, is_url
 
@@ -288,9 +288,12 @@ def resolve_rule_source(
         # Semgrep ignores the variable once any --config is given, so packs
         # need its entries spelled out. Relative entries stay relative:
         # Semgrep resolves them against the directory it runs from, as it
-        # would for the variable, and rule ids keep the same prefix.
+        # would for the variable, and rule ids keep the same prefix. A
+        # leading ~ is expanded first, as Semgrep expands it in the variable.
         configs = (
-            tuple(option_safe_path(rule) for rule in env_rules) + extra if extra else ()
+            tuple(option_path_value(rule) for rule in env_rules) + extra
+            if extra
+            else ()
         )
         return RuleSource(RuleOrigin.SEMGREP_RULES, env_rules, names, configs)
     root = Path(cwd) if cwd is not None else Path.cwd()

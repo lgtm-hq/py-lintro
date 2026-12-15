@@ -128,3 +128,56 @@ def test_rule_url_secrets_stay_out_of_reports_and_logs(
             assert_that(rendered).does_not_contain(secret)
     assert_that(report).contains(SHOWN, "(remote)")
     assert_that("\n".join(console)).contains(f"Remote rules in use: {SHOWN}.")
+
+
+def test_url_part_matching_a_report_key_keeps_findings(tmp_path: Path) -> None:
+    """A URL password equal to a report key does not corrupt the report.
+
+    Semgrep's report is parsed as written; only displayed text is scrubbed.
+
+    Args:
+        tmp_path: Directory Semgrep runs from.
+    """
+    key = "pa" + "th"
+    url = f"https://{USER}:{key}@rules.example.test/rules.yml"
+    (tmp_path / "a.py").write_text("value = 1\n")
+    report = {
+        "results": [
+            {
+                "check_id": "remote.rule",
+                key: "a.py",
+                "start": {"line": 1, "col": 1},
+                "end": {"line": 1, "col": 6},
+                "extra": {"message": "remote finding", "severity": "WARNING"},
+            },
+        ],
+        "errors": [],
+        "paths": {"scanned": ["a.py"]},
+    }
+    text = json.dumps(report)
+    plugin = SemgrepPlugin()
+    plugin.set_options(config=url)
+    logs: list[str] = []
+    sink = logger.add(logs.append, level="DEBUG", format="{message}")
+    try:
+        with (
+            patch.object(
+                plugin,
+                "_run_subprocess_result",
+                return_value=SubprocessResult(0, text, "", text),
+            ),
+            patch(
+                "lintro.plugins.execution_preparation.verify_tool_version",
+                return_value=None,
+            ),
+        ):
+            result = plugin.check([str(tmp_path)], {})
+    finally:
+        logger.remove(sink)
+    shown = json.dumps(serialize_tool_result(result, action=Action.CHECK))
+
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(result.parse_failures_count or 0).is_zero()
+    assert_that([issue.file for issue in result.issues]).is_equal_to(["a.py"])
+    for rendered in ("\n".join(logs), shown):
+        assert_that(rendered).does_not_contain(USER, f":{key}@")
