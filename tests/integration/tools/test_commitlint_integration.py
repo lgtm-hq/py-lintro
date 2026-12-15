@@ -7,6 +7,8 @@ repositories. They are skipped when ``commitlint`` or ``git`` is unavailable.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess  # nosec B404 - test helper, fixed args, no shell
 from pathlib import Path
 
@@ -175,9 +177,10 @@ def test_standard_preset_accepts_breaking_marker_without_node_modules(
 ) -> None:
     """A repo with no node_modules lints the ``!`` marker with the bundled preset.
 
-    Without the image's launcher bun auto-installs the latest preset into its
-    cache and crashes loading that copy's own dependency; the pinned preset
-    installed beside the CLI must answer instead, with no registry request.
+    When ``node`` was Bun, bun auto-installed the latest preset into its cache
+    and crashed loading that copy's own dependency (#3601); under real Node.js
+    the pinned preset installed beside the CLI answers, with no registry
+    request.
 
     Args:
         tmp_path: Pytest temporary directory.
@@ -548,3 +551,164 @@ def test_stdin_exit_code_through_lintro_chk(
     )
 
     assert_that(result.exit_code).is_equal_to(expected)
+
+
+# --- through the image's entrypoint (#3607) ----------------------------------
+#
+# ``scripts/docker/entrypoint.sh`` moves ``BUN_INSTALL`` to /tmp and puts bun's
+# bin directories at the front of PATH for every uid outside the ``tools``
+# group. ``docker run --user uid:gid`` starts it as such a uid; a root start
+# drops to the owner of /code through ``gosu uid:gid``, which carries no
+# supplementary groups. Either way the run reaches bun's raw global commitlint
+# link, so it must pass offline without anything in front of it.
+
+_ENTRYPOINT = Path("/usr/local/bin/entrypoint.sh")
+_CODE = Path("/code")
+_NON_ROOT = "65534:65534"
+_ENTRYPOINT_TIMEOUT_SECONDS = 300
+_ENV_PROBE = (
+    "import os, shutil; "
+    "print(os.getuid()); "
+    "print(os.environ['BUN_INSTALL']); "
+    "print(shutil.which('commitlint'))"
+)
+
+
+def _gosu() -> str:
+    """Return gosu for starting the entrypoint, skipping when it cannot.
+
+    Returns:
+        Path to gosu.
+    """
+    gosu = shutil.which("gosu")
+    if os.geteuid() != 0 or gosu is None or not _ENTRYPOINT.is_file():
+        pytest.skip("needs root, gosu and the image entrypoint")
+    return gosu
+
+
+def _through_entrypoint(
+    launch: list[str],
+    args: list[str],
+    *,
+    env: dict[str, str],
+    stdin: str = "",
+) -> subprocess.CompletedProcess[str]:
+    """Run the image entrypoint with ``args`` as its command.
+
+    Args:
+        launch: Argv that starts the entrypoint (as root or as another uid).
+        args: Entrypoint arguments (``lintro ...`` or ``python ...``).
+        env: Environment the entrypoint starts with.
+        stdin: Text piped to the command.
+
+    Returns:
+        The finished process.
+    """
+    return subprocess.run(  # nosec B603 - fixed argv built by this module
+        [*launch, str(_ENTRYPOINT), *args],
+        input=stdin,
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=_ENTRYPOINT_TIMEOUT_SECONDS,
+    )
+
+
+def _assert_entrypoint_runs_the_preset_offline(
+    launch: list[str],
+    shared_tmp: Path,
+    registry_requests: list[str],
+) -> None:
+    """Check the entrypoint's non-root environment, then lint through it.
+
+    Args:
+        launch: Argv that starts the entrypoint.
+        shared_tmp: Scratch directory any uid can use.
+        registry_requests: Paths requested from the recording registry.
+    """
+    image_bun = os.environ.get("BUN_INSTALL", "")
+    if not image_bun:
+        pytest.skip("BUN_INSTALL is not set; the entrypoint keeps PATH as is")
+    # The default mode lints the repository's last commit, as #3607's run did;
+    # stdin mode already turns bun's auto-install off on its own.
+    repo = shared_tmp / "repo"
+    repo.mkdir()
+    _init_repo(repo, config=_PRESET_CONFIG)
+    (repo / "a.txt").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "feat!: drop the old flag")
+    for path in [repo, *repo.rglob("*")]:
+        path.chmod(0o777 if path.is_dir() else 0o666)
+    # The fixture's empty caches are private to root. A dropped uid that
+    # cannot write its package cache never tries to fetch, which would hide
+    # the very auto-install under test, so give it empty caches it can write.
+    # The repository belongs to root, so git must trust it for the other uid.
+    env = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "safe.directory",
+        "GIT_CONFIG_VALUE_0": "*",
+    }
+    for name in ("BUN_INSTALL_CACHE_DIR", "npm_config_cache"):
+        cache = shared_tmp / name
+        cache.mkdir()
+        cache.chmod(0o777)
+        env[name] = str(cache)
+
+    probe = _through_entrypoint(launch, ["python", "-c", _ENV_PROBE], env=env)
+    uid, bun_install, commitlint = probe.stdout.split()
+    lint = _through_entrypoint(
+        launch,
+        [
+            "lintro",
+            "chk",
+            "--tools",
+            "commitlint",
+            "--exit-code-detail",
+            "--no-art",
+            str(repo),
+        ],
+        env=env,
+    )
+
+    output = f"exit {lint.returncode}\n{lint.stdout}\n{lint.stderr}"
+    assert_that(uid).is_not_equal_to("0")
+    assert_that(bun_install).is_not_equal_to(image_bun)
+    assert_that(commitlint).starts_with(f"{image_bun}/bin/")
+    assert_that(lint.returncode).described_as(output).is_equal_to(0)
+    assert_that(registry_requests).described_as(output).is_empty()
+
+
+@requires_tools_image
+def test_preset_passes_offline_through_entrypoint_as_a_user_uid(
+    shared_tmp: Path,
+    registry_requests: list[str],
+) -> None:
+    """``docker run --user uid:gid``: the entrypoint starts as a non-root uid.
+
+    Args:
+        shared_tmp: Scratch directory any uid can use.
+        registry_requests: Paths requested from the recording registry.
+    """
+    launch = [_gosu(), _NON_ROOT]
+
+    _assert_entrypoint_runs_the_preset_offline(launch, shared_tmp, registry_requests)
+
+
+@requires_tools_image
+def test_preset_passes_offline_through_entrypoint_gosu_drop(
+    shared_tmp: Path,
+    registry_requests: list[str],
+) -> None:
+    """A root start drops through ``gosu`` to the non-root owner of /code.
+
+    Args:
+        shared_tmp: Scratch directory any uid can use.
+        registry_requests: Paths requested from the recording registry.
+    """
+    _gosu()
+    if not _CODE.is_dir() or _CODE.stat().st_uid == 0:
+        pytest.skip("/code must exist and belong to a non-root uid")
+
+    _assert_entrypoint_runs_the_preset_offline([], shared_tmp, registry_requests)

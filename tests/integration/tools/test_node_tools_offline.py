@@ -18,9 +18,8 @@ overriding the bundled one is covered in ``test_commitlint_integration.py``.
 The module also checks that every Node tool's entry point really runs on Node.js
 and not on Bun.
 
-The app image FROMs a digest-pinned tools image. Until it consumes one built
-with real Node.js (``/opt/node``), these tests skip there; once it does, a
-``node`` that is Bun fails them.
+Inside the lintro image they always run: the app image consumes a tools digest
+built with real Node.js (#3607), so a ``node`` that is Bun fails them.
 """
 
 from __future__ import annotations
@@ -28,8 +27,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess  # nosec B404 - runs the tools under test with fixed argv
-import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,8 +48,6 @@ from tests.integration._tools import (
     require_tool,
 )
 
-#: Where docker/tools.Dockerfile installs Node.js.
-_IMAGE_NODE = Path("/opt/node/bin/node")
 _RUN_TIMEOUT_SECONDS = 180
 
 
@@ -77,14 +73,6 @@ def _node_is_bun() -> bool | None:
 _NODE_IS_BUN = _node_is_bun()
 
 pytestmark = [
-    pytest.mark.skipif(
-        in_tools_image() and not _IMAGE_NODE.exists(),
-        reason=(
-            "this lintro image predates real Node.js (#3619); the app image "
-            "FROMs a digest-pinned tools image, and these tests apply once it "
-            "consumes one built with /opt/node"
-        ),
-    ),
     pytest.mark.skipif(
         not in_tools_image() and _NODE_IS_BUN is not False,
         reason="node on PATH is missing or is Bun",
@@ -301,24 +289,6 @@ def _params() -> list[object]:
         pytest.param(case, id=name, marks=_require(case.tool))
         for name, case in _CASES.items()
     ]
-
-
-@pytest.fixture
-def shared_tmp() -> Iterator[Path]:
-    """Create a scratch directory any uid can use.
-
-    pytest's ``tmp_path`` lives under a 0700 directory, which a dropped uid
-    cannot enter.
-
-    Yields:
-        Path: A world-accessible directory, removed afterwards.
-    """
-    path = Path(tempfile.mkdtemp(prefix="lintro-node-offline-"))
-    path.chmod(0o777)
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
