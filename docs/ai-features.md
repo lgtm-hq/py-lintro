@@ -525,10 +525,17 @@ and `--post` alike. The file is read at the head revision (locally, or through `
 - **Exact match** — the suggestion is posted as-is.
 - **Drifted but unique** — the change's `before` block occurs exactly once elsewhere in
   the file, so the hunk and the comment anchor are re-anchored to it.
+- **Too wide** — the `before` block occurs exactly once, at the named start line, but
+  covers fewer lines than the named range. The range is narrowed to the block, so the
+  suggestion never replaces lines past it.
 - **Anything else** — the one-click patch is withheld. The finding keeps its prose and
   its described `fix`, and is tagged with why: `stale_anchor` (the block is not there),
   `ambiguous_anchor` (it is there more than once), or `file_missing` (the file is
   unreadable at HEAD).
+
+A change that carries no `before` block has nothing to compare against, so it gets a
+weaker check: its line range must exist in the file at HEAD, and it is never
+re-anchored.
 
 Drops are never silent. Terminal output marks each affected finding and prints a run
 total, `--output json` carries `suggestions_dropped` plus a
