@@ -25,6 +25,7 @@ from lintro.enums.semgrep_enums import (
 )
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tool_type import ToolType
+from lintro.models.core.check_plan import CheckPlan, PlannedCommand
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
@@ -44,11 +45,13 @@ from lintro.tools.semgrep.batching import (
     BatchRun,
     confirmed_scanned,
     run_batches,
+    split_batches,
     summarize_batches,
 )
 from lintro.tools.semgrep.rule_source import (
     RuleSource,
     resolve_rule_source,
+    semgrep_native_config,
     validate_config,
 )
 from lintro.tools.semgrep.scan_root import hidden_pack_targets
@@ -414,6 +417,25 @@ def _is_partial_parsing(err: dict[str, Any]) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _ScanPlan:
+    """What one Semgrep check is about to run.
+
+    Attributes:
+        prepared: Shared preparation result.
+        source: The rules the scan loads.
+        prefix: Every flag, without file operands.
+        targets: Discovered files after dropping symlinks.
+        sized: Those files after dropping oversized ones; Semgrep's operands.
+    """
+
+    prepared: PreparedExecution
+    source: RuleSource
+    prefix: list[str]
+    targets: SymlinkFilter
+    sized: SizeFilter
+
+
 @register_tool
 @dataclass
 class SemgrepPlugin(BaseToolPlugin):
@@ -773,26 +795,22 @@ class SemgrepPlugin(BaseToolPlugin):
             scopes=paths,
         )
 
-    def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
-        """Check files with Semgrep for security issues and code quality.
+    def _plan_scan(self, paths: list[str]) -> _ScanPlan | ToolResult:
+        """Prepare a scan and build the flags and files Semgrep is handed.
+
+        :meth:`check` runs exactly this plan and :meth:`plan_check` reports
+        it for ``lintro config explain`` (#3677).
 
         Args:
-            paths: List of file or directory paths to check.
-            options: Runtime options that override defaults.
+            paths: Paths to scan.
 
         Returns:
-            ToolResult with check results.
+            The plan, or the early result the check returns instead.
         """
-        if options:
-            # Validate before discovery without retaining overrides on this instance.
-            execution = self.copy_for_execution()
-            runtime_options: dict[str, Any] = dict(options)
-            execution.set_options(**runtime_options)
-            return execution.check(paths=paths, options={})
         # An unparseable size fails here, before anything runs (#3650).
         size_limit = self._size_limit()
         # Use shared preparation for version check, path validation, file discovery
-        prepared = self.prepare(paths=paths, options=options)
+        prepared = self.prepare(paths=paths, options={})
         if isinstance(prepared, ToolResult):
             return prepared
 
@@ -821,6 +839,55 @@ class SemgrepPlugin(BaseToolPlugin):
         sized = drop_oversized_files(targets.files, targets.rel_files, size_limit)
         if not sized.files:
             return self._oversized_skip(sized, targets, prepared.cwd)
+        return _ScanPlan(prepared, source, prefix, targets, sized)
+
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the command :meth:`check` runs, from the same plan.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan, or the early result the check would return instead.
+        """
+        plan = self._plan_scan(paths)
+        if isinstance(plan, ToolResult):
+            return plan
+        # The same split run_batches makes: one command per batch.
+        batches = split_batches(plan.sized.rel_files, plan.prefix)
+        return CheckPlan(
+            commands=tuple(
+                PlannedCommand(
+                    argv=(*plan.prefix, *batch),
+                    files=tuple(batch),
+                    cwd=plan.prepared.cwd,
+                )
+                for batch in batches
+            ),
+            native_config=semgrep_native_config(plan.source, plan.prepared.cwd),
+        )
+
+    def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Check files with Semgrep for security issues and code quality.
+
+        Args:
+            paths: List of file or directory paths to check.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with check results.
+        """
+        if options:
+            # Validate before discovery without retaining overrides on this instance.
+            execution = self.copy_for_execution()
+            runtime_options: dict[str, Any] = dict(options)
+            execution.set_options(**runtime_options)
+            return execution.check(paths=paths, options={})
+        plan = self._plan_scan(paths)
+        if isinstance(plan, ToolResult):
+            return plan
+        prepared, source, prefix = plan.prepared, plan.source, plan.prefix
+        targets, sized = plan.targets, plan.sized
         size_notes = [note for note in [size_note(sized)] if note is not None]
         # Links are classified against the files Semgrep is actually handed.
         targets = replace(targets, files=sized.files, rel_files=sized.rel_files)

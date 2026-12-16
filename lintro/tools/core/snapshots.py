@@ -43,6 +43,7 @@ from lintro.tools.core.npm_package_version import (
     package_json_source,
     package_json_stamp,
 )
+from lintro.utils.planning import ProbeRefusedError, planning_session
 from lintro.utils.tool_snapshots import (
     SnapshotProvider,
     register_snapshot_provider,
@@ -911,8 +912,10 @@ def _load_disk_cache(
         return {}
     except ValueError as exc:
         logger.debug("Corrupt tool snapshot cache {}; re-probing: {}", cache_file, exc)
-        with contextlib.suppress(OSError):
-            cache_file.unlink(missing_ok=True)
+        # Read-only planning treats it as a miss and leaves the file (#3677).
+        if planning_session() is None:
+            with contextlib.suppress(OSError):
+                cache_file.unlink(missing_ok=True)
         return {}
 
     if not isinstance(raw, dict) or raw.get("lintro_version") != __version__:
@@ -1125,6 +1128,10 @@ def probe_all_tools(
 
     Returns:
         Mapping of tool name → ToolSnapshot.
+
+    Raises:
+        ProbeRefusedError: During read-only planning, when a snapshot is not
+            cached; no probe is spawned.
     """
     global _force_fresh
 
@@ -1164,6 +1171,10 @@ def probe_all_tools(
             if (snap := lookup_snapshot(retained, name)) is not None
         }
 
+    if planning_session() is not None:
+        # Read-only planning spawns no probe: a version probe runs the tool,
+        # which can write files (#3677). The caller reports it unconfirmed.
+        raise ProbeRefusedError(missing)
     fresh, diagnostics = _probe_all_fresh(
         missing,
         search_root=search_root,
@@ -1182,6 +1193,13 @@ def probe_all_tools(
         merged = _merge_cache_entries(merged, fresh)
         _memory_caches[cache_file] = merged
 
+    if planning_session() is not None:
+        # Read-only planning keeps what it probed in memory only (#3677).
+        return {
+            name: snap
+            for name in names
+            if (snap := lookup_snapshot(merged, name)) is not None
+        } | diagnostics
     # Filesystem work stays outside the memory lock. Each entry retains its age.
     with _disk_write_lock:
         with _cache_lock:

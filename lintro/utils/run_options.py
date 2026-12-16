@@ -327,7 +327,77 @@ def resolve_run_options(
     Returns:
         Source-qualified diagnostics, independent of exit status.
     """
+    return _resolve(
+        tool,
+        candidates,
+        effective,
+        global_options=global_options,
+        project_path=project_path,
+        global_path=global_path,
+        cli=cli,
+        toml_path=toml_path,
+    )[0]
+
+
+def apply_run_options(
+    tool: Any,
+    candidates: Mapping[str, object],
+    effective: dict[str, Any],
+    *,
+    global_options: Mapping[str, object] | None = None,
+    cli: Mapping[str, object] | None = None,
+) -> list[tuple[str, bool]]:
+    """Apply valid YAML values as :func:`resolve_run_options` does.
+
+    Args:
+        tool: Registered plugin.
+        candidates: Project YAML options.
+        effective: TOML options to update in place.
+        global_options: User-level YAML options.
+        cli: Command-line values, applied later by the caller.
+
+    Returns:
+        Each key applied, in order, and whether the user-level file supplied
+        it. ``lintro config explain`` records these as sources (#3677).
+    """
+    return _resolve(
+        tool,
+        candidates,
+        effective,
+        global_options=global_options,
+        cli=cli,
+    )[1]
+
+
+def _resolve(
+    tool: Any,
+    candidates: Mapping[str, object],
+    effective: dict[str, Any],
+    *,
+    global_options: Mapping[str, object] | None = None,
+    project_path: str | None = None,
+    global_path: str | None = None,
+    cli: Mapping[str, object] | None = None,
+    toml_path: str | None = None,
+) -> tuple[list[dict[str, str]], list[tuple[str, bool]]]:
+    """Apply valid YAML values around the existing TOML tier.
+
+    Args:
+        tool: Registered plugin.
+        candidates: Project YAML options.
+        effective: TOML options to update in place.
+        global_options: User-level YAML options.
+        project_path: Project YAML file.
+        global_path: Global YAML file.
+        cli: Command-line values that supersede configuration notes.
+        toml_path: Explicit project TOML source for attribution.
+
+    Returns:
+        Source-qualified diagnostics, and each applied key with whether the
+        user-level file supplied it.
+    """
     findings = []
+    applied: list[tuple[str, bool]] = []
     name = tool.definition.name
     toml_keys = set(effective)
     toml_path = toml_path or (
@@ -375,6 +445,7 @@ def resolve_run_options(
                     if key in cli or (is_global and key in toml_keys):
                         continue
                     effective[key] = value
+                    applied.append((key, is_global))
                     if key not in toml_keys:
                         continue
                     code = ValidationCode.OVERRIDDEN_OPTION
@@ -390,4 +461,4 @@ def resolve_run_options(
             if hint:
                 item["suggestion"] = hint
             findings.append(item)
-    return findings
+    return findings, applied

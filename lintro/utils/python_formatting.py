@@ -8,6 +8,7 @@ from lintro.models.core.python_formatting_decision import PythonFormattingDecisi
 from lintro.models.core.tool_result import ToolResult
 from lintro.models.core.tool_snapshot import ToolSnapshot
 from lintro.utils import tool_snapshots
+from lintro.utils.planning import ProbeRefusedError
 
 
 def _unavailable_reason(snapshot: ToolSnapshot) -> str:
@@ -203,6 +204,10 @@ def resolve_python_formatting(
 
     Returns:
         A frozen policy retaining any internal failure, never a successful error skip.
+
+    Raises:
+        ProbeRefusedError: During read-only planning, when a probe the decision
+            needs is not cached.
     """
     if not {"ruff", "black"}.issubset(selected_tools):
         return None
@@ -214,6 +219,10 @@ def resolve_python_formatting(
             cache_root=cache_root,
             strict_missing_tools=strict_missing_tools,
         )
+    except ProbeRefusedError:
+        # Read-only planning never decides on a probe it did not run; the
+        # caller reports the decision as unconfirmed (#3677).
+        raise
     except Exception as error:
         # This is the shared per-tool exception boundary: all entry points must
         # preserve the failure while allowing Ruff and other tools to continue.

@@ -142,8 +142,13 @@ lintro check --debug .
 
 ```bash
 lintro config --verbose
+lintro config explain <tool>
 lintro check --debug .
 ```
+
+`lintro config explain <tool>` lists each setting in force with the file and key that
+set it, the keys that were ignored and why, and the command line the check runs. See
+[Configuration](configuration.md#explaining-one-tool-lintro-config-explain).
 
 **Look for**:
 

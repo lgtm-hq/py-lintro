@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 from pathlib import Path
 
+from lintro.enums.native_config_status import NativeConfigStatus
+from lintro.models.core.check_plan import NativeConfig
 from lintro.tools.core.option_validators import normalize_str_or_list
 from lintro.utils.option_paths import option_path_value
 from lintro.utils.tool_metadata import ToolNote
@@ -306,3 +308,67 @@ def resolve_rule_source(
     # on an empty one when no --config is given, so name its default.
     configs = (REGISTRY_AUTO,) if (root / LOCAL_CONFIG_DIR).exists() else ()
     return RuleSource(RuleOrigin.SEMGREP_DEFAULT, (REGISTRY_AUTO,), names, configs)
+
+
+def semgrep_native_config(source: RuleSource, cwd: str | None) -> NativeConfig:
+    """Describe the rule config a scan loads, from its actual ``--config``.
+
+    The status follows the command line, not the origin tier: whatever lintro
+    passes with ``--config`` is what Semgrep loads, packaged rule packs
+    included. URLs are shown by scheme and host only, as in the run's notes.
+
+    Args:
+        source: The resolved rule source of the scan.
+        cwd: Directory Semgrep runs from.
+
+    Returns:
+        The rule config entry for ``lintro config explain`` (#3677).
+    """
+    packs = f" Rule packs: {', '.join(source.packs)}." if source.packs else ""
+    if not source.configs:
+        env_files = [
+            rule
+            for rule in source.rules
+            if rule not in registry_entries(source.rules, cwd)
+        ]
+        if source.origin is RuleOrigin.SEMGREP_RULES and env_files:
+            # No --config: Semgrep reads the variable itself.
+            return NativeConfig(
+                NativeConfigStatus.SELECTED,
+                path=", ".join(display_url(rule) for rule in env_files),
+                detail=f"No --config is passed; Semgrep reads {SEMGREP_RULES_ENV}.",
+            )
+        if source.origin is RuleOrigin.SEMGREP_RULES:
+            shown = ", ".join(source.rules)
+            return NativeConfig(
+                NativeConfigStatus.NONE,
+                detail=f"No --config is passed; Semgrep reads {SEMGREP_RULES_ENV}, "
+                f"which names only registry rulesets ({shown}), so no config file "
+                "is loaded.",
+            )
+        return NativeConfig(
+            NativeConfigStatus.NONE,
+            detail="No --config is passed, so Semgrep uses its registry default "
+            "(auto) and loads no config file.",
+        )
+    registry = set(registry_entries(source.configs, cwd))
+    files = [entry for entry in source.configs if entry not in registry]
+    shown = ", ".join(display_url(entry) for entry in source.configs)
+    origin = {
+        RuleOrigin.LINTRO_CONFIG: "the semgrep config option",
+        RuleOrigin.SEMGREP_RULES: f"{SEMGREP_RULES_ENV}, spelled out for the packs",
+        RuleOrigin.LOCAL_CONFIG: "the repository's Semgrep config in the "
+        "directory Semgrep runs from",
+        RuleOrigin.SEMGREP_DEFAULT: "the enabled rule packs alone",
+    }[source.origin]
+    if not files:
+        return NativeConfig(
+            NativeConfigStatus.NONE,
+            detail=f"Only registry rulesets are passed with --config ({shown}), "
+            f"from {origin}; no config file is loaded.{packs}",
+        )
+    return NativeConfig(
+        NativeConfigStatus.SELECTED,
+        path=shown,
+        detail=f"Passed with --config, from {origin}.{packs}",
+    )

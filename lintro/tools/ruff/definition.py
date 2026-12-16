@@ -16,7 +16,9 @@ from loguru import logger
 
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
+from lintro.enums.native_config_status import NativeConfigStatus
 from lintro.enums.tool_type import ToolType
+from lintro.models.core.check_plan import CheckPlan, NativeConfig, tool_discovery
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
@@ -278,6 +280,43 @@ class RuffPlugin(BaseToolPlugin):
         if name:
             return DocUrlTemplate.RUFF.format(code=name)
         return None
+
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the commands :meth:`check` runs, from the same builder.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan, or the early result the check would return instead.
+        """
+        from lintro.tools.ruff.check import prepare_ruff_check
+
+        prepared = prepare_ruff_check(self, paths)
+        if isinstance(prepared, ToolResult):
+            return prepared
+        commands = prepared[1]
+        isolated = ["--isolated" in command.argv for command in commands]
+        if all(isolated):
+            native = NativeConfig(
+                NativeConfigStatus.NONE,
+                detail="--isolated: Ruff reads no config file (LINTRO_TEST_MODE).",
+            )
+        else:
+            # LINTRO_TEST_MODE isolates the lint command only; any command
+            # without --isolated still finds the project's config.
+            partly = (
+                " The lint command passes --isolated and reads none; the "
+                "format check does not."
+                if any(isolated)
+                else ""
+            )
+            native = tool_discovery(
+                "ruff",
+                "Ruff uses the closest pyproject.toml, ruff.toml or .ruff.toml "
+                f"to each file.{partly}",
+            )
+        return CheckPlan(commands=commands, native_config=native)
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Ruff.

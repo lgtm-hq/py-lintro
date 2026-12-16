@@ -73,6 +73,34 @@ class BatchRun:
     started: bool = True
 
 
+def split_batches(
+    files: Sequence[str],
+    prefix: Sequence[str],
+    *,
+    budget: int | None = None,
+) -> list[list[str]]:
+    """Split files into the batches :func:`run_batches` runs, one per command.
+
+    ``lintro config explain`` lists one command per batch from this same
+    split (#3677).
+
+    Args:
+        files: Files to scan, in a stable order.
+        prefix: Command line every batch starts with.
+        budget: Total argv-byte budget per command line. Defaults to the
+            OS-derived budget.
+
+    Returns:
+        The batches in order; a single empty batch for no files, which keeps
+        the single invocation the plugin always made.
+    """
+    return chunk_paths(
+        list(files),
+        fixed_arg_bytes=argv_cost(list(prefix)),
+        budget=budget,
+    ) or [[]]
+
+
 def run_batches(
     files: Sequence[str],
     *,
@@ -105,12 +133,7 @@ def run_batches(
         line yields exactly one entry.
     """
     fixed = list(prefix)
-    # An empty list keeps the single invocation the plugin always made.
-    batches = chunk_paths(
-        list(files),
-        fixed_arg_bytes=argv_cost(fixed),
-        budget=budget,
-    ) or [[]]
+    batches = split_batches(files, fixed, budget=budget)
     if len(batches) > 1:
         logger.debug(
             f"[semgrep] {len(files)} file(s) exceed one command line; "
