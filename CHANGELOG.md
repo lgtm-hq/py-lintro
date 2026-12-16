@@ -103,7 +103,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **output**: show a tool's skip reason in the markdown, CSV and SARIF formats (#3727)
   (b7ee53d)
 - **tools**: keep pre-release suffixes when reading tool versions (#3725) (d9322ab)
-- **config**: retire tools.<name>.config_source and warn when it is set (#3723)
+- **config**: retire `tools.<name>.config_source` and warn when it is set (#3723)
   (0ab1b38)
 - **yamllint**: pass the relaxed preset as config data and read per-run options (#3722)
   (549781a)
