@@ -158,8 +158,11 @@ def collect(
         cursor = earliest
         if baseline := _baseline(api, checkpoint):
             windows.append(baseline)
-            complete = True
-            checkpoint = None
+            if baseline.get("unfinished"):
+                checkpoint = {}
+            else:
+                complete = True
+                checkpoint = None
     unfinished = {
         day
         for day in map(date.fromisoformat, previous.get("unfinished_days", []))
@@ -167,7 +170,10 @@ def collect(
     }
     if checkpoint is None:
         cursor = _refresh(api, windows, unfinished, cursor, yesterday)
+    baseline_span = (_BASELINE.isoformat(), _BASELINE_END.isoformat())
     for item in windows:
+        if (item["start"], item["end"]) == baseline_span:
+            continue
         day = date.fromisoformat(item["start"])
         if item.get("unfinished"):
             unfinished.add(day)

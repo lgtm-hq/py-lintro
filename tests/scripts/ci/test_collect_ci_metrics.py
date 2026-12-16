@@ -700,3 +700,34 @@ def test_only_exact_baseline_survives_csv_retention(tmp_path: Path) -> None:
     collector.write_history(path, previous, report, date(2027, 12, 1))
     rows = list(csv.DictReader(path.read_text().splitlines()))
     assert_that([row["workflow"] for row in rows]).is_equal_to(["baseline", "current"])
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_unfinished_baseline_refreshed_before_marking_complete(
+    responses: dict[str, Any],
+    status: str,
+    tmp_path: Path,
+) -> None:
+    """Recollect an unfinished baseline fresh on the next run instead of sealing it."""
+    responses["runs"]["workflow_runs"] = [dict(_RUN, status=status, conclusion=None)]
+    today = date(2026, 9, 10)
+    path = tmp_path / "history.csv"
+    first = collector.collect(Actions("org/repo"), today, {}, 1, True)
+    collector.write_history(path, b"", first, today)
+    assert_that(first["baseline_collected"]).is_false()
+    assert_that(first["baseline_checkpoint"]).is_equal_to({})
+    assert_that(first["unfinished_days"]).does_not_contain("2026-09-04")
+    responses["runs"]["workflow_runs"] = [_RUN]
+    tomorrow = today + timedelta(days=1)
+    final = collector.collect(Actions("org/repo"), tomorrow, first, 1, False)
+    collector.write_history(path, path.read_bytes(), final, tomorrow)
+    assert_that(final["baseline_collected"]).is_true()
+    assert_that(final["baseline_checkpoint"]).is_none()
+    baseline_rows = [
+        row
+        for row in csv.DictReader(path.read_text().splitlines())
+        if (row["start"], row["end"]) == ("2026-09-04", "2026-09-06")
+    ]
+    assert_that(baseline_rows).is_length(1)
+    assert_that(baseline_rows[0]["failures"]).is_equal_to("1")
+    assert_that(baseline_rows[0]["duration_median_s"]).is_equal_to("2623.0")
