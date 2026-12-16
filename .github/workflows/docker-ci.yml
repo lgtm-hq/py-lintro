@@ -776,11 +776,63 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The full run and retry enable --profile via execution.profile in
+  # .lintro-config.yaml (the reusable workflow has no extra-args input).
+  # Both scopes publish the same report. Wait for any retry to overwrite
+  # it, then publish timings independently of the lint and skip verdicts.
+  lint-timings:
+    name: Dogfood Lint Timings
+    needs: [dogfooding-lint, dogfooding-lint-changed, dogfooding_lint_retry]
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.dogfooding-lint.result != 'skipped' ||
+      needs.dogfooding-lint-changed.result != 'skipped')
+    continue-on-error: true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+      - name: Checkout timing publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/publish-lint-timings.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download lint JSON report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linting-json-report
+          path: .lintro/artifacts/json
+      - name: Summarize per-tool lint timings
+        run: scripts/ci/publish-lint-timings.py
+      - name: Upload lint timings
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lint-timings
+          path: lint-timings.json
+          retention-days: 90
+          if-no-files-found: ignore
+          overwrite: true
+
   # No-silent-skip gate (#1510, #2240): the dogfooding jobs above run an
   # external reusable workflow (no place to add a post-lint step). For a
   # full-repo run, consume its authoritative JSON artifact instead of running
-  # lintro a second time. Changed-files runs publish JSON only for the AI
-  # review (#2571), so that path retains the gate's existing full-repo
+  # lintro a second time. Changed-files runs publish JSON for AI review
+  # and timings, so that path retains the gate's existing full-repo
   # derivation. Runs whenever a CI image
   # exists (not docs-only) so both PR paths are covered.
   dogfood-skip-gate:
