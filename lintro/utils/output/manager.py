@@ -26,14 +26,16 @@ from lintro.utils.output.constants import (
     DEFAULT_TIMESTAMP_FORMAT,
 )
 from lintro.utils.output.helpers import (
-    NOT_RUN,
     csv_notes,
     html_escape,
     markdown_escape,
+    not_run_cell,
     render_html_notes,
     render_markdown_notes,
+    sanitize_csv_value,
     says_no_issues,
 )
+from lintro.utils.result_reason import skipped_reason
 
 if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
@@ -126,10 +128,10 @@ def _issue_cell(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        The issue count, or ``did not run`` for a tool that never ran, whose
-        zero would read as a clean pass.
+        The issue count, or the :func:`not_run_cell` label for a tool that
+        never ran; a zero would read as a clean pass.
     """
-    return NOT_RUN if result.unavailable else str(result.issues_count)
+    return not_run_cell(result) or str(result.issues_count)
 
 
 def _issue_heading(result: ToolResult) -> str:
@@ -139,10 +141,12 @@ def _issue_heading(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        ``N issue(s)``, or ``did not run`` for a tool that never ran.
+        ``N issue(s)``, or the :func:`not_run_cell` label for a tool that
+        never ran.
     """
-    if result.unavailable:
-        return NOT_RUN
+    label = not_run_cell(result)
+    if label is not None:
+        return label
     count = result.issues_count
     return f"{count} {'issue' if count == 1 else 'issues'}"
 
@@ -529,9 +533,18 @@ class OutputManager:
             "code",
             "message",
             "notes",
+            # Appended after ``notes``, as in the ``--output`` CSV: whether the
+            # tool was skipped and why (#3544).
+            "skipped",
+            "skip_reason",
         ]
         for r in results:
             notes = csv_notes(r)
+            why_skipped = skipped_reason(r)
+            skip_cells = [
+                "true" if why_skipped is not None else "false",
+                sanitize_csv_value(why_skipped or ""),
+            ]
             if hasattr(r, "issues") and r.issues:
                 for issue in r.issues:
                     raw_file = getattr(issue, "file", "") or ""
@@ -544,10 +557,13 @@ class OutputManager:
                             _format_issue_field(issue.get_code()),
                             _format_issue_field(getattr(issue, "message", "") or ""),
                             notes,
+                            *skip_cells,
                         ],
                     )
             else:
-                rows.append([r.name, str(r.issues_count), "", "", "", "", notes])
+                rows.append(
+                    [r.name, str(r.issues_count), "", "", "", "", notes, *skip_cells],
+                )
         self.write_csv(rows=rows, header=header)
 
     def cleanup_old_runs(self) -> None:

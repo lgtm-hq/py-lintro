@@ -16,6 +16,16 @@ chunk's diff, every parsed finding is classified by its primary location as
 * ``unanchored``: no line at all (``line <= 0``), kept and counted, since a
   whole-file or deleted-file finding has nothing to bound.
 
+A kept finding is then dropped as ``scrubbed_line`` (#3485) when its final
+line (after any re-anchor) is one the secret scrubber rewrote before the
+prompt was sent and its claim depends on the replacement: it calls the line
+undefined, a placeholder, a syntax error or a missing assignment, or makes
+the marker itself its subject. The model then reviewed lintro's placeholder,
+not the author's code. A ``security`` finding is kept (a committed literal
+credential is a real defect), and so is a finding that only quotes the
+scrubbed code while claiming something else (an overwrite, say). Every drop
+is counted and named, with its title scrubbed, never silently.
+
 A finding on a file the chunk's diff does not cover is left alone: scope is
 the path gate's job, and the resume queue may legitimately widen it.
 Secondary occurrences are checked one by one (an outside occurrence is
@@ -36,6 +46,12 @@ from loguru import logger
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.review.enums.suggestion_drop_reason import SuggestionDropReason
 from lintro.ai.review.models.finding_occurrence import FindingOccurrence
+from lintro.ai.review.scrubbed_lines import (
+    ScrubbedLineDrop,
+    normalize_finding_path,
+    scrubbed_line_drop,
+)
+from lintro.ai.secrets import redacted_line_indices
 
 if TYPE_CHECKING:
     from lintro.ai.review.models.review_finding import ReviewFinding
@@ -46,6 +62,7 @@ __all__ = [
     "DiffGateCounts",
     "FileHunks",
     "Hunk",
+    "ScrubbedLineDrop",
     "hunks_from_diff",
 ]
 
@@ -100,9 +117,12 @@ class FileHunks:
 
     Attributes:
         hunks: The file's hunks in diff order.
+        scrubbed_lines: New-file numbers of the lines inside the hunks that
+            the secret scrubber rewrites before the prompt is sent (#3485).
     """
 
     hunks: tuple[Hunk, ...] = ()
+    scrubbed_lines: frozenset[int] = frozenset()
 
     @property
     def ranges(self) -> tuple[tuple[int, int], ...]:
@@ -170,8 +190,14 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
     sections = split_unified_diff_by_file(unified_diff=diff.replace("\r\n", "\n"))
     for path, section in sections.items():
         hunks: list[Hunk] = []
+        scrubbed: set[int] = set()
         saw_header = False
         lines = section.splitlines()
+        # #3485: the section is scrubbed whole, header included, by the same
+        # pass the prompt uses, so a config file's or INI section's values
+        # and both sides of a YAML replacement are found as dispatch finds
+        # them; a hunk's new-side lines alone carry none of that context.
+        section_scrubbed = redacted_line_indices(lines)
         index = 0
         while index < len(lines):
             match = _HUNK_HEADER.match(lines[index])
@@ -188,13 +214,13 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
                 if raw.startswith(("@@", "diff --git")):
                     break
                 index += 1
+                if raw.startswith(("-", "\\")):
+                    continue
                 if raw.startswith("+"):
                     changed.add(new_line)
-                    new_line += 1
-                elif raw.startswith(("-", "\\")):
-                    continue
-                else:
-                    new_line += 1
+                if index - 1 in section_scrubbed:
+                    scrubbed.add(new_line)
+                new_line += 1
             present = new_line - start
             if present == 0 and declared > 0:
                 # The body was cut before any new-side line: the model saw no
@@ -204,7 +230,10 @@ def hunks_from_diff(*, diff: str) -> dict[str, FileHunks]:
             end = start + present - 1 if present else start
             hunks.append(Hunk(start=start, end=end, changed_lines=frozenset(changed)))
         if hunks or saw_header or _LINELESS_SECTION.search(section):
-            result[path] = FileHunks(hunks=tuple(hunks))
+            result[path] = FileHunks(
+                hunks=tuple(hunks),
+                scrubbed_lines=frozenset(scrubbed),
+            )
     return result
 
 
@@ -219,12 +248,15 @@ class DiffGateCounts:
             changed line of a hunk within ``near_lines``.
         unanchored: Findings kept with no line to bound (``line <= 0``).
         occurrences_dropped: Secondary occurrences dropped as outside.
+        scrubbed_line: Each finding dropped because its claim rested on the
+            ``[REDACTED]`` marker on a scrubbed line (#3485).
     """
 
     outside_diff: int = 0
     reanchored: int = 0
     unanchored: int = 0
     occurrences_dropped: int = 0
+    scrubbed_line: tuple[ScrubbedLineDrop, ...] = ()
 
     def __add__(self, other: DiffGateCounts) -> DiffGateCounts:
         """Return the element-wise sum, for folding chunk counts into a run."""
@@ -233,6 +265,7 @@ class DiffGateCounts:
             reanchored=self.reanchored + other.reanchored,
             unanchored=self.unanchored + other.unanchored,
             occurrences_dropped=self.occurrences_dropped + other.occurrences_dropped,
+            scrubbed_line=self.scrubbed_line + other.scrubbed_line,
         )
 
     def to_dict(self) -> dict[str, int]:
@@ -285,6 +318,20 @@ class DiffGate:
                     title=finding.title,
                 )
                 continue
+            file_hunks = self.hunks.get(normalize_finding_path(finding.file))
+            drop = scrubbed_line_drop(
+                finding=finding,
+                scrubbed_lines=(
+                    file_hunks.scrubbed_lines if file_hunks is not None else frozenset()
+                ),
+                line=line,
+            )
+            if drop is not None:
+                self.counts = replace(
+                    self.counts,
+                    scrubbed_line=(*self.counts.scrubbed_line, drop),
+                )
+                continue
             if verdict == "unanchored":
                 self._bump(unanchored=1)
             elif verdict == "near":
@@ -328,7 +375,7 @@ class DiffGate:
         """Return the verdict for one location and the line to keep it at."""
         if line <= 0:
             return "unanchored", line
-        hunks = self.hunks.get(_normalize_path(path))
+        hunks = self.hunks.get(normalize_finding_path(path))
         if hunks is None:
             # Not this chunk's file: scope is the path gate's decision.
             return "in_diff", line
@@ -342,13 +389,20 @@ class DiffGate:
             return "near", hunks.nearest_changed_line(line)
         return "outside", line
 
-    def _bump(self, **deltas: int) -> None:
-        self.counts = self.counts + DiffGateCounts(**deltas)
-
-
-def _normalize_path(path: str) -> str:
-    """Normalize a model-reported path the way the path gate does."""
-    return path.strip().replace("\\", "/").removeprefix("./")
+    def _bump(
+        self,
+        *,
+        outside_diff: int = 0,
+        reanchored: int = 0,
+        unanchored: int = 0,
+        occurrences_dropped: int = 0,
+    ) -> None:
+        self.counts = self.counts + DiffGateCounts(
+            outside_diff=outside_diff,
+            reanchored=reanchored,
+            unanchored=unanchored,
+            occurrences_dropped=occurrences_dropped,
+        )
 
 
 def _reanchor(*, finding: ReviewFinding, line: int) -> ReviewFinding:

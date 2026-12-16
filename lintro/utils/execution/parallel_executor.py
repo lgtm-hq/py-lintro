@@ -14,7 +14,9 @@ not the dispatch.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, TypeVar
@@ -48,7 +50,11 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 
-def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
+def _run_coroutine_blocking(
+    coro: Coroutine[object, object, _T],
+    *,
+    cancel: threading.Event | None = None,
+) -> _T:
     """Run a coroutine to completion from a synchronous context.
 
     This helper guarantees the parallel executor can be embedded inside an
@@ -68,9 +74,16 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
 
     Args:
         coro: The coroutine to execute to completion.
+        cancel: The dispatch's interruption event, set if this thread is
+            interrupted while it waits for the worker thread (#3543).
 
     Returns:
         The value returned by the coroutine.
+
+    Raises:
+        KeyboardInterrupt: The wait was interrupted; waits in the tool
+            workers are cancelled first (#3543).
+        asyncio.CancelledError: The wait was cancelled; handled likewise.
     """
     try:
         asyncio.get_running_loop()
@@ -82,7 +95,14 @@ def _run_coroutine_blocking(coro: Coroutine[object, object, _T]) -> _T:
     # loop inside a dedicated worker thread and block for its result.
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(asyncio.run, coro)
-        return future.result()
+        try:
+            return future.result()
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            # Wake the tool workers' waits before leaving the pool, which
+            # waits for the coroutine and so for them (#3543).
+            if cancel is not None:
+                cancel.set()
+            raise
 
 
 def run_tools_parallel(
@@ -128,6 +148,14 @@ def run_tools_parallel(
 
     Returns:
         List of ToolResult objects.
+
+    Raises:
+        KeyboardInterrupt: The run was interrupted (Ctrl-C). This run's
+            interruption event is set first (:mod:`lintro.utils.wait_cancel`,
+            #3543), so its workers' waits stop at once; no other run's are
+            touched.
+        asyncio.CancelledError: The run was cancelled; handled as an
+            interruption.
     """
     from loguru import logger
 
@@ -159,6 +187,8 @@ def run_tools_parallel(
     # Disable progress when not in a TTY
     disable_progress = not sys.stdout.isatty()
 
+    # This run's own interruption event, bound to its tool workers (#3543).
+    cancel = threading.Event()
     try:
         with Progress(
             SpinnerColumn(),
@@ -186,6 +216,7 @@ def run_tools_parallel(
                     # and an unresolvable tool never reached here; now every
                     # selected tool stays in one list and this path is live.
                     attempt_started = time.monotonic()
+                    attempt_started_at = datetime.datetime.now(datetime.UTC)
                     try:
                         tool = tool_manager.get_tool(tool_name)
 
@@ -243,6 +274,7 @@ def run_tools_parallel(
                                     f"{type(exc).__name__}: {exc}"
                                 ),
                                 duration_seconds=time.monotonic() - attempt_started,
+                                started_at=attempt_started_at,
                             ),
                         )
                         completed_count += 1
@@ -295,13 +327,20 @@ def run_tools_parallel(
                         action=action,
                         on_result=on_tool_complete,
                         max_fix_retries=max_fix_retries,
+                        cancel=cancel,
                     ),
+                    cancel=cancel,
                 )
 
                 # Collect results
                 for _, result in batch_results:
                     all_results.append(result)
 
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Set before the shutdown below waits for the workers: a worker
+        # waiting for an npx lock never sees the interruption itself (#3543).
+        cancel.set()
+        raise
     finally:
         executor.shutdown()
 

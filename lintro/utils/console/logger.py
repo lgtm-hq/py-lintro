@@ -11,7 +11,7 @@ import sys
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 from loguru import logger
@@ -32,6 +32,9 @@ from lintro.utils.display_helpers import (
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
 from lintro.utils.severity_counts import count_severities
 from lintro.utils.tool_metadata import get_ai_count as _get_ai_count
+
+if TYPE_CHECKING:
+    from lintro.utils.summary_tables import ToolStatusCounts
 
 
 class ThreadSafeConsoleLogger:
@@ -215,9 +218,11 @@ class ThreadSafeConsoleLogger:
         from lintro.utils.summary_tables import (
             count_affected_files,
             count_fixable_issues,
+            count_tool_statuses,
         )
 
         affected_files = count_affected_files(tool_results)
+        tool_counts = count_tool_statuses(tool_results, normalize_action(action))
 
         if action == Action.FIX:
             # For format commands, track both fixed and remaining issues
@@ -258,6 +263,7 @@ class ThreadSafeConsoleLogger:
                 total_ai_applied=total_ai_applied,
                 total_ai_verified=total_ai_verified,
                 residual_unknown_tools=unknown_residual_tool_names(tool_results),
+                tool_counts=tool_counts,
             )
             self._print_ascii_art(total_issues=total_remaining)
             logger.debug(
@@ -286,6 +292,7 @@ class ThreadSafeConsoleLogger:
                 severity_warnings=severities.warnings,
                 severity_info=severities.info,
                 total_fixable=count_fixable_issues(tool_results),
+                tool_counts=tool_counts,
             )
             self._print_ascii_art(total_issues=total_for_art)
             logger.debug(
@@ -327,6 +334,7 @@ class ThreadSafeConsoleLogger:
         total_ai_verified: int = 0,
         total_fixable: int = 0,
         residual_unknown_tools: Sequence[str] = (),
+        tool_counts: ToolStatusCounts | None = None,
     ) -> None:
         """Print the totals summary table for the run.
 
@@ -344,6 +352,7 @@ class ThreadSafeConsoleLogger:
             total_fixable: Number of issues flagged as auto-fixable (CHECK mode).
             residual_unknown_tools: Tools the verify pass could not measure,
                 excluded from the two derived totals (#1743).
+            tool_counts: Tools shown as PASS and as NOT RUN (#3579).
         """
         from lintro.utils.summary_tables import print_totals_table
 
@@ -361,6 +370,7 @@ class ThreadSafeConsoleLogger:
             total_ai_verified=total_ai_verified,
             total_fixable=total_fixable,
             residual_unknown_tools=residual_unknown_tools,
+            tool_counts=tool_counts,
         )
 
     def _print_final_status(

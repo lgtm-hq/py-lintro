@@ -37,7 +37,7 @@ from lintro.parsers.stylelint.stylelint_parser import (
     stylelint_report_lints_no_file,
 )
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import (
     incomplete_run_result,
@@ -54,6 +54,7 @@ from lintro.tools.core.readable_paths import (
     run_on_readable_paths,
     unread_paths_reason,
 )
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Stylelint configuration
 STYLELINT_DEFAULT_TIMEOUT: int = 30
@@ -165,6 +166,11 @@ class StylelintPlugin(BaseToolPlugin):
                 "config": None,
             },
             default_timeout=STYLELINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "verbose_fix_output": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+            },
         )
 
     def set_options(
@@ -393,7 +399,7 @@ class StylelintPlugin(BaseToolPlugin):
         opts = merged_options if merged_options is not None else self.options
         explicit = opts.get("config")
         if explicit:
-            cmd.extend(["--config", str(explicit)])
+            cmd.extend(["--config", option_path_value(str(explicit))])
         return cmd
 
     @staticmethod

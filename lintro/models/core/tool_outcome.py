@@ -392,6 +392,22 @@ def _execution_from_result(result: ToolResult) -> ExecutionOutcome:
     return Checked(success=result.success, inspected_files=result.inspected_files)
 
 
+def matched_no_files(result: ToolResult) -> bool:
+    """Whether *result* is a tool whose file discovery matched nothing.
+
+    This is the one predicate every report uses to show such a tool as
+    NOT RUN rather than as a pass (#3579): it checked no file, so it gave no
+    verdict. A skip, an unavailable tool or a decline is not this state.
+
+    Args:
+        result: The tool result to classify.
+
+    Returns:
+        True only for the explicit empty-discovery outcome.
+    """
+    return isinstance(outcome_from_result(result).execution, NoFiles)
+
+
 def outcome_from_result(result: ToolResult) -> ToolOutcome:
     """Validate and adapt the current fields, never a cached construction state.
 

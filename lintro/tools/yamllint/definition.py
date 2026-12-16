@@ -28,13 +28,18 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.yamllint.yamllint_parser import parse_yamllint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
     validate_bool,
     validate_str,
 )
+from lintro.tools.yamllint.invocation_options import (
+    YamllintRunOptions,
+    discovered_config_conflict,
+)
+from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_utils import find_file_upward
 
 # Constants for Yamllint configuration
@@ -140,6 +145,25 @@ class YamllintPlugin(BaseToolPlugin):
                 "no_warnings": False,
             },
             default_timeout=YAMLLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "format": RUN,
+                "config_file": RUN.because(
+                    "selects the native config file the tool loads",
+                ),
+                "config_data": RULE,
+                "strict": RUN.because(
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
+                ),
+                "relaxed": RULE.because(
+                    "a rule set; its native spelling is extends: relaxed",
+                ),
+                "no_warnings": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+            },
         )
 
     def set_options(
@@ -159,7 +183,13 @@ class YamllintPlugin(BaseToolPlugin):
             config_file: Path to yamllint config file.
             config_data: Inline config data (YAML string).
             strict: Return non-zero exit code on warnings as well as errors.
-            relaxed: Use relaxed configuration.
+            relaxed: Use yamllint's relaxed preset, passed as ``-d relaxed``
+                (yamllint has no ``--relaxed`` flag). It merges into
+                ``config_data``; it is rejected together with ``config_file``,
+                with ``config_data`` that sets ``extends``, and, when the run
+                starts, while a project ``.yamllint`` config is discovered,
+                because yamllint does not accept ``-d`` next to ``-c``. Use
+                ``extends: relaxed`` in the config file instead.
             no_warnings: Output only error level problems.
             **kwargs: Other tool options.
         """
@@ -182,9 +212,16 @@ class YamllintPlugin(BaseToolPlugin):
             relaxed=relaxed,
             no_warnings=no_warnings,
         )
+        # Reject a conflicting combination now, against what is already set,
+        # rather than at the first yamllint run.
+        YamllintRunOptions.from_mapping({**self.options, **options})
         super().set_options(**options, **kwargs)
 
-    def _find_yamllint_config(self, search_dir: str | None = None) -> str | None:
+    def _find_yamllint_config(
+        self,
+        search_dir: str | None = None,
+        run: YamllintRunOptions | None = None,
+    ) -> str | None:
         """Locate yamllint config file if not explicitly provided.
 
         Yamllint searches upward from the file's directory to find config files,
@@ -193,17 +230,18 @@ class YamllintPlugin(BaseToolPlugin):
         Args:
             search_dir: Directory to start searching from. If None, searches from
                 current working directory.
+            run: Options of the current run. Defaults to the plugin's own options.
 
         Returns:
             str | None: Path to config file if found, None otherwise.
         """
+        run = run or YamllintRunOptions.from_mapping(self.options)
         # If config_file is explicitly set, use it
-        config_file = self.options.get("config_file")
-        if config_file:
-            return str(config_file)
+        if run.config_file:
+            return run.config_file
 
         # If config_data is set, don't search for config file
-        if self.options.get("config_data"):
+        if run.config_data:
             return None
 
         # Check for config files in order of precedence
@@ -224,7 +262,11 @@ class YamllintPlugin(BaseToolPlugin):
 
         return None
 
-    def _config_invocation(self, abs_file: str) -> tuple[list[str], str, str]:
+    def _config_invocation(
+        self,
+        abs_file: str,
+        run: YamllintRunOptions | None = None,
+    ) -> tuple[list[str], str, str]:
         """Choose the config arguments, working directory and path for a file.
 
         yamllint matches ``ignore`` patterns (top-level and per rule) against
@@ -237,13 +279,15 @@ class YamllintPlugin(BaseToolPlugin):
 
         Args:
             abs_file: Absolute path of the YAML file to lint.
+            run: Options of the current run. Defaults to the plugin's own options.
 
         Returns:
             The ``--config-file`` arguments (empty without a config), the
             directory to run in, and the path to pass to yamllint.
         """
+        run = run or YamllintRunOptions.from_mapping(self.options)
         file_dir = os.path.dirname(abs_file)
-        config_file = self._find_yamllint_config(search_dir=file_dir)
+        config_file = self._find_yamllint_config(search_dir=file_dir, run=run)
         if not config_file:
             return [], file_dir, abs_file
         abs_config_file = os.path.abspath(config_file)
@@ -252,13 +296,11 @@ class YamllintPlugin(BaseToolPlugin):
             f"(original: {config_file})",
         )
         config_args = ["--config-file", abs_config_file]
-        run_dir = (
-            os.getcwd()
-            if self.options.get("config_file")
-            else os.path.dirname(abs_config_file)
-        )
+        run_dir = os.getcwd() if run.config_file else os.path.dirname(abs_config_file)
         try:
-            return config_args, run_dir, os.path.relpath(abs_file, run_dir)
+            # A name such as ``@x.yaml`` stays a path (#3584).
+            relative = option_safe_path(os.path.relpath(abs_file, run_dir))
+            return config_args, run_dir, relative
         except ValueError:
             # Different drive on Windows: no relative path exists.
             return config_args, file_dir, abs_file
@@ -268,6 +310,7 @@ class YamllintPlugin(BaseToolPlugin):
         file_path: str,
         timeout: float,
         results: dict[str, Any],
+        run: YamllintRunOptions | None = None,
     ) -> None:
         """Process a single YAML file with yamllint.
 
@@ -275,25 +318,25 @@ class YamllintPlugin(BaseToolPlugin):
             file_path: Path to the YAML file to process.
             timeout: Timeout in seconds for the subprocess call.
             results: Dictionary to accumulate results across files.
+            run: Options of the current run, merged over the plugin's options.
+                Defaults to the plugin's own options.
         """
         abs_file: str = os.path.abspath(file_path)
+        run = run or YamllintRunOptions.from_mapping(self.options)
 
         # Build command
         cmd: list[str] = self._get_executable_command(tool_name="yamllint")
-        format_option = str(self.options.get("format", YAMLLINT_FORMATS[0]))
-        cmd.extend(["--format", format_option])
+        cmd.extend(["--format", run.format])
 
-        config_args, run_dir, target = self._config_invocation(abs_file)
+        config_args, run_dir, target = self._config_invocation(abs_file, run)
         cmd.extend(config_args)
 
-        config_data_opt = self.options.get("config_data")
-        if config_data_opt:
-            cmd.extend(["--config-data", str(config_data_opt)])
-        if self.options.get("strict", False):
+        # The relaxed preset is config data (-d), never a flag of its own.
+        if run.inline_config:
+            cmd.extend(["-d", run.inline_config])
+        if run.strict:
             cmd.append("--strict")
-        if self.options.get("relaxed", False):
-            cmd.append("--relaxed")
-        if self.options.get("no_warnings", False):
+        if run.no_warnings:
             cmd.append("--no-warnings")
 
         # The target may be relative to run_dir, so a name such as
@@ -357,6 +400,22 @@ class YamllintPlugin(BaseToolPlugin):
             return DocUrlTemplate.YAMLLINT.format(code=normalized)
         return None
 
+    def _rejected_options(self, message: str) -> ToolResult:
+        """Report options yamllint cannot be run with, as a failed run.
+
+        Args:
+            message: Why the options were rejected.
+
+        Returns:
+            A failed ToolResult carrying the message as its output.
+        """
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Checked(success=False)),
+            name=self.definition.name,
+            output=message,
+            execution_failed=True,
+        )
+
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Yamllint.
 
@@ -367,9 +426,14 @@ class YamllintPlugin(BaseToolPlugin):
         Returns:
             ToolResult with check results.
         """
-        # Merge runtime options
+        # Merge runtime options: every yamllint option below is read from this
+        # merge, so an option given for one run takes effect for that run.
         merged_options = dict(self.options)
         merged_options.update(options)
+        try:
+            run = YamllintRunOptions.from_mapping(merged_options)
+        except ValueError as exc:
+            return self._rejected_options(str(exc))
 
         # Use shared preparation for version check, path validation, file discovery
         ctx = self.prepare(
@@ -401,6 +465,19 @@ class YamllintPlugin(BaseToolPlugin):
                 output="No YAML files found to check.",
             )
 
+        if run.relaxed:
+            # yamllint takes -d and a discovered config (-c) only separately,
+            # so refuse before running rather than hand it a usage error.
+            for yaml_file in yaml_files:
+                found = self._find_yamllint_config(
+                    search_dir=os.path.dirname(os.path.abspath(yaml_file)),
+                    run=run,
+                )
+                if found:
+                    return self._rejected_options(
+                        discovered_config_conflict(os.path.abspath(found)),
+                    )
+
         # Accumulate results across all files
         results: dict[str, Any] = {
             "all_outputs": [],
@@ -420,10 +497,10 @@ class YamllintPlugin(BaseToolPlugin):
                 bar_template="%(label)s  %(info)s",
             ) as bar:
                 for file_path in bar:
-                    self._process_single_file(file_path, ctx.timeout, results)
+                    self._process_single_file(file_path, ctx.timeout, results, run)
         else:
             for file_path in yaml_files:
-                self._process_single_file(file_path, ctx.timeout, results)
+                self._process_single_file(file_path, ctx.timeout, results, run)
 
         # Build combined output from all collected outputs
         combined_output = (

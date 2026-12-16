@@ -89,8 +89,10 @@ def test_definition_version_command(oxfmt_plugin: OxfmtPlugin) -> None:
         oxfmt_plugin: The OxfmtPlugin instance to test.
     """
     assert_that(oxfmt_plugin.definition.version_command).is_not_none()
-    assert_that(oxfmt_plugin.definition.version_command).contains("oxfmt")
-    assert_that(oxfmt_plugin.definition.version_command).contains("--version")
+    assert_that(oxfmt_plugin.definition.version_command).is_not_none().contains("oxfmt")
+    assert_that(oxfmt_plugin.definition.version_command).is_not_none().contains(
+        "--version",
+    )
 
 
 def test_default_options_timeout(oxfmt_plugin: OxfmtPlugin) -> None:

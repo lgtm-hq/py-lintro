@@ -294,11 +294,14 @@ def test_fix_retains_new_lint_findings_after_write(
         )
         assert_that(result.fixed_issues_count).is_none()
         assert_that(result.remaining_issues_count).is_none()
-        assert_that(result.output).contains("format verification failed", "2 remaining")
+        assert_that(result.output).is_not_none().contains(
+            "format verification failed",
+            "2 remaining",
+        )
     else:
         assert_that(result.initial_issues).is_length(1)
         assert_that(result.initial_issues_count).is_equal_to(2)
-        assert_that(result.fixed_issues_count).is_zero()
+        assert_that(result.fixed_issues_count).is_not_none().is_zero()
         assert_that(result.remaining_issues_count).is_equal_to(2)
 
 
@@ -387,7 +390,7 @@ def test_fix_no_proto_files(buf_plugin: BufPlugin, tmp_path: Path) -> None:
         result = buf_plugin.fix([str(other)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No .proto files")
+    assert_that(result.output).is_not_none().contains("No .proto files")
 
 
 def _err_result(returncode: int, stderr: str) -> SubprocessResult:
@@ -434,7 +437,7 @@ def test_check_lint_runtime_error_is_not_clean(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("invalid buf.yaml")
+    assert_that(result.output).is_not_none().contains("invalid buf.yaml")
 
 
 def test_check_format_runtime_error_is_not_clean(
@@ -465,7 +468,7 @@ def test_check_format_runtime_error_is_not_clean(
             result = buf_plugin.check([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("unreadable module root")
+    assert_that(result.output).is_not_none().contains("unreadable module root")
 
 
 def test_fix_write_failure_surfaces_error(
@@ -497,7 +500,7 @@ def test_fix_write_failure_surfaces_error(
             result = buf_plugin.fix([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("permission denied")
+    assert_that(result.output).is_not_none().contains("permission denied")
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.issues_count).is_equal_to(2)
@@ -547,7 +550,7 @@ def test_fix_aborts_when_initial_format_probe_fails(
             result = buf_plugin.fix([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("invalid buf.yaml")
+    assert_that(result.output).is_not_none().contains("invalid buf.yaml")
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(runner.call_count).is_equal_to(1)
@@ -581,7 +584,7 @@ def test_fix_aborts_when_initial_lint_probe_fails(
             result = buf_plugin.fix([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("module resolution failed")
+    assert_that(result.output).is_not_none().contains("module resolution failed")
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
@@ -620,8 +623,8 @@ def test_fix_reports_format_error_when_lint_has_remaining_issues(
             result = buf_plugin.fix([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("format verify blew up")
-    assert_that(result.output).does_not_contain("warning: noisy")
+    assert_that(result.output).is_not_none().contains("format verify blew up")
+    assert_that(result.output).is_not_none().does_not_contain("warning: noisy")
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.outcome.accounting).is_equal_to(
         FixUnmeasured("Failure: format verify blew up", initial=2),
@@ -659,8 +662,8 @@ def test_fix_reports_both_verification_errors(
             result = buf_plugin.fix([str(proto)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("format verify blew up")
-    assert_that(result.output).contains("lint verify blew up")
+    assert_that(result.output).is_not_none().contains("format verify blew up")
+    assert_that(result.output).is_not_none().contains("lint verify blew up")
 
 
 def test_check_runs_buf_from_the_project_root(

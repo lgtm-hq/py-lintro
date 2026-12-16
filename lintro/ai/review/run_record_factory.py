@@ -262,6 +262,11 @@ def _outcome(*, result: ReviewResult, totals: RoundTotals) -> RunOutcome:
             else 0
         ),
         verified=sum(1 for finding in result.findings if finding.verified),
+        verification_cut=(
+            result.metadata.verification.cut
+            if result.metadata.verification is not None
+            else ()
+        ),
         dropped_outside_diff=result.metadata.diff_gate.outside_diff,
         resolved=totals.resolved,
         open_after=totals.open_after,

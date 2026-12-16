@@ -43,9 +43,11 @@ PYLINT_TOOL_NAME: str = "pylint"
 DUPLICATE_CODE_BASELINE_KEY: str = "duplicate_code_baseline"
 
 #: ``ToolResult.metadata`` marker the pylint plugin sets on a result built from
-#: a real pylint report. A run that analysed nothing — no Python files, or none
-#: under the configured ``include`` scope — carries no marker and yields no
-#: verdict, so "pylint had nothing to look at" is never read as "no clones".
+#: a complete pylint report (``findings_complete``). A run that analysed
+#: nothing — no Python files, or none under the configured ``include`` scope —
+#: or did not finish carries no marker and yields no verdict, so "pylint had
+#: nothing to look at" or "pylint stopped early" is never read as "no clones".
+#: The ``R0801`` findings of such a run stay on the failing pylint result.
 PYLINT_ANALYSED_METADATA_KEY: str = "pylint_analysed"
 
 

@@ -62,6 +62,10 @@ class ToolRunStatus(StrEnum):
         UNAVAILABLE: A capability probe could not establish a runnable tool.
         TIMED_OUT: The tool's subprocess exceeded its deadline and was killed.
         ERRORED: The tool failed for a reason that is not a lint finding.
+        NOT_RUN: The tool checked no file: its file discovery matched
+            nothing, or it declined. :func:`tool_run_status` cannot see that
+            state (this layer may not import the result model); the caller
+            sets it (#3579).
     """
 
     PASSED = auto()
@@ -70,6 +74,7 @@ class ToolRunStatus(StrEnum):
     UNAVAILABLE = auto()
     TIMED_OUT = auto()
     ERRORED = auto()
+    NOT_RUN = auto()
 
 
 def tool_run_status(*, result: ToolOutcome, issue_count: int) -> ToolRunStatus:

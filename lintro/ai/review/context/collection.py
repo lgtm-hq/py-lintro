@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
+from lintro.ai.review.agent_config_paths import agent_config_changes
 from lintro.ai.review.context.diff_parse import (
     parse_changed_files,
     split_unified_diff_by_file,
@@ -51,6 +52,8 @@ def collect_review_context(
     repo: str | None = None,
     paths: list[str] | None = None,
     exclude_globs: list[str] | None = None,
+    allow_unisolated_cli: bool = False,
+    origin_gate: Callable[[ReviewContext], None] | None = None,
 ) -> ReviewContext:
     """Collect git diff context for review.
 
@@ -65,6 +68,13 @@ def collect_review_context(
         exclude_globs: Optional ``ai.exclude_paths`` globs. Matching files are
             dropped from the review and recorded as skipped with that reason,
             so a configured exclusion never reads as coverage.
+        allow_unisolated_cli: ``--allow-unisolated-cli`` (#3759): on ``--pr``,
+            check the head out in full when its agent configuration cannot be
+            masked, instead of refusing the review.
+        origin_gate: Called on ``--pr`` with the collected context once
+            the head worktree exists but before any of its files are
+            written (#3759); raising refuses the review with nothing
+            of the head on disk.
 
     Returns:
         Parsed review context with unified diff and changed file metadata.
@@ -91,15 +101,26 @@ def collect_review_context(
         )
         with known_review_head(context.head_ref):
             validate_review_context_diff(context=context)
+        # Captured from the full file list, before any path filter (#3759).
+        context = replace(
+            context,
+            agent_config_changes=agent_config_changes(context.changed_files),
+        )
+        gated = context
         # The agent reads the PR's head, never the ambient tree (#2733): the
         # one decision is a verified head worktree or no tree at all. The
         # ambient checkout is never the fallback, whatever commit it is at
-        # — a matching commit says nothing about uncommitted edits.
+        # — a matching commit says nothing about uncommitted edits. A HEAD
+        # checkout is an untrusted cwd (#2925): the run marks it so the
+        # agent CLIs ignore the head's project configuration, and the head
+        # is checked out with that configuration left off disk (#3759).
         with known_review_head(context.head_ref):
             worktree = checkout_pr_head(
                 pr_number=pr_number,
                 head_oid=context.head_ref,
                 head_fetched=context.diff_source == "local-git",
+                allow_unmasked=allow_unisolated_cli,
+                gate=(lambda: origin_gate(gated)) if origin_gate else None,
             )
             checkout = ReviewCheckout.HEAD
             if worktree is None:
@@ -585,9 +606,13 @@ def read_file_at_head(
 ) -> str | None:
     """Return a repository file's content at the head revision.
 
-    The PR tree is never checked out or executed: the content comes from the
-    local git object store when it is present, and from the GitHub contents API
-    otherwise.
+    This read goes to git objects, not to a checkout: the content comes from
+    the local git object store when it is present, and from the GitHub
+    contents API otherwise. On ``--pr`` the agent separately reads the PR head
+    as data in a temporary worktree (#2733). Lintro runs nothing from it, the
+    head's agent configuration is masked out of it (#3759), and the Claude
+    and Codex CLIs also run there with project configuration disabled
+    (#2925); see "Agent CLI isolation" in docs/ai-features.md.
 
     Args:
         path: Repository-relative path to read.

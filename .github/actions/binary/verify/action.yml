@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+# Shared by build-binaries.yml (release) and binary-build-pr.yml (#3071).
+name: Verify the built binary
+description: >-
+  Run --version, every exported CLI command, the interactive AI review, an
+  MCP round trip and --help against a freshly compiled binary.
+inputs:
+  binary:
+    description: Path to the compiled binary.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify the built binary
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: scripts/build/verify_built_binary.sh "$BINARY"

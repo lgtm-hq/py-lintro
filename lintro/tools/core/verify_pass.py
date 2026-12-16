@@ -92,6 +92,11 @@ from lintro.models.core.tool_outcome import (
 )
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
+from lintro.tools.core.verify_survivors import (
+    left_unmeasured,
+    not_auto_fixable,
+    superseded_by_verify,
+)
 from lintro.utils.check_answered import check_answered
 from lintro.utils.file_cache import FingerprintSnapshot, snapshot_fingerprints
 from lintro.utils.path_filtering import (
@@ -1043,10 +1048,10 @@ def _fold_one(
         mutation: The tool's mutation-phase result.
         outcome: The tool's verify-pass outcome.
         scope: The file set the verify pass covered.
-        project_check: True when the tool's ``CHECK`` examines its whole
-            project rather than the files it was handed; an answered verdict
-            from such a check supersedes the tool's pre-fix findings
-            wholesale.
+        project_check: True when the tool's ``CHECK`` examines its project
+            rather than the files it was handed; an answered verdict from such
+            a check supersedes the pre-fix findings in every unit it ran over,
+            which is the whole project unless it names ``checked_units``.
 
     Returns:
         ToolResult: ``mutation`` with the verify pass's residual, the derived
@@ -1129,19 +1134,20 @@ def _fold_one(
         verify=verify if answered else None,
         fallback_cwd=mutation.cwd,
     )
-    # A project-scoped CHECK answers over the tool's whole footprint, which
-    # can strictly exceed its discovery footprint: rustfmt's fix runs
-    # ``cargo fmt --all`` from the crate root even when the run handed it a
-    # subset of the crate, so a file the discovery scope never named can
-    # still have been rewritten, and a clean answered verdict re-examined
-    # every file the tool could ever report on. Its pre-fix findings are
-    # superseded wholesale — what its CHECK reports is the residual.
-    project_check_answered = answered and project_check
     survivors: list[BaseIssue] = [
         issue
         for issue in carried
-        if not project_check_answered
-        and _issue_path(issue, cwd=mutation.cwd) not in verified_paths
+        # A file and code the check did not measure is not re-examined (#3079).
+        if left_unmeasured(
+            _issue_path(issue, cwd=mutation.cwd),
+            issue,
+            verify=verify if answered else None,
+        )
+        or not superseded_by_verify(
+            _issue_path(issue, cwd=mutation.cwd),
+            verified_paths=verified_paths,
+            project_verify=verify if answered and project_check else None,
+        )
     ]
     if answered and verify is not None and verify.issues:
         # Only an answered CHECK contributes findings. A partial one — a
@@ -1149,6 +1155,9 @@ def _fold_one(
         # findings from the roots that finished, but every pre-fix finding is
         # already being carried above, so appending them would double-count.
         survivors.extend(list(verify.issues))
+    # A survivor outlived this run's fix pass, so it is not auto-fixable,
+    # unless its fix stage was disabled and nothing tried to fix it.
+    survivors = [not_auto_fixable(issue, mutation=mutation) for issue in survivors]
 
     residual = len(survivors)
     initial = accounting.initial
@@ -1218,9 +1227,11 @@ def fold_verify_results(
     shfmt) gained ``CHECK`` in #2607 and therefore use this fold.
 
     For a project-scoped ``CHECK`` (``partitionable=False``), an answered
-    verdict is authoritative over the tool's whole footprint, so the fold
-    supersedes all of that tool's pre-fix findings, not just the ones on
-    files the scope named.
+    verdict is authoritative over every unit it ran over — the whole project
+    unless the result names ``checked_units`` — so the fold supersedes the
+    pre-fix findings there, not just the ones on files the scope named. A
+    finding the fold keeps outlived the fix pass and is never marked
+    auto-fixable (#3366).
 
     Args:
         mutation_results: Results from the mutation phase; list entries are replaced.

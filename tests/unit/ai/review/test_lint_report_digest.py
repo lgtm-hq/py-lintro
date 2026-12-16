@@ -74,9 +74,9 @@ def test_report_digest_is_restricted_to_the_changed_files(tmp_path: Path) -> Non
     )
 
     assert_that(digest).is_not_none()
-    assert_that(digest).contains("<lint_results>")
-    assert_that(digest).contains("src/main.py")
-    assert_that(digest).does_not_contain("src/other.py")
+    assert_that(digest).is_not_none().contains("<lint_results>")
+    assert_that(digest).is_not_none().contains("src/main.py")
+    assert_that(digest).is_not_none().does_not_contain("src/other.py")
     assert_that((counts.ran, counts.incomplete, counts.issues)).is_equal_to((2, 0, 1))
     assert_that(note).is_empty()
 
@@ -142,15 +142,17 @@ def test_report_names_tools_that_did_not_complete(tmp_path: Path) -> None:
         report_path=report,
     )
 
-    assert_that(digest).contains(
+    assert_that(digest).is_not_none().contains(
         "Tool: tsc | did not run / incomplete: lintro refused to run tsc: bad arg",
     )
-    assert_that(digest).contains("Tool: eslint | did not run / incomplete: timed out")
-    assert_that(digest).contains(
+    assert_that(digest).is_not_none().contains(
+        "Tool: eslint | did not run / incomplete: timed out",
+    )
+    assert_that(digest).is_not_none().contains(
         "Tool: oxlint | did not run / incomplete: lintro cannot trust oxlint's",
     )
-    assert_that(digest).contains("Code: no-x | Message: kept")
-    assert_that(digest).does_not_contain("Tool: ruff")
+    assert_that(digest).is_not_none().contains("Code: no-x | Message: kept")
+    assert_that(digest).is_not_none().does_not_contain("Tool: ruff")
     assert_that((counts.ran, counts.incomplete, counts.issues)).is_equal_to((1, 3, 1))
 
 

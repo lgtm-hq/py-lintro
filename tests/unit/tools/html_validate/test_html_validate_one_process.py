@@ -453,7 +453,7 @@ def test_a_version_other_than_the_packages_settles_nothing(tmp_path: Path) -> No
 
     assert_that(run.version).is_none()
     assert_that(run.verdicts).is_empty()
-    assert_that(run.failure).contains("10.0.0", _VERSION)
+    assert_that(run.failure).is_not_none().contains("10.0.0", _VERSION)
 
 
 def _stdin_answer(source: str) -> SubprocessResult:
@@ -686,7 +686,7 @@ def test_a_one_process_timeout_names_the_file_and_starts_nothing_else(
     assert_that(result.execution_failed).is_true()
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(len(result.issues)).is_equal_to(1)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         f"{tmp_path / '[b].html'}: html-validate gave no verdict",
         "Error: boom",
         f"{tmp_path / '[c].html'}: ",

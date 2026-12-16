@@ -39,6 +39,9 @@ class ReviewContext:
         checkout: Which side of the range the working tree holds, so the
             git-native prompt can say what a disk read means (#2685).
         diff_source: Source of the diff (github, local-git, or git).
+        agent_config_changes: Agent configuration files the pull request
+            adds or changes (#3759), captured from its full file list
+            before any path filter. Empty off ``--pr``.
     """
 
     base_ref: str
@@ -52,3 +55,4 @@ class ReviewContext:
     skipped_files: list[SkippedFile] = field(default_factory=list)
     checkout: ReviewCheckout = ReviewCheckout.UNKNOWN
     diff_source: str = "git"
+    agent_config_changes: tuple[str, ...] = ()

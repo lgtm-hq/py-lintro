@@ -153,7 +153,7 @@ def test_an_execution_error_is_reported_as_a_failure(shell_script: Path) -> None
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("no shellcheck")
+    assert_that(result.output).is_not_none().contains("no shellcheck")
 
 
 def test_a_nonzero_exit_without_findings_is_an_execution_failure(
@@ -182,7 +182,7 @@ def test_a_nonzero_exit_without_findings_is_an_execution_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("unknown option")
+    assert_that(result.output).is_not_none().contains("unknown option")
     assert_that(result.execution_failed).is_true()
 
 
@@ -206,7 +206,7 @@ def test_a_failure_message_turns_an_empty_nonzero_exit_into_an_error(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("dotenv-linter check failed")
+    assert_that(result.output).is_not_none().contains("dotenv-linter check failed")
 
 
 def test_a_failure_message_does_not_hide_real_findings(tmp_path: Path) -> None:
@@ -227,7 +227,9 @@ def test_a_failure_message_does_not_hide_real_findings(tmp_path: Path) -> None:
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).does_not_contain("dotenv-linter check failed")
+    assert_that(result.output).is_not_none().does_not_contain(
+        "dotenv-linter check failed",
+    )
 
 
 def test_issues_imply_failure_fails_a_file_that_exited_zero(tmp_path: Path) -> None:
@@ -285,7 +287,7 @@ def test_a_parser_failure_fails_only_that_file(tmp_path: Path) -> None:
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("malformed report")
+    assert_that(result.output).is_not_none().contains("malformed report")
     # The second file still established inspection after the first parser failed.
     assert_that(result.inspected_files).is_true()
 

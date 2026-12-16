@@ -310,6 +310,7 @@ def test_available_manager_is_the_last_resort(tmp_path: Path) -> None:
     assert_that(source).is_equal_to(NodeManagerSource.AVAILABLE_FALLBACK)
 
 
+@pytest.mark.usefixtures("isolated_yarn_check")
 @pytest.mark.parametrize(
     "only",
     [PM.PNPM, PM.YARN],

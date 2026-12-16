@@ -163,7 +163,7 @@ def test_scan_errors_leave_inspection_unknown(tmp_path: Path) -> None:
     result = _run_bandit(tmp_path, stdout=_scan_error_report("b.py"), returncode=1)
 
     assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
@@ -186,7 +186,7 @@ def test_scan_errors_are_named_in_console_and_json(tmp_path: Path) -> None:
     payload = serialize_tool_result(result, action=Action.CHECK)
 
     assert_that(text).contains("B101", f"b.py: {SYNTAX_ERROR}")
-    assert_that(text).does_not_contain('"generated_at"', '"errors"')
+    assert_that(text).does_not_contain('"generated_at"').does_not_contain('"errors"')
     assert_that(payload["execution_failed"]).is_true()
     assert_that(payload["output"]).is_equal_to(
         f"Bandit could not scan 1 file(s): b.py: {SYNTAX_ERROR}",
@@ -257,7 +257,7 @@ def test_unusable_report_is_an_execution_failure(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         stderr or stdout.strip() or f"Bandit printed no report (exit {returncode}).",
     )
 
@@ -274,5 +274,5 @@ def test_complete_report_still_claims_inspection(tmp_path: Path) -> None:
 
     assert_that(result.execution_failed).is_false()
     assert_that(result.inspected_files).is_true()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues).extracting("test_id").is_equal_to(["B101"])

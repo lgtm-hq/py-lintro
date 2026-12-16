@@ -18,8 +18,15 @@ from loguru import logger
 
 from lintro._tool_versions import get_min_version
 from lintro.enums.capability import Cap
+from lintro.enums.native_config_status import NativeConfigStatus
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tool_type import ToolType
+from lintro.models.core.check_plan import (
+    CheckPlan,
+    NativeConfig,
+    PlannedCommand,
+    tool_discovery,
+)
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import (
     Checked,
@@ -31,8 +38,8 @@ from lintro.models.core.tool_outcome import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.prettier.prettier_issue import PrettierIssue
 from lintro.parsers.prettier.prettier_parser import parse_prettier_output
-from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -49,6 +56,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
 )
 from lintro.utils.path_utils import find_file_upward
+from lintro.utils.planning import planning_session
 
 # Constants for Prettier configuration
 PRETTIER_DEFAULT_TIMEOUT: int = 120
@@ -131,6 +139,11 @@ class PrettierPlugin(BaseToolPlugin):
                 "line_length": None,
             },
             default_timeout=PRETTIER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "verbose_fix_output": RUN,
+                "line_length": RULE,
+            },
         )
 
     def set_options(
@@ -385,6 +398,94 @@ class PrettierPlugin(BaseToolPlugin):
             cwd=cwd,
         )
 
+    def _check_command(
+        self,
+        ctx: PreparedExecution,
+    ) -> tuple[list[str], NativeConfig]:
+        """Build the ``prettier --check`` command for prepared files.
+
+        :meth:`check` runs it and :meth:`plan_check` reports it, so
+        ``lintro config explain`` shows the argv a run uses (#3677).
+
+        Args:
+            ctx: Prepared execution.
+
+        Returns:
+            The command, and the native config Prettier loads with it.
+        """
+        # Resolve executable in a manner consistent with other tools
+        cmd: list[str] = self._get_executable_command(
+            tool_name="prettier",
+            cwd=ctx.cwd,
+            ctx=ctx,
+        ) + [
+            "--check",
+        ]
+
+        # Add Lintro config injection args (--config)
+        config_args = self._build_config_args()
+        found_config: str | None = None
+        if config_args:
+            cmd.extend(config_args)
+            logger.debug("[PrettierPlugin] Using Lintro config injection")
+        else:
+            # Fallback: Find config and ignore files by walking up from cwd
+            found_config = self._find_prettier_config(search_dir=ctx.cwd)
+            if found_config:
+                logger.debug(
+                    f"[PrettierPlugin] Found config: {found_config} (auto-detecting)",
+                )
+            else:
+                logger.debug(
+                    "[PrettierPlugin] No prettier config file found (using defaults)",
+                )
+                # Apply line_length as --print-width if set and no config found
+                line_length = self.options.get("line_length")
+                if line_length:
+                    cmd.extend(["--print-width", str(line_length)])
+                    logger.debug(
+                        "[PrettierPlugin] Using --print-width={} from options",
+                        line_length,
+                    )
+            # Find .prettierignore by walking up from cwd
+            prettierignore_path = self._find_prettierignore(search_dir=ctx.cwd)
+            if prettierignore_path:
+                logger.debug(
+                    f"[PrettierPlugin] Found .prettierignore: {prettierignore_path} "
+                    "(auto-detecting)",
+                )
+
+        cmd.extend(ctx.rel_files)
+        return cmd, _native_config(config_args, found_config, ctx.cwd)
+
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the command :meth:`check` runs, from the same builder.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan, or the early result the check would return instead.
+        """
+        ctx = self.prepare(
+            paths,
+            dict(self.options),
+            no_files_message="No files to check.",
+        )
+        if isinstance(ctx, ToolResult):
+            return ctx
+        cmd, native = self._check_command(ctx)
+        return CheckPlan(
+            commands=(
+                PlannedCommand(
+                    argv=tuple(cmd),
+                    files=tuple(ctx.rel_files),
+                    cwd=ctx.cwd,
+                ),
+            ),
+            native_config=native,
+        )
+
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Prettier without making changes.
 
@@ -421,48 +522,7 @@ class PrettierPlugin(BaseToolPlugin):
             )
         logger.debug(f"[PrettierPlugin] Working directory: {ctx.cwd}")
 
-        # Resolve executable in a manner consistent with other tools
-        cmd: list[str] = self._get_executable_command(
-            tool_name="prettier",
-            cwd=ctx.cwd,
-            ctx=ctx,
-        ) + [
-            "--check",
-        ]
-
-        # Add Lintro config injection args (--config)
-        config_args = self._build_config_args()
-        if config_args:
-            cmd.extend(config_args)
-            logger.debug("[PrettierPlugin] Using Lintro config injection")
-        else:
-            # Fallback: Find config and ignore files by walking up from cwd
-            found_config = self._find_prettier_config(search_dir=ctx.cwd)
-            if found_config:
-                logger.debug(
-                    f"[PrettierPlugin] Found config: {found_config} (auto-detecting)",
-                )
-            else:
-                logger.debug(
-                    "[PrettierPlugin] No prettier config file found (using defaults)",
-                )
-                # Apply line_length as --print-width if set and no config found
-                line_length = self.options.get("line_length")
-                if line_length:
-                    cmd.extend(["--print-width", str(line_length)])
-                    logger.debug(
-                        "[PrettierPlugin] Using --print-width={} from options",
-                        line_length,
-                    )
-            # Find .prettierignore by walking up from cwd
-            prettierignore_path = self._find_prettierignore(search_dir=ctx.cwd)
-            if prettierignore_path:
-                logger.debug(
-                    f"[PrettierPlugin] Found .prettierignore: {prettierignore_path} "
-                    "(auto-detecting)",
-                )
-
-        cmd.extend(ctx.rel_files)
+        cmd, _native = self._check_command(ctx)
         logger.debug(f"[PrettierPlugin] Running: {' '.join(cmd)} (cwd={ctx.cwd})")
 
         return record_handed(
@@ -603,3 +663,44 @@ class PrettierPlugin(BaseToolPlugin):
                 cwd=ctx.cwd,
             ),
         )
+
+
+def _native_config(
+    config_args: Sequence[str],
+    found_config: str | None,
+    cwd: str | None,
+) -> NativeConfig:
+    """Say which native config Prettier loads for a check command.
+
+    Args:
+        config_args: The config injection arguments lintro added.
+        found_config: The config lintro's own upward search found, if it ran.
+        cwd: Directory Prettier runs from.
+
+    Returns:
+        ``generated`` when lintro passes its defaults file with ``--config``;
+        otherwise ``tool-discovery``, because Prettier resolves its config
+        per file and a nearer file than lintro's search found can win.
+    """
+    args = list(config_args)
+    if "--config" in args and args.index("--config") + 1 < len(args):
+        value = args[args.index("--config") + 1]
+        session = planning_session()
+        generated = session.find(value) if session is not None else None
+        return NativeConfig(
+            NativeConfigStatus.GENERATED,
+            # A plan names no file: the run writes a fresh temporary one.
+            path=None if generated is not None else value,
+            detail=(
+                "No Prettier config was found, so a run writes one from "
+                "defaults.prettier and passes it with --config."
+            ),
+            generated=generated,
+        )
+    if found_config is None:
+        return tool_discovery("prettier")
+    return tool_discovery(
+        "prettier",
+        f"Searching up from {cwd}, lintro found {found_config}; it uses that "
+        "only to decide whether to pass --print-width.",
+    )

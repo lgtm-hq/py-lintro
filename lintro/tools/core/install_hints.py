@@ -16,6 +16,29 @@ from lintro.tools.core.manifest_models import ManifestTool
 #: Marker the planner uses for script-backed binary installs.
 SCRIPT_HINT_PREFIX = "via install-tools.sh"
 
+#: Tools ``install-tools.sh --replace`` accepts: their install path puts
+#: exactly the pinned release in place (a release download, or ``uv tool
+#: install`` for checkov). Mirrors ``REPLACEABLE_TOOLS`` in the script, which a
+#: test keeps in step. cppcheck is absent: brew and apt install whatever
+#: version they ship, so a known-bad cppcheck is a manual step (#3567).
+SCRIPT_REPLACEABLE_TOOLS: frozenset[str] = frozenset(
+    {
+        "actionlint",
+        "buf",
+        "checkov",
+        "dotenv-linter",
+        "gitleaks",
+        "golangci-lint",
+        "hadolint",
+        "osv-scanner",
+        "shellcheck",
+        "shfmt",
+        "taplo",
+        "trufflehog",
+        "vale",
+    },
+)
+
 #: Semgrep lives in an isolated lockfile venv (#2104); never pip into the
 #: project environment.
 SEMGREP_ISOLATED_INSTALL_HINT = (
@@ -62,6 +85,29 @@ def isolated_install_hint(tool_name: str) -> str | None:
         installed into the ambient environment.
     """
     return ISOLATED_INSTALL_HINTS.get(tool_name)
+
+
+def isolated_pinned_hint(tool_name: str, package: str, version: str) -> str | None:
+    """Name the pinned install for a tool that lives in its own venv.
+
+    semgrep and checkov must never go into lintro's environment (#2104,
+    #422), so their pinned command is a manual step: ``uv tool install
+    --force`` replaces the tool's own venv at exactly the pinned version.
+
+    Args:
+        tool_name: Canonical lintro tool name.
+        package: Its package name.
+        version: The version to install.
+
+    Returns:
+        The manual step, or None for a tool installed into the environment.
+    """
+    if isolated_install_hint(tool_name) is None:
+        return None
+    return (
+        f"Install {package} {version} in its own venv: uv tool install --force "
+        f"'{package}=={version}'"
+    )
 
 
 _MANUAL_HINT_PREFIXES = ("See ", "Install ", "Upgrade ")

@@ -35,7 +35,7 @@ from lintro.parsers.vue_tsc.vue_tsc_parser import (
     extract_missing_modules,
     parse_vue_tsc_output,
 )
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.ts_checker.base import TypeScriptCheckerPlugin
 
@@ -89,7 +89,10 @@ class VueTscPlugin(TypeScriptCheckerPlugin):
             reads_tree=True,
             partitionable=False,
             native_configs=["tsconfig.json", "tsconfig.app.json"],
-            version_command=["vue-tsc", "--version"],
+            # Only the executable: `vue-tsc --version` prints TypeScript's
+            # version, so the version is read from vue-tsc's package.json
+            # (manifest version_source, #3758) and this is never run.
+            version_command=["vue-tsc"],
             min_version=get_min_version(ToolName.VUE_TSC),
             default_options={
                 "timeout": VUE_TSC_DEFAULT_TIMEOUT,
@@ -99,6 +102,17 @@ class VueTscPlugin(TypeScriptCheckerPlugin):
                 "use_project_files": False,
             },
             default_timeout=VUE_TSC_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "project": RUN.because(
+                    "selects the tsconfig, which also decides what is compiled",
+                ),
+                "strict": RULE,
+                "skip_lib_check": RULE,
+                "use_project_files": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+            },
         )
 
     def _command_prefix(self, cwd: Path | None = None) -> list[str]:

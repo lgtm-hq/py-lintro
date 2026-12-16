@@ -118,3 +118,19 @@ src/module_b.py
     assert_that(result[0].file).is_equal_to("src/module_a.py")
     assert_that(result[1].file).is_equal_to("src/module_a.py")
     assert_that(result[2].file).is_equal_to("src/module_b.py")
+
+
+def test_parse_split_header_does_not_inherit_previous_file() -> None:
+    """A file name broken by a newline never takes the previous file's header."""
+    output = (
+        "/src/a.py\n"
+        "    3: DOC201: Missing return section\n"
+        "/src/b\n"
+        " bad.py\n"
+        "    4: DOC201: Missing return section\n"
+    )
+    result = parse_pydoclint_output(output=output)
+
+    assert_that([(issue.file, issue.line) for issue in result]).is_equal_to(
+        [("/src/a.py", 3)],
+    )

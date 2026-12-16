@@ -34,6 +34,7 @@ name: Promote - Lintro Tools Candidate
       - 'lintro_build/**'
       - 'scripts/utils/install-tools.sh'
       - 'scripts/utils/install-semgrep.sh'
+      - 'scripts/ci/smoke-test-semgrep-scan.sh'
       - 'scripts/utils/utils.sh'
       - 'package.json'
       - 'pyproject.toml'
@@ -84,7 +85,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -123,7 +124,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -189,8 +190,10 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.action == 'publish' && github.ref == 'refs/heads/main'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -204,7 +207,7 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: bun --version
+      smoke-test-script: scripts/ci/smoke-test-semgrep-scan.sh
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/lintro-tools:cache
       provenance: true
@@ -212,8 +215,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: docker
       allowed-endpoints-mode: replace
       allowed-endpoints: >
@@ -232,6 +235,7 @@ jobs:
         auth.docker.io:443
         production.cloudflare.docker.com:443
         production.cloudfront.docker.com:443
+        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
         deb.debian.org:80
         pypi.org:443
         files.pythonhosted.org:443
@@ -273,7 +277,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >

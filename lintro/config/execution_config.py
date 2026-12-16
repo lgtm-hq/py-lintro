@@ -3,7 +3,7 @@
 import os
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 # Supported artifact formats for side-channel output
 ArtifactFormat = Literal["json", "csv", "markdown", "html", "sarif", "plain"]
@@ -60,10 +60,21 @@ class ExecutionConfig(BaseModel):
         strict_missing_tools: When True, unavailable tools fail the run
             (exit code 1). Default False — missing tools degrade visibly
             without counting as a lint failure.
+        exit_code_detail: When True, ``lintro check`` exits 3 when at least
+            one tool produced no usable verdict (execution failure, timeout,
+            blocking incomplete findings, or an unavailable tool under
+            ``strict_missing_tools``), 1 for findings only and 0 for a pass.
+            3 wins over 1. Default False keeps the 0/1 contract. The
+            ``--exit-code-detail`` flag overrides it for one run.
         version_check_timeout: Seconds one tool version probe may run
             (default: 30, minimum 1). A probe that times out is retried once
             with double the budget, capped at 120 seconds. The
             ``LINTRO_VERSION_TIMEOUT`` environment variable takes precedence.
+        profile: When True, ``chk`` and ``fmt`` render the per-tool performance
+            profile and add it to JSON output, as ``--profile`` does (default:
+            False). The ``--profile`` flag wins, then the ``LINTRO_PROFILE``
+            environment variable, then this key. Profiling never changes the
+            exit code.
     """
 
     model_config = ConfigDict(frozen=False, extra="forbid")
@@ -78,4 +89,6 @@ class ExecutionConfig(BaseModel):
     artifacts: list[ArtifactFormat] = Field(default_factory=list)
     tool_snapshot_ttl: int = Field(default=600, ge=1, le=86400)
     strict_missing_tools: bool = False
+    exit_code_detail: bool = False
     version_check_timeout: int = Field(default=30, ge=1)
+    profile: StrictBool = False

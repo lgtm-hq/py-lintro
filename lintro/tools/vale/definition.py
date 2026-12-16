@@ -30,7 +30,7 @@ from lintro.parsers.vale.vale_parser import (
     vale_runtime_error,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.incomplete_run import (
@@ -42,6 +42,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Vale configuration
 VALE_DEFAULT_TIMEOUT: int = 30
@@ -90,6 +91,13 @@ class ValePlugin(BaseToolPlugin):
                 "min_alert_level": None,
             },
             default_timeout=VALE_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+                "min_alert_level": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+            },
         )
 
     def set_options(
@@ -173,7 +181,7 @@ class ValePlugin(BaseToolPlugin):
 
         config_opt = self.options.get("config")
         if config_opt:
-            cmd.extend(["--config", str(config_opt)])
+            cmd.extend(["--config", option_path_value(str(config_opt))])
 
         level_opt = self.options.get("min_alert_level")
         if level_opt:

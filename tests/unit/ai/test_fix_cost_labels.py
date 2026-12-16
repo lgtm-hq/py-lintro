@@ -175,7 +175,12 @@ def test_suggestion_estimates_are_labeled_at_output_boundaries(
     if not suggestions:
         assert_that(output).is_empty()
     elif suggestion_cost == 0:
-        assert_that(output).does_not_contain("Suggestion estimates:", "$", "AI cost:")
+        (
+            assert_that(output)
+            .does_not_contain("Suggestion estimates:")
+            .does_not_contain("$")
+            .does_not_contain("AI cost:")
+        )
     else:
         assert_that(output).contains(
             "Suggestion estimates:",
@@ -202,4 +207,9 @@ def test_hidden_suggestion_estimates_stay_hidden(
         output_format="markdown" if boundary == "markdown" else "auto",
     )
     assert_that(output).contains("B101")
-    assert_that(output).does_not_contain("Suggestion estimates:", "$", "tokens")
+    (
+        assert_that(output)
+        .does_not_contain("Suggestion estimates:")
+        .does_not_contain("$")
+        .does_not_contain("tokens")
+    )

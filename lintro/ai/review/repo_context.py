@@ -275,7 +275,7 @@ def build_repo_context(
         if not text.strip():
             skipped.append(path)
             continue
-        text = redact_prompt_text(text=text, source="repo context")
+        text = redact_prompt_text(text=text, source="repo context", path=path)
         tokens = estimate_tokens(text)
         if tokens > allowance:
             skipped.append(path)

@@ -212,9 +212,10 @@ def test_publish_npm_has_no_local_publish_script() -> None:
     """
     npm_scripts = _REPO_ROOT / "scripts" / "ci" / "npm"
     on_disk = sorted(child.name for child in npm_scripts.iterdir())
-    assert_that(on_disk).does_not_contain(
-        "publish_packages.sh",
-        "assert_dispatch_allowed.sh",
+    (
+        assert_that(on_disk)
+        .does_not_contain("publish_packages.sh")
+        .does_not_contain("assert_dispatch_allowed.sh")
     )
     assert_that(on_disk).contains(
         "download_release_binaries.sh",
@@ -227,12 +228,14 @@ def test_publish_npm_has_no_local_publish_script() -> None:
     for job_id, job in _publish_npm_jobs().items():
         for step in job.get("steps") or []:
             run = str(step.get("run", ""))
-            assert_that(run).described_as(
-                f"{job_id}: {step.get('name')}",
-            ).does_not_contain(
-                "npm publish",
-                "publish_packages.sh",
-                "assert_dispatch_allowed.sh",
+            (
+                assert_that(run)
+                .described_as(
+                    f"{job_id}: {step.get('name')}",
+                )
+                .does_not_contain("npm publish")
+                .does_not_contain("publish_packages.sh")
+                .does_not_contain("assert_dispatch_allowed.sh")
             )
 
 
@@ -245,7 +248,7 @@ def test_publish_npm_reusable_allowlist_carries_the_publish_hosts() -> None:
     attestation verify) and the artifact download service.
     """
     with_block = _publish_npm_jobs()["publish"]["with"]
-    assert_that(with_block["egress-policy"]).is_equal_to("audit")
+    assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     endpoints = _endpoint_set(with_block["allowed-endpoints"])
     assert endpoints is not None  # literal list, narrow for mypy

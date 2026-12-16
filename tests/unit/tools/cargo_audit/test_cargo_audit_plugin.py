@@ -310,7 +310,7 @@ def test_check_timeout(
             result = cargo_audit_plugin.check([str(cargo_lock)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 @pytest.mark.parametrize("success", [True, False], ids=["rc0", "rc1"])
@@ -424,10 +424,10 @@ def test_check_invalid_report_is_not_clean(
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         f"cargo-audit report for {cargo_lock.resolve()}:\n{output}",
     )
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "did not produce a complete report, not audited (1): "
         f"{cargo_lock.resolve()} (no usable JSON report)",
     )

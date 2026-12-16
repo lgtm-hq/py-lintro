@@ -68,7 +68,9 @@ def test_every_file_excluded_is_a_no_files_run(tmp_path: Path) -> None:
     assert_that(result.inspected_files).is_false()
     assert_that(result.execution_failed).is_false()
     assert_that(result.issues_count).is_zero()
-    assert_that(result.output).contains("excludes every file given").contains(
+    assert_that(result.output).is_not_none().contains(
+        "excludes every file given",
+    ).contains(
         "none was inspected",
     )
 

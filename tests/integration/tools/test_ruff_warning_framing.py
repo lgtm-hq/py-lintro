@@ -72,19 +72,23 @@ def native_warning_project(
             'select = ["F401", "F821", "D203", "D211", "D212", "D213"]\n'
         )
         warning_fragments = [
-            "warning: `incorrect-blank-line-before-class` (D203) and "
-            "`blank-line-before-class` (D211) are incompatible.",
-            "warning: `multi-line-summary-first-line` (D212) and "
-            "`multi-line-summary-second-line` (D213) are incompatible.",
+            "warning: `incorrect-blank-line-before-class-docstring` (D203) and "
+            "`blank-line-before-class-docstring` (D211) are incompatible.",
+            "warning: `multiline-docstring-summary-on-separate-line` (D212) and "
+            "`multiline-docstring-summary-on-first-line` (D213) are incompatible.",
         ]
     else:
         config = (
             '[tool.ruff.lint]\nselect = ["F401", "F821"]\n'
             f'ignore = ["{request.param}"]\n'
         )
+        removed_rule = {
+            "ANN101": "`missing-type-self` (`ANN101`)",
+            "UP027": "`unpacked-list-comprehension` (`UP027`)",
+        }[request.param]
         warning_fragments = [
             "warning: The following rules have been removed and ignoring them has no effect:",
-            f"    - {request.param}",
+            f"    - {removed_rule}",
         ]
     (project / "pyproject.toml").write_text(config)
     monkeypatch.chdir(tmp_path)
@@ -155,7 +159,7 @@ def test_fix_with_native_multiline_warning(
     source_path.write_text(source)
     tool = RuffPlugin()
     checked = tool.check([str(source_path)], {"format_check": False})
-    assert_that(checked.parse_failures_count).is_zero()
+    assert_that(checked.parse_failures_count).is_not_none().is_zero()
     assert_that(checked.findings_complete).is_true()
     assert_that(checked.issues).extracting("code").is_equal_to(initial_codes)
 
@@ -167,7 +171,7 @@ def test_fix_with_native_multiline_warning(
     assert_that(source_path.read_text()).is_equal_to(expected_source)
     assert_that(result.initial_issues).extracting("code").is_equal_to(initial_codes)
     assert_that(result.issues).extracting("code").is_equal_to(remaining_codes)
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.initial_issues_count).is_equal_to(len(initial_codes))
     assert_that(result.fixed_issues_count).is_equal_to(
         len(initial_codes) - len(remaining_codes),

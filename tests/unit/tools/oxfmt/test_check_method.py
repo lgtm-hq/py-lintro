@@ -110,7 +110,7 @@ def test_check_timeout_handling(
         result = oxfmt_plugin.check(["/tmp/test.js"], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_early_return_when_should_skip(

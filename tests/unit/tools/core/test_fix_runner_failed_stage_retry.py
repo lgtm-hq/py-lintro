@@ -128,7 +128,7 @@ def test_errored_stage_then_clean_retry_stays_unmeasured(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).is_length(kept_findings)
-    assert_that(result.output).contains(message)
+    assert_that(result.output).is_not_none().contains(message)
 
 
 def test_one_errored_file_leaves_the_whole_run_unmeasured(tmp_path: Path) -> None:
@@ -149,7 +149,7 @@ def test_one_errored_file_leaves_the_whole_run_unmeasured(tmp_path: Path) -> Non
     assert_that(result.residual_unknown).is_true()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.outcome.accounting.initial).is_none()
-    assert_that(result.output).contains("permission denied")
+    assert_that(result.output).is_not_none().contains("permission denied")
 
 
 _DOTENV_FINDING = ".env:1 LowercaseKey: The foo key should be in uppercase\n"
@@ -223,7 +223,7 @@ def test_declared_findings_exit_stays_measured_and_reports_its_stage(
     undeclared = run(frozenset(), undeclared_errors)
 
     assert_that(declared.execution_failed).is_false()
-    assert_that(declared.fixed_issues_count).is_zero()
+    assert_that(declared.fixed_issues_count).is_not_none().is_zero()
     assert_that(declared.remaining_issues_count).is_equal_to(1)
     assert_that(declared_errors).is_empty()
     assert_that(undeclared.execution_failed).is_true()
@@ -394,7 +394,7 @@ def test_echoed_multi_line_path_is_not_a_diagnostic(
         [FixStage.FIX] if failed else [],
     )
     if not failed:
-        assert_that(result.fixed_issues_count).is_zero()
+        assert_that(result.fixed_issues_count).is_not_none().is_zero()
         assert_that(result.remaining_issues_count).is_equal_to(1)
 
 

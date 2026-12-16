@@ -131,7 +131,7 @@ def test_run_advisory_tools_reports_tool_failures(
 
     assert_that(results).is_length(1)
     assert_that(results[0].success).is_false()
-    assert_that(results[0].output).contains("provider exploded")
+    assert_that(results[0].output).is_not_none().contains("provider exploded")
 
 
 def test_run_advisory_tools_forwards_ai_config(
@@ -272,7 +272,7 @@ def test_run_advisory_tools_survives_configuration_failure(
 
     assert_that(results).is_length(1)
     assert_that(results[0].success).is_false()
-    assert_that(results[0].output).contains("config exploded")
+    assert_that(results[0].output).is_not_none().contains("config exploded")
 
 
 def test_resolve_advisory_tools_honors_config_disabled_tool() -> None:

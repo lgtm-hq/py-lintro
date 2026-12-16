@@ -286,7 +286,7 @@ def test_retry_preserves_function_metadata() -> None:
         return 42
 
     assert_that(my_function.__name__).is_equal_to("my_function")
-    assert_that(my_function.__doc__).starts_with("My docstring.")
+    assert_that(my_function.__doc__).is_not_none().starts_with("My docstring.")
 
 
 @patch("lintro.ai.retry.asyncio.sleep")

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from assertpy import assert_that
@@ -307,7 +308,7 @@ def test_hadolint_config_file_has_correct_keys() -> None:
 
     try:
         content = config_path.read_text()
-        parsed = yaml.safe_load(content)
+        parsed: dict[str, Any] = yaml.safe_load(content)
 
         # Should have camelCase key
         assert_that(parsed).contains_key("trustedRegistries")

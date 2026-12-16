@@ -293,43 +293,6 @@ def _fixed_label(*, resolved: int | None) -> str:
     return "—" if resolved is None else str(resolved)
 
 
-def _history_row(*, run: RunRecord, latest: bool) -> str:
-    """Render one row of the per-run history table.
-
-    ``Open`` is what was still open *after* the round, not what the round
-    raised: a round that reported three findings and fixed two of them left one
-    open, and the raised count told that story backwards. A record persisted
-    before those counts existed renders the raised total and ``—`` rather than
-    a fabricated zero.
-
-    Args:
-        run: Run record to render.
-        latest: True when this is the most recent run.
-
-    Returns:
-        A single Markdown table row.
-    """
-    identity = run.identity
-    usage = run.usage
-    outcome = run.outcome
-    prefix = "~" if usage.estimated else ""
-    short = _short_sha(sha=identity.sha)
-    verdict = verdict_label(verdict=outcome.verdict).lower()
-    fixed = _fixed_label(resolved=outcome.resolved)
-    return (
-        f"| {identity.round}{' (latest)' if latest else ''} "
-        f"| {f'`{short}`' if short else '—'} "
-        f"| {VERDICT_EMOJI[outcome.verdict]} {verdict} "
-        f"| {_model_cell(label=model_label(view_from_identity(identity)))} "
-        f"| {_open_after(run=run)} "
-        f"| {fixed} "
-        f"| {prefix}{format_int(usage.prompt)} / "
-        f"{prefix}{format_int(usage.completion)} "
-        f"| {_run_cost_label(run=run)} "
-        f"| {usage.duration:.0f}s |"
-    )
-
-
 def _round_expander(
     *,
     run: RunRecord,

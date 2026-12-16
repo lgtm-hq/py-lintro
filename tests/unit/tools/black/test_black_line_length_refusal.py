@@ -43,7 +43,11 @@ def test_batch_ruff_supplement_never_launches_with_a_metacharacter_file_name(
             side_effect=_record,
         ),
     ):
-        outcome = plugin._line_length_result(["a&whoami&b.py"], str(tmp_path))
+        outcome = plugin._line_length_result(
+            ["a&whoami&b.py"],
+            str(tmp_path),
+            line_length=88,
+        )
 
     assert_that(launched).is_empty()
     assert_that(outcome.failed).is_true()

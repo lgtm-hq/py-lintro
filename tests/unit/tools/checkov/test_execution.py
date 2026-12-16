@@ -248,7 +248,7 @@ def test_check_execution_failure_fails_closed(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("unrecognized arguments")
+    assert_that(result.output).is_not_none().contains("unrecognized arguments")
 
 
 def test_check_timeout_returns_failure(
@@ -281,7 +281,7 @@ def test_check_timeout_returns_failure(
     # reported as an ordinary failure.
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_skips_when_no_files(checkov_plugin: CheckovPlugin) -> None:
@@ -478,7 +478,7 @@ def test_check_fails_closed_when_a_zero_exit_carries_no_report(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(result.output).contains("WARNING")
+    assert_that(result.output).is_not_none().contains("WARNING")
 
 
 def test_check_reports_findings_hidden_behind_trailing_log_lines(

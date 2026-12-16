@@ -10,6 +10,7 @@ See docs/tool-analysis/pydoclint-analysis.md for recommended settings.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from lintro.enums.capability import Cap
@@ -19,13 +20,36 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pydoclint.pydoclint_parser import parse_pydoclint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
-from lintro.tools.core.check_runner import PerFileCheckPolicy, run_per_file_check
+from lintro.tools.core.check_runner import PerFileCheckPolicy, run_batched_check
 
 # Constants for Pydoclint configuration
 PYDOCLINT_DEFAULT_TIMEOUT: int = 30
 PYDOCLINT_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
+
+#: How a pydoclint invocation's outcome is classified: any parsed finding
+#: fails the run, whatever the exit status.
+PYDOCLINT_CHECK_POLICY: PerFileCheckPolicy = PerFileCheckPolicy(
+    issues_imply_failure=True,
+)
+
+#: An uncaught exception in pydoclint exits 1, the same status as findings.
+#: pydoclint prints findings only after checking every file, but a crash while
+#: printing them could leave a partial report that looks like a verdict.
+_PYTHON_TRACEBACK = re.compile(r"^Traceback \(most recent call last\):$", re.MULTILINE)
+
+
+def pydoclint_crashed(output: str) -> bool:
+    """Tell whether a pydoclint run died with an uncaught exception.
+
+    Args:
+        output: Combined output of the run.
+
+    Returns:
+        Whether the output carries a Python traceback.
+    """
+    return bool(_PYTHON_TRACEBACK.search(output))
 
 
 @register_tool
@@ -65,6 +89,10 @@ class PydoclintPlugin(BaseToolPlugin):
                 "quiet": True,
             },
             default_timeout=PYDOCLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "quiet": RUN,
+            },
         )
 
     def _build_command(self) -> list[str]:
@@ -109,12 +137,17 @@ class PydoclintPlugin(BaseToolPlugin):
         if isinstance(ctx, ToolResult):
             return ctx
 
-        return run_per_file_check(
+        # pydoclint takes many paths per run, names the file above every
+        # finding, and reads its config from the working directory rather
+        # than from the paths, so a batch yields the same findings as one run
+        # per file without paying an interpreter start-up per file (#3689).
+        return run_batched_check(
             ctx,
             plugin=self,
-            command=lambda f: [*self._build_command(), str(f)],
+            command_prefix=self._build_command(),
             parse=lambda output: parse_pydoclint_output(output=output),
-            policy=PerFileCheckPolicy(issues_imply_failure=True),
+            policy=PYDOCLINT_CHECK_POLICY,
+            crashed=pydoclint_crashed,
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:

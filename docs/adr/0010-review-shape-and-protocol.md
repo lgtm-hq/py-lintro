@@ -129,6 +129,27 @@ The four headings are #2555's. Each row names the issue or the code that deliver
 | **Flexibility**     | The shape is transport-neutral and provider-neutral; posting tiers and the protocol layers are configurable rather than hardcoded.                                                  | [ADR-0009](0009-ai-provider-plugin-contract.md) (provider plugin contract), [#2572](https://github.com/lgtm-hq/py-lintro/issues/2572) (`ai.review_inline_min_confidence`, `ai.review_post_questions_inline`), [#2571](https://github.com/lgtm-hq/py-lintro/issues/2571) (`lintro review --lint-report`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Maintainability** | The pipeline stays small enough to reason about, with one sub-issue per PR and this ADR updated in the same PR whenever a guarantee lands.                                          | [ADR-0008](0008-ai-review-architecture-invariants.md), [#1972](https://github.com/lgtm-hq/py-lintro/issues/1972) (orchestrator decomposition), [#2555](https://github.com/lgtm-hq/py-lintro/issues/2555) step 3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
+### Verdict heading and reasoning
+
+The sticky comment's heading states the verdict, and that verdict is derived in code
+from the open finding records. The reasoning under it is the synthesis call's prose
+(decision A). The two come from different places, so they can disagree: on PR
+[#1914](https://github.com/lgtm-hq/py-lintro/pull/1914) the final sticky was headed
+"Changes requested" for a P2 that was still open, while its reasoning said nothing
+blocked the merge. The rule, delivered by
+[#3692](https://github.com/lgtm-hq/py-lintro/issues/3692)
+(`lintro/ai/review/sticky/reasoning.py`):
+
+- **The heading is never downgraded.** The derived verdict decides the heading, the
+  reasoning heading and the check. The model's prose cannot overrule it.
+- **No non-ready heading over missing reasoning.** When the verdict is not Ready and the
+  reasoning is `None` or empty, the reasoning section shows a "No reasoning was returned
+  for this verdict" notice. The notice names the open findings that decided the verdict.
+- **A visible notice when the reasoning names nothing blocking.** The synthesis contract
+  leaves `failure_mechanism` empty only when nothing blocks the merge. When that field
+  is empty under a Blocked or Changes requested verdict, a warning notice above the
+  prose says the verdict stands and names the open findings that decided it.
+
 ## Consequences
 
 There is now one document that says what the reviewer promises, so #2555 can point at it

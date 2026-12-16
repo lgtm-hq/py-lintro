@@ -1001,7 +1001,9 @@ def test_prepare_returns_tool_result_when_no_files_found(
         prepared = fake_tool_plugin.prepare(paths=[str(tmp_path)], options={})
 
     assert_that(prepared).is_instance_of(ToolResult)
-    assert_that(cast("ToolResult", prepared).output).contains("found to check")
+    assert_that(cast("ToolResult", prepared).output).is_not_none().contains(
+        "found to check",
+    )
 
 
 def test_prepare_returns_context_when_files_are_discovered(

@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -30,10 +31,11 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.bandit.bandit_issue import BanditIssue
 from lintro.parsers.bandit.bandit_parser import parse_bandit_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
-from lintro.utils.config import load_bandit_config
+from lintro.utils.config import _find_pyproject, load_bandit_config
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Bandit configuration
 # Full-repo scans with B404/B603/B607 enabled routinely exceed 30s in CI.
@@ -192,6 +194,19 @@ class BanditPlugin(BaseToolPlugin):
     issues in Python code.
     """
 
+    # What _apply_native_config took from the discovered pyproject.toml, so
+    # a configfile that selects another file can drop it (#3676).
+    _native_options: dict[str, object] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+    )
+    _native_excludes: list[str] = field(
+        default_factory=list,
+        init=False,
+        repr=False,
+    )
+
     @property
     def definition(self) -> ToolDefinition:
         """Return the tool definition.
@@ -233,6 +248,32 @@ class BanditPlugin(BaseToolPlugin):
                 "quiet": False,
             },
             default_timeout=BANDIT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "severity": RUN.because(
+                    "a severity threshold that gates the run is lintro's policy",
+                ),
+                "confidence": RUN.because(
+                    "a confidence threshold that gates the run is lintro's policy",
+                ),
+                "tests": RULE,
+                "skips": RULE,
+                "profile": RUN.because("selects a named test profile, a rule source"),
+                "configfile": RUN.because(
+                    "selects the native config file the tool loads",
+                ),
+                "baseline": RUN.because(
+                    "a baseline of known findings is a gating input, not a rule",
+                ),
+                "ignore_nosec": RULE,
+                "aggregate": RUN,
+                "verbose": RUN,
+                "quiet": RUN.because(
+                    "lintro passes -q unless verbose is set, so this setting "
+                    "changes nothing",
+                    cli_only=True,
+                ),
+            },
         )
 
     def __post_init__(self) -> None:
@@ -254,6 +295,8 @@ class BanditPlugin(BaseToolPlugin):
 
     def _apply_native_config(self) -> None:
         """Load and apply native [tool.bandit] config from pyproject.toml."""
+        self._native_options = {}
+        self._native_excludes = []
         try:
             bandit_config = load_bandit_config()
         except Exception as e:
@@ -265,12 +308,10 @@ class BanditPlugin(BaseToolPlugin):
             exclude_dirs = bandit_config["exclude_dirs"]
             if isinstance(exclude_dirs, list):
                 for exclude_dir in exclude_dirs:
-                    pattern = f"{exclude_dir}/*"
-                    if pattern not in self.exclude_patterns:
-                        self.exclude_patterns.append(pattern)
-                    recursive_pattern = f"{exclude_dir}/**/*"
-                    if recursive_pattern not in self.exclude_patterns:
-                        self.exclude_patterns.append(recursive_pattern)
+                    for pattern in (f"{exclude_dir}/*", f"{exclude_dir}/**/*"):
+                        if pattern not in self.exclude_patterns:
+                            self.exclude_patterns.append(pattern)
+                            self._native_excludes.append(pattern)
 
         # Apply other options from configuration
         config_mapping = {
@@ -311,6 +352,37 @@ class BanditPlugin(BaseToolPlugin):
                     )
                     continue
                 self.options[option_key] = value
+                self._native_options[option_key] = value
+
+    def _drop_discovered_config(self, configfile: str) -> None:
+        """Forget discovered [tool.bandit] settings when another file is chosen.
+
+        Bandit reads its rules from the ``-c`` file. Settings lintro took from
+        the discovered ``pyproject.toml`` would otherwise ride along as
+        ``-t``/``-s`` flags and file exclusions the selected file never asked
+        for. Values set explicitly since are kept.
+
+        Args:
+            configfile: The config file the run selects.
+        """
+        discovered = _find_pyproject()
+        if discovered is not None and (
+            Path(configfile).resolve() == Path(discovered).resolve()
+        ):
+            return
+        defaults = self.definition.default_options
+        # Only keys still inherited from the discovered file are dropped;
+        # set_options removes a key from _native_options once it is set
+        # explicitly, even to the same value.
+        for key in self._native_options:
+            self.options[key] = defaults.get(key)
+        self.exclude_patterns = [
+            pattern
+            for pattern in self.exclude_patterns
+            if pattern not in self._native_excludes
+        ]
+        self._native_options = {}
+        self._native_excludes = []
 
     def set_options(
         self,
@@ -357,21 +429,78 @@ class BanditPlugin(BaseToolPlugin):
             if aggregate not in valid_aggregates:
                 raise ValueError(f"aggregate must be one of {valid_aggregates}")
 
-        options: dict[str, Any] = {
-            "severity": severity,
-            "confidence": confidence,
-            "tests": tests,
-            "skips": skips,
-            "profile": profile,
-            "configfile": configfile,
-            "baseline": baseline,
-            "ignore_nosec": ignore_nosec,
-            "aggregate": aggregate,
-            "verbose": verbose,
-            "quiet": quiet,
-        }
+        # Dropping discovered settings happens before the base class
+        # validates timeout and the other shared options; snapshot the state
+        # so a rejected update leaves the plugin as it was (#3676).
+        snapshot = (
+            dict(self.options),
+            list(self.exclude_patterns),
+            self.include_venv,
+            dict(self._native_options),
+            list(self._native_excludes),
+        )
+        applied = False
+        try:
+            self._apply_explicit_options(
+                configfile=configfile,
+                options={
+                    "severity": severity,
+                    "confidence": confidence,
+                    "tests": tests,
+                    "skips": skips,
+                    "profile": profile,
+                    "configfile": configfile,
+                    "baseline": baseline,
+                    "ignore_nosec": ignore_nosec,
+                    "aggregate": aggregate,
+                    "verbose": verbose,
+                    "quiet": quiet,
+                },
+                extra=kwargs,
+            )
+            applied = True
+        finally:
+            if not applied:
+                (
+                    self.options,
+                    self.exclude_patterns,
+                    self.include_venv,
+                    self._native_options,
+                    self._native_excludes,
+                ) = snapshot
+
+    def _apply_explicit_options(
+        self,
+        *,
+        configfile: str | None,
+        options: dict[str, Any],
+        extra: dict[str, Any],
+    ) -> None:
+        """Apply validated bandit options and record their provenance.
+
+        Args:
+            configfile: Selected native config file, if given.
+            options: Bandit-specific options; None means not given.
+            extra: Shared options such as ``timeout``.
+        """
+        if configfile is not None:
+            self._drop_discovered_config(str(configfile))
+
         options = {k: v for k, v in options.items() if v is not None}
-        super().set_options(**options, **kwargs)
+        super().set_options(**options, **extra)
+        # An explicitly set option is no longer inherited from the discovered
+        # pyproject.toml, so a later configfile must not drop it (#3676).
+        explicit = {*options, *extra}
+        self._native_options = {
+            key: value
+            for key, value in self._native_options.items()
+            if key not in explicit
+        }
+        patterns = extra.get("exclude_patterns")
+        if isinstance(patterns, list):
+            self._native_excludes = [
+                pattern for pattern in self._native_excludes if pattern not in patterns
+            ]
 
     def _build_check_command(self, files: list[str]) -> list[str]:
         """Build the bandit check command.
@@ -418,11 +547,11 @@ class BanditPlugin(BaseToolPlugin):
 
         configfile_opt = self.options.get("configfile")
         if configfile_opt is not None:
-            cmd.extend(["-c", str(configfile_opt)])
+            cmd.extend(["-c", option_path_value(str(configfile_opt))])
 
         baseline_opt = self.options.get("baseline")
         if baseline_opt is not None:
-            cmd.extend(["-b", str(baseline_opt)])
+            cmd.extend(["-b", option_path_value(str(baseline_opt))])
 
         if self.options.get("ignore_nosec"):
             cmd.append("--ignore-nosec")
@@ -431,18 +560,13 @@ class BanditPlugin(BaseToolPlugin):
         if aggregate_opt is not None:
             cmd.extend(["-a", str(aggregate_opt)])
 
-        if self.options.get("verbose"):
-            cmd.append("-v")
-
-        if self.options.get("quiet"):
-            cmd.append("-q")
-
         # Output format
         cmd.extend(["-f", BANDIT_OUTPUT_FORMAT])
 
-        # Add quiet flag to suppress log messages that interfere with JSON parsing
-        if "-q" not in cmd:
-            cmd.append("-q")
+        # Exactly one verbosity flag: bandit rejects -v together with -q.
+        # Without verbose, -q keeps log lines out of the output lintro parses,
+        # so the quiet option cannot turn it off (#3676).
+        cmd.append("-v" if self.options.get("verbose") else "-q")
 
         # Add files
         cmd.extend(files)

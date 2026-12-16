@@ -97,23 +97,42 @@ Keep a separate unfiltered check for tools outside the supported selection.
 
 ## Supported tools and scope
 
-Certified **check** findings currently come from `ruff`, `black`, `semgrep`, and
-`bandit`. These producers certify native lint verdicts and complete reports. A supported
-tool can still fail inspection or parsing; those errors cannot be acknowledged. For
-`semgrep` and `bandit` a report counts as complete only when every record in it parsed:
-a report with even one record lintro had to drop is an incomplete run (execution failed,
-findings not complete) that names the dropped records, keeps the findings it could read,
-and cannot be baselined. The same holds for a Bandit report naming files it could not
-scan.
+Certified **check** findings currently come from `ruff`, `black`, `semgrep`, `bandit`,
+and `pylint`. These producers certify native lint verdicts and complete reports. A
+supported tool can still fail inspection or parsing; those errors cannot be
+acknowledged. For `semgrep`, `bandit`, and `pylint` a report counts as complete only
+when every record in it parsed: a report with even one record lintro had to drop is an
+incomplete run (execution failed, findings not complete) that names the dropped records,
+keeps the findings it could read, and cannot be baselined. The same holds for a Bandit
+report naming files it could not scan.
+
+A `pylint` run is complete only when pylint finished and analysed every file it was
+handed. Its exit status is a bit field: the finding bits (2 error, 4 warning, 8
+refactor, 16 convention) must each be explained by a message of that category in the
+report, and the report must carry at least as many messages of each category as its own
+`statistics.messageTypeCount` says. Every handed file must still be readable after the
+run, because native configuration can disable the fatal message that would report it. A
+fatal message (`F0001` for a missing file, `F0010` for an unreadable one, `F0002` for a
+checker crash), an unexplained status bit 1, status bit 32 (usage error), a signal or
+other crash, a missing or unparsable report, or a Python traceback on stderr all make
+the run incomplete.
+
+Status 1 is also how pylint reports a failed native gate. A `fail-on` gate whose only
+messages are `info` messages (such as `locally-disabled`) is a complete lint failure,
+and its findings can be baselined. A `fail-under` gate with no messages stays a failed
+run, but it has no findings to acknowledge, so `lintro baseline` refuses it. A
+`syntax-error` (`E0001`) finding is never acknowledged, like Ruff's `invalid-syntax`. An
+incomplete pylint run also gives the duplicate-code gate no verdict, so its `R0801`
+findings stay on the failing pylint result.
 
 ### Unsupported producers and incomplete reports
 
 Other producers, including `shellcheck`, `hadolint`, `shfmt`, `dotenv-linter`,
-`pydoclint`, `sqlfluff`, `mypy`, and `pylint`, do not yet certify failed findings for
-baselining. Their findings stay visible and failing under `check --baseline`, even if
-the baseline contains matching entries. A successful, fully inspected result with
-coherent findings can participate without explaining a failure, but a nonzero native
-exit alone never proves completeness.
+`pydoclint`, `sqlfluff`, and `mypy`, do not yet certify failed findings for baselining.
+Their findings stay visible and failing under `check --baseline`, even if the baseline
+contains matching entries. A successful, fully inspected result with coherent findings
+can participate without explaining a failure, but a nonzero native exit alone never
+proves completeness.
 
 The shared per-file runner does not certify reports from sequence-only parsers: some
 parsers discard malformed records without counting them. Surviving findings and even a
@@ -289,10 +308,13 @@ Requested inputs, discovery messages, exclusion messages, and summary counts alo
 not authorize pruning. Black's separate E501 supplement does not yet supply exact file
 coverage, so E501 entries are retained. Other producers retain entries until they supply
 exact coverage. Producers list uncovered codes in `uninspected_codes` to narrow their
-coverage claim. After a completed inspection proves a formatting finding fixed, `update`
-and `prune` remove its acknowledgement; a later regression fails the check. An execution
-failure cannot remove entries. Occurrence budgets shrink only over the same coverage.
-Deleted files are retained because their absence alone is not a successful inspection.
+coverage claim. Exact coverage must also be certified before it can prune: a result that
+sets `inspected_paths` must set `findings_complete` or name `uninspected_codes`,
+otherwise its findings may be partial and its entries are retained. After a completed
+inspection proves a formatting finding fixed, `update` and `prune` remove its
+acknowledgement; a later regression fails the check. An execution failure cannot remove
+entries. Occurrence budgets shrink only over the same coverage. Deleted files are
+retained because their absence alone is not a successful inspection.
 
 ### File validation, locking and recovery
 

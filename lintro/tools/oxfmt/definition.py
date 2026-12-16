@@ -21,7 +21,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.oxfmt.oxfmt_issue import OxfmtIssue
 from lintro.parsers.oxfmt.oxfmt_parser import parse_oxfmt_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -38,6 +38,7 @@ from lintro.tools.core.option_validators import (
     validate_list,
     validate_str,
 )
+from lintro.utils.option_paths import option_path_value
 
 # Constants for oxfmt configuration
 OXFMT_DEFAULT_TIMEOUT: int = 30
@@ -120,6 +121,20 @@ class OxfmtPlugin(BaseToolPlugin):
                 "verbose_fix_output": False,
             },
             default_timeout=OXFMT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "verbose_fix_output": RUN,
+                "exclude_patterns": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+                "include_venv": RUN.because(
+                    "set by --include-venv for every tool, which overwrites "
+                    "a per-tool value; pass --include-venv",
+                    cli_only=True,
+                ),
+                "config": RUN.because("selects the native config file the tool loads"),
+                "ignore_path": RUN.because("selects the ignore file, a scope setting"),
+            },
         )
 
     def set_options(
@@ -226,12 +241,12 @@ class OxfmtPlugin(BaseToolPlugin):
         # Config file override
         config = options.get("config")
         if config:
-            args.extend(["--config", str(config)])
+            args.extend(["--config", option_path_value(str(config))])
 
         # Ignore file path
         ignore_path = options.get("ignore_path")
         if ignore_path:
-            args.extend(["--ignore-path", str(ignore_path)])
+            args.extend(["--ignore-path", option_path_value(str(ignore_path))])
 
         return args
 

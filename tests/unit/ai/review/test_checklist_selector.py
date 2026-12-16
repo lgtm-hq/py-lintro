@@ -249,7 +249,13 @@ def test_e2e_checklist_items_do_not_match_unit_tests() -> None:
         items=list(BUILTIN_CHECKLIST_ITEMS),
     )
 
-    assert_that({item.id for item in selected}).does_not_contain(110, 111, 128, 129)
+    (
+        assert_that({item.id for item in selected})
+        .does_not_contain(110)
+        .does_not_contain(111)
+        .does_not_contain(128)
+        .does_not_contain(129)
+    )
 
 
 def test_e2e_checklist_items_match_e2e_paths() -> None:

@@ -84,7 +84,7 @@ trap 'rm -rf "${tmpdir}"' EXIT
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
 
-if [ "${os}" != "linux" ] || ! echo "${arch}" | grep -Eq '^(x86_64|amd64)$'; then
+if [ "${os}" != "linux" ] || ! echo "${arch}" | grep -E '^(x86_64|amd64)$' >/dev/null; then
 	echo "[install-uv] ERROR: Unsupported platform ${os}/${arch}" >&2
 	echo "[install-uv] Currently only linux/x86_64 is supported" >&2
 	exit 1

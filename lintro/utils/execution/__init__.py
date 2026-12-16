@@ -8,6 +8,7 @@ from lintro.utils.execution.exit_codes import (
     DEFAULT_EXIT_CODE_FAILURE,
     DEFAULT_EXIT_CODE_SUCCESS,
     DEFAULT_REMAINING_COUNT,
+    EXIT_CODE_NO_VERDICT,
     aggregate_tool_results,
     determine_exit_code,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "DEFAULT_EXIT_CODE_FAILURE",
     "DEFAULT_EXIT_CODE_SUCCESS",
     "DEFAULT_REMAINING_COUNT",
+    "EXIT_CODE_NO_VERDICT",
     "aggregate_tool_results",
     "configure_tool_for_execution",
     "determine_exit_code",

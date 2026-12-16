@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "uv": "0.13.14",
+  "bun": "1.4.5",
+  "lintro": "0.188.2",
+  "app_digest": "sha256:ba8596d842dc6f934026c8b94a43cbec11ee8ff5617845bec2364111d4c6eddf",
+  "ai_digest": "sha256:8f49e2deb885dd122f7f186e11043d4df12ea486b9af9cfccee69efb1f3a8939",
+  "claude": "2.1.318",
+  "codex": "0.159.2",
+  "cursor": "2026.07.23-e383d2b",
+  "@commitlint/cli": "21.3.0",
+  "@commitlint/config-conventional": "21.3.0"
+}

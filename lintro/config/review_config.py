@@ -20,6 +20,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from identify.identify import ALL_TAGS
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from lintro.enums.checklist_display import ChecklistDisplay
@@ -125,12 +126,17 @@ class ReviewVerifyMode(StrEnum):
     Attributes:
         OFF: No verification call.
         P1: Every P1 finding.
-        P1_AND_LOW_CONFIDENCE: Every P1 and every finding the reviewer
-            marked ``confidence: low``.
+        P1_AND_INLINE_P2: Every P1, then every P2 the posting policy posts
+            inline (the findings that request changes, #3698), then, while
+            slots remain, the low-confidence findings.
+        P1_AND_LOW_CONFIDENCE: Deprecated alias of ``P1_AND_INLINE_P2``
+            (#3698). Its old selection spent slots on low-confidence findings
+            that never post inline; the config loader warns and maps it.
     """
 
     OFF = "off"
     P1 = "p1"
+    P1_AND_INLINE_P2 = "p1+inline-p2"
     P1_AND_LOW_CONFIDENCE = "p1+low-confidence"
 
 
@@ -306,15 +312,17 @@ class ReviewConfig(BaseModel):
         ),
     )
     verify: ReviewVerifyMode = Field(
-        default=ReviewVerifyMode.P1_AND_LOW_CONFIDENCE,
+        default=ReviewVerifyMode.P1_AND_INLINE_P2,
         description=(
             "The verification pass (#2728): one provider call per round, after "
             "the synthesis pass and before the severity gates, that asks the "
             "model to refute the selected findings against their cited code. "
-            "'off' skips it; 'p1' verifies every P1; 'p1+low-confidence' also "
-            "verifies every finding the reviewer marked low confidence. A "
-            "refuted finding is dropped and recorded; a P1 whose failure "
-            "scenario does not hold is moved to P2."
+            "'off' skips it; 'p1' verifies every P1; 'p1+inline-p2' (default) "
+            "also verifies every P2 that posts inline, then low-confidence "
+            "findings while slots remain. 'p1+low-confidence' is a deprecated "
+            "alias of 'p1+inline-p2'. A refuted finding is dropped and "
+            "recorded; a P1 whose failure scenario does not hold is moved to "
+            "P2."
         ),
     )
     verify_moved_findings: bool = Field(
@@ -352,6 +360,34 @@ class ReviewConfig(BaseModel):
             "the built-in checklist)."
         ),
     )
+
+    @field_validator("verify", mode="after")
+    @classmethod
+    def _alias_deprecated_verify_mode(
+        cls,
+        value: ReviewVerifyMode,
+    ) -> ReviewVerifyMode:
+        """Map the deprecated ``p1+low-confidence`` onto ``p1+inline-p2``.
+
+        The old selection spent verification slots on low-confidence
+        findings, which never post inline, and never verified the P2s that
+        do (#3698). It is aliased rather than kept working so a config that
+        only restated the old default gets the fix too.
+
+        Args:
+            value: Parsed ``review.verify`` value.
+
+        Returns:
+            ``P1_AND_INLINE_P2`` for the deprecated value, else the value.
+        """
+        if value is ReviewVerifyMode.P1_AND_LOW_CONFIDENCE:
+            logger.warning(
+                "review.verify: 'p1+low-confidence' is deprecated and now "
+                "means 'p1+inline-p2' (#3698); set 'p1+inline-p2' to silence "
+                "this warning.",
+            )
+            return ReviewVerifyMode.P1_AND_INLINE_P2
+        return value
 
     @field_validator("custom_agents", mode="before")
     @classmethod

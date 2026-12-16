@@ -11,6 +11,7 @@ import shutil
 import subprocess  # nosec B404 - fake subprocess boundary; nothing is executed
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from assertpy import assert_that
@@ -21,6 +22,9 @@ from lintro.plugins.execution_preparation import verify_tool_version
 from lintro.tools.core.command_builders import CommandBuilderRegistry
 from lintro.tools.prettier.definition import PrettierPlugin
 from lintro.tools.vue_tsc.definition import VueTscPlugin
+
+if TYPE_CHECKING:
+    from lintro.models.core.tool_result import ToolResult
 
 _RUNNERS = {"bunx", "npx"}
 
@@ -226,7 +230,8 @@ def test_vue_tsc_definition_does_not_resolve_from_the_process_directory(
 
     version_command = plugin.definition.version_command
 
-    assert_that(version_command).is_equal_to(["vue-tsc", "--version"])
+    # The executable only: its version comes from package.json (#3758).
+    assert_that(version_command).is_equal_to(["vue-tsc"])
     assert_that(resolutions).is_empty()
 
 
@@ -366,10 +371,11 @@ def test_runner_without_an_acceptable_pin_is_refused(
 
     assert_that(snapshot.available).is_false()
     assert_that(snapshot.version).is_none()
-    assert_that(snapshot.probe_error).contains(reason)
+    assert_that(snapshot.probe_error).is_not_none().contains(reason)
     assert_that(verdict).is_not_none()
-    assert verdict is not None
-    assert_that(verdict.unavailable_reason).contains(reason)
+    checked = cast("ToolResult", verdict)
+    assert_that(verdict).is_not_none()
+    assert_that(checked.unavailable_reason).is_not_none().contains(reason)
 
 
 @pytest.mark.parametrize(
@@ -422,7 +428,9 @@ def test_runner_pin_must_be_an_exact_semver_with_or_without_a_minimum(
     assert_that(snapshot.version).is_equal_to(expected_version)
     assert_that(snapshot.available).is_equal_to(expected_version is not None)
     if expected_version is None:
-        assert_that(snapshot.probe_error).contains("is not an exact version")
+        assert_that(snapshot.probe_error).is_not_none().contains(
+            "is not an exact version",
+        )
     else:
         assert_that(snapshot.probe_error).is_none()
         assert_that(snapshot.version_check_passed).is_true()

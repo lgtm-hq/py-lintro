@@ -1,0 +1,13 @@
+from assertpy import assert_that
+
+
+def check_output(text: str, items: list[str]) -> None:
+    assert_that(text).does_not_contain("first", "second")
+    assert_that(text).does_not_contain(
+        "first",
+        "second",
+    )
+    assert_that(text).does_not_contain(*items)
+    assert_that(text).does_not_contain("first").does_not_contain("second")
+    assert_that(text).does_not_contain(("first", "second"))
+    assert_that(text).contains("first", "second")

@@ -341,7 +341,7 @@ async def test_contract_check_names_why_a_shim_was_not_probed() -> None:
     ):
         report = await probe_cli_surface(provider=AIProvider.ANTHROPIC)
 
-    assert_that(report.refused_reason).contains("whose path holds")
+    assert_that(report.refused_reason).is_not_none().contains("whose path holds")
     assert_that(report.describe()).contains("not probed", "C:/a&b/claude.cmd")
     assert_that(report.help_readable).is_false()
 

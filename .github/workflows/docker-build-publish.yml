@@ -70,7 +70,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -121,8 +121,10 @@ jobs:
     # Base image (tools layer) publishes before full; a full-image failure must
     # not block repairing py-lintro-base tags during backfill dispatch.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -180,8 +182,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -201,8 +203,10 @@ jobs:
       needs.resolve-endpoints.result == 'success' &&
       needs.docker-base.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -241,7 +245,18 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: lintro --version
+      # A backfill checks out an old tag (source-ref) that has no copy of
+      # the scan script, so it keeps the version check it always ran. Every
+      # other run uses the script, which runs that check and then a real
+      # semgrep scan (#3618). The reusable rejects setting both inputs.
+      smoke-test: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && needs.validate-backfill-inputs.outputs.backfill_version != ''
+        && 'lintro --version' || '' }}
+      smoke-test-script: >-
+        ${{ (github.event_name != 'workflow_dispatch'
+        || needs.validate-backfill-inputs.outputs.backfill_version == '')
+        && 'scripts/ci/smoke-test-semgrep-scan.sh' || '' }}
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/py-lintro:cache
       # Release (tag) builds reuse the registry cache (#1358): BuildKit
@@ -260,8 +275,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt: the reusable
@@ -289,8 +304,10 @@ jobs:
       needs.resolve-endpoints.result == 'success' &&
       needs.docker-full.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -329,7 +346,18 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Preserve native runners when the new tooling's amd64 default changes.
       runner-map: '{"linux/amd64":"ubuntu-24.04","linux/arm64":"ubuntu-24.04-arm"}'
-      smoke-test: lintro --version
+      # A backfill checks out an old tag (source-ref) that has no copy of
+      # the scan script, so it keeps the version check it always ran. Every
+      # other run uses the script, which runs that check and then a real
+      # semgrep scan (#3618). The reusable rejects setting both inputs.
+      smoke-test: >-
+        ${{ github.event_name == 'workflow_dispatch'
+        && needs.validate-backfill-inputs.outputs.backfill_version != ''
+        && 'lintro --version' || '' }}
+      smoke-test-script: >-
+        ${{ (github.event_name != 'workflow_dispatch'
+        || needs.validate-backfill-inputs.outputs.backfill_version == '')
+        && 'scripts/ci/smoke-test-semgrep-scan.sh' || '' }}
       validate-on-pr: false
       cache-registry-ref: ghcr.io/lgtm-hq/py-lintro-ai:cache
       # Release (tag) builds reuse the registry cache (#1358): BuildKit
@@ -348,8 +376,8 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
       # .github/allowed-endpoints/docker-build-publish.txt (see docker-base).

@@ -85,6 +85,14 @@ DOC_SPECS: tuple[DocSpec, ...] = (
         "Configuration",
         "setup",
     ),
+    DocSpec(
+        "tool-options.md",
+        "guides",
+        "tool-options",
+        15,
+        "Per-tool options",
+        "setup",
+    ),
     DocSpec("watch-mode.md", "guides", "watch-mode", 20, "Watch mode", "setup"),
     DocSpec(
         "guides/baseline.md",
@@ -95,6 +103,7 @@ DOC_SPECS: tuple[DocSpec, ...] = (
         "setup",
     ),
     DocSpec("docker.md", "guides", "docker", 30, "Docker", "setup"),
+    DocSpec("guides/exit-codes.md", "guides", "exit-codes", 55, "Exit codes", "ci"),
     DocSpec("pre-commit.md", "guides", "pre-commit", 40, "Pre-commit", "ci"),
     DocSpec(
         "github-integration.md",

@@ -37,7 +37,7 @@ from lintro.parsers.trufflehog.trufflehog_errors import (
 )
 from lintro.parsers.trufflehog.trufflehog_parser import parse_trufflehog_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.argv_batching import argv_cost, chunk_paths
 from lintro.tools.core.option_validators import (
@@ -46,6 +46,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.utils.option_paths import option_path_value
 from lintro.utils.path_filtering import filter_existing_paths
 
 # Constants for TruffleHog configuration
@@ -54,7 +55,7 @@ TRUFFLEHOG_FILE_PATTERNS: list[str] = ["*"]  # Scans all files
 
 
 def _existing_option_path(raw_path: str) -> str | None:
-    """Return ``raw_path`` when it exists on disk, else ``None``.
+    """Return the guarded path when it exists on disk, else ``None``.
 
     Used for optional TruffleHog file flags (currently ``--exclude-paths``) so
     CI-only paths that are absent locally are skipped rather than handed to the
@@ -67,8 +68,9 @@ def _existing_option_path(raw_path: str) -> str | None:
         The path string when the file or directory exists, otherwise ``None``.
     """
     try:
-        if Path(raw_path).exists():
-            return raw_path
+        path = option_path_value(raw_path)
+        if Path(path).exists():
+            return path
     except OSError:
         return None
     return None
@@ -123,6 +125,20 @@ class TrufflehogPlugin(BaseToolPlugin):
                 "concurrency": None,
             },
             default_timeout=TRUFFLEHOG_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "no_verification": RUN.because(
+                    "controls outbound verification, not detection",
+                ),
+                "results": RUN.because(
+                    "which result types fail the run is lintro's gating policy",
+                ),
+                "config": RUN.because(
+                    "selects the custom detector file, the rule source",
+                ),
+                "exclude_paths": RUN.because("scopes the files lintro hands the tool"),
+                "concurrency": RUN,
+            },
         )
 
     def set_options(

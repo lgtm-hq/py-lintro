@@ -1,0 +1,349 @@
+"""``--exit-code-detail`` through the real ``lintro chk`` CLI (#3611).
+
+Only the capability probe is replaced, so the outcome model, exit-code
+resolution and renderers run as shipped.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from assertpy import assert_that
+from click.testing import CliRunner, Result
+
+from lintro.ai.hook import AIPostExecutionHook
+from lintro.cli import cli
+from lintro.config.config_loader import get_config
+from lintro.enums.probe_failure import ProbeFailure
+from lintro.models.core.tool_snapshot import ToolSnapshot
+from lintro.utils import tool_snapshots
+
+
+def _missing(name: str, **kwargs: object) -> ToolSnapshot:
+    """Report a tool whose binary is not on PATH.
+
+    Args:
+        name: Tool under inspection.
+        **kwargs: Ignored probe options.
+
+    Returns:
+        Unavailable evidence.
+    """
+    return ToolSnapshot(
+        name=name,
+        available=False,
+        probe_error=f"{name} not found in PATH",
+        remediation_hint="Install it.",
+        probe_failure=ProbeFailure.BINARY_MISSING,
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create a project with one Dockerfile and a missing hadolint.
+
+    Args:
+        tmp_path: Isolated project directory.
+        monkeypatch: Working-directory and probe control.
+
+    Returns:
+        The project root, which is also the working directory.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LINTRO_ALLOW_VERSION_LAG", raising=False)
+    monkeypatch.setattr(tool_snapshots, "get_tool_snapshot", _missing)
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\nRUN echo hi\n")
+    return tmp_path
+
+
+def _chk(project: Path, *args: str) -> Result:
+    """Run ``lintro chk`` on hadolint only.
+
+    Args:
+        project: Project to check.
+        *args: Extra ``chk`` arguments.
+
+    Returns:
+        The Click result.
+    """
+    return CliRunner().invoke(
+        cli,
+        ["chk", *args, "--tools", "hadolint", "--no-art", str(project)],
+        catch_exceptions=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("--exit-code-detail", "--strict-missing-tools"), 3),
+        (("--strict-missing-tools",), 1),
+        (("--exit-code-detail",), 0),
+    ],
+    ids=["detail-strict", "default-strict", "detail-non-strict"],
+)
+def test_unavailable_tool_exit_code_follows_flag_and_policy(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """A strict unavailable tool is no verdict (3) only with the flag.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    result = _chk(project, *args)
+
+    assert_that(result.exit_code).is_equal_to(expected)
+
+
+def test_config_key_enables_detail_and_flag_turns_it_off(project: Path) -> None:
+    """``execution.exit_code_detail`` applies; ``--no-exit-code-detail`` wins.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  exit_code_detail: true\n  strict_missing_tools: true\n",
+    )
+
+    configured = _chk(project)
+    overridden = _chk(project, "--no-exit-code-detail")
+
+    assert_that(configured.exit_code).is_equal_to(3)
+    assert_that(overridden.exit_code).is_equal_to(1)
+    assert_that(get_config().execution.exit_code_detail).is_true()
+
+
+def test_usage_error_keeps_exit_two(project: Path) -> None:
+    """A bad invocation stays Click's usage error under the detailed contract.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    result = _chk(project, "--exit-code-detail", "--output-format", "nope")
+
+    assert_that(result.exit_code).is_equal_to(2)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_lintro_config_error_exit_code(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """An unparsable lintro config is a bad invocation (2) under the flag.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  max_fix_retries: 99\n",
+    )
+
+    result = _chk(project, *args)
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains("max_fix_retries")
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+@pytest.mark.parametrize("tool", ["no-such-tool", "pytest"])
+def test_invalid_tools_selection_is_a_usage_error(
+    project: Path,
+    tool: str,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """A ``--tools`` value lintro rejects is the user's argument, not no verdict.
+
+    Args:
+        project: Project with a Dockerfile.
+        tool: A tool name ``chk`` refuses.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--tools", tool, "--no-art", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains("Error:")
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("execution:\n  exit_code_detail: true\n", 2),
+        ("execution:\n  exit_code_detail: false\n", 1),
+    ],
+    ids=["config-detailed", "default"],
+)
+def test_unloadable_baseline_follows_configured_contract(
+    project: Path,
+    config: str,
+    expected: int,
+) -> None:
+    """A named baseline that cannot load is a usage error under the config key.
+
+    The config loaded before the baseline failed, so the configured contract
+    applies without the flag.
+
+    Args:
+        project: Project with a Dockerfile.
+        config: The ``.lintro-config.yaml`` body.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(config)
+    (project / "baseline.json").write_text("{not json")
+
+    result = _chk(project, "--baseline", str(project / "baseline.json"))
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(result.output).contains("Cannot load fingerprint baseline")
+
+
+def _raise_provider_error(*_args: object, **_kwargs: object) -> None:
+    """Stand in for an AI provider call that fails.
+
+    Args:
+        *_args: Ignored.
+        **_kwargs: Ignored.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("provider exploded")
+
+
+@pytest.mark.parametrize("chained", [False, True], ids=["standalone", "chained"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 3), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_ai_error_does_not_lower_no_verdict(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chained: bool,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``ai.fail_on_ai_error`` aborting a no-verdict run keeps 3 when detailed.
+
+    Args:
+        project: Project with a Dockerfile.
+        monkeypatch: Replaces the AI hook's provider call.
+        chained: Whether ``chk`` runs inside a command chain.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  strict_missing_tools: true\n"
+        "ai:\n  enabled: true\n  fail_on_ai_error: true\n",
+    )
+    monkeypatch.setattr(AIPostExecutionHook, "execute", _raise_provider_error)
+    chk = ["chk", *args, "--tools", "hadolint", "--no-art", str(project)]
+
+    result = CliRunner().invoke(cli, [*chk, ",", *chk] if chained else chk)
+
+    assert_that(result.exit_code).is_equal_to(expected)
+    assert_that(str(result.exception) + result.output).contains("provider exploded")
+
+
+def test_malformed_yaml_config_is_a_usage_error_under_the_flag(project: Path) -> None:
+    """A lintro config that is not YAML exits 2 with a message, not a traceback.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    (project / ".lintro-config.yaml").write_text("execution: [\n")
+
+    result = _chk(project, "--exit-code-detail")
+
+    assert_that(result.exit_code).is_equal_to(2)
+    assert_that(result.output).contains("not valid YAML")
+
+
+def test_malformed_yaml_config_still_escapes_without_the_flag(project: Path) -> None:
+    """Without the flag the YAML error escapes as it did before.
+
+    Args:
+        project: Project with a Dockerfile.
+    """
+    (project / ".lintro-config.yaml").write_text("execution: [\n")
+
+    with pytest.raises(yaml.YAMLError):
+        _chk(project)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_explain_order_reports_a_bad_tools_value_as_a_usage_error(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``--explain-order`` follows the same contract for a rejected tool name.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--explain-order", "--tools", "pytest", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [(("--exit-code-detail",), 2), ((), 1)],
+    ids=["detailed", "default"],
+)
+def test_explain_order_reports_an_invalid_config_as_a_usage_error(
+    project: Path,
+    args: tuple[str, ...],
+    expected: int,
+) -> None:
+    """``--explain-order`` follows the same contract for an invalid config.
+
+    Args:
+        project: Project with a Dockerfile.
+        args: Flags for the run.
+        expected: Process exit code.
+    """
+    (project / ".lintro-config.yaml").write_text(
+        "execution:\n  max_fix_retries: 99\n",
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["chk", *args, "--explain-order", "--tools", "hadolint", str(project)],
+        catch_exceptions=False,
+    )
+
+    assert_that(result.exit_code).is_equal_to(expected)

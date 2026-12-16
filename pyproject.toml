@@ -8,8 +8,8 @@ backend-path = ["."]
 
 [project]
 name = "lintro"
-version = "0.184.0"
-description = "A unified CLI tool for code formatting, linting, and quality assurance"
+version = "0.190.0"
+description = "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server"
 keywords = [
   "linting",
   "formatting",
@@ -19,6 +19,11 @@ keywords = [
   "javascript",
   "yaml",
   "docker",
+  "ai",
+  "code-review",
+  "ai-code-review",
+  "mcp",
+  "llm",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -29,6 +34,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Software Development :: Quality Assurance",
   "Topic :: Software Development :: Libraries :: Python Modules",
   "Topic :: Utilities",
@@ -45,6 +51,7 @@ dependencies = [
   "pyyaml>=6.0",
   "rich>=14.2.0",
   "tabulate>=0.9.0",
+  "tomlkit>=0.13.3",
   "httpx>=0.28.1",
   "defusedxml>=0.7.1",
   "identify>=2.6.19",
@@ -66,7 +73,7 @@ full = [
   "ruff>=0.15.9",
   "black>=26.10.1",
   "bandit>=1.9.4",
-  "import-linter>=2.15",
+  "import-linter>=2.17",
   "mypy>=1.19.1",
   "pydoclint>=0.8.3",
   "pylint>=4.0.8",
@@ -93,7 +100,7 @@ lintro = "lintro.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lgtm-hq/py-lintro"
-Documentation = "https://github.com/lgtm-hq/py-lintro/docs"
+Documentation = "https://lgtm-hq.github.io/py-lintro/"
 Source = "https://github.com/lgtm-hq/py-lintro"
 
 [project.entry-points."lintro.plugins"]
@@ -122,10 +129,12 @@ dev = [
   "pytest-cov>=7.0.0",
   "pytest-xdist>=3.8.0",
   "twine>=6.2.0",
-  # assertpy 2.x (Nov 2026) is the assertpy2 fork merged upstream: it ships
-  # type stubs (440 new mypy errors across 149 test files) and raises
-  # AssertionFailure. Held below 2 until that migration lands; see #2437.
-  "assertpy>=1.1,<2",
+  # assertpy 2.x (Nov 2026) is the assertpy2 fork merged upstream and ships
+  # inline type stubs. mypy treats it as untyped (``Any``) via the
+  # follow_imports=skip override below (the stubs made cold mypy ~10x
+  # slower), so the ``.is_not_none()`` narrowing calls are runtime checks
+  # only; see #2437.
+  "assertpy>=2.36,<3",
   "pytest-mock>=3.15.1",
   "bandit>=1.9.4",
   "black>=26.10.1",
@@ -137,7 +146,6 @@ dev = [
   "types-PyYAML>=6.0.12.20250915",
   "types-tabulate>=0.9.0.20241207",
   "types-defusedxml>=0.7.0.20250822",
-  "tomlkit>=0.13.3",
   "click-man>=0.5.1",
   # Kept in the default dev group (not just the optional `mcp` extra) so the
   # MCP server tests really execute in CI, which syncs `--extra full` plus the
@@ -413,27 +421,16 @@ exclude = [
 # GHSA-84m7-p3x7-pcfv / CVE-2026-59951: mcp 1.29.0, pinned exactly by semgrep;
 # see the osv entry. Drop both together once semgrep's pin moves.
 # Additional MCP client/server advisories are unreachable in Semgrep scan;
-# their individual OSV rows carry evidence and the 2027-01-05 expiry.
+# their individual OSV rows carry evidence and the 2027-02-02 expiry
+# (extended 2026-12-14 with owner approval, #2981).
 # GHSA-qx49-fqc8-xw99 / CVE-2026-115563 (OAuth client, mcp.client.auth) joined
 # them on 2026-11-20 with the same expiry; pip-audit reports it as the CVE.
 # GHSA-53pm-wgxf-c6qf / CVE-2026-132276: wcmatch 8.5.2 ReDoS, pinned by
 # semgrep (wcmatch~=8.3, fix in 11.2); time-boxed 2026-11-21 with the same
 # expiry, see the osv entry.
-# GHSA-xcq7-p3pf-p88h / CVE-2026-114603: only Semgrep's telemetry 1.37.0
-# remains blocked; uv.lock is patched to 1.45.2. The paired OSV row carries
-# the 2027-01-05 expiry; the .osv-scanner.toml header records the 2026-11-30
-# re-verification (Semgrep 1.187.0) (#2972).
-# GHSA-mf5v-w3w3-f6cg / CVE-2026-126360: same Semgrep telemetry 1.37.0
-# blocker (fixed in 1.45.2, which uv.lock already carries). The paired OSV row
-# carries the 2027-01-05 expiry; the .osv-scanner.toml header records the
-# 2026-11-30 re-verification (Semgrep 1.187.0) (#2972).
 ignore_vulns = [
   "CVE-2026-59951",
   "GHSA-84m7-p3x7-pcfv",
-  "CVE-2026-114603",
-  "GHSA-xcq7-p3pf-p88h",
-  "CVE-2026-126360",
-  "GHSA-mf5v-w3w3-f6cg",
   "CVE-2026-116685",
   "GHSA-5h93-6whr-6q8j",
   "CVE-2026-116686",
@@ -459,9 +456,7 @@ ignore_vulns = [
 # asserts this value is `<=` the ceiling recorded there, so leaving the ceiling
 # behind would silently allow the baseline to climb back. #2311 drove the count
 # to 0, so the gate is now zero-tolerance: any new clone set in the per-tool
-# packages fails the run. The live guard stays `<=` so a pylint/astroid build
-# that reports a phantom finding is the only way this can move, and the fix is
-# to delete the duplication. See lintro/utils/duplicate_code.py.
+# packages fails the run. See lintro/utils/duplicate_code.py.
 [tool.lintro.pylint]
 include = [
   "lintro/tools/actionlint",
@@ -548,8 +543,15 @@ exclude = [
   "^\\.lintro/",
 ]
 
+# assertpy >= 2 ships inline types: ``assert_that`` is ~20 overloads bounded by
+# large structural protocols. mypy re-walks that whole type graph for every
+# module that calls it (``patch_indirect_dependencies``), costing ~0.3s per test
+# module and taking a cold full-repo run from ~40s to ~370s (CI limit: 120s).
+# Treat assertpy as untyped (``Any``), as it was before 2.x, until mypy stops
+# re-walking it per module.
 [[tool.mypy.overrides]]
 module = ["assertpy"]
+follow_imports = "skip"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -1098,18 +1100,14 @@ ignore_imports = [
   "lintro.models.core.tool_result -> lintro.parsers.base_issue",    # owned by #2332
 ]
 
-# pylint (#2292). Only the duplicate-code (R0801) checker is enabled: every
-# other pylint check either duplicates ruff/mypy or contradicts this repo's
-# style, so `disable = ["all"]` keeps the tool to the one job lintro has no
-# other checker for. `jobs = 0` fans the run out across all cores; the
-# similarity checker implements pylint's map/reduce protocol, so R0801 is
-# still detected across workers. pylint is not enabled in
-# `.lintro-config.yaml` yet — that lands with the baseline in #2293, where
-# the intended paths are `lintro` and `tests`.
+# Run only duplicate-code (R0801) on the packages listed in [tool.lintro.pylint].
+# Keep one worker even after dill supports Python 3.15 (#3625). The clone sets
+# must be independent of how a runner partitions files across workers (#2368).
+# This setting covers direct pylint runs. Lintro also pins the gate invocation.
 [tool.pylint.main]
 disable = ["all"]
 enable = ["duplicate-code"]
-jobs = 0
+jobs = 1
 
 [tool.pylint.similarities]
 min-similarity-lines = 12
@@ -1137,6 +1135,7 @@ timeout_method = "thread"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
+  "network: exercises a published service with explicit opt-in",
   "docker_only: mark test as requiring Docker or Docker-specific dependencies",
   "slow: mark test as slow running (use @pytest.mark.timeout(300) if needed)",
   "timeout: override default timeout for slow tests",

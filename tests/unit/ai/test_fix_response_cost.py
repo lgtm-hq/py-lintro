@@ -409,9 +409,10 @@ async def test_generation_publishes_completed_response_cost(
     assert_that(result.metadata["ai_metrics"]["cost_usd"]).is_equal_to(expected_cost)
     audit_text = (tmp_path / ".lintro-cache/ai/audit.jsonl").read_text()
     assert_that(json.loads(audit_text)["total_cost_usd"]).is_equal_to(expected_cost)
-    assert_that(audit_text + "".join(messages)).does_not_contain(
-        "private-malformed-payload",
-        "private-semantic-payload",
+    (
+        assert_that(audit_text + "".join(messages))
+        .does_not_contain("private-malformed-payload")
+        .does_not_contain("private-semantic-payload")
     )
     assert_that((applied, failed, suggestions)).is_equal_to((0, int(accepted), []))
     assert_that(source.read_bytes()).is_equal_to(b"# unchanged context\nx = 1\n")

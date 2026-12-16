@@ -15,6 +15,8 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from lintro.enums.action import Action
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
@@ -42,6 +44,45 @@ _ARTIFACT_EXTENSIONS: dict[str, str] = {
     "sarif": "results.sarif.json",
     "plain": "results.txt",
 }
+
+
+def _safe_profile_data(results: list[ToolResult]) -> ProfileData | None:
+    """Build the JSON profile payload without letting a failure reach the run.
+
+    Profiling is diagnostic. It can be switched on by config or environment for
+    a run nobody is watching, so a bug in it must not replace the lint verdict.
+
+    Args:
+        results: Tool results to profile.
+
+    Returns:
+        The profile payload, or None when it could not be built.
+    """
+    from lintro.profiling.report import build_profile_data
+
+    try:
+        return build_profile_data(results)
+    except Exception as exc:
+        logger.warning(f"Skipping performance profile: {exc}")
+        return None
+
+
+def _safe_profile_report(results: list[ToolResult]) -> str:
+    """Render the human profile without letting a failure reach the run.
+
+    Args:
+        results: Tool results to profile.
+
+    Returns:
+        The rendered report, or an empty string when it could not be built.
+    """
+    from lintro.profiling.report import render_profile_report
+
+    try:
+        return render_profile_report(results)
+    except Exception as exc:
+        logger.warning(f"Skipping performance profile: {exc}")
+        return ""
 
 
 def _write_stdout_verbatim(payload: str) -> None:
@@ -265,6 +306,7 @@ def _write_artifacts(
     profile_data: ProfileData | None = None,
     severity_counts: SeverityCounts | None = None,
     severity_delta: SeverityDelta | None = None,
+    diagnostics: list[dict[str, str]] | None = None,
 ) -> None:
     """Write side-channel artifact files alongside primary output.
 
@@ -296,11 +338,13 @@ def _write_artifacts(
             artifact only, for the same reason.
         severity_delta: Optional count delta, attached to the JSON artifact
             only, for the same reason.
+        diagnostics: Source-qualified configuration warnings.
     """
     import os
     from pathlib import Path
 
     from lintro.enums.output_format import OutputFormat, normalize_output_format
+    from lintro.profiling.report import build_timing_summary
     from lintro.utils.output.file_writer import JsonReportExtras, write_output_file
 
     artifacts: list[str] = [a.lower() for a in lintro_config.execution.artifacts]
@@ -345,9 +389,11 @@ def _write_artifacts(
                 ai_enrichment=enrichment,
                 json_extras=(
                     JsonReportExtras(
+                        diagnostics=diagnostics,
                         profile_data=profile_data,
                         severity_counts=severity_counts,
                         severity_delta=severity_delta,
+                        timing_summary=build_timing_summary(all_results),
                     )
                     if fmt == OutputFormat.JSON
                     else None
@@ -422,10 +468,15 @@ def _render_stdout_document(
             severity_counts=artifact.severity_counts,
             severity_delta=artifact.severity_delta,
         )
-        if ctx.profile:
-            from lintro.profiling.report import build_profile_data
+        from lintro.profiling.report import build_timing_summary
 
-            json_data["profile"] = build_profile_data(all_results)
+        json_data["summary"].update(build_timing_summary(all_results))
+        if artifact.config_diagnostics:
+            json_data["diagnostics"] = artifact.config_diagnostics
+        if ctx.profile:
+            stdout_profile = _safe_profile_data(all_results)
+            if stdout_profile is not None:
+                json_data["profile"] = stdout_profile
         print(json.dumps(json_data, indent=2))
         return
 
@@ -467,6 +518,40 @@ def _render_stdout_document(
         return
 
     _render_console_summary(artifact, ctx=ctx)
+    if fmt == "github":
+        from lintro.profiling.report import render_slowest_tools_line
+
+        slowest_line = render_slowest_tools_line(all_results)
+        if slowest_line:
+            ctx.logger.console_output(text=slowest_line)
+            _append_step_summary(slowest_line)
+
+
+def _append_step_summary(line: str) -> None:
+    """Append one line to the GitHub Actions job summary, if there is one.
+
+    Actions does not copy a step's stdout into ``$GITHUB_STEP_SUMMARY``, so a
+    line meant for the job summary has to be written to that file. Earlier
+    content stays: the file is opened for append, and a leading blank line
+    keeps the text its own Markdown paragraph after whatever came before. A
+    write failure is logged and ignored, because a missing summary line must
+    not fail the run.
+
+    Args:
+        line: The text to append, without a trailing newline.
+    """
+    import os
+
+    from loguru import logger
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write(f"\n{line}\n")
+    except OSError as exc:
+        logger.warning(f"Could not write the GitHub step summary: {exc}")
 
 
 def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:
@@ -487,9 +572,7 @@ def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:
         )
 
     if ctx.profile:
-        from lintro.profiling.report import render_profile_report
-
-        profile_report = render_profile_report(artifact.tool_results)
+        profile_report = _safe_profile_report(artifact.tool_results)
         if profile_report:
             logger.console_output(text="")
             logger.console_output(text=profile_report)
@@ -632,11 +715,11 @@ def _write_run_files(
                     notifications=execution_notifications(all_results),
                 )
             else:
+                from lintro.profiling.report import build_timing_summary
+
                 file_profile = None
                 if ctx.profile and fmt == OutputFormat.JSON:
-                    from lintro.profiling.report import build_profile_data
-
-                    file_profile = build_profile_data(all_results)
+                    file_profile = _safe_profile_data(all_results)
                 write_output_file(
                     output_path=output_file,
                     output_format=fmt,
@@ -645,9 +728,11 @@ def _write_run_files(
                     total_issues=artifact.total_issues,
                     total_fixed=artifact.total_fixed,
                     json_extras=JsonReportExtras(
+                        diagnostics=artifact.config_diagnostics,
                         profile_data=file_profile,
                         severity_counts=artifact.severity_counts,
                         severity_delta=artifact.severity_delta,
+                        timing_summary=build_timing_summary(all_results),
                     ),
                 )
         except (OSError, ValueError, TypeError) as e:
@@ -657,9 +742,7 @@ def _write_run_files(
     # GitHub Actions (SARIF auto-emit for Code Scanning).
     artifact_profile = None
     if ctx.profile:
-        from lintro.profiling.report import build_profile_data
-
-        artifact_profile = build_profile_data(all_results)
+        artifact_profile = _safe_profile_data(all_results)
 
     _write_artifacts(
         all_results,
@@ -670,6 +753,7 @@ def _write_run_files(
         total_fixed=artifact.total_fixed,
         warn_func=warn_func,
         ai_enrichment=ai_enrichment,
+        diagnostics=artifact.config_diagnostics,
         profile_data=artifact_profile,
         severity_counts=artifact.severity_counts,
         severity_delta=artifact.severity_delta,
@@ -757,7 +841,7 @@ def render_run(
 
     _record_severity_baseline(artifact, ctx=ctx)
 
-    if not artifact.tool_results:
+    if not artifact.tool_results and not artifact.config_diagnostics:
         return
 
     from lintro.enums.group_by import GroupBy, normalize_group_by
@@ -766,12 +850,13 @@ def render_run(
     if normalize_group_by(ctx.group_by) == GroupBy.CATEGORY:
         enrich_tool_results_with_categories(artifact.tool_results)
 
-    _render_stdout_document(
-        artifact,
-        ctx=ctx,
-        output_format=output_format,
-        ai_enrichment=ai_enrichment,
-    )
+    if artifact.tool_results or output_format.lower() == "json":
+        _render_stdout_document(
+            artifact,
+            ctx=ctx,
+            output_format=output_format,
+            ai_enrichment=ai_enrichment,
+        )
 
     # Route warnings to stderr (loguru) for clean-stdout formats so plain-text
     # messages don't corrupt the JSON/SARIF/CSV/Markdown document on stdout.

@@ -113,7 +113,11 @@ def test_licenses_reports_uncollected_npm(
 
     assert_that(result.exit_code).is_equal_to(1 if check else 0)
     assert_that(result.output).contains("npm", "uncollected", "package.json")
-    assert_that(result.output).does_not_contain("No dependencies found", "Traceback")
+    (
+        assert_that(result.output)
+        .does_not_contain("No dependencies found")
+        .does_not_contain("Traceback")
+    )
     if output_format == "json":
         payload = json.loads(result.output)
         assert_that(payload).is_length(1)

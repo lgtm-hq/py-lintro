@@ -13,6 +13,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.ai.config_overrides import ENV_PROVIDER_BLOCK_PREFIX
+from lintro.tools.core.node_fallback import TOOLS_IMAGE_ENV
 from lintro.utils.tool_snapshots import ALLOW_VERSION_LAG_ENV
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -234,6 +235,7 @@ def test_internal_doc_links() -> None:
     """Test that internal documentation links are valid."""
     doc_files = [
         "README.md",
+        "docs/README.md",
         "docs/getting-started.md",
         "docs/contributing.md",
         "docs/docker.md",
@@ -364,9 +366,13 @@ _DOCUMENTED_LINTRO_ENV_VARS = {
     "LINTRO_LOG_DIR",
     "LINTRO_VERSION_TIMEOUT",
     "LINTRO_DOCKER",
+    # Set by the tools image; refuses the Node registry fallback (#3619).
+    TOOLS_IMAGE_ENV,
     "LINTRO_CONFIG",
     "LINTRO_ENABLE_EXTERNAL_PLUGINS",
     "LINTRO_NO_CACHE",
+    # Turns on per-tool profiling for chk and fmt (#3691).
+    "LINTRO_PROFILE",
     "LINTRO_GLOBAL_CONFIG",
     "LINTRO_AI_PROVIDER",
     "LINTRO_AI_MODEL",

@@ -38,13 +38,14 @@ from lintro.models.core.tool_outcome import (
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.unit_coverage import unit_coverage
 from lintro.parsers.base_issue import BaseIssue
 from lintro.parsers.golangci_lint.golangci_lint_issue import GolangciLintIssue
 from lintro.parsers.golangci_lint.golangci_lint_parser import (
     parse_golangci_lint_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_fix_timeout_result
 from lintro.tools.core.option_validators import (
@@ -148,8 +149,10 @@ def _rebase_issue_paths(
     in. When findings from several module roots are merged, identical relative
     names (e.g. ``main.go`` in two sibling modules) become ambiguous, so each
     path is rewritten to an absolute path under its module root. The synthetic
-    ``(module)`` placeholder used for position-less findings and paths that are
-    already absolute are left untouched.
+    ``(module)`` placeholder for position-less findings is anchored the same
+    way, so it keeps the module it came from: the verify fold matches it and
+    checks its coverage by that module, not by the process directory (#3366).
+    Paths that are already absolute are left untouched.
 
     Args:
         issues: Parsed issues to rewrite in place.
@@ -157,7 +160,7 @@ def _rebase_issue_paths(
     """
     for issue in issues:
         file_path = issue.file
-        if file_path and file_path != "(module)" and not Path(file_path).is_absolute():
+        if file_path and not Path(file_path).is_absolute():
             issue.file = str(module_root / file_path)
 
 
@@ -340,6 +343,9 @@ class GolangciLintPlugin(BaseToolPlugin):
                 "timeout": GOLANGCI_LINT_DEFAULT_TIMEOUT,
             },
             default_timeout=GOLANGCI_LINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def set_options(
@@ -490,6 +496,8 @@ class GolangciLintPlugin(BaseToolPlugin):
             output=output_text,
             issues=all_issues,
             execution_failed=incomplete,
+            # Only the handed files' modules ran, not every module (#3366).
+            checked_units=unit_coverage("go.mod", module_roots),
             # None when no module printed a report: nothing could be parsed.
             parse_failures_count=(
                 parse_failures if printed_report or not incomplete else None
@@ -707,7 +715,7 @@ class GolangciLintPlugin(BaseToolPlugin):
                         if success_check
                         or success_after
                         or any(
-                            i.file != "(module)"
+                            Path(i.file).name != "(module)"
                             for i in [*initial_issues, *remaining_issues]
                         )
                         else None

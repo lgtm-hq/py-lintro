@@ -267,7 +267,9 @@ def test_files_bandit_config_excludes_are_not_claimed(
     assert_that(only_excluded.no_files).is_true()
     assert_that(only_excluded.inspected_files).is_false()
     assert_that(only_excluded.issues_count).is_zero()
-    assert_that(only_excluded.output).contains("excludes every file given")
+    assert_that(only_excluded.output).is_not_none().contains(
+        "excludes every file given",
+    )
     assert_that(mixed.no_files).is_false()
     assert_that(mixed.inspected_files).is_true()
     assert_that(mixed.issues_count).is_zero()

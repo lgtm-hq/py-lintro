@@ -276,7 +276,11 @@ def test_strict_with_no_matching_files_still_passes(
     )
 
     assert_that(result.exit_code).is_equal_to(0)
-    assert_that(result.output).does_not_contain("UNAVAIL", _INSTALL_HINT)
+    (
+        assert_that(result.output)
+        .does_not_contain("UNAVAIL")
+        .does_not_contain(_INSTALL_HINT)
+    )
 
 
 def test_strict_config_key_fails_below_minimum_tool(
@@ -414,8 +418,11 @@ def test_strict_old_black_without_python_files_passes(
 
     assert_that(result.exit_code).is_equal_to(0)
     row = _json_row(result.stdout, "black")
+    # Black matched no files, so it is NOT RUN, not a pass; strict mode
+    # still does not fail the run (#3579).
     assert_that(row).contains_entry(
-        {"status": "ok"},
+        {"status": "not_run"},
+        {"success": True},
         {"output": "No .py/.pyi files found to check."},
     )
     assert_that(json.dumps(row)).does_not_contain(_UPGRADE_HINT)

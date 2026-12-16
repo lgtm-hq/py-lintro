@@ -80,4 +80,4 @@ def test_failed_stage_then_clean_retry_stays_unmeasured(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues).is_length(kept_findings)
-    assert_that(result.output).contains("permission denied")
+    assert_that(result.output).is_not_none().contains("permission denied")

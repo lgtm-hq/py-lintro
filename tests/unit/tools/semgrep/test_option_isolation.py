@@ -72,7 +72,7 @@ def test_runtime_pack_does_not_enable_later_script_discovery(
     assert_that(selected.inspected_files).is_true()
     assert_that(after.no_files).is_true()
     assert_that(after.inspected_files).is_false()
-    assert_that(semgrep_plugin.options["rule_packs"]).is_empty()
+    assert_that(semgrep_plugin.options["rule_packs"]).is_instance_of(list).is_empty()
     assert_that(scan_invocations[0][0]).contains(str(resolve_rule_pack(SCRIPT_PACK)))
 
 
@@ -107,7 +107,12 @@ def test_runtime_overrides_preserve_configured_native_options(
     assert_that(first[0]).contains("override.yaml", "--severity", "INFO", "--quiet")
     assert_that(first[1]).is_equal_to(7)
     assert_that(second[0]).contains("native.yaml", "--jobs", "2")
-    assert_that(second[0]).does_not_contain("override.yaml", "--severity", "--quiet")
+    (
+        assert_that(second[0])
+        .does_not_contain("override.yaml")
+        .does_not_contain("--severity")
+        .does_not_contain("--quiet")
+    )
     assert_that(second[1]).is_equal_to(30)
     assert_that(semgrep_plugin.options).is_equal_to(configured)
     assert_that(semgrep_plugin.exclude_patterns).is_equal_to(exclusions)
@@ -144,7 +149,7 @@ def test_runtime_explicit_auto_does_not_change_later_native_pack_selection(
     assert_that(configs).is_equal_to(
         [
             ["auto", str(resolve_rule_pack(PACK))],
-            [str(native), str(resolve_rule_pack(PACK))],
+            [native.name, str(resolve_rule_pack(PACK))],
         ],
     )
 

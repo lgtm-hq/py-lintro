@@ -27,6 +27,7 @@
     "npm-publish": "success",
     "docker-build": "success",
     "docker-promote": "success",
+    "action-runtime": "skipped",
     "notify-failure": "success"
   },
   "published": {

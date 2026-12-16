@@ -55,6 +55,10 @@ class RunArtifact:
         force_failure: A post-execution policy requires a failing exit code,
             independently of the findings (for example an AI policy gate).
         python_formatting: Immutable policy applied during Python formatting.
+        exit_code_detail: Whether :attr:`exit_code` follows the detailed
+            contract (3 for no usable verdict, #3611). Recorded so a later
+            re-derivation, such as the baseline filter, uses the same mode.
+        config_diagnostics: YAML findings for the selected tools.
     """
 
     tool_results: list[ToolResult] = field(default_factory=list)
@@ -72,6 +76,8 @@ class RunArtifact:
     partial_scan: bool = False
     force_failure: bool = False
     python_formatting: PythonFormattingDecision | None = None
+    exit_code_detail: bool = False
+    config_diagnostics: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def success(self) -> bool:

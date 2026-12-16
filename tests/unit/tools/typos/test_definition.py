@@ -303,4 +303,4 @@ def test_typos_enum_pin_and_install_hint_land_together() -> None:
     """
     assert_that(ToolName.TYPOS in TOOLS_WITH_SIMPLE_VERSION_PATTERN).is_true()
     assert_that(get_minimum_versions().get("typos")).is_not_none()
-    assert_that(get_install_hints().get("typos")).contains("typos-cli")
+    assert_that(get_install_hints().get("typos")).is_not_none().contains("typos-cli")

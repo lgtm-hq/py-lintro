@@ -186,4 +186,6 @@ def test_unknown_verification_keeps_findings_its_partial_check_reported() -> Non
     assert_that(folded.residual_unknown).is_true()
     assert_that(folded.fixed_issues_count).is_none()
     assert_that(folded.remaining_issues_count).is_none()
-    assert_that(folded.output).contains("Usable findings from the reports")
+    assert_that(folded.output).is_not_none().contains(
+        "Usable findings from the reports",
+    )

@@ -16,6 +16,7 @@ from lintro.models.core.tool_outcome import (
     ToolOutcome,
 )
 from lintro.utils.execution.exit_codes import (
+    DEFAULT_EXIT_CODE_FAILURE,
     aggregate_tool_results,
     determine_exit_code,
 )
@@ -112,6 +113,7 @@ def apply_baseline(artifact: RunArtifact, baseline: FingerprintBaseline) -> None
             artifact.tool_results,
             artifact.total_issues,
             artifact.total_remaining,
+            detail=artifact.exit_code_detail,
         )
     )
     independent_exit = artifact.exit_code if forced_failure else 0
@@ -179,8 +181,15 @@ def apply_baseline(artifact: RunArtifact, baseline: FingerprintBaseline) -> None
         artifact.tool_results,
         totals[0],
         totals[2],
+        detail=artifact.exit_code_detail,
     )
     if forced_failure:
-        artifact.exit_code = independent_exit or artifact.exit_code or 1
+        # Keep the highest severity: a forced failure is at least 1, and a
+        # detailed no-verdict code (3) on either side is never lowered to 1.
+        artifact.exit_code = max(
+            independent_exit,
+            artifact.exit_code,
+            DEFAULT_EXIT_CODE_FAILURE,
+        )
     artifact.severity_counts = count_severities(artifact.tool_results)
     artifact.previous_severity_counts = None

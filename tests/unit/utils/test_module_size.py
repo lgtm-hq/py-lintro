@@ -132,8 +132,11 @@ def test_unreadable_module_fails_gate(
     assert_that(results[-1].name).is_equal_to("module-size")
     assert_that(results[-1].success).is_false()
     assert_that(results[-1].issues_count).is_equal_to(1)
-    assert_that(results[-1].output).contains("unreadable.py", str(read_error))
-    assert_that(results[-1].output).contains(str(module))
+    assert_that(results[-1].output).is_not_none().contains(
+        "unreadable.py",
+        str(read_error),
+    )
+    assert_that(results[-1].output).is_not_none().contains(str(module))
 
 
 @pytest.mark.parametrize(

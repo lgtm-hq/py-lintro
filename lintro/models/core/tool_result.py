@@ -7,6 +7,7 @@ fixed vs remaining counts for fix-capable tools.
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -14,9 +15,15 @@ from typing import TYPE_CHECKING, Any
 from lintro.enums.capability import Cap
 from lintro.enums.probe_failure import ProbeFailure
 from lintro.models.core.tool_outcome import ToolOutcome, outcome_from_result
+from lintro.models.core.unit_coverage import UnitCoverage
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
+
+# Decimal places every reported per-tool duration is rounded to: the
+# ``--profile`` report and the always-on ``duration_seconds`` JSON field share
+# it, so the two never disagree about the same run.
+DURATION_PRECISION: int = 2
 
 
 @dataclass(frozen=True)
@@ -189,6 +196,36 @@ class ToolResult:
     # failure. Read only when both flags are set.
     failure_besides_timeout: str | None = field(default=None, kw_only=True)
 
+    # Timezone-aware UTC instant the executor started the tool, recorded beside
+    # ``duration_seconds`` (the one wall-clock measurement) so a report can say
+    # when a run began and how long the whole run's tools spanned. ``None``
+    # wherever ``duration_seconds`` is ``None``.
+    started_at: datetime.datetime | None = field(default=None, kw_only=True)
+
+    # The units a project-scoped CHECK (``partitionable=False``) actually ran
+    # over, when it selected part of its project: clippy's ``-p`` packages,
+    # golangci-lint's Go modules. ``None`` means the check covered the whole
+    # project, so the verify fold may supersede every pre-fix finding (#3366).
+    checked_units: UnitCoverage | None = field(default=None, kw_only=True)
+
+    # ``(absolute path, code)`` pairs this run's check could not measure although
+    # it answered for the rest, such as Black's E501 for a file whose group had
+    # no Ruff. The verify fold keeps the pre-fix finding for each pair as
+    # remaining instead of superseding it; every other file's findings are
+    # replaced by this run's own (#3079).
+    unmeasured_findings: frozenset[tuple[str, str]] = field(
+        default_factory=frozenset,
+        kw_only=True,
+    )
+
+    # Issue classes a fix result's fix pass did not attempt because that stage
+    # was disabled, such as Ruff lint findings under ``lint_fix=False``. The
+    # verify fold leaves their ``fixable`` flag as the parser set it (#3366).
+    fix_skipped_issue_types: frozenset[type[BaseIssue]] = field(
+        default_factory=frozenset,
+        kw_only=True,
+    )
+
     @classmethod
     def from_outcome(cls, outcome: ToolOutcome, **payload: Any) -> ToolResult:
         """Construct legacy-compatible fields from explicit producer evidence.
@@ -227,6 +264,20 @@ class ToolResult:
             The current execution and accounting state, without inferred counts.
         """
         return outcome_from_result(self)
+
+    @property
+    def measured_duration_seconds(self) -> float | None:
+        """Wall-clock seconds of a run that actually happened.
+
+        Returns:
+            ``duration_seconds`` for a result produced by running the tool
+            (including a crash or timeout, which report their elapsed time),
+            or ``None`` for a skipped, unavailable or no-files result and for a
+            result nobody timed. ``None`` is never a measured zero.
+        """
+        if self.skipped or self.unavailable or self.no_files:
+            return None
+        return self.duration_seconds
 
     @property
     def unavailable(self) -> bool:

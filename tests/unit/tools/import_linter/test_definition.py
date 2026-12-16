@@ -71,7 +71,7 @@ def test_build_command_uses_resolved_config(
     cmd = import_linter_plugin._build_command(config_path=config)
 
     assert_that(cmd).is_equal_to(
-        ["lint-imports", "--config", str(config), "--no-logo", "--no-cache"],
+        ["lint-imports", "--no-logo", "--no-cache", str(config)],
     )
 
 
@@ -89,8 +89,8 @@ def test_doc_url_points_at_contract_types(
     # Assert the user-facing path too: the enum previously pointed at a
     # ``contract_types.html`` URL that 404s, and enum equality alone would not
     # have caught that regression.
-    assert_that(url).contains("contract_types")
-    assert_that(url).does_not_contain(".html")
+    assert_that(url).is_not_none().contains("contract_types")
+    assert_that(url).is_not_none().does_not_contain(".html")
 
 
 def test_doc_url_empty_code_returns_none(

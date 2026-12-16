@@ -14,8 +14,6 @@ ruff actually fixed. The counts are still filled in for callers that invoke
 from __future__ import annotations
 
 import subprocess  # nosec B404 - subprocess used safely to execute ruff commands with controlled input
-from collections.abc import Generator
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -132,46 +130,6 @@ def _not_run_result(
     return incomplete_run_result(name="ruff", reason=reason, issues=issues, cwd=cwd)
 
 
-@contextmanager
-def _temporary_option(
-    tool: RuffPlugin,
-    option_key: str,
-    option_value: object,
-) -> Generator[None]:
-    """Context manager for temporarily setting a tool option.
-
-    Safely mutates tool.options for the duration of the context, ensuring
-    the original value is always restored even if an exception occurs.
-
-    Args:
-        tool: RuffTool instance whose options will be temporarily modified.
-        option_key: Key of the option to temporarily set.
-        option_value: Value to temporarily set for the option.
-
-    Yields:
-        None: The context manager yields control after setting the option.
-
-    Example:
-        >>> with _temporary_option(tool, "unsafe_fixes", True):
-        ...     # tool.options["unsafe_fixes"] is now True
-        ...     build_command(tool)
-        >>> # tool.options["unsafe_fixes"] is restored to original value
-    """
-    # Check if key existed before (distinguishes None value from missing key)
-    key_existed = option_key in tool.options
-    original_value = tool.options.get(option_key)
-    try:
-        tool.options[option_key] = option_value
-        yield
-    finally:
-        # Always restore the original state, even if an exception occurs
-        if key_existed:
-            tool.options[option_key] = original_value
-        elif option_key in tool.options:
-            # Remove the key if it wasn't originally present
-            del tool.options[option_key]
-
-
 def execute_ruff_fix(
     tool: RuffPlugin,
     paths: list[str],
@@ -212,9 +170,6 @@ def execute_ruff_fix(
     timeout: int = int(ctx.timeout)
     overall_success: bool = True
     parse_failures: int = 0
-
-    # Track unsafe fixes for internal decisioning; do not emit as user-facing noise
-    unsafe_fixes_enabled: bool = bool(tool.options.get("unsafe_fixes", False))
 
     # First, count issues before fixing
     cmd_check: list[str] = build_ruff_check_command(
@@ -381,6 +336,11 @@ def execute_ruff_fix(
         )
         parse_failures += final_parse_failures
         remaining_count = len(remaining_issues)
+        # The fix pass left these, so this run cannot auto-fix them, whatever
+        # fix Ruff offers: an unsafe fix without the opt-in, or one that
+        # conflicts with another. The verify fold applies the same rule (#3745).
+        for issue in remaining_issues:
+            issue.fixable = False
 
     # Compute fixed lint issues by diffing initial vs remaining (internal only)
     # Not used for display; summary counts reflect totals.
@@ -394,48 +354,15 @@ def execute_ruff_fix(
         max(initial_count, fixed_lint_count + remaining_count) + initial_format_count
     )
 
-    # If there are remaining issues, check if any are fixable with unsafe fixes
-    # If unsafe fixes are disabled, check if any remaining issues are
-    # fixable with unsafe fixes
-    if remaining_count > 0 and not unsafe_fixes_enabled:
-        # Try running ruff with unsafe fixes in dry-run mode to see if it
-        # would fix more
-        # Use context manager to safely temporarily enable unsafe_fixes
-        remaining_unsafe = remaining_issues
-        success_unsafe: bool = False
-        output_unsafe: str = ""
-        unsafe_parse_failures: int = 0
-        with _temporary_option(tool, "unsafe_fixes", True):
-            # Build command with unsafe_fixes temporarily enabled
-            cmd_unsafe: list[str] = build_ruff_check_command(
-                tool=tool,
-                files=python_files,
-                fix=True,
-            )
-            # Command is built, option will be restored by context manager
-        # Run the command (option already restored)
-        try:
-            success_unsafe, output_unsafe = tool._run_subprocess(
-                cmd=cmd_unsafe,
-                timeout=timeout,
-                cwd=ctx.cwd,
-            )
-        except subprocess.TimeoutExpired:
-            # If unsafe check times out, just continue with current results
-            # Don't fail the entire operation for this optional check
-            pass
-        else:
-            remaining_unsafe, unsafe_parse_failures = parse_ruff_output_with_stats(
-                output=output_unsafe,
-            )
-            parse_failures += unsafe_parse_failures
-        if unsafe_parse_failures == 0 and len(remaining_unsafe) < remaining_count:
-            logger.warning(
-                "Some remaining issues could be fixed by enabling unsafe "
-                "fixes (use --tool-options ruff:unsafe_fixes=True)",
-            )
-    # Log remaining issues for debugging (if verbose)
-    # Note: Issue details are already included in the ToolResult.issues list
+    # Ruff's JSON report keeps each remaining finding's fix and its
+    # applicability, so the fix pass's own report says which findings only an
+    # unsafe fix would remove. Never probe by re-running ``--fix
+    # --unsafe-fixes``: that writes the unsafe fixes to disk (#3745).
+    unsafe_fixable_count: int = 0
+    if tool.options.get("unsafe_fixes") is not True:
+        unsafe_fixable_count = sum(
+            issue.fix_applicability == "unsafe" for issue in remaining_issues
+        )
 
     if not (success and remaining_count == 0 and parse_failures == 0):
         overall_success = False
@@ -499,6 +426,13 @@ def execute_ruff_fix(
     if remaining_count > 0:
         summary_lines.append(
             f"Found {remaining_count} issue(s) that cannot be auto-fixed",
+        )
+    if unsafe_fixable_count > 0:
+        # In the summary rather than a log line: the convergence retry runs
+        # this fix up to three times, and only the last pass's output shows.
+        summary_lines.append(
+            f"Ruff has an unsafe fix for {unsafe_fixable_count} of them; "
+            "opt in with --tool-options ruff:unsafe_fixes=True",
         )
     final_output: str = (
         "\n".join(summary_lines) if summary_lines else "No fixes applied."

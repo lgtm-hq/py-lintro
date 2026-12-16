@@ -66,7 +66,7 @@ def test_the_matrix_retirement_check_names_the_replacement() -> None:
     """The check above fails with the replacement for a retired cell model."""
     assert_that(
         retired_model_error("claude-opus-4-20250514", provider="anthropic"),
-    ).contains("use 'claude-opus-4-8' instead")
+    ).is_not_none().contains("use 'claude-opus-4-8' instead")
 
 
 @pytest.mark.parametrize(

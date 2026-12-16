@@ -234,7 +234,10 @@ def test_version_rejection_produces_explicit_skip(
     )
     assert_that(result.success).is_true()
     assert_that(result.inspected_files).is_false()
-    assert_that(result.output).contains("Ruff is below minimum", "Install Ruff")
+    assert_that(result.output).is_not_none().contains(
+        "Ruff is below minimum",
+        "Install Ruff",
+    )
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
 

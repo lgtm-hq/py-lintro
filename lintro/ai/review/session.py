@@ -271,7 +271,7 @@ class ReviewSessionOptions:
     state_pr: int | None = None
     stop: asyncio.Event | None = None
     synthesis: ReviewSynthesisConfig | None = None
-    verify: ReviewVerifyMode = ReviewVerifyMode.P1_AND_LOW_CONFIDENCE
+    verify: ReviewVerifyMode = ReviewVerifyMode.P1_AND_INLINE_P2
     verify_moved_findings: bool = True
 
 

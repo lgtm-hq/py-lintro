@@ -224,7 +224,10 @@ def test_check_with_mocked_subprocess_findings(
     if returncode in (0, 1):
         assert_that(result.output).is_none()
     else:
-        assert_that(result.output).contains(semgrep_output, "semgrep diagnostic")
+        assert_that(result.output).is_not_none().contains(
+            semgrep_output,
+            "semgrep diagnostic",
+        )
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.parse_failures_count or 0).is_zero()
     assert_that(result.issues).is_not_none()
@@ -442,7 +445,7 @@ def test_check_counts_dropped_findings(
     assert_that(result.output).is_equal_to(
         _reason_led(f"{report}\nscan diagnostic", dropped=dropped),
     )
-    assert_that(incomplete_reason(result)).starts_with(
+    assert_that(incomplete_reason(result)).is_not_none().starts_with(
         f"Semgrep reported {dropped} record(s) lintro could not parse",
     )
     if expected_count:

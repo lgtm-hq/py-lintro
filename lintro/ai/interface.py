@@ -20,7 +20,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from lintro.enums.action import Action
+from lintro.exceptions.errors import RunAbortedError
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
+from lintro.utils.execution.exit_codes import EXIT_CODE_NO_VERDICT
 
 if TYPE_CHECKING:
     from lintro.ai.config import AIConfig
@@ -404,6 +406,12 @@ def enhance_artifact(
         score, and exit code account for the AI layer's effect. Passing
         both ``transport`` and ``resolved_ai_config`` raises
         :class:`ValueError` instead, even for an early-exit artifact.
+
+    Raises:
+        RunAbortedError: When the AI layer raises for a run whose detailed
+            exit code is already 3; it carries that code.
+        Exception: Whatever the AI layer raised, re-raised unchanged for
+            any other run (``ai.fail_on_ai_error``).
     """
     _reject_transport_with_resolved(
         transport=transport,
@@ -412,16 +420,28 @@ def enhance_artifact(
     if artifact.early_exit:
         return artifact
 
-    outcome = run_ai_layer(
-        action=ctx.action,
-        all_results=artifact.tool_results,
-        lintro_config=ctx.lintro_config,
-        console_logger=ctx.logger,
-        output_format=output_format,
-        ai_fix=ai_fix,
-        transport=transport,
-        resolved_ai_config=resolved_ai_config,
-    )
+    try:
+        outcome = run_ai_layer(
+            action=ctx.action,
+            all_results=artifact.tool_results,
+            lintro_config=ctx.lintro_config,
+            console_logger=ctx.logger,
+            output_format=output_format,
+            ai_fix=ai_fix,
+            transport=transport,
+            resolved_ai_config=resolved_ai_config,
+        )
+    except Exception as exc:
+        # ``ai.fail_on_ai_error`` re-raises the provider failure. Under the
+        # detailed contract a run that already has no verdict keeps its 3
+        # instead of falling back to the generic 1 of an escaped exception
+        # (#3611); the default contract keeps the original exception.
+        if artifact.exit_code_detail and artifact.exit_code == EXIT_CODE_NO_VERDICT:
+            raise RunAbortedError(
+                f"AI enhancement failed: {exc}",
+                exit_code=artifact.exit_code,
+            ) from exc
+        raise
     # ``run_ai_layer`` never forces a failure without having run, so a
     # non-running outcome leaves the artifact exactly as the executor built it.
     if not outcome.ran:

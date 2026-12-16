@@ -62,10 +62,12 @@ from lintro.plugins.subprocess_executor import (
     run_subprocess_streaming,
     validate_subprocess_command,
 )
+from lintro.utils.config_priority import INHERITED_LINE_LENGTH_OPTION
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
+    from lintro.models.core.check_plan import CheckPlan
     from lintro.plugins.file_processor import AggregatedResult, FileProcessingResult
     from lintro.utils.incremental_record import PendingCheck
 
@@ -319,6 +321,10 @@ class BaseToolPlugin(ABC):
                 raise ValueError("Include venv must be a boolean")
 
         self.options.update(kwargs)
+        if "line_length" in kwargs:
+            # A length set now is a request, not inherited from native config.
+            # ``apply_config_to_tool`` marks it again only when it still is (#3079).
+            self.options.pop(INHERITED_LINE_LENGTH_OPTION, None)
 
         # Update specific attributes — merge CLI patterns with existing
         # defaults and .lintro-ignore patterns instead of replacing them
@@ -358,6 +364,25 @@ class BaseToolPlugin(ABC):
             ToolResult containing check results and any issues found.
         """
         ...
+
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the command lines :meth:`check` would run, without running them.
+
+        A plugin that overrides this builds its argv here and has
+        :meth:`check` use the same plan, so ``lintro config explain`` shows
+        what a run executes (#3677). Preparation is shared with the check
+        too: the version gate and file discovery run as they would.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan; the early :class:`ToolResult` the check would return
+            instead of running (no files, version too old); or None when this
+            plugin does not expose its command line.
+        """
+        del paths
+        return None
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Fix issues in files.
@@ -422,6 +447,9 @@ class BaseToolPlugin(ABC):
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         stdin: int | None = None,
+        *,
+        input_bytes: bytes | None = None,
+        redact_urls: Sequence[str] = (),
     ) -> SubprocessResult:
         """Run a subprocess command, returning separated output streams.
 
@@ -436,6 +464,11 @@ class BaseToolPlugin(ABC):
             env: Environment variables for the subprocess.
             stdin: Optional stdin handle (e.g. ``subprocess.DEVNULL``) to keep
                 interactive tools from blocking when no TTY is attached.
+            input_bytes: Bytes piped to the tool's stdin unchanged, for a tool
+                that reads its input from stdin (#3620). Cannot be combined
+                with ``stdin``.
+            redact_urls: URLs the tool reads that may carry credentials, kept
+                out of the failure log even when not on the command line.
 
         Returns:
             SubprocessResult with the return code and separated stdout/stderr.
@@ -450,16 +483,17 @@ class BaseToolPlugin(ABC):
         # Only a plugin that asks for another decoding passes one, so every
         # other call is made exactly as before.
         decode_errors = self._subprocess_decode_errors()
-        decoding = {} if decode_errors is None else {"decode_errors": decode_errors}
+        # Keyword arguments only when set, so every other call is made
+        # exactly as before.
+        extra: dict[str, Any] = {}
+        if input_bytes is not None:
+            extra["input_bytes"] = input_bytes
+        if decode_errors is not None:
+            extra["decode_errors"] = decode_errors
+        if redact_urls:
+            extra["redact_urls"] = tuple(redact_urls)
         try:
-            return run_subprocess(
-                cmd,
-                effective_timeout,
-                cwd,
-                env,
-                stdin,
-                **decoding,
-            )
+            return run_subprocess(cmd, effective_timeout, cwd, env, stdin, **extra)
         except UnsafeCommandError as exc:
             # An npx fallback whose cache fails its integrity check (#3406).
             self._record_command_refusal(exc)

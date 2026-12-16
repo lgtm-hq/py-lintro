@@ -358,3 +358,26 @@ release_promote_asset() {
 	gh api -X PATCH "repos/{owner}/{repo}/releases/assets/${staging_id}" \
 		-f "name=${final_name}" >/dev/null
 }
+
+# =============================================================================
+# Container images (#3622)
+# =============================================================================
+
+# Pull a container image, retrying twice: the first registry connection after
+# harden-runner starts can stall, the same flake the setup-uv retry covers
+# (#1513). Usage: docker_pull_with_retry <image-ref>
+docker_pull_with_retry() {
+	local image="$1"
+	local attempt
+	for attempt in 1 2 3; do
+		if docker pull --quiet "$image"; then
+			return 0
+		fi
+		log_warning "docker pull failed (attempt ${attempt}/3): ${image}"
+		if ((attempt < 3)); then
+			sleep $((attempt * 10))
+		fi
+	done
+	log_error "Could not pull ${image}"
+	return 1
+}

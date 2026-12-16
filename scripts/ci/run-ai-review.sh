@@ -46,8 +46,13 @@ set -euo pipefail
 # default branch on a comment run), before
 # invoking this script, so the lintro that runs with the provider credential is
 # trusted code — never the PR head. The PR diff is fetched independently by
-# `lintro review --pr` via `gh` (GitHub API), so the PR's changes are reviewed
-# as data and never executed with the token.
+# `lintro review --pr` via `gh` (GitHub API), and the PR head is checked out
+# as a temporary worktree the agent reads as data (#2733). That worktree is
+# checked out with the head's agent config (hooks, rules, skills, memory and
+# MCP files) masked off disk (#3759), and the Claude and Codex lanes also run
+# their CLI with project config disabled (#2925). The Cursor CLI has no switch
+# of its own, so the mask is its only layer. This script never passes
+# --allow-unisolated-cli: a head that cannot be masked fails the review.
 #
 # Linter facts (#2571): this job runs no linter and no PR code. The untrusted
 # docker-ci.yml lint job (pull_request, no secrets) lints the PR head and

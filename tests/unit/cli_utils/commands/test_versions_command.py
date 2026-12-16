@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 from assertpy import assert_that
@@ -139,12 +140,13 @@ def test_versions_json_advisory_from_check_tool_version() -> None:
         )
 
     assert_that(info.advisory).is_not_none()
-    assert info.advisory is not None
-    assert_that(info.advisory.channel).is_equal_to(UpdateChannel.CARGO)
-    assert_that(info.advisory.update_command).is_equal_to(
+    advisory = cast("VersionAdvisory", info.advisory)
+    assert_that(info.advisory).is_not_none()
+    assert_that(advisory.channel).is_equal_to(UpdateChannel.CARGO)
+    assert_that(advisory.update_command).is_equal_to(
         "cargo install --force cargo-audit",
     )
-    assert_that(info.advisory.update_command).does_not_contain("rustup")
+    assert_that(advisory.update_command).is_not_none().does_not_contain("rustup")
     assert_that(info.binary_path).is_equal_to("/Users/me/.cargo/bin/cargo-audit")
 
     with patch(
@@ -264,7 +266,7 @@ def test_check_tool_version_hyphenated_name_uses_manifest_bin() -> None:
     def fake_which(name: str) -> str | None:
         mapping = {
             "bash": "/bin/bash",
-            "vue-tsc": "/proj/node_modules/.bin/vue-tsc",
+            "svelte-check": "/proj/node_modules/.bin/svelte-check",
         }
         return mapping.get(name)
 
@@ -280,9 +282,9 @@ def test_check_tool_version_hyphenated_name_uses_manifest_bin() -> None:
             stderr="",
         )
         info = check_tool_version(
-            "vue-tsc",
-            ["bash", "scripts/ci/resolve-vue-tsc-version.sh"],
+            "svelte-check",
+            ["bash", "scripts/ci/print-tool-version.sh"],
             append_version=False,
         )
 
-    assert_that(info.binary_path).is_equal_to("/proj/node_modules/.bin/vue-tsc")
+    assert_that(info.binary_path).is_equal_to("/proj/node_modules/.bin/svelte-check")

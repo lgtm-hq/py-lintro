@@ -16,12 +16,10 @@ from loguru import logger
 from lintro.enums.capability import Cap
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
-from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_outcome import (
     Checked,
     FixMeasured,
     FixPartial,
-    FixUnmeasured,
     TimedOut,
     ToolOutcome,
 )
@@ -32,13 +30,36 @@ from lintro.parsers.black.black_parser import (
     black_report_parse_failures,
     parse_black_output,
 )
-from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.black.check_parts import (
+    GroupCheck,
+    LineLengthResult,
+    config_failure_result,
+    joined_output,
+    merge_supplements,
+    report_output,
+    supplement_failure_result,
+    union_inspected,
+    unmeasured_e501,
+)
+from lintro.tools.black.config_groups import (
+    BlackConfigError,
+    BlackConfigGroup,
+    group_by_black_config,
+)
+from lintro.tools.black.fix_pass import FixPassEnv, run_fix_pass
 from lintro.tools.core.line_length_checker import (
     LineLengthCheckUnavailableError,
     RuffNotFoundError,
     check_line_length_violations,
+)
+from lintro.tools.core.line_length_resolution import (
+    inherited_line_length,
+    resolve_line_length,
+    unenforced_option_args,
+    with_line_length_conflict_note,
 )
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -46,41 +67,11 @@ from lintro.tools.core.option_validators import (
     validate_int,
     validate_str,
 )
+from lintro.utils.config import _find_pyproject
 
 # Constants for Black configuration
 BLACK_DEFAULT_TIMEOUT: int = 30
 BLACK_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
-BLACK_SILENT_EXIT_NOTE: str = (
-    "Black exited with code 1 but printed no report. Black prints nothing "
-    "when `quiet = true` is set in [tool.black]; lintro reads Black's "
-    "per-file report, so remove that setting to check or format with lintro."
-)
-
-
-def _report_output(process: SubprocessResult) -> str:
-    """Return Black's report, explaining a verdict that came without one.
-
-    Args:
-        process: Native Black result.
-
-    Returns:
-        Display output, with a note when exit 1 carried no report at all.
-    """
-    if process.returncode == 1 and not (process.stdout + process.stderr).strip():
-        return f"{process.output.rstrip()}\n{BLACK_SILENT_EXIT_NOTE}"
-    return process.output
-
-
-@dataclass
-class _LineLengthResult:
-    """E501 findings or an explicit reason the supplement was not measured."""
-
-    issues: list[BlackIssue]
-    note: str = ""
-    failed: bool = False
-    timed_out: bool = False
-    #: The supplement could not run (ruff missing): E501 was not checked.
-    skipped: bool = False
 
 
 @register_tool
@@ -125,6 +116,16 @@ class BlackPlugin(BaseToolPlugin):
                 "diff": False,
             },
             default_timeout=BLACK_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "line_length": RULE,
+                "target_version": RULE,
+                "fast": RUN.because(
+                    "skips black's safety check: how it runs, not the style",
+                ),
+                "preview": RULE,
+                "diff": RUN,
+            },
         )
 
     def set_options(
@@ -164,20 +165,14 @@ class BlackPlugin(BaseToolPlugin):
     def _build_common_args(self) -> list[str]:
         """Build common CLI arguments for Black.
 
+        ``enforce`` arguments come first; options fill in each setting
+        ``enforce`` leaves unset (#3068). With neither, Black reads its own
+        ``line-length`` and the E501 supplement lets Ruff read its own.
+
         Returns:
             CLI arguments for Black.
         """
-        args: list[str] = []
-
-        # Try Lintro config injection first
-        config_args = self._build_config_args()
-        if config_args:
-            args.extend(config_args)
-        else:
-            if self.options.get("line_length"):
-                args.extend(["--line-length", str(self.options["line_length"])])
-            if self.options.get("target_version"):
-                args.extend(["--target-version", str(self.options["target_version"])])
+        args = [*self._build_config_args(), *unenforced_option_args(self)]
 
         if self.options.get("fast"):
             args.append("--fast")
@@ -189,12 +184,15 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
+        line_length: int | None,
     ) -> list[BlackIssue]:
         """Check for line length violations using the shared line-length checker.
 
         Args:
             files: List of file paths to check.
             cwd: Working directory for the check.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             List of line length violations converted to BlackIssue objects.
@@ -202,13 +200,7 @@ class BlackPlugin(BaseToolPlugin):
         if not files:
             return []
 
-        line_length_opt = self.options.get("line_length")
         timeout_opt = self.options.get("timeout", BLACK_DEFAULT_TIMEOUT)
-        line_length_val: int | None = None
-        if isinstance(line_length_opt, int):
-            line_length_val = line_length_opt
-        elif line_length_opt is not None:
-            line_length_val = int(str(line_length_opt))
         if isinstance(timeout_opt, bool) or timeout_opt is None:
             timeout_val = BLACK_DEFAULT_TIMEOUT
         elif isinstance(timeout_opt, (int, float)):
@@ -221,7 +213,7 @@ class BlackPlugin(BaseToolPlugin):
         violations = check_line_length_violations(
             files=files,
             cwd=cwd,
-            line_length=line_length_val,
+            line_length=line_length,
             timeout=timeout_val,
             validate_command=self._validate_subprocess_command,
         )
@@ -249,26 +241,31 @@ class BlackPlugin(BaseToolPlugin):
         self,
         files: list[str],
         cwd: str | None,
-    ) -> _LineLengthResult:
+        line_length: int | None,
+    ) -> LineLengthResult:
         """Collect E501 issues while preserving execution failures and skips.
 
         Args:
             files: Files included in the Black run.
             cwd: Working directory for the supplement.
+            line_length: The explicit line length Black was given, or None
+                to let Ruff read its own configuration.
 
         Returns:
             Findings, a visible skip note, or an execution failure.
         """
         try:
-            return _LineLengthResult(self._check_line_length_violations(files, cwd))
+            return LineLengthResult(
+                self._check_line_length_violations(files, cwd, line_length),
+            )
         except RuffNotFoundError as e:
-            return _LineLengthResult(
+            return LineLengthResult(
                 [],
                 note=f"E501 supplement skipped: {e}",
                 skipped=True,
             )
         except LineLengthCheckUnavailableError as e:
-            return _LineLengthResult(
+            return LineLengthResult(
                 [],
                 note=f"E501 supplement failed: {e}",
                 failed=True,
@@ -329,44 +326,150 @@ class BlackPlugin(BaseToolPlugin):
         Returns:
             ToolResult with check results.
         """
+        return with_line_length_conflict_note(self, self._check(paths, options))
+
+    def _config_groups(
+        self,
+        ctx: PreparedExecution,
+        *,
+        fix: bool = False,
+    ) -> list[BlackConfigGroup] | ToolResult:
+        """Split the files by the configuration Black reads for each (#3079).
+
+        An explicit length (``enforce`` or the option) overrides every
+        configuration and leaves one group. Otherwise Black formats each
+        project at the length it discovers, and so does the E501 supplement.
+
+        Args:
+            ctx: The prepared execution.
+            fix: Whether the caller is a fix run, which reports unmeasured
+                fix accounting on failure.
+
+        Returns:
+            The groups, or a failing result when a configuration Black would
+            read is unusable: it is never replaced by a default length.
+        """
+        resolved = resolve_line_length(self)
+        inherited = inherited_line_length(self)
+        try:
+            return group_by_black_config(
+                ctx.files,
+                ctx.rel_files,
+                explicit_length=(
+                    None if inherited is not None or not resolved else resolved.value
+                ),
+                inherited_length=inherited,
+                loaded_pyproject=_find_pyproject(),
+            )
+        except BlackConfigError as error:
+            return config_failure_result(
+                name=self.definition.name,
+                message=error.message(),
+                cwd=ctx.cwd,
+                fix=fix,
+            )
+
+    def _group_args(self, group: BlackConfigGroup) -> list[str]:
+        """Build Black's common arguments for one group.
+
+        Args:
+            group: Files that share one Black configuration.
+
+        Returns:
+            The common arguments, without an inherited ``--line-length`` when
+            the group's own nested configuration must decide the length.
+        """
+        args = self._build_common_args()
+        if group.drop_length_flag and "--line-length" in args:
+            at = args.index("--line-length")
+            del args[at : at + 2]
+        return args
+
+    def _check_group(
+        self,
+        group: BlackConfigGroup,
+        cwd: str,
+        timeout: float,
+    ) -> GroupCheck | ToolResult:
+        """Run Black's check and the E501 supplement on one group's files.
+
+        Args:
+            group: Files that share one Black configuration.
+            cwd: Working directory for both invocations.
+            timeout: Subprocess deadline in seconds.
+
+        Returns:
+            The group's findings, or the timeout result.
+        """
+        cmd: list[str] = self._get_executable_command(tool_name="black") + ["--check"]
+        if self.options.get("_baseline_coverage", False):
+            cmd.append("--verbose")
+        cmd.extend(self._group_args(group))
+        cmd.extend(group.rel_files)
+
+        logger.debug(f"[BlackPlugin] Running: {' '.join(cmd)} (cwd={cwd})")
+        try:
+            process = self._run_subprocess_result(cmd=cmd, timeout=timeout, cwd=cwd)
+        except subprocess.TimeoutExpired:
+            return self._handle_timeout_error(timeout, cwd=cwd)
+
+        output = report_output(process)
+        issues = parse_black_output(output=output)
+        return GroupCheck(
+            success=process.success,
+            output=output,
+            issues=issues,
+            parse_failures=black_report_parse_failures(
+                output,
+                issues,
+                files=group.rel_files,
+                cwd=cwd,
+            ),
+            execution_failed=process.returncode not in (0, 1)
+            or (process.returncode == 1 and not issues),
+            # Check for line length violations that Black cannot wrap
+            supplement=self._line_length_result(
+                files=group.rel_files,
+                cwd=cwd,
+                line_length=group.line_length,
+            ),
+            inspected=(
+                black_inspected_paths(output, files=group.rel_files, cwd=cwd)
+                if self.options.get("_baseline_coverage", False)
+                else None
+            ),
+        )
+
+    def _check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Run Black's check and its E501 supplement at one line length.
+
+        Args:
+            paths: List of file or directory paths to check.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with check results.
+        """
         # Use shared preparation for version check, path validation, file discovery
         ctx = self.prepare(paths, options)
         if isinstance(ctx, ToolResult):
             return ctx
-
-        cmd: list[str] = self._get_executable_command(tool_name="black") + ["--check"]
-        if self.options.get("_baseline_coverage", False):
-            cmd.append("--verbose")
-        cmd.extend(self._build_common_args())
-        cmd.extend(ctx.rel_files)
-
-        logger.debug(f"[BlackPlugin] Running: {' '.join(cmd)} (cwd={ctx.cwd})")
-        try:
-            process = self._run_subprocess_result(
-                cmd=cmd,
-                timeout=ctx.timeout,
-                cwd=ctx.cwd,
-            )
-        except subprocess.TimeoutExpired:
-            return self._handle_timeout_error(ctx.timeout, cwd=ctx.cwd)
-
-        output = _report_output(process)
-        black_issues = parse_black_output(output=output)
-        parse_failures = black_report_parse_failures(
-            output,
-            black_issues,
-            files=ctx.rel_files,
-            cwd=ctx.cwd,
-        )
-        execution_failed = process.returncode not in (0, 1) or (
-            process.returncode == 1 and not black_issues
-        )
-
-        # Check for line length violations that Black cannot wrap
-        supplement = self._line_length_result(
-            files=ctx.rel_files,
-            cwd=ctx.cwd,
-        )
+        groups = self._config_groups(ctx)
+        if isinstance(groups, ToolResult):
+            return groups
+        checks: list[GroupCheck] = []
+        for group in groups:
+            check = self._check_group(group, ctx.cwd, ctx.timeout)
+            if isinstance(check, ToolResult):
+                # Completed groups' findings are real; keep them (#3079).
+                done = [i for c in checks for i in (*c.issues, *c.supplement.issues)]
+                return replace(check, issues=done, issues_count=len(done))
+            checks.append(check)
+        output = joined_output([check.output for check in checks])
+        black_issues = [issue for check in checks for issue in check.issues]
+        parse_failures = sum(check.parse_failures for check in checks)
+        execution_failed = any(check.execution_failed for check in checks)
+        supplement = merge_supplements([check.supplement for check in checks])
 
         all_issues = black_issues + supplement.issues
         count = len(all_issues)
@@ -377,7 +480,8 @@ class BlackPlugin(BaseToolPlugin):
         # A skipped E501 supplement is not a failure, but E501 was not checked.
         measured = complete and not supplement.skipped
         if measured:
-            # Both invocations were handed ctx.rel_files and finished (#3578).
+            # Every group's invocations were handed its files and finished
+            # (#3578); together they cover all of ctx.files.
             self._record_checked(ctx.files)
 
         return ToolResult.from_outcome(
@@ -386,7 +490,9 @@ class BlackPlugin(BaseToolPlugin):
                     TimedOut(result_output)
                     if supplement.timed_out
                     else Checked(
-                        success=process.success and count == 0 and complete,
+                        success=all(check.success for check in checks)
+                        and count == 0
+                        and complete,
                         inspected_files=True if measured else None,
                     )
                 ),
@@ -397,101 +503,181 @@ class BlackPlugin(BaseToolPlugin):
             execution_failed=execution_failed or supplement.failed,
             parse_failures_count=parse_failures or None,
             inspected_paths=(
-                black_inspected_paths(output, files=ctx.rel_files, cwd=ctx.cwd)
+                union_inspected([check.inspected for check in checks])
                 if self.options.get("_baseline_coverage", False) and complete
                 else None
             ),
             # The separate E501 subprocess has its own native exclusions.
             uninspected_codes=frozenset({"E501"}),
+            # A skipped supplement measured no E501, so the verify fold must
+            # keep the E501s found before the fix as remaining (#3079).
+            unmeasured_findings=unmeasured_e501([g.files for g in groups], checks),
             output=result_output,
             issues=all_issues,
             cwd=ctx.cwd,
         )
 
-    def _run_fix_pass(
-        self,
-        cmd: list[str],
-        *,
-        timeout: float,
-        cwd: str | None,
-        files: list[str],
-        initial_issues: list[BlackIssue],
-        initial_count: int | None = None,
-        check: bool = True,
-        retained: list[BlackIssue] | None = None,
-    ) -> SubprocessResult | ToolResult:
-        """Keep incomplete Black passes from certifying inspection or fix counts.
+    def _fix_env(self, ctx: PreparedExecution, group: BlackConfigGroup) -> FixPassEnv:
+        """Describe how to run and report one native pass over a group.
 
         Args:
-            cmd: Native Black command for this pass.
-            timeout: Subprocess deadline in seconds.
-            cwd: Working directory for the report's file identities.
-            files: Exact file arguments passed to Black, relative to cwd.
-            initial_issues: Findings retained from a completed initial check.
-            initial_count: Initial count, only when its measurement completed.
-            check: Whether exit 1 with findings is a legitimate check verdict.
-            retained: Findings to keep if this pass fails, when they differ
-                from ``initial_issues`` (a completed diff preview).
+            ctx: The prepared execution.
+            group: Files that share one Black configuration.
 
         Returns:
-            An unmeasured failure retaining native diagnostics and findings,
-            or the native result when this pass completed without losing entries.
+            The callables and values a fix pass needs.
         """
-        kept = list(initial_issues if retained is None else retained)
-        try:
-            process = self._run_subprocess_result(cmd=cmd, timeout=timeout, cwd=cwd)
-        except subprocess.TimeoutExpired:
-            return replace(
-                self._handle_timeout_error(timeout, initial_count, cwd),
-                issues_count=len(kept),
-                issues=kept,
-                initial_issues=initial_issues,
-            )
-        output = _report_output(process)
-        issues = parse_black_output(output)
-        parse_failures = black_report_parse_failures(
-            output,
-            issues,
-            files=files,
-            cwd=cwd,
-        )
-        execution_failed = not (
-            process.success or (check and process.returncode == 1 and bool(issues))
-        )
-        if not (execution_failed or parse_failures):
-            return process
-        # Unknown residuals still carry measured pre-fix findings. Mutation
-        # reports describe applied changes, so only read-only reports can add
-        # findings. Deduplicate formatting by file without collapsing E501s.
-        if check or "--diff" in cmd:
-            formatted = {issue.file for issue in kept if not issue.code}
-            # A summary-only report names no files, so its entries may be the
-            # retained ones. Count only what exceeds them: max(retained, N).
-            unknown = [issue for issue in issues if issue.file == "<unknown>"]
-            kept.extend(unknown[len(formatted) :])
-            for issue in issues:
-                if issue.file not in formatted and issue.file != "<unknown>":
-                    kept.append(issue)
-                    formatted.add(issue.file)
-        return ToolResult.from_outcome(
-            ToolOutcome(
-                execution=Checked(success=False),
-                accounting=FixUnmeasured(
-                    initial=initial_count,
-                    reason="Black report incomplete; fix counts unavailable",
-                ),
-                issues_count=len(kept),
-            ),
+        return FixPassEnv(
             name=self.definition.name,
-            execution_failed=execution_failed,
-            parse_failures_count=parse_failures or None,
-            output=output,
-            issues=kept,
-            initial_issues=initial_issues,
-            cwd=cwd,
+            cwd=ctx.cwd,
+            files=group.rel_files,
+            run=lambda cmd: self._run_subprocess_result(
+                cmd=cmd,
+                timeout=ctx.timeout,
+                cwd=ctx.cwd,
+            ),
+            on_timeout=lambda count: self._handle_timeout_error(
+                ctx.timeout,
+                count,
+                ctx.cwd,
+            ),
         )
 
+    def _check_cmd(self, group: BlackConfigGroup) -> list[str]:
+        """Build Black's ``--check`` argv for one group.
+
+        Args:
+            group: Files that share one Black configuration.
+
+        Returns:
+            The native command.
+        """
+        cmd = self._get_executable_command(tool_name="black") + ["--check"]
+        return [*cmd, *self._group_args(group), *group.rel_files]
+
+    def _initial_fix_check(
+        self,
+        ctx: PreparedExecution,
+        groups: list[BlackConfigGroup],
+    ) -> tuple[list[BlackIssue], LineLengthResult] | ToolResult:
+        """Measure the findings before formatting, one group at a time.
+
+        Pre-fix findings describe proposed changes. They are retained
+        unchanged whenever a later pass fails, so they never claim a write.
+
+        Args:
+            ctx: The prepared execution.
+            groups: Files grouped by the configuration Black reads.
+
+        Returns:
+            Black's and the E501 supplement's findings with the merged
+            supplement, or the result that aborts before any mutation.
+        """
+        outputs: list[str] = []
+        black_issues: list[BlackIssue] = []
+        supplements: list[LineLengthResult] = []
+        for group in groups:
+            check = run_fix_pass(
+                self._fix_env(ctx, group),
+                self._check_cmd(group),
+                # Earlier groups' findings stay in an unmeasured result.
+                initial_issues=black_issues
+                + [issue for done in supplements for issue in done.issues],
+                initial_count=None,
+            )
+            if isinstance(check, ToolResult):
+                return check
+            outputs.append(check.output)
+            black_issues.extend(parse_black_output(output=check.output))
+            supplements.append(
+                self._line_length_result(
+                    files=group.rel_files,
+                    cwd=ctx.cwd,
+                    line_length=group.line_length,
+                ),
+            )
+        supplement = merge_supplements(supplements)
+        issues = black_issues + supplement.issues
+        if not supplement.failed:
+            return issues, supplement
+        return supplement_failure_result(
+            name=self.definition.name,
+            output="\n".join(
+                filter(None, (joined_output(outputs).rstrip(), supplement.note)),
+            ),
+            issues=issues,
+            supplement=supplement,
+            cwd=ctx.cwd,
+        )
+
+    def _format_and_recheck(
+        self,
+        ctx: PreparedExecution,
+        groups: list[BlackConfigGroup],
+        initial_issues: list[BlackIssue],
+        initial_count: int | None,
+    ) -> tuple[list[BlackIssue], list[BlackIssue]] | ToolResult:
+        """Apply formatting to each group, then check each group again.
+
+        A completed diff preview is a measurement in its own right, so it is
+        kept if the final check fails.
+
+        Args:
+            ctx: The prepared execution.
+            groups: Files grouped by the configuration Black reads.
+            initial_issues: Findings measured before formatting.
+            initial_count: Their count, or None for a diff preview.
+
+        Returns:
+            What formatting reported and what remains, or an unmeasured
+            failure naming the pass that did not complete.
+        """
+        diff = bool(self.options.get("diff"))
+        fixed: list[BlackIssue] = []
+        for group in groups:
+            fix_cmd: list[str] = list(self._get_executable_command(tool_name="black"))
+            if diff:
+                fix_cmd.append("--diff")
+            fix_cmd.extend([*self._group_args(group), *group.rel_files])
+            logger.debug(f"[BlackPlugin] Fixing: {' '.join(fix_cmd)} (cwd={ctx.cwd})")
+            fix_process = run_fix_pass(
+                self._fix_env(ctx, group),
+                fix_cmd,
+                initial_issues=initial_issues,
+                initial_count=initial_count,
+                check=False,
+                retained=fixed if diff else None,
+            )
+            if isinstance(fix_process, ToolResult):
+                return fix_process
+            fixed.extend(parse_black_output(output=fix_process.output))
+        remaining: list[BlackIssue] = []
+        for group in groups:
+            final_process = run_fix_pass(
+                self._fix_env(ctx, group),
+                self._check_cmd(group),
+                initial_issues=initial_issues,
+                initial_count=initial_count,
+                retained=fixed if diff else None,
+            )
+            if isinstance(final_process, ToolResult):
+                return final_process
+            remaining.extend(parse_black_output(output=final_process.output))
+        return fixed, remaining
+
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Format files using Black, noting an overridden native line length.
+
+        Args:
+            paths: List of file or directory paths to format.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with fix results.
+        """
+        return with_line_length_conflict_note(self, self._fix(paths, options))
+
+    def _fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Format files using Black.
 
         An incomplete Black pass cannot certify inspection or fix counts. An
@@ -516,102 +702,44 @@ class BlackPlugin(BaseToolPlugin):
         )
         if isinstance(ctx, ToolResult):
             return ctx
+        # Every Black pass and both E501 supplements of a group share one
+        # length (#3068); each configuration group has its own (#3079).
+        groups = self._config_groups(ctx, fix=True)
+        if isinstance(groups, ToolResult):
+            return groups
 
-        # Build reusable check command
-        check_cmd: list[str] = self._get_executable_command(tool_name="black") + [
-            "--check",
-        ]
-        check_cmd.extend(self._build_common_args())
-        check_cmd.extend(ctx.rel_files)
-
-        if self.options.get("diff"):
-            initial_issues = []
-            initial_supplement = _LineLengthResult([])
+        diff = bool(self.options.get("diff"))
+        if diff:
+            initial_issues: list[BlackIssue] = []
+            initial_supplement = LineLengthResult([])
             initial_count = 0
         else:
-            check_process = self._run_fix_pass(
-                check_cmd,
-                timeout=ctx.timeout,
-                cwd=ctx.cwd,
-                files=ctx.rel_files,
-                initial_issues=[],
-                initial_count=None,
-            )
-            if isinstance(check_process, ToolResult):
-                return check_process
-            check_output = check_process.output
-            initial_supplement = self._line_length_result(
-                files=ctx.rel_files,
-                cwd=ctx.cwd,
-            )
-            # Pre-fix findings describe proposed changes. They are retained
-            # unchanged whenever a later pass fails, so never claim a write.
-            initial_issues = parse_black_output(output=check_output)
-            initial_issues = initial_issues + initial_supplement.issues
+            initial = self._initial_fix_check(ctx, groups)
+            if isinstance(initial, ToolResult):
+                return initial
+            initial_issues, initial_supplement = initial
             initial_count = len(initial_issues)
-            if initial_supplement.failed:
-                failure_output = "\n".join(
-                    filter(None, (check_output.rstrip(), initial_supplement.note)),
-                )
-                return ToolResult.from_outcome(
-                    ToolOutcome(
-                        execution=(
-                            TimedOut(failure_output)
-                            if initial_supplement.timed_out
-                            else Checked(success=False)
-                        ),
-                        accounting=FixPartial(initial=initial_count),
-                        issues_count=initial_count,
-                    ),
-                    name=self.definition.name,
-                    execution_failed=True,
-                    output=failure_output,
-                    issues=initial_issues,
-                    cwd=ctx.cwd,
-                )
 
-        # Apply formatting
-        fix_cmd: list[str] = list(self._get_executable_command(tool_name="black"))
-        if self.options.get("diff"):
-            fix_cmd.append("--diff")
-        fix_cmd.extend(self._build_common_args())
-        fix_cmd.extend(ctx.rel_files)
-
-        logger.debug(f"[BlackPlugin] Fixing: {' '.join(fix_cmd)} (cwd={ctx.cwd})")
-        fix_process = self._run_fix_pass(
-            fix_cmd,
-            timeout=ctx.timeout,
-            cwd=ctx.cwd,
-            files=ctx.rel_files,
-            initial_issues=initial_issues,
-            initial_count=None if self.options.get("diff") else initial_count,
-            check=False,
+        passes = self._format_and_recheck(
+            ctx,
+            groups,
+            initial_issues,
+            None if diff else initial_count,
         )
-        if isinstance(fix_process, ToolResult):
-            return fix_process
-        fix_output = fix_process.output
-        fixed_issues_parsed = parse_black_output(output=fix_output)
-
-        # Final check for remaining differences. A completed diff preview is a
-        # measurement in its own right, so keep it if the final check fails.
-        final_process = self._run_fix_pass(
-            check_cmd,
-            timeout=ctx.timeout,
-            cwd=ctx.cwd,
-            files=ctx.rel_files,
-            initial_issues=initial_issues,
-            initial_count=None if self.options.get("diff") else initial_count,
-            retained=fixed_issues_parsed if self.options.get("diff") else None,
-        )
-        if isinstance(final_process, ToolResult):
-            return final_process
-        final_output = final_process.output
-        remaining_issues = parse_black_output(output=final_output)
+        if isinstance(passes, ToolResult):
+            return passes
+        fixed_issues_parsed, remaining_issues = passes
 
         # Check for line length violations that Black cannot wrap
-        supplement = self._line_length_result(
-            files=ctx.rel_files,
-            cwd=ctx.cwd,
+        supplement = merge_supplements(
+            [
+                self._line_length_result(
+                    files=group.rel_files,
+                    cwd=ctx.cwd,
+                    line_length=group.line_length,
+                )
+                for group in groups
+            ],
         )
 
         # A failed or skipped measurement cannot prove earlier E501 findings

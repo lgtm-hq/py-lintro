@@ -1750,3 +1750,43 @@ def test_refresh_preserves_python_formatting_while_recomputing_findings(
     assert_that(messages).contains(
         refreshed.python_formatting.text if refreshed.python_formatting else "",
     )
+
+
+def test_render_run_github_appends_slowest_line_to_step_summary(
+    tmp_path: Path,
+    fake_logger: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The github format writes the slowest line to the job summary once.
+
+    The console still gets the line, and the summary keeps what earlier
+    steps wrote (#2335).
+
+    Args:
+        tmp_path: Temporary directory fixture.
+        fake_logger: Console logger double.
+        monkeypatch: pytest monkeypatch fixture.
+    """
+    summary_file = tmp_path / "step_summary.md"
+    summary_file.write_text("## Earlier step\n\nkept as is\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    results = [ToolResult(name="mypy", success=True, duration_seconds=30.04)]
+    artifact = RunArtifact(
+        tool_results=results,
+        action=Action.CHECK,
+        workspace_root=Path.cwd(),
+        severity_counts=count_severities(results),
+        total_issues=0,
+        total_fixed=0,
+        total_remaining=0,
+        exit_code=0,
+    )
+    ctx = _context(tmp_path=tmp_path, fake_logger=fake_logger, output_format="github")
+
+    render_run(artifact, ctx=ctx, output_format="github")
+
+    content = summary_file.read_text(encoding="utf-8")
+    assert_that(content).is_equal_to(
+        "## Earlier step\n\nkept as is\n\nSlowest tools: mypy 30.04s\n",
+    )
+    assert_that(_console_texts(fake_logger)).contains("Slowest tools: mypy 30.04s")

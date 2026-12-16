@@ -4,15 +4,47 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import subprocess  # nosec B404 - subprocess is the core mechanism for invoking external tools; all invocations use shell=False
 import sys
 from collections.abc import Iterable
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
+
+
+def _read_package_version(
+    tool_entry: dict[str, Any],
+    cmd: list[str],
+) -> tuple[int, str, bool]:
+    """Read a ``version_source`` tool's version via ``manifest_package_version.py``.
+
+    Args:
+        tool_entry: Manifest tool entry declaring ``version_source``.
+        cmd: Its ``version_command``; ``cmd[0]`` is the executable.
+
+    Returns:
+        tuple[int, str, bool]: The same shape as :func:`_run`, with the
+        package's complete version as the output on success.
+
+    Raises:
+        ImportError: When the reader cannot be loaded.
+    """
+    name = "_verify_manifest_package_version"
+    path = Path(__file__).with_name("manifest_package_version.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    reader: ModuleType = importlib.util.module_from_spec(spec)
+    sys.modules[name] = reader
+    spec.loader.exec_module(reader)
+    result: tuple[int, str, bool] = reader.read_package_version(tool_entry, cmd)
+    return result
 
 
 def _run(cmd: list[str]) -> tuple[int, str, bool]:
@@ -345,7 +377,10 @@ def main() -> int:
         except ValueError as exc:
             failures.append(f"{name}: invalid manifest entry ({exc})")
             continue
-        code, output, timed_out = _run(cmd)
+        if "version_source" in tool:
+            code, output, timed_out = _read_package_version(tool, cmd)
+        else:
+            code, output, timed_out = _run(cmd)
         if timed_out:
             # Exit-lag tolerance (#1874): the binary printed its version and
             # then hung (blocked telemetry/version-check egress). If that
@@ -384,7 +419,9 @@ def main() -> int:
             failures.append(message)
             continue
 
-        actual = _parse_version(output, name)
+        # A package.json version is a validated semver, compared whole (#3758).
+        package_sourced = "version_source" in tool
+        actual = output if package_sourced else _parse_version(output, name)
         if not actual:
             failures.append(f"{name}: failed to parse version from '{output}'")
             continue

@@ -188,9 +188,10 @@ def test_review_cli_schema_accepts_the_corpus_finding_fields() -> None:
 
 def test_review_cli_schema_keeps_the_new_fields_optional() -> None:
     """A model that ignores the #1925 fields still produces a valid review."""
-    assert_that(_review_finding_schema()["items"]["required"]).does_not_contain(
-        "kind",
-        "failure_scenario",
-        "evidence_style",
-        "occurrences",
+    (
+        assert_that(_review_finding_schema()["items"]["required"])
+        .does_not_contain("kind")
+        .does_not_contain("failure_scenario")
+        .does_not_contain("evidence_style")
+        .does_not_contain("occurrences")
     )

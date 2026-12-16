@@ -136,7 +136,7 @@ def test_unreadable_lockfile_is_an_incomplete_run(
 
     _assert_incomplete(result)
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains("requirements.txt").contains(
+    assert_that(result.output).is_not_none().contains("requirements.txt").contains(
         "permission denied",
     )
 
@@ -157,7 +157,7 @@ def test_malformed_lockfile_is_an_incomplete_run(
 
     _assert_incomplete(result)
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains("package-lock.json").contains(
+    assert_that(result.output).is_not_none().contains("package-lock.json").contains(
         "invalid character",
     )
 
@@ -181,7 +181,7 @@ def test_broken_lockfile_beside_a_vulnerable_one_keeps_its_findings(
 
     _assert_incomplete(result)
     assert_that(result.issues_count).is_greater_than(0)
-    assert_that(result.output).contains("package-lock.json").contains(
+    assert_that(result.output).is_not_none().contains("package-lock.json").contains(
         "invalid character",
     )
 
@@ -208,7 +208,7 @@ def test_failed_vulnerability_lookup_is_not_a_clean_scan(
     result = get_plugin("osv_scanner").check([str(tmp_path)], {})
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("connection refused")
+    assert_that(result.output).is_not_none().contains("connection refused")
 
 
 #: A package name no public registry has, as an internal package would be.
@@ -303,7 +303,7 @@ def test_configuration_with_ignores_is_a_complete_scan(
 
     result = get_plugin("osv_scanner").check([str(tmp_path)], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that(result.inspected_files).is_true()
     assert_that(result.issues_count).is_greater_than(0)
 
@@ -343,7 +343,7 @@ def test_broken_configuration_is_an_incomplete_run(
     )
 
     _assert_incomplete(result)
-    assert_that(result.output).contains(message).contains("toml:")
+    assert_that(result.output).is_not_none().contains(message).contains("toml:")
 
 
 #: A Go module with a known-vulnerable dependency.
@@ -392,7 +392,7 @@ def test_go_module_without_go_installed_is_a_complete_scan(
 
     result = get_plugin("osv_scanner").check([str(project)], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that(result.inspected_files).is_true()
     assert_that(result.issues_count).is_greater_than(0)
 
@@ -471,7 +471,7 @@ def test_resolution_service_outage_is_an_incomplete_run(
     result = get_plugin("osv_scanner").check([str(tmp_path)], {})
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("requirements.txt: ").contains(
+    assert_that(result.output).is_not_none().contains("requirements.txt: ").contains(
         "rpc error",
     )
     assert_that(tool_notes(result.metadata)).is_empty()
@@ -520,7 +520,7 @@ def test_several_malformed_lockfiles_are_an_incomplete_run(
     result = get_plugin("osv_scanner").check([str(tmp_path)], {})
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("a/package-lock.json").contains(
+    assert_that(result.output).is_not_none().contains("a/package-lock.json").contains(
         "b/package-lock.json",
     )
 
@@ -544,7 +544,7 @@ def test_excluded_directory_does_not_hide_a_sibling_with_a_colon(
     result = plugin.check([str(tmp_path)], {})
 
     _assert_incomplete(result)
-    assert_that(result.output).contains("vendor: data/package-lock.json")
+    assert_that(result.output).is_not_none().contains("vendor: data/package-lock.json")
 
 
 @pytest.mark.parametrize(
@@ -575,6 +575,6 @@ def test_several_unsatisfiable_manifests_are_a_complete_scan(
 
     result = get_plugin("osv_scanner").check([str(tmp_path)], {})
 
-    assert_that(result.execution_failed).described_as(result.output).is_false()
+    assert_that(result.execution_failed).described_as(result.output or "").is_false()
     assert_that(result.inspected_files).is_true()
     assert_that(_note(result)).contains("resolution impossible")

@@ -42,7 +42,7 @@ has_sdist() {
 		echo "$response" | jq -e '.urls[] | select(.packagetype == "sdist")' &>/dev/null
 	else
 		# Pattern handles both pretty-printed and compact JSON
-		echo "$response" | grep -E -q '"packagetype"[[:space:]]*:[[:space:]]*"sdist"'
+		echo "$response" | grep -E '"packagetype"[[:space:]]*:[[:space:]]*"sdist"' >/dev/null
 	fi
 }
 

@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # =============================================================================
 # Lintro Docker Image (multi-stage)
 # =============================================================================
@@ -15,7 +15,7 @@
 # Built from docker/tools.Dockerfile and published by docker-tools-publish.yml
 # (cosign-signed, SBOM + provenance). Renovate manages the digest bump (#1360).
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:7c7b62a393ac9f7dd806b20e0d9f269966a0a3360969217b8d2b1cf7e60e1ff7 AS tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:6c91867315b8939f8d371f404f64ee71c9e2aae8491dd1a34f107973f42701fc AS tools
 
 # -----------------------------------------------------------------------------
 # Stage: full — lintro application (default target)
@@ -72,7 +72,10 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # cppcheck and checkov here so dogfood and the manifest-vs-image gate run
 # them instead of failing with binary_missing. Also refresh markdownlint from
 # this build's version source: uv sync does not replace the older global Bun
-# package inherited from the pinned tools image (#3100).
+# package inherited from the pinned tools image (#3100). commitlint is not
+# bridged: the pinned tools image runs it on real Node.js, which resolves the
+# preset bundled beside the CLI offline, for root and non-root runs alike
+# (#3607, #3619).
 RUN chmod +x /app/scripts/utils/install-tools.sh && \
     /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint && \
     rm -rf /var/lib/apt/lists/*
@@ -123,11 +126,16 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # shim on PATH and whose interpreter live in different trees (/usr/local/bin and
 # its uv-tool venv under /opt/uv-tools), so root being able to run it says
 # nothing about `lintro`.
+#
+# node must be real Node.js (#3619): Bun as node auto-installs packages at lint
+# time, and a non-root run reaches bun's raw commitlint link first (#3607).
 RUN echo "Smoke-testing tools as non-root user..." && \
+    node -e 'process.exit(process.versions.bun ? 1 : 0)' && \
     gosu lintro prettier --version && \
     gosu lintro cargo clippy --version && \
     gosu lintro semgrep --version && \
     gosu lintro checkov --version && \
+    gosu lintro commitlint --version && \
     echo "Non-root tool smoke check passed."
 
 # No USER directive: the container starts as root so entrypoint.sh can detect
@@ -140,7 +148,7 @@ CMD ["--help"]
 # -----------------------------------------------------------------------------
 # Stage: base — minimal runtime without external toolchains
 # -----------------------------------------------------------------------------
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS base
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS base
 
 LABEL org.opencontainers.image.description="Lintro base image (no external tools); GHCR package py-lintro-base"
 
@@ -208,7 +216,7 @@ CMD ["--help"]
 # manages the digest bump. Only the `ai` target below depends on this stage, so
 # `--target base` / `--target full` builds never pull it.
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:af5fc6e568dd7e93d6fd902fcb53b5d5c8620df22f54952b29042e46bfd2ce30 AS aitools
+FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:cabc0d3e81102a69efda7966bd9ffcaa455dac89dcb904e122f9225e58e175bb AS aitools
 
 # -----------------------------------------------------------------------------
 # Stage: ai — full image plus the agent CLIs `--transport cli` drives

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -868,6 +868,20 @@ def _pin_review_config_defaults(mock_config: MagicMock) -> MagicMock:
     return mock_config
 
 
+def _without_gate(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop the origin gate (#3759), a closure, from collection kwargs.
+
+    Args:
+        kwargs: The keyword arguments collection was called with.
+
+    Returns:
+        The same arguments without ``origin_gate``, after checking it is
+        callable.
+    """
+    assert_that(callable(kwargs.get("origin_gate"))).is_true()
+    return {key: value for key, value in kwargs.items() if key != "origin_gate"}
+
+
 def _mock_review_pipeline(
     *,
     mock_collect: MagicMock | None = None,
@@ -975,7 +989,7 @@ def test_review_uncommitted_mode() -> None:
 
     assert_that(result.exit_code).is_equal_to(0)
     assert_that(result.output).does_not_contain("Cannot combine")
-    assert_that(mock_collect.call_args.kwargs).is_equal_to(
+    assert_that(_without_gate(mock_collect.call_args.kwargs)).is_equal_to(
         {
             "base": None,
             "uncommitted": True,
@@ -983,6 +997,7 @@ def test_review_uncommitted_mode() -> None:
             "repo": None,
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1014,7 +1029,7 @@ def test_review_pr_mode() -> None:
 
     assert_that(result.exit_code).is_equal_to(0)
     assert_that(result.output).does_not_contain("explicit base branch")
-    assert_that(mock_collect.call_args.kwargs).is_equal_to(
+    assert_that(_without_gate(mock_collect.call_args.kwargs)).is_equal_to(
         {
             "base": None,
             "uncommitted": False,
@@ -1022,6 +1037,7 @@ def test_review_pr_mode() -> None:
             "repo": "owner/repo",
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1049,7 +1065,7 @@ def test_review_plain_mode() -> None:
         result = runner.invoke(cli, ["review"])
 
     assert_that(result.exit_code).is_equal_to(0)
-    assert_that(mock_collect.call_args.kwargs).is_equal_to(
+    assert_that(_without_gate(mock_collect.call_args.kwargs)).is_equal_to(
         {
             "base": None,
             "uncommitted": False,
@@ -1057,6 +1073,7 @@ def test_review_plain_mode() -> None:
             "repo": None,
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 
@@ -1143,7 +1160,7 @@ def test_review_post_with_repo_without_pr() -> None:
     assert_that(result.output).does_not_contain(
         "--repo can only be used with --pr.",
     )
-    assert_that(mock_collect.call_args.kwargs).is_equal_to(
+    assert_that(_without_gate(mock_collect.call_args.kwargs)).is_equal_to(
         {
             "base": None,
             "uncommitted": False,
@@ -1151,6 +1168,7 @@ def test_review_post_with_repo_without_pr() -> None:
             "repo": "owner/repo",
             "paths": None,
             "exclude_globs": [],
+            "allow_unisolated_cli": False,
         },
     )
 

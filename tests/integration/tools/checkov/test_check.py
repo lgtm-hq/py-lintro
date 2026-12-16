@@ -259,14 +259,14 @@ def test_check_empty_directory(
     assert_that(result.success).is_true()
     assert_that(result.skipped).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).starts_with("No ")
-    assert_that(result.output).contains("found to check")
+    assert_that(result.output).is_not_none().starts_with("No ")
+    assert_that(result.output).is_not_none().contains("found to check")
     # Every claimed extension is named, and independently: ``contains(".tf")``
     # alone is satisfied by ``.tf.json``, so the bare extension is asserted
     # against a copy with the JSON one removed. Literal extensions, not a loop
     # over the same constant the message is built from: deriving the
     # expectation from the source of truth would pass even if both drifted
     # together.
-    assert_that(result.output).contains(".tf.json")
+    assert_that(result.output).is_not_none().contains(".tf.json")
     assert_that((result.output or "").replace(".tf.json", "")).contains(".tf")
     assert_that(sorted(CHECKOV_FILE_PATTERNS)).is_equal_to(["*.tf", "*.tf.json"])

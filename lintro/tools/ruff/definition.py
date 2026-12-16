@@ -9,19 +9,26 @@ from __future__ import annotations
 import json
 import os
 import subprocess  # nosec B404 - subprocess used safely to resolve ruff rule names
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loguru import logger
 
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
+from lintro.enums.native_config_status import NativeConfigStatus
 from lintro.enums.tool_type import ToolType
+from lintro.models.core.check_plan import CheckPlan, NativeConfig, tool_discovery
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
+from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
+from lintro.parsers.ruff.ruff_issue import RuffIssue
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.core.line_length_resolution import (
+    with_line_length_conflict_note,
+)
 from lintro.tools.core.option_validators import (
     filter_none_options,
     normalize_str_or_list,
@@ -88,13 +95,31 @@ class RuffPlugin(BaseToolPlugin):
                 "line_length": None,
                 "target_version": None,
                 "fix_only": False,
-                "unsafe_fixes": False,
+                # None defers to Ruff's own ``unsafe-fixes`` setting (#3745).
+                "unsafe_fixes": None,
                 "show_fixes": False,
                 "format_check": True,
                 "format": True,
                 "lint_fix": True,
             },
             default_timeout=RUFF_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "select": RULE,
+                "ignore": RULE,
+                "extend_select": RULE,
+                "extend_ignore": RULE,
+                "line_length": RULE,
+                "target_version": RULE,
+                "fix_only": RUN,
+                "unsafe_fixes": RUN.because(
+                    "fix policy for lintro fmt; unset defers to ruff's unsafe-fixes",
+                ),
+                "show_fixes": RUN,
+                "format_check": RUN,
+                "format": RUN,
+                "lint_fix": RUN,
+            },
         )
 
     def __post_init__(self) -> None:
@@ -154,7 +179,9 @@ class RuffPlugin(BaseToolPlugin):
             line_length: Line length limit.
             target_version: Python version target.
             fix_only: Only apply fixes, don't report remaining issues.
-            unsafe_fixes: Include unsafe fixes.
+            unsafe_fixes: Apply Ruff's unsafe fixes in ``fix`` (``True``) or
+                never (``False``). Unset defers to Ruff's own
+                ``unsafe-fixes`` setting, which defaults to safe fixes only.
             show_fixes: Show enumeration of fixes applied.
             format: Whether to run `ruff format` during fix.
             lint_fix: Whether to run `ruff check --fix` during fix.
@@ -254,6 +281,43 @@ class RuffPlugin(BaseToolPlugin):
             return DocUrlTemplate.RUFF.format(code=name)
         return None
 
+    def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
+        """Return the commands :meth:`check` runs, from the same builder.
+
+        Args:
+            paths: Paths the check would be given.
+
+        Returns:
+            The plan, or the early result the check would return instead.
+        """
+        from lintro.tools.ruff.check import prepare_ruff_check
+
+        prepared = prepare_ruff_check(self, paths)
+        if isinstance(prepared, ToolResult):
+            return prepared
+        commands = prepared[1]
+        isolated = ["--isolated" in command.argv for command in commands]
+        if all(isolated):
+            native = NativeConfig(
+                NativeConfigStatus.NONE,
+                detail="--isolated: Ruff reads no config file (LINTRO_TEST_MODE).",
+            )
+        else:
+            # LINTRO_TEST_MODE isolates the lint command only; any command
+            # without --isolated still finds the project's config.
+            partly = (
+                " The lint command passes --isolated and reads none; the "
+                "format check does not."
+                if any(isolated)
+                else ""
+            )
+            native = tool_discovery(
+                "ruff",
+                "Ruff uses the closest pyproject.toml, ruff.toml or .ruff.toml "
+                f"to each file.{partly}",
+            )
+        return CheckPlan(commands=commands, native_config=native)
+
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Ruff.
 
@@ -270,7 +334,7 @@ class RuffPlugin(BaseToolPlugin):
 
         from lintro.tools.ruff.check import execute_ruff_check
 
-        return execute_ruff_check(self, paths)
+        return with_line_length_conflict_note(self, execute_ruff_check(self, paths))
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Fix issues in files with Ruff.
@@ -288,4 +352,15 @@ class RuffPlugin(BaseToolPlugin):
 
         from lintro.tools.ruff.fix import execute_ruff_fix
 
-        return execute_ruff_fix(self, paths)
+        result = with_line_length_conflict_note(self, execute_ruff_fix(self, paths))
+        # A disabled stage attempted nothing, so the verify fold must keep
+        # its findings' fixable flags (#3366).
+        skipped = {
+            issue_type
+            for option, issue_type in (
+                ("lint_fix", RuffIssue),
+                ("format", RuffFormatIssue),
+            )
+            if not self.options.get(option, True)
+        }
+        return replace(result, fix_skipped_issue_types=frozenset(skipped))

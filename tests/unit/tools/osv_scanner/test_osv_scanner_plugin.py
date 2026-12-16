@@ -159,7 +159,7 @@ def test_check_empty_results_with_log_prefix_and_nonzero_exit_is_incomplete(
 ) -> None:
     """A failed exit with an empty ``results`` list is no clean scan (#3352).
 
-    osv-scanner 2.7.1 prints exactly this report when its vulnerability
+    osv-scanner 2.7.1 prints exactly this report when its vulnerability  # meta-guard: allow
     queries fail, so an empty list proves nothing was checked.
     """
     lockfile = tmp_path / "requirements.txt"
@@ -206,7 +206,7 @@ def test_check_no_package_sources_sets_parse_failures_count(
         dest_name=lockfile.name,
     )
 
-    # What osv-scanner 2.4.0 and 2.7.1 print at --verbosity error for a
+    # What osv-scanner 2.4.0 and 2.7.1 print at --verbosity error for a  # meta-guard: allow
     # directory with nothing to scan (exit 128).
     osv_output = "No package sources found, --help for usage information.\n"
     proc = SubprocessResult(
@@ -550,7 +550,7 @@ def test_check_timeout(
         result = osv_scanner_plugin.check([str(lockfile)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_empty_paths(
@@ -929,3 +929,23 @@ def test_options_that_would_undo_the_scan_flags_are_refused(
         osv_scanner_plugin.set_options(**{option: value})
 
     assert_that(osv_scanner_plugin.options).does_not_contain_key(option)
+
+
+def test_relative_scanner_config_is_protected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A config below a specially named directory remains a file argument.
+
+    Args:
+        monkeypatch: Fixture controlling config discovery.
+        tmp_path: Scan root.
+    """
+    scanner = OsvScannerPlugin()
+    monkeypatch.setattr(
+        scanner,
+        "_find_config_file",
+        lambda root: Path("@dir/.osv-scanner.toml"),
+    )
+    cmd = scanner._build_command(tmp_path)
+    assert_that(cmd[cmd.index("--config") + 1]).is_equal_to("./@dir/.osv-scanner.toml")

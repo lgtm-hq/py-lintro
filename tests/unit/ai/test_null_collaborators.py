@@ -124,7 +124,8 @@ async def test_standalone_calls_have_independent_unlimited_budgets(
                 max_tokens=100,
                 workspace_root=tmp_path,
             )
-            assert_that(summary_result).is_not_none().has_overview("done")
+            assert summary_result is not None
+            assert_that(summary_result.overview).is_equal_to("done")
         else:
             response = await call_ai(
                 provider=provider,

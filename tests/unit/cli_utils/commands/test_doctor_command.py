@@ -6,7 +6,7 @@ import json
 import re
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -118,9 +118,10 @@ def test_check_tool_outdated_enriches_advisory_from_path() -> None:
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
     assert_that(result.advisory).is_not_none()
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("uv_tool")
-    assert_that(result.advisory.update_command).is_equal_to("uv tool upgrade ruff")
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(result.advisory).is_not_none()
+    assert_that(advisory.channel.value).is_equal_to("uv_tool")
+    assert_that(advisory.update_command).is_equal_to("uv tool upgrade ruff")
     assert_that(result.upgrade_hint).is_equal_to(
         "uv pip install --upgrade 'ruff>=1.0.0'",
     )
@@ -149,8 +150,9 @@ def test_check_tool_honors_manifest_channel_override() -> None:
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("homebrew")
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("homebrew")
     assert_that(result.upgrade_hint).is_equal_to("brew upgrade hadolint")
 
 
@@ -176,8 +178,9 @@ def test_check_tool_rustc_cargo_bin_stays_rustup() -> None:
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("rustup")
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("rustup")
     assert_that(result.upgrade_hint).is_equal_to("rustup update stable")
 
 
@@ -217,12 +220,15 @@ def test_check_tool_node_modules_advisory_stays_local(
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("npm")
-    assert_that(result.advisory.update_command).is_equal_to(
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("npm")
+    assert_that(advisory.update_command).is_equal_to(
         "npm install -D prettier@3.9.5",
     )
-    assert_that(result.advisory.update_command).does_not_contain("install -g")
+    assert_that(advisory.update_command).is_not_none().does_not_contain(
+        "install -g",
+    )
     assert_that(result.upgrade_hint).is_equal_to("npm install -g prettier@3.9.5")
 
 
@@ -274,9 +280,10 @@ def test_check_tool_cargo_audit_wrapper_is_cargo_not_rustup() -> None:
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("cargo")
-    assert_that(result.advisory.update_command).is_equal_to(
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("cargo")
+    assert_that(advisory.update_command).is_equal_to(
         "cargo install --force cargo-audit",
     )
     assert_that(result.upgrade_hint).is_equal_to("cargo install --force cargo-audit")
@@ -292,7 +299,7 @@ def test_check_tool_vue_tsc_bash_wrapper_uses_vue_tsc_binary() -> None:
         install_type="npm",
         install_package="vue-tsc",
         install_bin="vue-tsc",
-        version_command=("bash", "scripts/ci/resolve-vue-tsc-version.sh"),
+        version_command=("bash", "scripts/ci/print-tool-version.sh"),
     )
     ctx = _make_context()
 
@@ -316,9 +323,10 @@ def test_check_tool_vue_tsc_bash_wrapper_uses_vue_tsc_binary() -> None:
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("npm")
-    assert_that(result.advisory.update_command).is_equal_to(
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("npm")
+    assert_that(advisory.update_command).is_equal_to(
         "npm install -D vue-tsc@3.3.10",
     )
     assert_that(result.path).is_equal_to("/proj/node_modules/.bin/vue-tsc")
@@ -353,9 +361,10 @@ def test_check_tool_pip_only_host_does_not_emit_uv() -> None:
         "pip install --upgrade 'ruff>=1.0.0'",
     )
     assert_that(result.upgrade_hint).does_not_contain("uv ")
-    assert result.advisory is not None
-    assert_that(result.advisory.channel).is_equal_to(UpdateChannel.STANDALONE)
-    assert_that(result.advisory.update_command).is_none()
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel).is_equal_to(UpdateChannel.STANDALONE)
+    assert_that(advisory.update_command).is_none()
 
 
 def test_check_tool_venv_pip_only_does_not_emit_uv() -> None:
@@ -391,12 +400,13 @@ def test_check_tool_venv_pip_only_does_not_emit_uv() -> None:
     assert_that(result.upgrade_hint).is_equal_to(
         "pip install --upgrade 'ruff>=1.0.0'",
     )
-    assert result.advisory is not None
-    assert_that(result.advisory.channel).is_equal_to(UpdateChannel.PIP)
-    assert_that(result.advisory.update_command).is_equal_to(
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel).is_equal_to(UpdateChannel.PIP)
+    assert_that(advisory.update_command).is_equal_to(
         "pip install --upgrade 'ruff>=1.0.0'",
     )
-    assert_that(result.advisory.update_command).does_not_contain("uv ")
+    assert_that(advisory.update_command).is_not_none().does_not_contain("uv ")
 
 
 def test_doctor_outdated_prints_channel_and_strategy_hint() -> None:
@@ -502,7 +512,7 @@ def test_output_json_includes_advisory_for_outdated_tool() -> None:
     data = json.loads(output.getvalue())
     tool_json = data["tools"]["ruff"]
     assert_that(tool_json).contains_key("advisory")
-    assert tool_json["advisory"] is not None
+    assert_that(tool_json["advisory"]).is_not_none()
     assert_that(tool_json["advisory"]["channel"]).is_equal_to("uv_tool")
     assert_that(tool_json["advisory"]["update_command"]).is_equal_to(
         "uv tool upgrade ruff",
@@ -583,8 +593,9 @@ def test_check_tool_invalid_update_channel_falls_back_to_path() -> None:
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("homebrew")
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("homebrew")
 
 
 def test_check_tool_cargo_home_bin_is_cargo(
@@ -628,9 +639,10 @@ def test_check_tool_cargo_home_bin_is_cargo(
         result = check_tool(tool=tool, context=ctx)
 
     assert_that(result.status).is_equal_to(ToolStatus.OUTDATED)
-    assert result.advisory is not None
-    assert_that(result.advisory.channel.value).is_equal_to("cargo")
-    assert_that(result.advisory.update_command).is_equal_to(
+    assert_that(result.advisory).is_not_none()
+    advisory = cast("VersionAdvisory", result.advisory)
+    assert_that(advisory.channel.value).is_equal_to("cargo")
+    assert_that(advisory.update_command).is_equal_to(
         "cargo install --force cargo-audit",
     )
 
@@ -1313,6 +1325,68 @@ def test_doctor_fix_announces_a_whole_project_install() -> None:
     )
     assert_that(output).contains(notice)
     # Announced before the install runs, not after.
+    assert_that(output.index(notice)).is_less_than(output.index("[1/1]"))
+
+
+def test_doctor_fix_announces_companions_an_upgrade_adds() -> None:
+    """``doctor --fix`` names what an upgrade entry adds to package.json (#3644).
+
+    ``lintro install`` announced it for install and upgrade entries alike;
+    the doctor path only looked at install entries.
+    """
+    root = Path("/work/demo")
+    runner = CliRunner()
+    p1, p2 = _patch_doctor_deps()
+    commitlint = _make_tool(name="commitlint", version="21.3.0", install_type="npm")
+    command = "npm install -D @commitlint/config-conventional@21.3.0"
+    plan = InstallPlan(
+        to_upgrade=[(commitlint, "21.3.0", command)],
+        package_json_additions={
+            "commitlint": (root, ("@commitlint/config-conventional@21.3.0",)),
+        },
+    )
+    executed = [
+        InstallResult(
+            tool=commitlint,
+            outcome=InstallOutcome.SUCCESS,
+            message="installed",
+            command=command,
+            step=1,
+            total_steps=1,
+        ),
+    ]
+
+    with (
+        p1,
+        p2,
+        patch("shutil.which", return_value=None),
+        patch(
+            "lintro.tools.core.snapshots.probe_all_tools",
+            return_value=_missing_snapshots(),
+        ),
+        patch(
+            "lintro.tools.core.tool_installer.ToolInstaller.plan",
+            return_value=plan,
+        ),
+        patch(
+            "lintro.tools.core.tool_installer.ToolInstaller.execute",
+            return_value=executed,
+        ),
+        patch(
+            "lintro.cli_utils.commands.doctor._fixable_results",
+            side_effect=lambda results: [
+                ToolCheckResult(tool=commitlint, status=ToolStatus.OUTDATED),
+            ],
+        ),
+    ):
+        result = runner.invoke(doctor_command, ["--fix"])
+
+    output = " ".join(result.output.split())
+    notice = (
+        "adds @commitlint/config-conventional@21.3.0 to devDependencies in "
+        f"{root / 'package.json'}"
+    )
+    assert_that(output).contains(notice)
     assert_that(output.index(notice)).is_less_than(output.index("[1/1]"))
 
 

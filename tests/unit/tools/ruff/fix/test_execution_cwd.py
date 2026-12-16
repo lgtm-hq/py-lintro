@@ -15,7 +15,7 @@ from lintro.tools.ruff.fix import execute_ruff_fix
 PROJECT_ROOT = "/repo/project-root"
 
 #: One lint finding that only an unsafe fix would remove, so the fix pass
-#: leaves it in place and the unsafe-fix probe runs.
+#: leaves it in place.
 UNSAFE_ONLY_FINDING = """[
     {
         "code": "F841",
@@ -39,8 +39,6 @@ def _stage(cmd: list[str]) -> str:
     """
     if "format" in cmd:
         return "format-check" if "--check" in cmd else "format"
-    if "--unsafe-fixes" in cmd:
-        return "unsafe-probe"
     return "lint-fix" if "--fix" in cmd else "lint-check"
 
 
@@ -48,7 +46,7 @@ def test_every_fix_path_ruff_call_runs_in_the_execution_cwd(
     mock_ruff_tool: MagicMock,
     ruff_execution_context: Callable[..., MagicMock],
 ) -> None:
-    """Lint check, format check, fix, unsafe probe and format share ``ctx.cwd``.
+    """Lint check, format check, fix and format share ``ctx.cwd``.
 
     Ruff resolves its default ``src`` -- and the ``Would reformat:`` paths it
     prints -- against its working directory, so a call that falls back to the
@@ -67,7 +65,6 @@ def test_every_fix_path_ruff_call_runs_in_the_execution_cwd(
         "lint-check": (False, UNSAFE_ONLY_FINDING),
         "format-check": (False, "Would reformat: pkg/test.py\n"),
         "lint-fix": (False, UNSAFE_ONLY_FINDING),
-        "unsafe-probe": (True, "[]"),
         "format": (True, ""),
     }
     calls: list[tuple[str, object]] = []
@@ -94,7 +91,6 @@ def test_every_fix_path_ruff_call_runs_in_the_execution_cwd(
             ("lint-check", PROJECT_ROOT),
             ("format-check", PROJECT_ROOT),
             ("lint-fix", PROJECT_ROOT),
-            ("unsafe-probe", PROJECT_ROOT),
             ("format", PROJECT_ROOT),
         ],
     )

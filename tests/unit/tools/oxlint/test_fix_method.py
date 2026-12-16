@@ -201,7 +201,7 @@ def test_fix_timeout_on_initial_check(
         result = oxlint_plugin.fix([str(test_file)], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_timeout_on_fix_command(
@@ -289,7 +289,7 @@ def test_fix_timeout_on_fix_command(
         result = oxlint_plugin.fix([str(test_file)], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_timeout_on_final_check(
@@ -379,7 +379,7 @@ def test_fix_timeout_on_final_check(
         result = oxlint_plugin.fix([str(test_file)], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_early_skip(oxlint_plugin: OxlintPlugin, tmp_path: Path) -> None:
@@ -466,7 +466,7 @@ def test_fix_unfixable_issues(oxlint_plugin: OxlintPlugin, tmp_path: Path) -> No
         assert_that(result.initial_issues_count).is_equal_to(1)
         assert_that(result.fixed_issues_count).is_equal_to(0)
         assert_that(result.remaining_issues_count).is_equal_to(1)
-        assert_that(result.output).contains("cannot be auto-fixed")
+        assert_that(result.output).is_not_none().contains("cannot be auto-fixed")
 
 
 def test_fix_no_issues(oxlint_plugin: OxlintPlugin, tmp_path: Path) -> None:

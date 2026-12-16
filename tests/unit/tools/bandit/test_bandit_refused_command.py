@@ -59,4 +59,4 @@ def test_batch_bandit_never_launches_with_a_metacharacter_file_name(
     marked = mark_refused_command(plugin, result, fix=False)
     assert_that(marked.execution_failed).is_true()
     assert_that(marked.findings_complete).is_false()
-    assert_that(marked.output).contains("lintro refused to run bandit")
+    assert_that(marked.output).is_not_none().contains("lintro refused to run bandit")

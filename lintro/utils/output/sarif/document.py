@@ -220,9 +220,12 @@ def to_sarif(
             When provided, matching rules get a ``helpUri`` property.
         ai_suggestions: Optional AI fix suggestions to include as results.
         ai_summary: Optional AI summary to attach as run properties.
-        notifications: ``toolExecutionNotifications`` for tools without a
-            complete verdict (see ``execution_notifications``). Any of them
-            adds an invocation with ``executionSuccessful: false``.
+        notifications: ``toolExecutionNotifications`` for tools that were
+            skipped or gave no complete verdict (see ``execution_notifications``).
+            Any of them adds an invocation. It has ``executionSuccessful:
+            false`` when one is an ``error`` (a tool that fails the run), and
+            ``true`` when all are ``warning`` (a skipped tool does not fail
+            it), so the flag follows lintro's own verdict.
 
     Returns:
         SARIF document as a dictionary.
@@ -333,7 +336,9 @@ def to_sarif(
     if notifications:
         run["invocations"] = [
             {
-                "executionSuccessful": False,
+                "executionSuccessful": not any(
+                    n.get("level") == "error" for n in notifications
+                ),
                 "toolExecutionNotifications": list(notifications),
             },
         ]

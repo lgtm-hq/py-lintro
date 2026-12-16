@@ -42,6 +42,26 @@ Example:
     password: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+## .github/actions/binary/\*
+
+- Purpose: the Linux standalone-binary build phases (#3071), shared by
+  `build-binaries.yml` (release) and `binary-build-pr.yml` (pull requests) so a pull
+  request proves exactly the steps the release runs. Each action runs one script and
+  passes its inputs through `env`.
+- **Note**: these actions do NOT include hardened runner, checkout, attestation or any
+  upload. Callers own those, and composite steps cannot carry `timeout-minutes`, so
+  callers bound the long phases themselves.
+- Actions:
+  - `setup` (`uv-version`, `python-version`): host Python and the pinned uv with one
+    setup-uv retry
+  - `compile-linux` (`arch`): compile inside the manylinux builder
+  - `verify` (`binary`): CLI, interactive review and MCP verification
+  - `registry-smoke` (`binary`): tool registry smoke test
+  - `finalize` (`source`, `destination`, `label`; output `sha256`)
+  - `builtin-index`: regenerate the builtin tool index on the host
+  - `glibc-floor` (`binary`): glibc / GLIBCXX / CXXABI ceiling check
+  - `floor-smoke` (`binary`): smoke test on the glibc floor distro
+
 ## .github/actions/extract-version
 
 - Purpose: Extract version from git tag reference, stripping the 'v' prefix

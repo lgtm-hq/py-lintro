@@ -62,6 +62,7 @@ from lintro.ai.review.sticky.assembly import (
     build_sticky_comment,
     render_state_sticky,
 )
+from lintro.ai.review.verdict import VERDICT_RUBRIC_FINE_PRINT
 from tests.unit.ai.review.scratch_repo_fixtures import git as _git
 from tests.unit.ai.review.scratch_repo_fixtures import lines as _lines
 
@@ -348,7 +349,11 @@ def _row(*, body: str, title: str) -> str:
     Returns:
         The row.
     """
-    return next(line for line in body.splitlines() if title in line)
+    # The reasoning notice names the deciding finding too (#3692), so only a
+    # table row counts.
+    return next(
+        line for line in body.splitlines() if line.startswith("|") and title in line
+    )
 
 
 def _unread_round(*, pr: _Pr, severity: Severity) -> StickyRequest:
@@ -452,8 +457,14 @@ def test_an_unread_finding_keeps_its_severity_and_is_labelled(
     state = advance_review_state(request=request)
 
     # The header, the reasoning heading and the row agree on the severity.
-    assert_that(body).contains(heading, reasoning)
-    assert_that(body).does_not_contain("Nits only", "Why it's flagged")
+    verdict_headings = [
+        line for line in body.splitlines() if line.startswith(("## ", "### Why "))
+    ]
+    assert_that(verdict_headings).is_equal_to([heading, reasoning])
+    # The rubric lists all possible verdicts, including "Nits only".
+    outside_rubric = body.replace(VERDICT_RUBRIC_FINE_PRINT, "")
+    assert_that(outside_rubric).does_not_contain("Nits only")
+    assert_that(body).does_not_contain("Why it's flagged")
     assert_that(_row(body=body, title=_FIX_RETRY_TITLE)).starts_with(
         f"| ⏸ not re-verified | {_severity_cell(severity)} |",
     )

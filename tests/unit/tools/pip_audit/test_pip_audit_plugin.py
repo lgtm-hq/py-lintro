@@ -133,7 +133,7 @@ def test_doc_url(pip_audit_plugin: PipAuditPlugin) -> None:
         pip_audit_plugin: The plugin instance.
     """
     url = pip_audit_plugin.doc_url("PYSEC-2019-217")
-    assert_that(url).contains("osv.dev").contains("PYSEC-2019-217")
+    assert_that(url).is_not_none().contains("osv.dev").contains("PYSEC-2019-217")
 
 
 def test_doc_url_empty_code(pip_audit_plugin: PipAuditPlugin) -> None:
@@ -190,7 +190,9 @@ def test_set_options_ignore_vulns_accepts_a_list_or_a_pipe_string(
         ["PYSEC-2019-217", "CVE-2019-10906"],
     )
     pip_audit_plugin.set_options(ignore_vulns=None)
-    assert_that(pip_audit_plugin.options["ignore_vulns"]).is_empty()
+    assert_that(pip_audit_plugin.options["ignore_vulns"]).is_instance_of(
+        list,
+    ).is_empty()
 
 
 def test_set_options_ignore_vulns_refuses_a_malformed_id(
@@ -469,7 +471,7 @@ def test_check_timeout(
             result = pip_audit_plugin.check([str(req)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_empty_stdout_on_success_fails_closed(
@@ -611,7 +613,7 @@ def test_check_timeout_preserves_earlier_findings(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_timeout_continues_to_remaining_targets(
@@ -661,8 +663,8 @@ def test_check_timeout_continues_to_remaining_targets(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("timed out")
-    assert_that(result.output).contains(str(first / "requirements.txt"))
+    assert_that(result.output).is_not_none().contains("timed out")
+    assert_that(result.output).is_not_none().contains(str(first / "requirements.txt"))
 
 
 def test_a_declined_setup_py_is_not_reported_as_matched_nothing(
@@ -702,4 +704,4 @@ def test_a_declined_setup_py_is_not_reported_as_matched_nothing(
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.no_files).is_false()
-    assert_that(result.output).contains("among the matched paths")
+    assert_that(result.output).is_not_none().contains("among the matched paths")

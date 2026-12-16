@@ -26,10 +26,29 @@ A skipped or unavailable tool is not incomplete: it made no claim either way.
 
 from __future__ import annotations
 
+from lintro.models.core.tool_outcome import Checked, Skipped, matched_no_files
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
 
-__all__ = ["incomplete_reason", "unavailable_reason", "verdict_gap"]
+__all__ = [
+    "DECLINED_REASON",
+    "INCOMPLETE_NOTE_PREFIX",
+    "NO_FILES_REASON",
+    "incomplete_note",
+    "incomplete_reason",
+    "not_run_reason",
+    "skipped_reason",
+    "unavailable_reason",
+    "verdict_gap",
+]
+
+#: Why a tool whose file discovery matched nothing did not run (#3579). The
+#: console summary shows the same words in its Notes column.
+NO_FILES_REASON: str = "no files matched"
+
+#: Why a tool that declined to check anything did not run, when its output
+#: does not say (#3579).
+DECLINED_REASON: str = "the tool declined; nothing was checked"
 
 #: Longest piece of tool output quoted in a reason.
 _QUOTE_LIMIT: int = 160
@@ -77,6 +96,41 @@ def incomplete_reason(result: ToolResult) -> str | None:
     return None
 
 
+#: Leads the summary table's note for an incomplete result (#3612).
+INCOMPLETE_NOTE_PREFIX: str = "incomplete"
+
+
+def incomplete_note(result: ToolResult) -> str | None:
+    """Word :func:`incomplete_reason` as a summary table note.
+
+    The summary table's Notes column shows this beside a tool's own notes and
+    its suppression counts, so an incomplete result says why on the same row
+    instead of being guessed from words in its output (#3612).
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        ``"incomplete: <reason>"``, or None for a complete, skipped or
+        unavailable result.
+    """
+    reason = incomplete_reason(result)
+    return None if reason is None else f"{INCOMPLETE_NOTE_PREFIX}: {reason}"
+
+
+def residual_unknown_detail(result: ToolResult) -> str:
+    """Quote why a fix run's residual is unknown, safe for one table cell.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        The reason's first line with terminal controls removed and its length
+        capped, or an empty string when the producer gave none.
+    """
+    return quote_first_line(result.residual_unknown_reason, limit=_QUOTE_LIMIT)
+
+
 def _with_detail(reason: str, detail: str) -> str:
     """Append a quoted detail to a reason in parentheses, when there is one.
 
@@ -111,27 +165,92 @@ def unavailable_reason(result: ToolResult) -> str | None:
 _REPORT_QUOTE_LIMIT: int = 1000
 
 
-def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
-    """Say that *result* is no clean verdict, for a report to print.
-
-    A report that printed "No issues found" for a tool that never ran, or ran
-    without a complete result, read as a clean pass (#3556). Every report
-    format prints this statement instead.
+def skipped_reason(result: ToolResult) -> str | None:
+    """Return why a tool was skipped, read from its outcome like the JSON report.
 
     Args:
         result: One tool's result.
 
     Returns:
-        ``(headline, reason)``: the headline says the tool did not run or did
-        not complete; the reason is the unavailable reason in full, or
-        :func:`incomplete_reason`. None for a complete or skipped result.
+        The skip reason, or None when the tool was not skipped.
     """
+    execution = result.outcome.execution
+    return execution.reason if isinstance(execution, Skipped) else None
+
+
+def not_run_reason(result: ToolResult) -> str | None:
+    """Name why *result* is NOT RUN: it gave a verdict about no file (#3579).
+
+    This decides the NOT RUN status in every report. Two outcomes qualify:
+    file discovery matched nothing (``matched_no_files``), or the tool
+    declined after discovery and says it inspected no file
+    (``inspected_files=False`` on a successful run with no findings, such as
+    import-linter without configuration). Incomplete evidence wins: a result
+    :func:`incomplete_reason` names is reported as incomplete, never NOT RUN.
+    A skip or an unavailable tool keeps its own status.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        :data:`NO_FILES_REASON` for empty discovery; the first line of the
+        tool's output, or :data:`DECLINED_REASON`, for a decline; None for
+        any other result.
+    """
+    if result.skipped or result.unavailable or incomplete_reason(result):
+        return None
+    if matched_no_files(result):
+        return NO_FILES_REASON
+    execution = result.outcome.execution
+    declined = (
+        isinstance(execution, Checked)
+        and execution.success
+        and execution.inspected_files is False
+        and not result.issues_count
+        and not result.issues
+        and not result.initial_issues
+        and not result.initial_issues_count
+        and not result.fixed_issues_count
+        and not result.remaining_issues_count
+    )
+    if not declined:
+        return None
+    return quote_first_line(result.output, limit=_QUOTE_LIMIT) or DECLINED_REASON
+
+
+def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
+    """Say that *result* is no clean verdict, for a report to print.
+
+    A report that printed "No issues found" for a tool that never ran, was
+    skipped, or ran without a complete result, read as a clean pass (#3556,
+    #3544). Every report format prints this statement instead.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        ``(headline, reason)``: the headline says the tool was skipped, did
+        not run or did not complete; the reason is the skip reason, the
+        unavailable reason in full, :func:`incomplete_reason`, or
+        :func:`not_run_reason` for a tool that checked no file (#3579).
+        Incomplete evidence comes before NOT RUN. None for a complete result.
+    """
+    skipped = skipped_reason(result)
+    if skipped is not None:
+        why = quote_first_line(skipped, limit=_REPORT_QUOTE_LIMIT)
+        return f"{result.name} was skipped, so nothing was checked.", f"Reason: {why}"
     if result.unavailable:
         why = quote_first_line(result.unavailable_reason, limit=_REPORT_QUOTE_LIMIT)
         headline = f"{result.name} did not run, so nothing was checked."
         return headline, f"Reason: {why or 'tool not found'}"
     reason = incomplete_reason(result)
-    if reason is None:
+    if reason is not None:
+        headline = (
+            f"{result.name} could not complete its check; findings are incomplete."
+        )
+        return headline, f"Reason: {reason}"
+    why_not_run = not_run_reason(result)
+    if why_not_run is None:
         return None
-    headline = f"{result.name} could not complete its check; findings are incomplete."
-    return headline, f"Reason: {reason}"
+    headline = f"{result.name} did not run, so nothing was checked."
+    return headline, f"Reason: {why_not_run}"

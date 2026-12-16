@@ -34,7 +34,7 @@ def test_check_no_cargo_toml(
         result = rustfmt_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("No Cargo.toml found")
 
 
 def test_check_with_mocked_subprocess_success(
@@ -130,7 +130,7 @@ def test_check_with_no_rust_files(
         result = rustfmt_plugin.check([str(non_rs_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")
 
 
 # =============================================================================
@@ -158,7 +158,7 @@ def test_fix_no_cargo_toml(
         result = rustfmt_plugin.fix([str(test_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("No Cargo.toml found")
     assert_that(result.fixed_issues_count).is_equal_to(0)
 
 

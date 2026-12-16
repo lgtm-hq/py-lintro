@@ -394,7 +394,12 @@ def test_prior_heads_skip_holds_and_closed_findings_and_stop_at_the_cap() -> Non
 
     assert_that(heads).is_length(MAX_PRIOR_HEADS)
     assert_that(heads[0]).is_equal_to(shas[-1])
-    assert_that(heads).does_not_contain(LOCATION_UNMAPPED, "", "c" * 40)
+    (
+        assert_that(heads)
+        .does_not_contain(LOCATION_UNMAPPED)
+        .does_not_contain("")
+        .does_not_contain("c" * 40)
+    )
 
 
 def test_the_off_switch_leaves_the_checkout_as_it_was(
@@ -473,7 +478,7 @@ def test_a_timed_out_fetch_stops_before_deepening(
 
     assert_that(fetched.unreachable).is_equal_to((scenario.old_head,))
     assert_that(fetched.merge_base).is_empty()
-    assert_that([arg for args in started for arg in args]).does_not_contain(
-        *[f"--deepen={step}" for step in BASE_DEEPEN_STEPS],
-    )
+    arguments = [arg for args in started for arg in args]
+    for step in BASE_DEEPEN_STEPS:
+        assert_that(arguments).does_not_contain(f"--deepen={step}")
     assert_that(started).is_length(1)

@@ -73,7 +73,7 @@ def test_config_error_is_an_execution_failure_not_a_parse_failure(
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_none()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         "golangci-lint exited with an error and printed no report: "
         "Error: can't load config",
     )
@@ -95,7 +95,9 @@ def test_config_error_aborts_fix_with_an_unmeasured_residual(
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.residual_unknown_reason).contains("can't load config")
+    assert_that(result.residual_unknown_reason).is_not_none().contains(
+        "can't load config",
+    )
     assert_that(result.initial_issues_count).is_none()
 
 
@@ -117,8 +119,8 @@ def test_malformed_exit_zero_report_claims_no_inspection(
     assert_that(result.execution_failed).is_true()
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues).extracting("message").is_equal_to(["kept"])
-    assert_that(result.output).does_not_contain('"Issues"')
-    assert_that(result.output).contains("could not be fully parsed")
+    assert_that(result.output).is_not_none().does_not_contain('"Issues"')
+    assert_that(result.output).is_not_none().contains("could not be fully parsed")
 
 
 def test_concurrency_exit_with_valid_report_quotes_the_message(
@@ -139,7 +141,7 @@ def test_concurrency_exit_with_valid_report_quotes_the_message(
 
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.output).is_equal_to(
         "golangci-lint exited with an error and reported no findings: "
         "parallel golangci-lint is running",
@@ -163,7 +165,7 @@ def test_array_like_stderr_log_after_report_keeps_findings(
         result = golangci_lint_plugin.check([str(tmp_path)], {})
 
     assert_that(result.execution_failed).is_false()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.inspected_files).is_true()
     assert_that(result.issues).extracting("code").is_equal_to(["errcheck"])
 
@@ -189,7 +191,9 @@ def test_multi_module_check_names_the_failing_module(
     assert_that(result.issues).extracting("file").is_equal_to(
         [str(clean.resolve() / "main.go")],
     )
-    assert_that(result.output).starts_with(f"{broken.resolve()}: golangci-lint")
+    assert_that(result.output).is_not_none().starts_with(
+        f"{broken.resolve()}: golangci-lint",
+    )
 
 
 def test_merge_keeps_an_unmeasured_module_residual() -> None:
@@ -249,7 +253,7 @@ def test_fixer_error_beside_valid_findings_is_an_incomplete_fix(
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
     assert_that(result.residual_unknown).is_true()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues).extracting("code").is_equal_to(["errcheck"])
     assert_that(result.output).is_equal_to(
         "golangci-lint --fix reported an error, so the fix is incomplete: "
@@ -295,7 +299,7 @@ def test_multi_module_fix_names_each_failing_module(
 
     reason = "golangci-lint exited with an error and printed no report: "
     assert_that(result.execution_failed).is_true()
-    assert_that(result.residual_unknown_reason).starts_with(
+    assert_that(result.residual_unknown_reason).is_not_none().starts_with(
         f"{first.resolve()}: {reason}",
     ).contains(f"; {second.resolve()}: {reason}")
     assert_that(

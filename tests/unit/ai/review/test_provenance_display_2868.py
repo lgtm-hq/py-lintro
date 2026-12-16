@@ -56,8 +56,7 @@ _GATEWAY = replace(
 def test_the_model_never_stands_without_its_endpoint() -> None:
     """The configured model is always followed by where it went."""
     assert_that(model_label(_VERIFIED)).is_equal_to(
-        "`claude-opus-5-5` (env) · verified on `api.anthropic.com` "
-        "· lane `anthropic`",
+        "`claude-opus-5-5` (env) · verified on `api.anthropic.com` · lane `anthropic`",
     )
     assert_that(model_label(_GATEWAY)).is_equal_to(
         "`claude-opus-5-5` (env) · answered via `api.z.ai` (third-party gateway), "
@@ -312,34 +311,6 @@ def test_the_terminal_header_carries_the_basis_and_no_gateway_dollars(
         "claude-opus-5-5 (env) · answered via api.z.ai (third-party gateway), "
         "model unverifiable · lane zai",
     )
-
-
-def test_a_hostile_reported_name_cannot_shear_a_history_row() -> None:
-    """Backticks and line breaks are stripped; the pipe is escaped in the row."""
-    from lintro.ai.review.sticky.history import _history_row
-
-    run = RunRecord(
-        identity=RunIdentity(
-            round=1,
-            model="glm|4.6`\nnext",
-            endpoint="api.z.ai",
-            first_party=False,
-            model_verification="unverifiable",
-        ),
-    )
-
-    row = _history_row(run=run, latest=True)
-
-    assert_that(row).contains("`glm\\|4.6 next`")
-    escaped = _history_row(
-        run=RunRecord(identity=RunIdentity(round=2, model="a\\|b")),
-        latest=False,
-    )
-    # A pre-escaped pipe is not read back as a delimiter: the backslash is
-    # doubled before the pipe is escaped, as the badge table does.
-    assert_that(escaped).contains("`a\\\\\\|b`")
-    assert_that(row).does_not_contain("\n`")
-    assert_that(row.count("\n")).is_equal_to(0)
 
 
 def test_a_zero_figure_with_a_basis_keeps_its_basis_in_the_terminal(

@@ -108,13 +108,14 @@ def test_invalid_ai_config_value_is_a_one_line_usage_error(
     error_lines = [line for line in result.output.splitlines() if "Error:" in line]
     assert_that(error_lines).is_length(1)
     assert_that(error_lines[0]).contains("invalid AI configuration", field_path)
-    assert_that(result.output).does_not_contain(
-        "Traceback",
-        "validation error for",
-        "input_value",
-        "sk-ant-",
-        "carrier-pigeon",
-        "sometimes-maybe",
+    (
+        assert_that(result.output)
+        .does_not_contain("Traceback")
+        .does_not_contain("validation error for")
+        .does_not_contain("input_value")
+        .does_not_contain("sk-ant-")
+        .does_not_contain("carrier-pigeon")
+        .does_not_contain("sometimes-maybe")
     )
     assert_that(target.read_text(encoding="utf-8")).is_equal_to(_SOURCE)
 
@@ -218,10 +219,11 @@ def test_an_early_exit_run_skips_the_ai_config_check(
     )
     assert_that(result.exit_code).described_as(result.output).is_equal_to(1)
     assert_that(result.output).contains("no-such-tool")
-    assert_that(result.output).does_not_contain(
-        "invalid AI configuration",
-        field_path,
-        "Traceback",
-        "sk-ant-",
+    (
+        assert_that(result.output)
+        .does_not_contain("invalid AI configuration")
+        .does_not_contain(field_path)
+        .does_not_contain("Traceback")
+        .does_not_contain("sk-ant-")
     )
     assert_that(target.read_text(encoding="utf-8")).is_equal_to(_SOURCE)

@@ -8,6 +8,12 @@ self-contained onefile executable that embeds the Python runtime and every
 Unlike macOS, Linux has no cross-arch flag: the binary targets the host
 architecture, so arm64 and x86_64 are produced on their respective runners.
 
+The binary inherits the glibc of the system it is built on. Release builds
+therefore run this script inside the manylinux builder image
+(``scripts/build/build_linux_in_manylinux.sh``), and
+``scripts/build/glibc_floor.py`` gates the result (#3622). A local run on a
+newer distribution produces a binary only that distribution and newer can run.
+
 Usage:
     python scripts/build/build_linux.py [--arch arm64|x86_64]
 

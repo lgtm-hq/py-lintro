@@ -34,7 +34,7 @@ from lintro.parsers.import_linter.import_linter_parser import (
     parse_import_linter_report,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
 
@@ -224,6 +224,9 @@ class ImportLinterPlugin(BaseToolPlugin):
                 "timeout": IMPORT_LINTER_DEFAULT_TIMEOUT,
             },
             default_timeout=IMPORT_LINTER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def _build_command(self, config_path: Path) -> list[str]:
@@ -231,7 +234,9 @@ class ImportLinterPlugin(BaseToolPlugin):
 
         ``--no-logo`` keeps the ASCII banner out of parsed output and
         ``--no-cache`` stops the tool writing a cache directory into the
-        project being checked.
+        project being checked. The config file is a positional argument:
+        import-linter 2.17 deprecated ``--config`` and prints a
+        ``DeprecationWarning`` for it on every run.
 
         Args:
             config_path: Configuration file to check contracts from.
@@ -241,10 +246,9 @@ class ImportLinterPlugin(BaseToolPlugin):
         """
         return [
             "lint-imports",
-            "--config",
-            str(config_path),
             "--no-logo",
             "--no-cache",
+            str(config_path),
         ]
 
     def doc_url(self, code: str) -> str | None:

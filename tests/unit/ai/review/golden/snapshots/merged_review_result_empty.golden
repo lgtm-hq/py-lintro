@@ -36,7 +36,8 @@
       "outside_diff": 0,
       "reanchored": 0,
       "unanchored": 0,
-      "occurrences_dropped": 0
+      "occurrences_dropped": 0,
+      "scrubbed_line": []
     },
     "timings": null,
     "generated_questions": [],
@@ -67,7 +68,10 @@
     "shadow_price_model": "",
     "cost_reported": false,
     "lint_facts_note": "",
-    "diff_source": ""
+    "diff_source": "",
+    "scrubbed_files": [],
+    "cli_isolation": "",
+    "agent_config_changes": []
   },
   "summary": "No review output.",
   "findings": [],

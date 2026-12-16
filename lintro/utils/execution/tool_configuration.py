@@ -7,26 +7,35 @@ and determining which tools to run.
 from __future__ import annotations
 
 import difflib
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lintro.config.config_loader import get_config
+from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
+from lintro.exceptions.errors import ToolSelectionError
+from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
+from lintro.utils.config import load_lintro_tool_config
 from lintro.utils.execution_paths import get_execution_cwd
 from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
-from lintro.utils.unified_config import UnifiedConfigManager
+from lintro.utils.run_options import (
+    resolve_run_options,
+    retired_key_finding,
+    suggest,
+)
+from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
+from lintro.utils.unified_config_manager import _explicit_toml_options
 
 if TYPE_CHECKING:
     from lintro.config.lintro_config import LintroConfig
@@ -66,10 +75,122 @@ def _resolve_registered_tool_name(name: str) -> str | None:
     Returns:
         The registered tool name if found, otherwise ``None``.
     """
-    for candidate in _tool_name_lookup_candidates(name=name):
+    candidates = _tool_name_lookup_candidates(name=name)
+    for candidate in candidates:
         if tool_manager.is_tool_registered(candidate):
-            return candidate
+            registered = tool_manager.get_tool_names()
+            return next((key for key in candidates if key in registered), candidate)
     return None
+
+
+def registered_tool_name(name: str) -> str | None:
+    """Resolve a tool name as ``--tools`` does, either spelling accepted.
+
+    Args:
+        name: Tool name as the user typed it.
+
+    Returns:
+        The registry key, or None when no tool has that name.
+    """
+    return _resolve_registered_tool_name(name.strip().lower())
+
+
+def tool_option_diagnostics(
+    config: LintroConfig,
+    selected: Collection[str] | None = None,
+    overrides: dict[str, dict[str, object]] | None = None,
+    *,
+    explicit: bool = False,
+    toml_options: dict[str, Any] | None = None,
+    toml_path: Path | None = None,
+) -> list[dict[str, str]]:
+    """Check all configured tools for validation or a run's selected subset.
+
+    Args:
+        config: Loaded configuration with both YAML tiers.
+        selected: Registered names selected for execution.
+        overrides: Parsed command-line overrides.
+        explicit: Whether the user named specific tools on the command line.
+        toml_options: Already parsed companion settings, when validating.
+        toml_path: Source of already parsed companion settings.
+
+    Returns:
+        Structured diagnostics for the run and config validate.
+    """
+    findings: list[dict[str, str]] = []
+    # Two spellings (svelte_check, svelte-check) can name one tool across the
+    # tiers; a retired key is reported once per registered tool.
+    retired_seen: set[tuple[str, str]] = set()
+    if toml_options is None:
+        toml_options = (
+            config._toml_options
+            if config._toml_options is not None
+            else config._discovered_toml_options
+        )
+        toml_path = Path(config._toml_path) if config._toml_path else None
+    if selected is not None:
+        selected = {_resolve_registered_tool_name(name) or name for name in selected}
+    for name, block in config.tools.items():
+        registered = _resolve_registered_tool_name(name)
+        if not registered:
+            if explicit:
+                continue
+            paths = config._tool_sources.get(name, [])
+            if not paths:
+                paths = [config.config_path] if config.config_path else []
+            for path in paths or [""]:
+                item = {
+                    "code": "unknown_tool",
+                    "location": "tools",
+                    "message": (
+                        f"unknown tool '{name}'" + (f" ({path})" if path else "")
+                    ),
+                }
+                hint = suggest(name, known_config_tool_names())
+                if hint:
+                    item["suggestion"] = hint
+                findings.append(item)
+            continue
+        if selected is not None and registered not in selected:
+            continue
+        if not (block.retired_keys or block.plugin_options or block.global_options):
+            continue
+        tool = tool_manager.get_tool(registered)
+        # Report retired keys before option resolution; the loader has already
+        # kept them out of the options a plugin can receive.
+        for key in sorted(block.retired_keys):
+            if (registered, key) not in retired_seen:
+                retired_seen.add((registered, key))
+                findings.append(retired_key_finding(tool, key))
+        if not block.plugin_options and not block.global_options:
+            continue
+        source = (
+            toml_options
+            if toml_options is not None
+            else {registered: load_lintro_tool_config(registered)}
+        )
+        raw_options = _explicit_toml_options(
+            source,
+            registered,
+            is_tool_injectable(registered),
+        )
+        findings.extend(
+            resolve_run_options(
+                tool=tool,
+                candidates=block.plugin_options,
+                global_options=block.global_options,
+                effective=raw_options,
+                project_path=config.config_path,
+                global_path=config.global_config_path,
+                cli={
+                    key: value
+                    for alias in _ordered_tool_keys(registered)
+                    for key, value in (overrides or {}).get(alias, {}).items()
+                },
+                toml_path=str(toml_path) if toml_path else None,
+            ),
+        )
+    return findings
 
 
 def _unknown_tool_error_message(*, name: str, available_names: list[str]) -> str:
@@ -230,6 +351,7 @@ def configure_tool_for_execution(
     diff_base: str | None = None,
     paths: Sequence[str] | None = None,
     formatting_decision: PythonFormattingDecision | None = None,
+    provenance: OptionProvenance | None = None,
 ) -> BaseToolPlugin:
     """Configure a tool for execution.
 
@@ -260,6 +382,9 @@ def configure_tool_for_execution(
             all discovered files.
         paths: Scan targets anchoring the formatting capability probe.
         formatting_decision: Ownership already resolved for the entire invocation.
+        provenance: Recorder for where each applied value came from. Only
+            ``lintro config explain`` passes one (#3677); it changes nothing
+            that is applied.
 
     Returns:
         The configured per-invocation tool copy to run.
@@ -274,22 +399,36 @@ def configure_tool_for_execution(
 
     # Build CLI overrides from --tool-options
     cli_overrides: dict[str, object] = {}
-    for option_key in get_tool_lookup_keys(tool_name):
+    for option_key in _ordered_tool_keys(tool_name):
         overrides = tool_option_dict.get(option_key)
         if overrides:
             cli_overrides.update(overrides)
+    user_cli = frozenset(cli_overrides)
 
     # Apply unified config with CLI overrides
     if lintro_config is None:
         lintro_config = get_config()
+    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_name == ToolName.SEMGREP.value:
         cli_overrides.setdefault(
             "rule_packs",
-            lintro_config.get_tool_config(tool_name).rule_packs,
+            tool_cfg.rule_packs,
         )
     config_manager.apply_config_to_tool(
         tool=tool,
         cli_overrides=cli_overrides if cli_overrides else None,
+        yaml_options=tool_cfg.plugin_options,
+        global_options=tool_cfg.global_options,
+        toml_options=(
+            lintro_config._toml_options
+            if lintro_config._toml_options is not None
+            else lintro_config._discovered_toml_options
+        ),
+        native_line_length=(
+            lintro_config._native_line_length
+            or lintro_config._discovered_toml_options is not None
+        ),
+        provenance=provenance,
     )
 
     # Set common options
@@ -308,7 +447,6 @@ def configure_tool_for_execution(
         tool.set_options(diff_base=diff_base)
 
     # Resolve per-tool auto_install: per-tool config > global effective > False
-    tool_cfg = lintro_config.get_tool_config(tool_name)
     if tool_cfg.auto_install is not None:
         effective_tool_auto_install = tool_cfg.auto_install
     else:
@@ -321,13 +459,14 @@ def configure_tool_for_execution(
         formatting_decision is not None or "black" in selected_tools
     ):
         if formatting_decision is None:
-            ruff_config = (
-                config_manager.get_tool_config("ruff").lintro_tool_config or {}
-            )
             formatting_decision = resolve_python_formatting(
                 selected_tools,
                 action=action,
-                ruff_options={**ruff_config, **cli_overrides},
+                ruff_options=_ruff_options(
+                    config_manager,
+                    lintro_config,
+                    cli_overrides,
+                ),
                 cache_root=Path(get_execution_cwd(list(paths or []))),
                 strict_missing_tools=lintro_config.execution.strict_missing_tools,
             )
@@ -337,7 +476,84 @@ def configure_tool_for_execution(
                 format_check=formatting_decision.ruff_format_check,
             )
 
+    if provenance is not None:
+        _record_run_sources(
+            provenance,
+            tool,
+            # Leaves the YAML wrote, not model defaults: an omitted rule_packs
+            # stays the plugin default, an explicit [] keeps its file.
+            yaml_keys=frozenset(
+                key
+                for key in tool_cfg.explicit_keys
+                if key == "rule_packs" or getattr(tool_cfg, key) is not None
+            ),
+            user_cli=user_cli,
+            decision=formatting_decision if tool_name == ToolName.RUFF.value else None,
+            applied={
+                "exclude_patterns": bool(exclude),
+                "incremental": incremental,
+                "diff_base": bool(diff_base),
+                "auto_install": effective_tool_auto_install,
+            },
+        )
     return tool
+
+
+def _record_run_sources(
+    provenance: OptionProvenance,
+    tool: BaseToolPlugin,
+    *,
+    yaml_keys: frozenset[str],
+    user_cli: frozenset[str],
+    decision: PythonFormattingDecision | None,
+    applied: Mapping[str, bool],
+) -> None:
+    """Record the values :func:`configure_tool_for_execution` set itself.
+
+    Only settings it actually applied are recorded, so a ``--tool-options``
+    value is never credited to a flag the run was not given.
+
+    Args:
+        provenance: Recorder ``lintro config explain`` passed in.
+        tool: The configured copy.
+        yaml_keys: Keys the tool's ``tools.<name>`` block sets to a value.
+        user_cli: Option names the user gave with ``--tool-options``.
+        decision: The Ruff/Black decision applied to Ruff, if any.
+        applied: Each run-level setting, and whether this call applied it.
+    """
+    name = tool.definition.name
+    # Semgrep's rule_packs travels with the CLI overrides but is the
+    # tools.semgrep.rule_packs key unless the user named it on the command line.
+    if "rule_packs" in provenance.sources and "rule_packs" not in user_cli:
+        if "rule_packs" in yaml_keys:
+            provenance.record_yaml(name, "rule_packs")
+        else:
+            del provenance.sources["rule_packs"]
+    flags = {
+        "exclude_patterns": "--exclude",
+        "incremental": "--incremental",
+        "diff_base": "--diff",
+    }
+    for key, flag in flags.items():
+        if applied.get(key):
+            provenance.record_run(key, flag)
+    given = tool.options.get("include_venv") is True
+    provenance.record_run(
+        "include_venv",
+        "--include-venv" if given else "--include-venv not given",
+    )
+    if applied.get("auto_install"):
+        if "auto_install" in yaml_keys:
+            provenance.record_yaml(name, "auto_install")
+        else:
+            provenance.record_run(
+                "auto_install",
+                provenance.auto_install_origin or "the run's auto-install setting",
+            )
+    if decision is not None:
+        detail = f"Ruff/Black formatting decision: {decision.reason}"
+        provenance.record_run("format", detail)
+        provenance.record_run("format_check", detail)
 
 
 def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:
@@ -354,6 +570,46 @@ def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:
         return False
     result = decision.black_result
     return result is not None and result.unavailable and not result.success
+
+
+def _ruff_options(
+    config_manager: UnifiedConfigManager,
+    lintro_config: LintroConfig,
+    cli: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    """Return the explicit Ruff options in force, as execution resolves them.
+
+    Ownership between Ruff and Black is decided from the same validated
+    precedence the run applies: ``--tool-options``, project YAML, TOML, then
+    global YAML. Reading TOML alone dropped ``tools.ruff.format`` and
+    ``format_check`` whenever Black was selected (#3676).
+
+    Args:
+        config_manager: Ordinary discovery configuration.
+        lintro_config: Loaded configuration, with the explicit TOML snapshot
+            when one was selected.
+        cli: ``--tool-options`` values for Ruff.
+
+    Returns:
+        Explicitly set Ruff options for formatting ownership.
+    """
+    toml = (
+        lintro_config._toml_options.get("ruff", {})
+        if lintro_config._toml_options is not None
+        else config_manager.get_tool_config("ruff").lintro_tool_config
+    )
+    options: dict[str, Any] = dict(toml) if isinstance(toml, dict) else {}
+    block = lintro_config.get_tool_config("ruff")
+    cli = cli or {}
+    if block.plugin_options or block.global_options:
+        resolve_run_options(
+            tool_manager.get_tool("ruff"),
+            candidates=block.plugin_options,
+            effective=options,
+            global_options=block.global_options,
+            cli=cli,
+        )
+    return {**options, **cli}
 
 
 def resolve_run_formatting(
@@ -389,19 +645,23 @@ def resolve_run_formatting(
         The decision, or None when Ruff and Black are not both selected.
     """
     options = tool_option_dict or {}
-    ruff_config = config_manager.get_tool_config("ruff").lintro_tool_config or {}
     decision = resolve_python_formatting(
         selected_tools,
         action=action,
-        ruff_options={**ruff_config, **options.get("ruff", {})},
+        ruff_options=_ruff_options(
+            config_manager,
+            lintro_config,
+            options.get("ruff", {}),
+        ),
         cache_root=Path(get_execution_cwd(list(paths))),
         strict_missing_tools=lintro_config.execution.strict_missing_tools,
     )
     if decision is None or not _blocks_on_strict_black(decision):
         return decision
     # Scoping runs before any tool executes, so nothing it raises may escape:
-    # that would abort the other tools. A failure keeps the unscoped result,
-    # treating Black as having files; "no files" would be a silent pass.
+    # that would abort the other tools. A failure keeps the strict result,
+    # treating Black as having files ("no files" would be a silent pass), and
+    # names the failure on Black's row.
     try:
         black = configure_tool_for_execution(
             tool=tool_manager.get_tool("black"),
@@ -424,14 +684,16 @@ def resolve_run_formatting(
         # Black's own configuration is bad: report it on Black's row, as the
         # per-tool path would, without dropping the strict failure.
         logger.opt(exception=exc).debug("Could not configure black for scoping")
-        return _with_configuration_error(decision, exc)
+        return _with_scoping_failure(decision, exc, stage="configuration")
     try:
         has_files = bool(_discover_black_files(black, paths))
     except Exception as exc:
         logger.opt(exception=exc).warning(
             f"Could not discover black's files; keeping its result: {exc}",
         )
-        has_files = True
+        # Black is treated as having files, so the strict failure stands; say
+        # on Black's own row why the no-files exemption was not applied.
+        return _with_scoping_failure(decision, exc, stage="file discovery")
     if has_files:
         return decision
     suffixes = [p.removeprefix("*") for p in black.definition.file_patterns]
@@ -444,26 +706,41 @@ def resolve_run_formatting(
     return replace(decision, black_result=no_files)
 
 
-def _with_configuration_error(
+def _with_scoping_failure(
     decision: PythonFormattingDecision,
     exc: Exception,
+    *,
+    stage: str,
 ) -> PythonFormattingDecision:
-    """Add a Black configuration error to Black's blocked result.
+    """Add a failure from scoping Black to Black's blocked result.
+
+    The strict failure stands (Black is treated as having files), so the
+    result stays unavailable; the failure is added to its output, in the text
+    the per-tool path reports a crash with, and to its reason, which is what
+    the summary row and JSON ``unavailable_reason`` show.
 
     Args:
         decision: Decision whose Black result is a strict failure.
-        exc: Error raised while configuring Black.
+        exc: Error raised while configuring Black or discovering its files.
+        stage: What failed, as it reads in the reason (for example
+            ``"file discovery"``).
 
     Returns:
-        The decision, with the error appended to Black's output in the text
-        the per-tool path reports a configuration crash with.
+        The decision, with the failure appended to Black's output and reason.
     """
     result = decision.black_result
     if result is None:
         return decision
     error = f"Tool execution failed: {type(exc).__name__}: {exc}"
     output = f"{result.output}\n{error}" if result.output else error
-    return replace(decision, black_result=replace(result, output=output))
+    fields: dict[str, Any] = {"output": output}
+    if result.unavailable_reason is not None:
+        # One line: the reason fills a table cell and a JSON string.
+        message = " ".join(f"{type(exc).__name__}: {exc}".split())
+        fields["unavailable_reason"] = (
+            f"{result.unavailable_reason}; {stage} failed ({message})"
+        )
+    return replace(decision, black_result=replace(result, **fields))
 
 
 def _discover_black_files(black: BaseToolPlugin, paths: Sequence[str]) -> list[str]:
@@ -512,7 +789,20 @@ def get_tool_lookup_keys(tool_name: str) -> set[str]:
     Returns:
         Set of lowercase keys to check in tool_option_dict.
     """
-    return {tool_name.lower()}
+    return set(_tool_name_lookup_candidates(tool_name.lower()))
+
+
+def _ordered_tool_keys(tool_name: str) -> list[str]:
+    """Get all possible lookup keys for a tool in tool_option_dict.
+
+    Args:
+        tool_name: The canonical display name for the tool.
+
+    Returns:
+        Lowercase keys in merge order, with the registered spelling last.
+    """
+    name = _resolve_registered_tool_name(tool_name.lower()) or tool_name.lower()
+    return _tool_name_lookup_candidates(name)[::-1]
 
 
 def _normalize_scan_roots(
@@ -756,13 +1046,15 @@ def get_tools_to_run(
         ToolsToRunResult with tools to run and skipped tools with reasons.
 
     Raises:
-        ValueError: If unknown tool names are provided.
+        ToolSelectionError: If the selection itself is invalid: an unknown,
+            advisory or wrong-verb tool name (a ``ValueError`` subclass).
+        ValueError: If pytest is not registered for the test action.
     """
     action = normalize_action(action)
     if action == Action.TEST:
         # Test action only supports pytest
         if tools and tools.lower() != "pytest":
-            raise ValueError(
+            raise ToolSelectionError(
                 (
                     "Only 'pytest' is supported for the test action; "
                     "run 'lintro test' without --tools or "
@@ -877,7 +1169,7 @@ def get_tools_to_run(
     for raw_name in tool_names:
         # Reject pytest for check/fmt actions (either spelling)
         if raw_name.replace("-", "_") == ToolName.PYTEST.value.lower():
-            raise ValueError(
+            raise ToolSelectionError(
                 "pytest tool is not available for check/fmt actions. "
                 "Use 'lintro test' instead.",
             )
@@ -887,7 +1179,7 @@ def get_tools_to_run(
             available_names = [
                 n for n in tool_manager.get_tool_names() if n.lower() != "pytest"
             ]
-            raise ValueError(
+            raise ToolSelectionError(
                 _unknown_tool_error_message(
                     name=raw_name,
                     available_names=available_names,
@@ -897,7 +1189,7 @@ def get_tools_to_run(
         # explicitly: point the user at 'lintro review' instead of silently
         # dropping the tool they asked for (#1308).
         if _is_advisory_tool(name=resolved_name):
-            raise ValueError(_advisory_tool_error_message(name=resolved_name))
+            raise ToolSelectionError(_advisory_tool_error_message(name=resolved_name))
         # Explicit --tools bypasses execution.enabled_tools (that allowlist
         # scopes default / --tools all runs only). Still honor per-tool
         # tools.<name>.enabled: false.
@@ -911,7 +1203,7 @@ def get_tools_to_run(
         if action == Action.FIX:
             tool_instance = tool_manager.get_tool(resolved_name)
             if not tool_instance.definition.can_fix:
-                raise ValueError(
+                raise ToolSelectionError(
                     f"Tool '{resolved_name}' does not support formatting",
                 )
         to_run.append(resolved_name)

@@ -32,7 +32,7 @@ def test_tool_config_defaults() -> None:
     config = LintroToolConfig()
 
     assert_that(config.enabled).is_true()
-    assert_that(config.config_source).is_none()
+    assert_that(config.retired_keys).is_empty()
 
 
 def test_lintro_config_defaults() -> None:
@@ -53,7 +53,7 @@ def test_get_tool_config_returns_default() -> None:
     tool_config = config.get_tool_config("unknown_tool")
 
     assert_that(tool_config.enabled).is_true()
-    assert_that(tool_config.config_source).is_none()
+    assert_that(tool_config.retired_keys).is_empty()
 
 
 def test_get_tool_config_case_insensitive() -> None:

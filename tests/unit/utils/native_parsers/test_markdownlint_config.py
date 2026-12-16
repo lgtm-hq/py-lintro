@@ -92,11 +92,9 @@ def test_load_markdownlint_config_yaml_multi_document(
         temp_cwd: Temporary current working directory.
     """
     config_file = temp_cwd / ".markdownlint.yaml"
-    config_file.write_text("MD013: false\n")
-    with patch("lintro.utils.native_parsers.yaml") as mock_yaml:
-        mock_yaml.safe_load.return_value = [{"MD013": False}, {"MD001": True}]
-        result = _load_native_tool_config("markdownlint")
-        assert_that(result).is_equal_to({"MD013": False})
+    config_file.write_text("- MD013: false\n- MD001: true\n")
+    result = _load_native_tool_config("markdownlint")
+    assert_that(result).is_equal_to({"MD013": False})
 
 
 @pytest.mark.parametrize(

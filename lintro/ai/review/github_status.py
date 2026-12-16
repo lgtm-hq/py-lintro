@@ -10,11 +10,13 @@ comment from another actor is handled identically whichever one runs.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 from loguru import logger
 
 from lintro.ai.integrations.github_pr import GitHubPRReporter
+from lintro.ai.review.attempt import current_attempt
 from lintro.ai.review.enums.comment_kind import CommentKind
 from lintro.ai.review.finding_matcher import count_blocking_findings
 from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER, STICKY_MARKER
@@ -38,6 +40,7 @@ from lintro.ai.review.no_changes import NO_CHANGES_DETAIL
 from lintro.ai.review.sticky import parse_sticky_state, render_state_sticky
 
 __all__ = [
+    "post_attempt_notice",
     "post_review_converged_to_github",
     "post_review_error_to_github",
     "post_review_no_changes_to_github",
@@ -60,7 +63,8 @@ def post_review_error_to_github(
     rendered as a banner over a re-render of that round's board rather than
     replacing it (#1954). The persisted state is passed through untouched
     either way, so a failed round never advances the round counter or edits
-    tracked findings.
+    tracked findings. With a result file the notice is always separate so a
+    fallback can locate it by the same marker, author and attempt identity.
 
     Args:
         error: The exception raised during review.
@@ -79,6 +83,16 @@ def post_review_error_to_github(
     if not gh_reporter.is_available():
         logger.warning("GitHub PR context not available — skipping error posting")
         return False
+    if attempt := current_attempt.get():
+        return post_attempt_notice(
+            reporter=gh_reporter,
+            attempt_id=attempt.attempt_id,
+            body=format_failure_notice(
+                error=error,
+                provider=provider,
+                metadata=metadata,
+            ),
+        )
     notices: list[tuple[int, str]] = []
     comments = gh_reporter.lookup_issue_comments(
         markers=(STICKY_MARKER, FAILURE_NOTICE_MARKER),
@@ -133,6 +147,120 @@ def post_review_error_to_github(
     if outcome.ok:
         clear_failure_notice(reporter=gh_reporter, notices=notices)
     return outcome.ok
+
+
+def post_attempt_notice(
+    *,
+    reporter: GitHubPRReporter,
+    attempt_id: str,
+    body: str,
+) -> bool:
+    """Update only this account's notice for the same attempt.
+
+    Args:
+        reporter: Authenticated GitHub client.
+        attempt_id: Identity read from the started record.
+        body: Failure notice starting with the existing marker.
+
+    Returns:
+        Whether GitHub accepted this write.
+    """
+    author, method = _notice_author(reporter=reporter)
+    attempt = current_attempt.get()
+    if attempt:
+        attempt.notice_lookup = method
+        attempt.notice_author = author
+    prefix = f"{FAILURE_NOTICE_MARKER}\n<!-- attempt_id: {attempt_id} -->"
+    # Attempt IDs are public. Without a trusted login, always create first.
+    notices = _list_notices(reporter=reporter, author=author) if author else []
+    if notices is None:
+        return False
+    candidate = max(
+        (key for key, text in notices if text.splitlines()[:2] == prefix.splitlines()),
+        default=None,
+    )
+    content = prefix + body.removeprefix(FAILURE_NOTICE_MARKER)
+    outcome = upsert_comment(
+        reporter=reporter,
+        kind=CommentKind.FAILURE_NOTICE,
+        existing=ExistingComment(comment_id=candidate),
+        body=content,
+        require_id=True,
+    )
+    if candidate is not None and outcome.status in {403, 404}:
+        outcome = upsert_comment(
+            reporter=reporter,
+            kind=CommentKind.FAILURE_NOTICE,
+            existing=ExistingComment(),
+            body=content,
+            require_id=True,
+        )
+    if not outcome.ok or outcome.comment_id is None:
+        return False
+    created = outcome.comment_id != candidate
+    login = reporter.last_comment_author if created else author
+    if attempt:
+        attempt.notice_author = login
+    if login and reporter.last_comment_author == login:
+        if created:
+            notices = _list_notices(reporter=reporter, author=login) or []
+        live_id = outcome.comment_id
+        clear_failure_notice(
+            reporter=reporter,
+            notices=[
+                item for item in notices if item[0] < live_id and item[0] != candidate
+            ],
+        )
+    return True
+
+
+def _notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
+    """Resolve the REST login for notice lookups.
+
+    Args:
+        reporter: GitHub client for the posting token.
+
+    Returns:
+        Login and lookup method, including the installation-token fallback.
+    """
+    data = reporter.graphql_request(
+        query="query { viewer { __typename login } }",
+        variables={},
+    )
+    viewer = data.get("viewer") if data else None
+    if isinstance(viewer, dict):
+        login = viewer.get("login")
+        if isinstance(login, str) and login:
+            if viewer.get("__typename") == "Bot" and not login.endswith("[bot]"):
+                login += "[bot]"
+            return login, "viewer"
+    if configured := os.getenv("LINTRO_NOTICE_AUTHOR"):
+        return configured, "environment"
+    return None, "marker"
+
+
+def _list_notices(
+    *,
+    reporter: GitHubPRReporter,
+    author: str,
+) -> list[tuple[int, str]] | None:
+    """Collect anchored notices for one REST login.
+
+    Args:
+        reporter: GitHub client.
+        author: Required REST login.
+
+    Returns:
+        Matched notices, or None if the listing failed.
+    """
+    notices: list[tuple[int, str]] = []
+    comments = reporter.lookup_issue_comments(
+        markers=(FAILURE_NOTICE_MARKER,),
+        anchored=(FAILURE_NOTICE_MARKER,),
+        author=author,
+        all_matches=notices,
+    )
+    return notices if comments is not None else None
 
 
 def _comment_from_lookup(

@@ -112,7 +112,7 @@ def test_broken_config_is_an_execution_failure(
     assert_that(result.inspected_files).is_none()
     assert_that(is_incomplete_result(result)).is_true()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         f"Ruff could not run ({stage} printed no report): ruff failed",
     ).contains("Failed to parse /project/pyproject.toml").does_not_contain(
         "No fixes applied",
@@ -137,7 +137,9 @@ def test_findings_before_the_failure_are_kept(
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues).extracting("code").is_equal_to(["F401"])
-    assert_that(result.output).contains("ruff check --fix printed no report")
+    assert_that(result.output).is_not_none().contains(
+        "ruff check --fix printed no report",
+    )
 
 
 def test_failed_check_with_a_report_stays_a_malformed_report(

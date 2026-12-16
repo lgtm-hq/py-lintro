@@ -108,7 +108,9 @@ def _assert_execution_failure(result: ToolResult, *, issues_count: int) -> None:
     assert_that(result.inspected_files).is_none()
     assert_that(result.issues_count).is_equal_to(issues_count)
     assert_that(result.issues).is_length(issues_count)
-    assert_that(result.output).starts_with("import-linter failed (exit 1) running:")
+    assert_that(result.output).is_not_none().starts_with(
+        "import-linter failed (exit 1) running:",
+    )
 
 
 @pytest.mark.parametrize(
@@ -143,8 +145,8 @@ def test_run_without_report_is_an_execution_failure(
     )
 
     _assert_execution_failure(result, issues_count=0)
-    assert_that(result.output).contains(
-        f"lint-imports --config {config} --no-logo --no-cache",
+    assert_that(result.output).is_not_none().contains(
+        f"lint-imports --no-logo --no-cache {config}",
         message,
     )
 
@@ -172,7 +174,9 @@ def test_execution_failure_keeps_stdout_and_stderr(
     )
 
     _assert_execution_failure(result, issues_count=0)
-    assert_that(result.output).ends_with(f"Building import graph...\n{TRACEBACK}")
+    assert_that(result.output).is_not_none().ends_with(
+        f"Building import graph...\n{TRACEBACK}",
+    )
 
 
 def test_execution_failure_without_output_says_so(
@@ -194,7 +198,9 @@ def test_execution_failure_without_output_says_so(
     )
 
     _assert_execution_failure(result, issues_count=0)
-    assert_that(result.output).ends_with("lint-imports produced no output.")
+    assert_that(result.output).is_not_none().ends_with(
+        "lint-imports produced no output.",
+    )
 
 
 @pytest.mark.parametrize(
@@ -231,7 +237,7 @@ def test_incomplete_report_is_an_execution_failure(
     )
 
     _assert_execution_failure(result, issues_count=0)
-    assert_that(result.output).ends_with(stdout.strip())
+    assert_that(result.output).is_not_none().ends_with(stdout.strip())
 
 
 def test_truncated_report_keeps_recovered_chains(
@@ -261,7 +267,7 @@ def test_truncated_report_keeps_recovered_chains(
     assert_that(result.issues[0].message).is_equal_to(
         "layered.storage -> layered.api",
     )
-    assert_that(result.output).contains(TRACEBACK)
+    assert_that(result.output).is_not_none().contains(TRACEBACK)
 
 
 def test_complete_broken_report_is_a_verdict(
@@ -473,7 +479,7 @@ def test_console_shows_the_reason(aborted_result: ToolResult) -> None:
 
     assert_that(text).contains(
         "import-linter failed (exit 1) running:",
-        "lint-imports --config",
+        "lint-imports --no-logo --no-cache",
         UNMATCHED_IGNORE_MESSAGE,
     )
     assert_that(text).does_not_contain("No issues found")

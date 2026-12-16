@@ -22,7 +22,7 @@ from lintro.ai.sanitize import (
     make_boundary_marker,
     sanitize_code_content,
 )
-from lintro.ai.secrets import redact_secrets
+from lintro.ai.secrets import is_config_path, redact_secrets
 from lintro.ai.token_budget import estimate_tokens
 
 if TYPE_CHECKING:
@@ -178,7 +178,12 @@ def build_fix_context(
     Tries full-file context for small files, falls back to windowed
     context that progressively shrinks to fit the token budget.
     """
-    sanitized_content = redact_secrets(sanitize_code_content(file_content))
+    # #3485: a config file's spaced ``key = value`` lines are literals.
+    config = is_config_path(issue_file)
+    sanitized_content = redact_secrets(
+        sanitize_code_content(file_content),
+        config=config,
+    )
     safe_message = redact_secrets(sanitize_code_content(issue.message))
     if sanitize_mode != SanitizeMode.OFF:
         file_injections = detect_injection_patterns(file_content)
@@ -227,7 +232,10 @@ def build_fix_context(
             context_lines=effective_context_lines,
         )
         boundary = make_boundary_marker()
-        sanitized_context = redact_secrets(sanitize_code_content(context))
+        sanitized_context = redact_secrets(
+            sanitize_code_content(context),
+            config=config,
+        )
         prompt = FIX_PROMPT_TEMPLATE.format(
             tool_name=tool_name,
             code=code,

@@ -221,6 +221,8 @@ def test_plugin_runs_pack_and_native_rules_together(
         explicit_config: Select a user configuration in a subdirectory explicitly.
     """
     monkeypatch.chdir(tmp_path)
+    # SEMGREP_RULES outranks the native config this case relies on (#3614).
+    monkeypatch.delenv("SEMGREP_RULES", raising=False)
     monkeypatch.setenv("SEMGREP_SETTINGS_FILE", str(tmp_path / "settings.yml"))
     monkeypatch.setenv("SEMGREP_LOG_FILE", str(tmp_path / "semgrep.log"))
     monkeypatch.setenv("SEMGREP_SEND_METRICS", "off")

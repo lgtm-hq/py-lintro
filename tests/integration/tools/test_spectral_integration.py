@@ -218,9 +218,9 @@ def test_check_skips_without_ruleset(tmp_path: Path) -> None:
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("no ruleset")
+    assert_that(result.output).is_not_none().contains("no ruleset")
     assert_that(result.skipped).is_true()
-    assert_that(result.skip_reason).contains("no ruleset")
+    assert_that(result.skip_reason).is_not_none().contains("no ruleset")
 
 
 def test_invalid_ruleset_is_not_reported_as_clean(tmp_path: Path) -> None:
@@ -246,5 +246,5 @@ def test_invalid_ruleset_is_not_reported_as_clean(tmp_path: Path) -> None:
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.skipped).is_false()
     assert_that(result.timed_out).is_false()
-    assert_that(result.output).is_not_empty()
+    assert_that(result.output).is_not_none().is_not_empty()
     assert_that((result.output or "").lower()).contains("ruleset")

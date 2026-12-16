@@ -143,7 +143,9 @@ def test_crash_in_the_final_section_is_an_execution_failure(
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
     assert_that([issue.message for issue in result.issues]).is_equal_to(recovered)
-    assert_that(result.output).contains("RuntimeError: renderer died mid-section")
+    assert_that(result.output).is_not_none().contains(
+        "RuntimeError: renderer died mid-section",
+    )
 
 
 @pytest.mark.parametrize(
@@ -175,7 +177,7 @@ def test_complete_report_with_another_exit_status_is_an_execution_failure(
 
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(2)
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         f"import-linter failed (exit {returncode}) running:",
     )
 

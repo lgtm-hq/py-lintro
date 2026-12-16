@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Verbatim generator output (#3758): keep the CRLF line endings npm and pnpm
+# write into Windows .cmd shims byte for byte.
+test_samples/fixtures/npm_shims/** -text

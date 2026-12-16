@@ -281,9 +281,8 @@ document implied.
 - `load_config()` - Finds, merges and loads configuration into `LintroConfig`
 - `LintroConfig` - Project-wide settings: `execution`, `enforce`, `defaults`, `tools`,
   `ai`, `review`, `output`, `watch`, `deps` and `baseline`
-- `LintroToolConfig` - Per-tool `enabled`, `auto_install` and `rule_packs`. It also
-  accepts `config_source`, which 0.180.34 parses and shows in `lintro config` but does
-  not pass to any tool
+- `LintroToolConfig` - Per-tool `enabled`, `auto_install` and `rule_packs`. The retired
+  `config_source` key is kept out of plugin options and reported with a warning
 
 ## Design Decisions
 

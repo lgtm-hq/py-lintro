@@ -124,7 +124,7 @@ def test_merge_fix_results_propagates_timed_out_fix_stage() -> None:
     )
     assert_that(merged.timed_out).is_true()
     assert_that(merged.success).is_false()
-    assert_that(merged.output).contains("timed out")
+    assert_that(merged.output).is_not_none().contains("timed out")
     assert_that(merged.remaining_issues_count).is_equal_to(3)
 
 

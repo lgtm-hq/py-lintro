@@ -73,7 +73,7 @@ def test_failed_stage_then_clean_retry_stays_unmeasured(
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.issues).extracting("file").is_equal_to(["test.js"])
-    assert_that(result.output).contains("EACCES")
+    assert_that(result.output).is_not_none().contains("EACCES")
 
 
 @pytest.mark.parametrize(
@@ -127,4 +127,4 @@ def test_write_error_keeps_what_the_check_measured(
     assert_that(result.initial_issues_count).is_equal_to(initial)
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.issues).is_length(initial)
-    assert_that(result.output).contains(message)
+    assert_that(result.output).is_not_none().contains(message)

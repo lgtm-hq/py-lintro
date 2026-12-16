@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from lintro.enums.install_context import PackageManager
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
 from lintro.tools.core.install_strategies.registry import register_strategy
+
+if TYPE_CHECKING:
+    from lintro.tools.core.manifest_models import ManifestTool
 
 
 class RustupStrategy(InstallStrategy):
@@ -84,6 +89,29 @@ class RustupStrategy(InstallStrategy):
             Shell command string.
         """
         return "rustup update stable"
+
+    def pinned_hint(
+        self,
+        _env: InstallEnvironment,
+        tool: ManifestTool,
+    ) -> str:
+        """Say how to get exactly the pinned version of a toolchain component.
+
+        rustup installs a component at the version its toolchain ships, so
+        there is no command that pins the component alone (#3567).
+
+        Args:
+            _env: The current install environment.
+            tool: Manifest entry of the tool.
+
+        Returns:
+            A manual-action message naming the version.
+        """
+        return (
+            f"Install {tool.name} {tool.version} by hand: rustup installs a "
+            f"component at the version its toolchain ships, so install the "
+            f"toolchain that ships {tool.name} {tool.version}"
+        )
 
 
 register_strategy(RustupStrategy())

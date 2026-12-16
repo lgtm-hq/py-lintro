@@ -549,3 +549,32 @@ def test_committed_allowlist_is_valid_and_seeds_expected_tools() -> None:
     assert_that(allowlist.get("idiom-review").interim).is_false()
     assert_that(allowlist.get("pip_audit").issue).is_equal_to(1505)
     assert_that(allowlist.get("tsc").issue).is_equal_to(1510)
+
+
+def test_report_with_timing_fields_is_read_unchanged() -> None:
+    """Null durations on a skipped tool and the new summary keys are ignored."""
+    from lintro.utils.json_output import create_json_output
+
+    payload = create_json_output(
+        action=Action.CHECK,
+        results=[
+            ToolResult(name="ruff", success=True, duration_seconds=0.4),
+            ToolResult(
+                name="stylelint",
+                skipped=True,
+                skip_reason="no config found",
+                duration_seconds=0.0,
+            ),
+        ],
+        total_issues=0,
+        total_fixed=0,
+        total_remaining=0,
+        exit_code=0,
+    )
+    payload["summary"]["slowest_tools"] = [["ruff", 0.4]]
+
+    findings = mod.evaluate_skips(payload, mod.load_allowlist(None))
+
+    assert_that(payload["results"][1]["duration_seconds"]).is_none()
+    assert_that(findings).is_length(1)
+    assert_that(findings[0].skip_class).is_equal_to(mod.SkipClass.NO_CONFIG)

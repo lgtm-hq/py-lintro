@@ -264,7 +264,7 @@ def test_check_fails_when_successful_stdout_is_not_json(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("not-json")
+    assert_that(result.output).is_not_none().contains("not-json")
 
 
 def test_check_discovers_parent_ruleset_and_builds_json_command(
@@ -587,7 +587,7 @@ def test_missing_explicit_ruleset_fails_closed(
 
     assert_that(result.success).is_false()
     assert_that(result.skipped).is_false()
-    assert_that(result.output).contains("Could not read ruleset")
+    assert_that(result.output).is_not_none().contains("Could not read ruleset")
 
 
 def test_check_skips_without_ruleset(
@@ -612,9 +612,9 @@ def test_check_skips_without_ruleset(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("no ruleset")
+    assert_that(result.output).is_not_none().contains("no ruleset")
     assert_that(result.skipped).is_true()
-    assert_that(result.skip_reason).contains("no ruleset")
+    assert_that(result.skip_reason).is_not_none().contains("no ruleset")
     mock_run.assert_not_called()
 
 
@@ -677,7 +677,7 @@ def test_check_handles_timeout(
     assert_that(result.name).is_equal_to("spectral")
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_runtime_error_is_not_clean(
@@ -716,4 +716,4 @@ def test_check_runtime_error_is_not_clean(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("tslib")
+    assert_that(result.output).is_not_none().contains("tslib")

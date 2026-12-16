@@ -6,7 +6,7 @@ Functions for running ruff check commands and processing results.
 import json
 import re
 import subprocess  # nosec B404 - subprocess used safely to execute ruff commands with controlled input
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -36,10 +36,45 @@ from lintro.tools.ruff.definition import RUFF_DEFAULT_TIMEOUT
 from lintro.tools.ruff.paths import absolute_issue_paths
 
 if TYPE_CHECKING:
+    from lintro.models.core.check_plan import PlannedCommand
     from lintro.models.core.tool_result import ToolResult
     from lintro.tools.ruff.definition import RuffPlugin
 
-__all__ = ["RUFF_DEFAULT_TIMEOUT", "execute_ruff_check"]
+__all__ = ["RUFF_DEFAULT_TIMEOUT", "execute_ruff_check", "prepare_ruff_check"]
+
+
+def prepare_ruff_check(
+    tool: "RuffPlugin",
+    paths: list[str],
+) -> "tuple[Any, tuple[PlannedCommand, ...]] | ToolResult":
+    """Prepare a Ruff check and build the commands it runs.
+
+    :func:`execute_ruff_check` runs exactly these commands, and
+    ``RuffPlugin.plan_check`` reports them for ``lintro config explain``
+    (#3677).
+
+    Args:
+        tool: Configured Ruff plugin.
+        paths: Paths to check.
+
+    Returns:
+        The prepared execution and its commands, or the early result the
+        check returns instead of running (no files, version too old).
+    """
+    from lintro.models.core.tool_result import ToolResult
+    from lintro.tools.ruff.commands import ruff_check_commands
+
+    # Delegate file discovery, version checking, cwd/rel-path computation, and
+    # timeout resolution to the shared preparation pipeline so ruff behaves
+    # consistently with every other tool plugin.
+    ctx = tool.prepare(
+        paths=paths,
+        options={},
+        no_files_message="No files to check.",
+    )
+    if isinstance(ctx, ToolResult):
+        return ctx
+    return ctx, ruff_check_commands(tool, ctx.rel_files, ctx.cwd)
 
 
 def _lint_parse_failures(output: str, issues: list[RuffIssue]) -> int:
@@ -179,21 +214,11 @@ def execute_ruff_check(
         ToolResult: ToolResult instance.
     """
     from lintro.models.core.tool_result import ToolResult
-    from lintro.tools.ruff.commands import (
-        build_ruff_check_command,
-        build_ruff_format_command,
-    )
 
-    # Delegate file discovery, version checking, cwd/rel-path computation, and
-    # timeout resolution to the shared preparation pipeline so ruff behaves
-    # consistently with every other tool plugin.
-    ctx = tool.prepare(
-        paths=paths,
-        options={},
-        no_files_message="No files to check.",
-    )
-    if isinstance(ctx, ToolResult):
-        return ctx
+    prepared = prepare_ruff_check(tool, paths)
+    if isinstance(prepared, ToolResult):
+        return prepared
+    ctx, commands = prepared
 
     # Ruff runs from the target files' project root (``ctx.cwd``) and receives
     # file paths relative to it. That anchors config discovery and the default
@@ -203,7 +228,7 @@ def execute_ruff_check(
     rel_files: list[str] = ctx.rel_files
     timeout: int = int(ctx.timeout)
     # Lint check
-    cmd: list[str] = build_ruff_check_command(tool=tool, files=rel_files, fix=False)
+    cmd: list[str] = list(commands[0].argv)
     success_lint: bool
     output_lint: str
     try:
@@ -263,13 +288,7 @@ def execute_ruff_check(
     format_coverage: frozenset[str] | None = None
     output_format = ""
     if tool.options.get("format_check", False):
-        format_cmd: list[str] = build_ruff_format_command(
-            tool=tool,
-            files=rel_files,
-            check_only=True,
-        )
-        if tool.options.get("_baseline_coverage", False):
-            format_cmd.append("--verbose")
+        format_cmd: list[str] = list(commands[1].argv)
         try:
             format_process = run_subprocess_result_with_timeout(
                 tool=tool,

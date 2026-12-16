@@ -41,9 +41,15 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from lintro.models.core.tool_outcome import ToolOutcome, Unavailable
+from lintro.models.core.tool_outcome import (
+    Checked,
+    NoFiles,
+    ToolOutcome,
+    Unavailable,
+)
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
+from lintro.utils.result_reason import NO_FILES_REASON
 
 __all__ = [
     "REPORT_FIX_FILES_METADATA_KEY",
@@ -79,8 +85,10 @@ _FINDINGS: Final[frozenset[str]] = frozenset({"failed", "issues"})
 _INCOMPLETE: Final[frozenset[str]] = frozenset({"errored", "timed_out", "unknown"})
 _SKIP: Final[frozenset[str]] = frozenset({"skipped"})
 _UNAVAILABLE: Final[frozenset[str]] = frozenset({"unavailable"})
+#: File discovery matched nothing, so the tool checked no file (#3579).
+_NOT_RUN: Final[frozenset[str]] = frozenset({"not_run"})
 _STATUSES: Final[frozenset[str]] = (
-    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE
+    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE | _NOT_RUN
 )
 
 #: Residual reason used when the report names none.
@@ -270,7 +278,7 @@ def _contradiction(
         if skip and not success:
             return "claims to be skipped but reports failure"
         return None
-    if status in _CLEAN and (not success or has_issues):
+    if status in _CLEAN | _NOT_RUN and (not success or has_issues):
         return f"has status {status!r} but reports failure or findings"
     if status in _FINDINGS and success and not has_issues:
         return f"has status {status!r} but reports success and no findings"
@@ -346,6 +354,16 @@ def report_tool_result(
     )
     if (
         problem is None
+        and status in _NOT_RUN
+        and (issues or fixed not in (None, 0) or remaining not in (None, 0))
+    ):
+        # A tool that checked no file has nothing to list and nothing to
+        # fix. ``found`` reads a fix row's ``remaining`` only, so listed fix
+        # history and a non-zero ``fixed`` (equal to ``net_resolved``) are
+        # checked here.
+        problem = "has status 'not_run' but lists findings or fix counts"
+    if (
+        problem is None
         and fix_row
         and remaining is None
         and not (incomplete or flags["unavailable"])
@@ -375,6 +393,22 @@ def report_tool_result(
             ),
             name=name,
             output=output,
+        )
+    if problem is None and status in _NOT_RUN and not incomplete:
+        # ``not_run_reason`` says which kind (#3579): empty discovery
+        # rebuilds as such; anything else is a decline that inspected no
+        # file, quoted in the output so the digest can name it.
+        reason = _text(entry, "not_run_reason")
+        if reason is None or reason == NO_FILES_REASON:
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=NoFiles()),
+                name=name,
+                output=output,
+            )
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Checked(success=True, inspected_files=False)),
+            name=name,
+            output=reason,
         )
     if problem is None and flags["skipped"]:
         return ToolResult(

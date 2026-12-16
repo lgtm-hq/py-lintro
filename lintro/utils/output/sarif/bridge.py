@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from lintro.enums.tool_result_status import ToolResultStatus
 from lintro.utils.findings import Finding, finding_from_issue
+from lintro.utils.json_output import status_for_tool_result
 from lintro.utils.output.sarif.document import StandardIssue
 from lintro.utils.result_reason import verdict_gap
 
@@ -50,32 +52,42 @@ def standard_issues_from_results(
 
 
 def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any]]:
-    """Build SARIF notifications for tools that gave no complete verdict.
+    """Build SARIF notifications for tools that were skipped or gave no verdict.
 
-    A tool that did not run or did not complete has no findings to report,
-    and an empty ``results`` array reads as a clean scan. Each such tool is
-    reported as an invocation-level ``toolExecutionNotifications`` entry
-    instead of a synthetic finding (#3556). The text is the same statement
-    the other report formats print (:func:`verdict_gap`).
+    A tool that was skipped, did not run, matched no files or did not
+    complete has no findings to report, and an empty ``results`` array reads
+    as a clean scan. Each such tool is reported as an invocation-level
+    ``toolExecutionNotifications`` entry instead of a synthetic finding
+    (#3556, #3544, #3579). The text is the same
+    statement the other report formats print (:func:`verdict_gap`).
 
     Args:
         all_results: The run's tool results.
 
     Returns:
         One notification per tool without a complete verdict: ``error`` when
-        it fails the run, ``warning`` when it does not. Empty when every
-        tool completed.
+        it fails the run, ``note`` for a tool whose file discovery matched
+        nothing (#3579), ``warning`` otherwise. ``properties.status`` is the
+        tool's ``status`` from the JSON report (``not_run``, ``skipped``,
+        ...). Empty when every tool completed.
     """
     notifications: list[dict[str, Any]] = []
     for result in all_results:
         gap = verdict_gap(result)
         if gap is None:
             continue
+        status = status_for_tool_result(result)
+        if not result.success:
+            level = "error"
+        elif status == ToolResultStatus.NOT_RUN:
+            level = "note"
+        else:
+            level = "warning"
         notifications.append(
             {
-                "level": "warning" if result.success else "error",
+                "level": level,
                 "message": {"text": " ".join(gap)},
-                "properties": {"tool": result.name},
+                "properties": {"tool": result.name, "status": str(status)},
             },
         )
     return notifications

@@ -20,7 +20,6 @@ from __future__ import annotations
 from importlib import resources
 from typing import Any
 
-import yaml
 from identify.identify import ALL_TAGS
 
 from lintro.ai.review.constants import (
@@ -31,6 +30,7 @@ from lintro.ai.review.constants import (
 from lintro.ai.review.enums.file_domain import FileDomain
 from lintro.ai.review.enums.review_category import ReviewCategory
 from lintro.ai.review.models.checklist_item import ChecklistItem
+from lintro.utils.yaml_loader import safe_load
 
 __all__ = ["load_builtin_checklist"]
 
@@ -57,7 +57,7 @@ def _read_corpus_rows() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for file_name in _CORPUS_FILES:
         text = package.joinpath(file_name).read_text(encoding="utf-8")
-        parsed = yaml.safe_load(text)
+        parsed = safe_load(text)
         if not isinstance(parsed, list):
             msg = f"Checklist corpus {file_name} must be a list of rows"
             raise ValueError(msg)

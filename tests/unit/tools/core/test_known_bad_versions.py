@@ -8,10 +8,10 @@ The rule has three cases for an installed tool version:
    tool per run.
 3. The pin or newer: runs, no message.
 
-The known-bad entries here are test-only: lintro still pins osv-scanner 2.7.0,
-so the real 2.7.0 entry cannot be listed until the pin moves to 2.7.1. One
-test-only bad release sits between the minimum (2.6.0) and the pin, the other
-above the pin.
+The known-bad entries here are test-only: lintro now pins osv-scanner 2.7.1, the
+release that fixed the npm ``resolved`` under-read of 2.7.0, but the real 2.7.0
+entry is separate work (#3556). One test-only bad release sits between the minimum
+(2.6.0) and the pin, the other above the pin.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from lintro.tools.core.tool_registry import ManifestRegistry
 from lintro.tools.core.version_parsing import (
     check_tool_version,
     find_known_bad_version,
+    get_minimum_versions,
 )
 from lintro.tools.osv_scanner.definition import OsvScannerPlugin
 from lintro.utils.doctor_report import check_tool
@@ -57,7 +58,7 @@ from lintro.utils.tool_snapshots import (
 #: A test-only bad release between osv-scanner's minimum (2.6.0) and its pin.
 _BAD = "2.6.5"
 
-#: A test-only bad release above osv-scanner's pin (2.7.0).
+#: A test-only bad release above osv-scanner's pin (2.7.1).
 _BAD_ABOVE_PIN = "2.8.0"
 
 _ENTRY = KnownBadVersion(
@@ -78,7 +79,7 @@ _ENTRY_BELOW_MIN = KnownBadVersion(
 )
 
 #: What every surface says to install instead of a known-bad osv-scanner.
-_INSTALL_PIN = "Install 2.7.0, the version lintro tests."
+_INSTALL_PIN = "Install 2.7.1, the version lintro tests."
 
 
 def _fake_osv_scanner(directory: Path, version: str) -> Path:
@@ -400,6 +401,59 @@ def test_unlisted_release_between_minimum_and_pin_passes(tmp_path: Path) -> None
     assert_that(info.below_recommended).is_true()
 
 
+@pytest.mark.parametrize("suffix", ["-rc.1", "rc1.dev2"])
+def test_prerelease_of_the_minimum_is_below_it(tmp_path: Path, suffix: str) -> None:
+    """A pre-release of the minimum fails it and is shown as printed (#3566).
+
+    Args:
+        tmp_path: Directory for the fake binary.
+        suffix: Pre-release suffix the fake binary prints after the minimum.
+    """
+    minimum = get_minimum_versions()["osv_scanner"]
+    printed = f"{minimum}{suffix}"
+    binary = _fake_osv_scanner(tmp_path, printed)
+
+    info = check_tool_version("osv_scanner", [str(binary)])
+
+    assert_that(info.version_check_passed).is_false()
+    assert_that(info.current_version).is_equal_to(printed)
+    assert_that(info.known_bad).is_none()
+    assert_that(info.error_message).is_equal_to(
+        f"Version {printed} is below minimum requirement {minimum}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("versions", "refused"),
+    [(f"=={_BAD}rc1", True), (f"=={_BAD}", False)],
+    ids=["entry-for-the-rc", "entry-for-the-release"],
+)
+def test_known_bad_entry_refuses_only_the_release_it_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    versions: str,
+    refused: bool,
+) -> None:
+    """An entry for the rc refuses the rc; one for the final release does not (#3566).
+
+    Args:
+        tmp_path: Directory for the fake binary.
+        monkeypatch: Restores the manifest loader after the test.
+        versions: The known-bad entry's specifier.
+        refused: Whether the rc must be refused.
+    """
+    entry = replace(_ENTRY, versions=versions)
+    _list_osv_known_bad(monkeypatch, (entry,))
+    printed = f"{_BAD}-rc.1"
+    binary = _fake_osv_scanner(tmp_path, printed)
+
+    info = check_tool_version("osv_scanner", [str(binary)])
+
+    assert_that(info.known_bad).is_equal_to(entry if refused else None)
+    assert_that(info.version_check_passed).is_equal_to(not refused)
+    assert_that(info.current_version).is_equal_to(printed)
+
+
 @pytest.mark.usefixtures("osv_known_bad")
 @pytest.mark.parametrize("version", [_BAD, _BAD_ABOVE_PIN])
 def test_refused_security_scanner_fails_the_run(
@@ -409,9 +463,8 @@ def test_refused_security_scanner_fails_the_run(
 ) -> None:
     """A known-bad osv-scanner fails; the output names the version to install.
 
-    The install hint's range ("v2.6.0+") includes the refused release, and
-    ``lintro install --upgrade`` cannot replace it yet (#3567), so the message
-    names only the pinned version.
+    The install hint's range ("v2.6.0+") includes the refused release, so
+    the message names only the pinned version.
 
     Args:
         tmp_path: Directory holding the fake binary.
@@ -429,16 +482,21 @@ def test_refused_security_scanner_fails_the_run(
     assert_that(execution.strict).is_true()
     assert_that(result.success).is_false()
     assert_that(execution.reason).starts_with("security scanner did not run: ")
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "security scanner did not run, so nothing was scanned",
         f"Version {version} is refused",
         _ENTRY.reason,
         _ENTRY.reference,
     )
-    assert_that(result.output).ends_with(
-        f"(see {_ENTRY.reference}). Install 2.7.0, the version lintro tests.",
+    assert_that(result.output).is_not_none().ends_with(
+        f"(see {_ENTRY.reference}). {_INSTALL_PIN}",
     )
-    assert_that(result.output).does_not_contain("v2.6.0+", "lintro install")
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .does_not_contain("v2.6.0+")
+        .does_not_contain("lintro install")
+    )
 
 
 @pytest.mark.parametrize(
@@ -484,7 +542,7 @@ def test_below_minimum_outcome_depends_on_security(
     assert result is not None  # narrow: a refused version returns a result
     assert_that(result.outcome.execution).is_instance_of(expected)
     assert_that(result.success).is_equal_to(not tool_type_security)
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         "Version 1.0.0 is below minimum requirement 2.0.0",
         "To upgrade, run: lintro install --upgrade demo",
     )
@@ -546,7 +604,7 @@ def test_version_lag_override_does_not_run_a_known_bad_scanner(
 
     assert result is not None  # narrow: a refused version returns a result
     assert_that(result.success).is_false()
-    assert_that(result.unavailable_reason).contains(
+    assert_that(result.unavailable_reason).is_not_none().contains(
         f"Version {_BAD_ABOVE_PIN} is refused",
     )
 
@@ -634,7 +692,7 @@ def test_doctor_refuses_a_known_bad_release_like_the_run(
     _render_tool_line(console, result)
     rendered = console.export_text()
     assert_that(rendered).contains(f"\n         {_INSTALL_PIN}\n")
-    assert_that(rendered).does_not_contain("Upgrade:", "v2.6.0+")
+    assert_that(rendered).does_not_contain("Upgrade:").does_not_contain("v2.6.0+")
 
 
 def test_known_bad_survives_the_snapshot_cache() -> None:

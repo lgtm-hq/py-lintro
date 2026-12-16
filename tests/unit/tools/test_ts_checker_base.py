@@ -335,8 +335,8 @@ def test_tsc_defers_to_framework_checker(tmp_path: Path) -> None:
     )
 
     assert_that(result.skipped).is_true()
-    assert_that(result.output).contains("Vue project detected")
-    assert_that(result.output).contains("vue-tsc")
+    assert_that(result.output).is_not_none().contains("Vue project detected")
+    assert_that(result.output).is_not_none().contains("vue-tsc")
 
 
 def test_vue_tsc_has_no_framework_detection(tmp_path: Path) -> None:
@@ -388,8 +388,8 @@ def test_dependency_errors_share_output_shape(
     )
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Missing dependencies detected:")
-    assert_that(result.output).contains("--auto-install")
+    assert_that(result.output).is_not_none().contains("Missing dependencies detected:")
+    assert_that(result.output).is_not_none().contains("--auto-install")
 
 
 # =============================================================================

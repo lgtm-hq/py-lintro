@@ -50,6 +50,7 @@ class _FakeExecutor:
         action: Action,
         on_result: Any = None,
         max_fix_retries: int = 3,
+        cancel: Any = None,
     ) -> list[tuple[str, ToolResult]]:
         """Return a successful result for each tool without subprocess work.
 
@@ -59,6 +60,7 @@ class _FakeExecutor:
             action: Action to perform (unused).
             on_result: Optional per-tool completion callback.
             max_fix_retries: Fix retry budget (unused).
+            cancel: The run's interruption event (unused).
 
         Returns:
             A ``(tool_name, ToolResult)`` tuple for each input tool.
@@ -238,7 +240,9 @@ def test_parallel_executor_records_a_failed_result_for_an_uninitializable_tool(
     by_name = {result.name: result for result in results}
     assert_that(sorted(by_name)).is_equal_to(["ruff", "yamllint"])
     assert_that(by_name["ruff"].success).is_false()
-    assert_that(by_name["ruff"].output).contains("Failed to initialize tool")
+    assert_that(by_name["ruff"].output).is_not_none().contains(
+        "Failed to initialize tool",
+    )
     assert_that(by_name["ruff"].outcome).is_equal_to(
         ToolOutcome(
             Checked(False),
@@ -304,5 +308,7 @@ def test_parallel_executor_survives_a_batch_where_every_tool_fails(
     assert_that(sorted(by_name)).is_equal_to(["black", "ruff"])
     for name in ("black", "ruff"):
         assert_that(by_name[name].success).is_false()
-        assert_that(by_name[name].output).contains("Failed to initialize tool")
+        assert_that(by_name[name].output).is_not_none().contains(
+            "Failed to initialize tool",
+        )
         assert_that(by_name[name].duration_seconds).is_not_none()

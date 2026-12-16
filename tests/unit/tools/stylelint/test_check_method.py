@@ -134,7 +134,7 @@ def test_check_skips_when_no_config(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("no stylelint configuration")
+    assert_that(result.output).is_not_none().contains("no stylelint configuration")
     assert_that(result.no_files).is_false()
     assert_that(result_inspected_files(result)).is_false()
     rows: list[str] = []
@@ -196,7 +196,7 @@ def test_check_timeout(
         result = stylelint_plugin.check([str(tmp_path / "a.css")], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_passes_config_option(
@@ -288,7 +288,7 @@ def test_check_runtime_error_is_not_clean(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("postcss")
+    assert_that(result.output).is_not_none().contains("postcss")
 
 
 def test_check_per_call_config_reaches_command(

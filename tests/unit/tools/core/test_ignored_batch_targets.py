@@ -352,7 +352,7 @@ def test_failed_writes_keep_unknown_accounting_until_measured(
     result = folded_results[0]
     payload = serialize_tool_result(result, action=Action.FIX)
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("crashed")
+    assert_that(result.output).is_not_none().contains("crashed")
     measured = verify_status is VerifyStatus.VERIFIED
     assert_that(result.residual_unknown).is_equal_to(not measured)
     assert_that(payload["net_resolved"]).is_equal_to(
@@ -499,8 +499,8 @@ def test_oxlint_fix_keeps_json_findings_with_stderr_braces(batch_project: Path) 
     assert_that(result.residual_unknown).is_false()
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.remaining_issues_count).is_equal_to(1)
-    assert_that(result.fixed_issues_count).is_zero()
-    assert_that(result.output).contains(
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
+    assert_that(result.output).is_not_none().contains(
         "Fix output (oxlint JSON)",
         OXLINT_FINDINGS,
         warning,

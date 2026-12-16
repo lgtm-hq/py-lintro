@@ -147,3 +147,14 @@ def test_parse_markdownlint_ansi_codes_stripped() -> None:
     assert_that(len(issues)).is_equal_to(1)
     assert_that(issues[0].file).is_equal_to("dir/about.md")
     assert_that(issues[0].code).is_equal_to("MD021")
+
+
+def test_colons_in_paths_do_not_consume_the_location() -> None:
+    """Keep filename colons while parsing both location formats."""
+    issues = parse_markdownlint_output(
+        ":c.md:3 error MD024 Duplicate heading\n"
+        "C:/notes:a.md:2:4 error MD009 Trailing spaces",
+    )
+    assert_that([(i.file, i.line, i.column) for i in issues]).is_equal_to(
+        [(":c.md", 3, 0), ("C:/notes:a.md", 2, 4)],
+    )

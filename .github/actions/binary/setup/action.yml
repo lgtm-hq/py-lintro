@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+# Shared by build-binaries.yml (release) and binary-build-pr.yml (#3071).
+name: Set up the binary build host
+description: >-
+  Host Python and the pinned uv, with one retry of setup-uv. The Linux
+  compile syncs its dependencies inside the builder container, so no host
+  sync happens here.
+inputs:
+  uv-version:
+    description: >-
+      Exact uv version. Callers pass their workflow-level UV_VERSION, which
+      Renovate keeps equal to docker/tools.Dockerfile's ARG UV_VERSION.
+    required: true
+  python-version:
+    description: Host Python version for the stdlib-only build drivers.
+    required: false
+    default: '3.15'
+runs:
+  using: composite
+  steps:
+    # Host Python only: glibc_floor.py and the verify/smoke drivers are
+    # stdlib-only. The binary embeds the builder image's CPython instead.
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    # The pinned uv is installed on the host and mounted read-only into the
+    # builder container, so the container syncs with the same uv version.
+    - name: Install uv
+      id: setup-uv
+      continue-on-error: true
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ inputs.uv-version }}
+
+    # First connections after harden-runner's egress filtering activates
+    # can stall past setup-uv's manifest-fetch timeout; one retry runs on a
+    # warm network path. See #1513 / #1487.
+    - name: Install uv (retry)
+      if: steps.setup-uv.outcome == 'failure'
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ inputs.uv-version }}

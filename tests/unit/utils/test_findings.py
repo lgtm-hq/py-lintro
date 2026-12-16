@@ -8,18 +8,22 @@ from typing import ClassVar
 from assertpy import assert_that
 
 from lintro.enums.action import Action
+from lintro.enums.probe_failure import ProbeFailure
 from lintro.enums.severity_level import SeverityLevel
 from lintro.enums.tool_run_status import ToolRunStatus
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 from lintro.utils.findings import (
     FindingScope,
+    ToolRunSummary,
     finding_from_issue,
     findings_from_results,
     issues_for_result,
     tool_summaries_from_results,
     tool_summary_from_result,
 )
+from lintro.utils.json_output import serialize_tool_result
+from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
 
 @dataclass
@@ -289,3 +293,100 @@ def test_unavailable_summary_retains_probe_diagnosis() -> None:
     summary = tool_summary_from_result(result=result, action=Action.CHECK)
     assert summary.status == ToolRunStatus.UNAVAILABLE
     assert summary.to_dict()["skip_reason"] == "missing executable"
+
+
+def _noted_result() -> ToolResult:
+    """Build a passing result that carries one note about skipped inputs.
+
+    Returns:
+        ToolResult: A clean run with a symlink-skipped note.
+    """
+    return ToolResult(
+        name="semgrep",
+        success=True,
+        metadata=with_tool_notes(
+            {},
+            [
+                ToolNote(
+                    summary="2 symlinks skipped",
+                    message="a.py and b.py are symlinks and were not scanned",
+                ),
+            ],
+        ),
+    )
+
+
+def test_clean_summary_carries_no_verdict_gap_keys() -> None:
+    """A clean, complete run serializes exactly the four original keys."""
+    summary = tool_summary_from_result(
+        result=ToolResult(name="ruff", success=True),
+        action=Action.CHECK,
+    )
+
+    assert_that(summary.to_dict()).is_equal_to(
+        {"tool": "ruff", "status": "passed", "issue_count": 0, "duration": None},
+    )
+
+
+def test_summary_carries_the_tools_notes() -> None:
+    """A tool's notes reach the summary and match the JSON report's notes."""
+    result = _noted_result()
+
+    data = tool_summary_from_result(result=result, action=Action.CHECK).to_dict()
+
+    assert_that(data["status"]).is_equal_to("passed")
+    assert_that(data["notes"]).is_equal_to(
+        serialize_tool_result(result, action=Action.CHECK)["metadata"]["notes"],
+    )
+
+
+def test_unavailable_summary_carries_structured_reason() -> None:
+    """An unavailable tool says so, with the probe cause, beside its status."""
+    result = ToolResult(
+        name="ghost",
+        success=True,
+        unavailable_reason="ghost not found",
+        probe_failure=ProbeFailure.BINARY_MISSING,
+    )
+
+    data = tool_summary_from_result(result=result, action=Action.CHECK).to_dict()
+
+    assert_that(data["status"]).is_equal_to("unavailable")
+    assert_that(data["unavailable"]).is_true()
+    assert_that(data["unavailable_reason"]).is_equal_to("ghost not found")
+    assert_that(data["probe_failure"]).is_equal_to("binary_missing")
+
+
+def test_skipped_summary_is_flagged_skipped() -> None:
+    """A skipped tool carries ``skipped`` beside its reason."""
+    result = ToolResult(name="hadolint", skipped=True, skip_reason="no Dockerfile")
+
+    data = tool_summary_from_result(result=result, action=Action.CHECK).to_dict()
+
+    assert_that(data["status"]).is_equal_to("skipped")
+    assert_that(data["skipped"]).is_true()
+    assert_that(data["skip_reason"]).is_equal_to("no Dockerfile")
+
+
+def test_incomplete_run_never_reads_as_passed() -> None:
+    """A run that could not parse part of its output is not a plain pass."""
+    result = ToolResult(name="partial", success=True, parse_failures_count=2)
+
+    data = tool_summary_from_result(result=result, action=Action.CHECK).to_dict()
+
+    assert_that(data["status"]).is_equal_to("errored")
+    assert_that(data["incomplete"]).is_true()
+    assert_that(data["incomplete_reason"]).contains("could not be parsed")
+
+
+def test_summary_keeps_existing_keys_when_gap_fields_are_added() -> None:
+    """Gap fields never overwrite a key the summary already sets."""
+    summary = ToolRunSummary(
+        tool="ruff",
+        status=ToolRunStatus.PASSED,
+        issue_count=0,
+        duration=None,
+        verdict_gap={"status": "forged", "notes": []},
+    )
+
+    assert_that(summary.to_dict()["status"]).is_equal_to("passed")

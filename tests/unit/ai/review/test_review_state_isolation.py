@@ -95,7 +95,11 @@ def test_every_redirect_hands_out_a_fresh_absent_root(
     assert_that(first_stores).is_equal_to((str(first / "ci"), first / "local"))
     assert_that(second_stores).is_equal_to((str(second / "ci"), second / "local"))
     assert_that([first.exists(), second.exists()]).is_equal_to([False, False])
-    assert_that(before).does_not_contain(first_stores[0], second_stores[0])
+    (
+        assert_that(before)
+        .does_not_contain(first_stores[0])
+        .does_not_contain(second_stores[0])
+    )
     # Leaving the monkeypatch restores this test's own redirect.
     assert_that(
         (state_store.CI_STATE_DIRNAME, state_store.LOCAL_STATE_DIR),

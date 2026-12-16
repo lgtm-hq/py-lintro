@@ -66,14 +66,19 @@ def test_no_config_python_project_scopes_to_python_tools(
     # Python tools survive scoping.
     assert_that(result.to_run).contains("ruff", "black", "mypy", "bandit")
     # Tools for absent languages are dropped entirely (no SKIP wall).
-    assert_that(result.to_run).does_not_contain(
-        "clippy",
-        "rustfmt",
-        "svelte-check",
-        "sqlfluff",
+    (
+        assert_that(result.to_run)
+        .does_not_contain("clippy")
+        .does_not_contain("rustfmt")
+        .does_not_contain("svelte-check")
+        .does_not_contain("sqlfluff")
     )
     skipped_names = [s.name for s in result.skipped]
-    assert_that(skipped_names).does_not_contain("clippy", "svelte-check")
+    (
+        assert_that(skipped_names)
+        .does_not_contain("clippy")
+        .does_not_contain("svelte-check")
+    )
 
 
 def test_explicit_tools_overrides_detection(
@@ -242,7 +247,7 @@ def test_no_config_source_only_python_scopes_to_python_tools(
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.detected_languages).contains("python")
     assert_that(result.to_run).contains("ruff", "black", "mypy", "bandit")
-    assert_that(result.to_run).does_not_contain("clippy", "rustfmt")
+    assert_that(result.to_run).does_not_contain("clippy").does_not_contain("rustfmt")
 
 
 def test_no_config_source_only_javascript_scopes_to_js_tools(
@@ -264,7 +269,7 @@ def test_no_config_source_only_javascript_scopes_to_js_tools(
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.detected_languages).contains("javascript")
     assert_that(result.to_run).contains("prettier")
-    assert_that(result.to_run).does_not_contain("ruff", "clippy")
+    assert_that(result.to_run).does_not_contain("ruff").does_not_contain("clippy")
 
 
 def test_no_config_empty_cwd_keeps_security_tools_only(
@@ -285,7 +290,12 @@ def test_no_config_empty_cwd_keeps_security_tools_only(
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.detected_languages).is_empty()
     assert_that(result.to_run).contains("gitleaks")
-    assert_that(result.to_run).does_not_contain("ruff", "clippy", "prettier")
+    (
+        assert_that(result.to_run)
+        .does_not_contain("ruff")
+        .does_not_contain("clippy")
+        .does_not_contain("prettier")
+    )
 
 
 def test_no_config_fmt_action_is_language_scoped(
@@ -307,7 +317,7 @@ def test_no_config_fmt_action_is_language_scoped(
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.detected_languages).contains("python")
     assert_that(result.to_run).contains("black")
-    assert_that(result.to_run).does_not_contain("clippy", "rustfmt")
+    assert_that(result.to_run).does_not_contain("clippy").does_not_contain("rustfmt")
 
 
 def test_empty_tool_lintro_table_still_scopes(
@@ -485,7 +495,13 @@ def test_commitlint_included_when_native_config_present(
 
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.to_run).contains("commitlint", "ruff")
-    assert_that(result.to_run).does_not_contain("clippy", "prettier", "oxlint", "tsc")
+    (
+        assert_that(result.to_run)
+        .does_not_contain("clippy")
+        .does_not_contain("prettier")
+        .does_not_contain("oxlint")
+        .does_not_contain("tsc")
+    )
 
 
 def test_commitlint_omitted_without_native_config(
@@ -647,7 +663,11 @@ def test_non_selecting_global_config_keeps_detection_scoping(
 
     assert_that(result.scoped_by_detection).is_true()
     assert_that(result.detected_languages).contains("python")
-    assert_that(result.to_run).does_not_contain("clippy", "svelte-check")
+    (
+        assert_that(result.to_run)
+        .does_not_contain("clippy")
+        .does_not_contain("svelte-check")
+    )
 
 
 def test_global_tools_section_opts_out_of_detection_scoping(

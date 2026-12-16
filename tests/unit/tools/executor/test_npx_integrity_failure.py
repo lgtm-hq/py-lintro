@@ -107,5 +107,5 @@ def test_refused_npx_cache_is_reported_as_an_incomplete_run(
     assert_that(by_name["npx-tool"].execution_failed).is_true()
     assert_that(by_name["npx-tool"].findings_complete).is_false()
     assert_that(by_name["npx-tool"].issues_count).is_zero()
-    assert_that(by_name["npx-tool"].output).contains("bin.js changed")
+    assert_that(by_name["npx-tool"].output).is_not_none().contains("bin.js changed")
     assert_that(by_name["peer"].execution_failed).is_false()

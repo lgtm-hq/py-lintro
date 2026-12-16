@@ -1,0 +1,13 @@
+file:///private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:147
+        throw err;
+        ^
+
+Error: rule exploded
+    at boom (file:///private/tmp/clscen/throw/commitlint.config.mjs:1:97)
+    at file:///private/tmp/cl213/node_modules/@commitlint/lint/lib/lint.js:94:40
+    at Array.map (<anonymous>)
+    at lint (file:///private/tmp/cl213/node_modules/@commitlint/lint/lib/lint.js:86:10)
+    at async Promise.all (index 0)
+    at async main (file:///private/tmp/cl213/node_modules/@commitlint/cli/lib/cli.js:275:21)
+
+Node.js v26.15.0

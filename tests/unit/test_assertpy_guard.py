@@ -1,11 +1,11 @@
 """Canary for the assertpy assertion library (#2437).
 
 `assertpy` is the project-wide assertion standard and is used by nearly every
-test module in this repository. Its latest release, 1.1, dates from 2020, so
-Renovate flags it as abandoned; the owner decision on #2437 is to keep it (pure
-Python, no known incompatibility) rather than migrate ~21k call sites, with
-[assertpy2](https://github.com/Solganis/assertpy2) as the designated fallback
-and a re-evaluation in 2027-03.
+test module in this repository. Its 1.x line dated from 2020, so Renovate flagged
+it as abandoned; the owner decision on #2437 was to keep it (pure Python, no
+known incompatibility) rather than migrate ~21k call sites. The 2.x line is the
+[assertpy2](https://github.com/Solganis/assertpy2) fork merged upstream, so the
+designated fallback has become the library itself; the suite now runs on 2.x.
 
 This module is the cheap insurance that decision buys: it imports assertpy and
 exercises the methods this suite leans on hardest on every CI interpreter. A
@@ -23,16 +23,16 @@ from importlib import metadata
 import pytest
 from assertpy import assert_that
 
-#: The assertpy release the #2437 decision was made against; ``pyproject.toml``
-#: declares only the ``>=1.1`` floor and Renovate may still bump the lock. The
-#: guard therefore asserts the floor, not equality, so a routine bump cannot
-#: redden the canary; a newer release is a cue to revisit #2437, not a failure.
-DECISION_ASSERTPY_VERSION = "1.1"
+#: The assertpy release the suite was migrated to (the 2.x line, #2437);
+#: ``pyproject.toml`` declares the ``>=2.36,<3`` range and Renovate may still bump
+#: the lock. The guard therefore asserts the floor, not equality, so a routine bump
+#: cannot redden the canary.
+DECISION_ASSERTPY_VERSION = "2.36"
 
 #: Oldest interpreter the project supports (``requires-python = ">=3.11"`` in
 #: ``pyproject.toml``). ``requires-python`` has no upper bound, so this is a
 #: floor rather than the enumerated CI matrix (``python-versions`` in
-#: ``.github/workflows/test-ci.yml``, currently 3.11-3.14): a newer interpreter
+#: ``.github/workflows/test-ci.yml``, currently 3.11-3.15): a newer interpreter
 #: must not make the assertpy canary red for a reason that has nothing to do
 #: with assertpy.
 MIN_PYTHON_VERSION: tuple[int, int] = (3, 11)

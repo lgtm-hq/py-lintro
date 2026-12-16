@@ -129,7 +129,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	echo "[DRY-RUN] Would create venv at $VENV_DIR"
 	echo "[DRY-RUN] Would uv pip sync $REQUIREMENTS_FILE into that venv"
 	echo "[DRY-RUN] Would uv pip check --python $VENV_DIR/bin/python"
-	echo "[DRY-RUN] Would symlink semgrep, pysemgrep, and semgrep-core into $BIN_DIR"
+	echo "[DRY-RUN] Would symlink semgrep, pysemgrep and semgrep-core into $BIN_DIR"
 	exit 0
 fi
 
@@ -156,6 +156,12 @@ fi
 # and re-execs `pysemgrep`. A leftover system install (the digest-pinned
 # tools image still ships 1.151.0) would win unless those names are also
 # replaced on PATH.
+#
+# Symlink (replacing, never writing through) so a launcher script or symlink an
+# earlier install left in BIN_DIR cannot shadow or overwrite the venv's own
+# console scripts. Releases up to 1.188.0 needed a launcher that capped an
+# unlimited stack hard limit on CPython 3.15 (semgrep/semgrep#11979); 1.189.0
+# fixes the crash itself, so plain symlinks are enough again.
 for name in semgrep pysemgrep semgrep-core; do
 	if [ -x "$VENV_DIR/bin/$name" ]; then
 		ln -sfn "$VENV_DIR/bin/$name" "$BIN_DIR/$name"

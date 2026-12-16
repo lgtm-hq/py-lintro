@@ -144,7 +144,7 @@ def test_fix_timeout_during_initial_check(
         result = oxfmt_plugin.fix(["/tmp/test.js"], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_timeout_during_fix_command(
@@ -211,7 +211,7 @@ def test_fix_timeout_during_fix_command(
         result = oxfmt_plugin.fix(["/tmp/test.js"], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
+        assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_early_return_when_should_skip(
@@ -313,4 +313,4 @@ def test_fix_output_includes_fix_count(
 
         result = oxfmt_plugin.fix(["/tmp/test.js"], {})
 
-        assert_that(result.output).contains("Fixed 1 formatting issue")
+        assert_that(result.output).is_not_none().contains("Fixed 1 formatting issue")

@@ -38,11 +38,14 @@ from typing import NoReturn
 import pytest
 from packaging.version import Version
 
-#: Environment variable that flips the gate from "skip" to "fail". The name is
-#: repeated as a plain string in ``docker/tools.Dockerfile`` and in the
-#: ``test-integration`` service of ``docker-compose.yml``, which cannot import
-#: it; ``tests/unit/test_workflow_wiring.py`` pins all three together.
-TOOLS_IMAGE_ENV = "LINTRO_TOOLS_IMAGE"
+# TOOLS_IMAGE_ENV is the environment variable that flips the gate from "skip"
+# to "fail". lintro reads the same switch at run time to refuse the Node
+# registry fallback (#3619), so the name is defined once, in
+# lintro.tools.core.node_fallback. It is repeated as a plain string in
+# docker/tools.Dockerfile and in the test-integration service of
+# docker-compose.yml, which cannot import it; tests/unit/test_workflow_wiring.py
+# pins all three together.
+from lintro.tools.core.node_fallback import TOOLS_IMAGE_ENV as TOOLS_IMAGE_ENV
 
 #: Default timeout, in seconds, for a tool's version probe.
 DEFAULT_TIMEOUT_SECONDS = 10.0

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from assertpy import assert_that
 
+from lintro.config.lintro_config import LintroConfig
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.black.definition import BLACK_DEFAULT_TIMEOUT, BlackPlugin
 from tests.unit.tools.subprocess_helpers import subprocess_result
@@ -93,7 +94,7 @@ def test_check_passes_line_length_to_black(
     black_plugin: BlackPlugin,
     tmp_path: Path,
 ) -> None:
-    """check() argv includes --line-length when Lintro config injection is off.
+    """check() argv includes the option's --line-length when nothing is enforced.
 
     Args:
         black_plugin: The BlackPlugin instance to test.
@@ -106,7 +107,7 @@ def test_check_passes_line_length_to_black(
     commands: list[list[str]] = []
 
     with (
-        patch.object(black_plugin, "_build_config_args", return_value=[]),
+        patch.object(black_plugin, "_get_lintro_config", return_value=LintroConfig()),
         patch.object(black_plugin, "_check_line_length_violations", return_value=[]),
         patch.object(
             black_plugin,
@@ -174,6 +175,7 @@ def test_line_length_check_accepts_float_timeout(black_plugin: BlackPlugin) -> N
         issues = black_plugin._check_line_length_violations(
             files=["example.py"],
             cwd=".",
+            line_length=88,
         )
 
     assert_that(issues).is_empty()

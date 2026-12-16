@@ -38,6 +38,8 @@ from lintro.tools.core.install_strategies import get_strategy
 from lintro.tools.core.tool_installer import (
     has_path_separator,
     is_resolved_command_discoverable,
+    package_json_source,
+    package_json_version,
     resolve_version_command,
 )
 from lintro.tools.core.tool_registry import ManifestRegistry, ManifestTool
@@ -176,8 +178,8 @@ def _upgrade_hint(tool: ManifestTool, installed: str, upgrade_hint: str) -> str:
     """Return the upgrade hint, or what to install instead of a known-bad release.
 
     The install strategy's upgrade command can install the newest release,
-    which can be the bad one, and lintro cannot replace a known-bad release
-    yet (#3567), so for one the hint names only the version lintro tests.
+    which can be the bad one, so for one the hint names only the version
+    lintro tests; ``lintro install`` installs exactly that version (#3567).
 
     Args:
         tool: Manifest tool entry.
@@ -374,38 +376,18 @@ def check_tool(
         tool_path = str(channel_path)
 
     try:
-        result = subprocess.run(  # nosec B603 - argv is an internally-built list run with shell=False; binary resolved from a known command, no user shell input
-            command,
-            capture_output=True,
-            text=True,
-            timeout=VERSION_PROBE_TIMEOUT_SECONDS,
-            check=False,
-        )
-        output = result.stdout + result.stderr
-
-        if result.returncode != 0:
+        probed = _probe_version(tool, command, tool_path=tool_path)
+        if isinstance(probed, _ProbeFailure):
             return ToolCheckResult(
                 tool=tool,
-                status=ToolStatus.MISSING,
-                error="command_failed",
-                details=f"Exit {result.returncode}: {output[:100]}",
+                status=probed.status,
+                error=probed.error,
+                details=probed.details,
                 path=tool_path,
                 install_hint=hint,
                 upgrade_hint=upgrade_hint,
             )
-
-        version = extract_version_from_output(output, tool.name)
-        if not version:
-            return ToolCheckResult(
-                tool=tool,
-                status=ToolStatus.UNKNOWN,
-                error="no_version",
-                details=f"Output: {output[:100]}",
-                path=tool_path,
-                install_hint=hint,
-                upgrade_hint=upgrade_hint,
-            )
-
+        version = probed
         status = tool_status_for_versions(
             installed=version,
             recommended=tool.version,
@@ -453,6 +435,73 @@ def check_tool(
             install_hint=hint,
             upgrade_hint=upgrade_hint,
         )
+
+
+@dataclass(frozen=True)
+class _ProbeFailure:
+    """Why a direct version probe produced no version."""
+
+    status: ToolStatus
+    error: str
+    details: str
+
+
+def _probe_version(
+    tool: ManifestTool,
+    command: list[str],
+    *,
+    tool_path: str | None,
+) -> str | _ProbeFailure:
+    """Read a tool's installed version without the snapshot cache.
+
+    A tool that declares ``"version_source": "npm-package-json"`` is never
+    run: its version comes from its own ``package.json``, and metadata that
+    cannot be read is UNKNOWN, never OK (#3758). Every other tool runs its
+    resolved version command.
+
+    Args:
+        tool: Manifest tool entry.
+        command: Resolved version command.
+        tool_path: The tool's executable, when found.
+
+    Returns:
+        The version, or why there is none. ``subprocess.TimeoutExpired`` and
+        ``OSError`` from the version command propagate to the caller.
+    """
+    package = package_json_source(tool)
+    if package is not None:
+        version = package_json_version(tool, command) or (
+            package_json_version(tool, [tool_path]) if tool_path else None
+        )
+        if version:
+            return version
+        return _ProbeFailure(
+            status=ToolStatus.UNKNOWN,
+            error="no_version",
+            details=f"No readable version in the {package} package.json",
+        )
+    result = subprocess.run(  # nosec B603 - argv is an internally-built list run with shell=False; binary resolved from a known command, no user shell input
+        command,
+        capture_output=True,
+        text=True,
+        timeout=VERSION_PROBE_TIMEOUT_SECONDS,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    if result.returncode != 0:
+        return _ProbeFailure(
+            status=ToolStatus.MISSING,
+            error="command_failed",
+            details=f"Exit {result.returncode}: {output[:100]}",
+        )
+    version = extract_version_from_output(output, tool.name)
+    if not version:
+        return _ProbeFailure(
+            status=ToolStatus.UNKNOWN,
+            error="no_version",
+            details=f"Output: {output[:100]}",
+        )
+    return version
 
 
 def _snapshot_for_tool(

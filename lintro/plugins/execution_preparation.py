@@ -24,6 +24,8 @@ from lintro.plugins.file_discovery import (
 from lintro.plugins.protocol import ToolDefinition
 from lintro.utils.file_cache import snapshot_fingerprints
 from lintro.utils.incremental_record import PendingCheck
+from lintro.utils.option_paths import option_safe_paths
+from lintro.utils.planning import planning_session
 from lintro.utils.tool_snapshots import (
     ALLOW_VERSION_LAG_ENV,
     snapshot_is_runnable,
@@ -47,7 +49,9 @@ class PreparedExecution:
 
     Attributes:
         files: Absolute paths to the discovered files.
-        rel_files: File paths relative to the execution directory.
+        rel_files: File paths relative to the execution directory. Names with
+            potentially special prefixes get ``./`` to prevent option and
+            argument-file parsing (#3584).
         cwd: Working directory for command execution.
         timeout: Resolved subprocess timeout in seconds.
         resolved_commands: Command prefixes the version gate resolved for
@@ -70,6 +74,10 @@ class PreparedExecution:
         compare=False,
         hash=False,
     )
+
+    def __post_init__(self) -> None:
+        """Guard every relative path, however the execution was built."""
+        object.__setattr__(self, "rel_files", option_safe_paths(self.rel_files))
 
 
 def get_effective_timeout(
@@ -241,9 +249,9 @@ def verify_tool_version(
 
     error = snapshot.probe_error or "version check failed"
     if snapshot.known_bad:
-        # ``lintro install --upgrade`` cannot replace a known-bad release yet
-        # (#3567), and the install hint's range ("v2.6.0+") can include it, so
-        # the hint names only the version lintro tests.
+        # The install hint's range ("v2.6.0+") can include a known-bad
+        # release, so the hint names only the version lintro tests, which
+        # `lintro install` puts in its place (#3567).
         hint = known_bad_install_hint(snapshot.recommended_version)
     elif unknown_scanner:
         hint = (
@@ -364,10 +372,16 @@ def prepare_execution(
     # records the command it probed so execution runs that same binary
     # without resolving it again (#2043).
     resolved_commands: ResolvedCommands = {}
-    version_result = verify_tool_version(
-        definition,
-        cwd=cwd,
-        resolved_commands=resolved_commands,
+    # Read-only planning runs no tool: a version probe can write files, as
+    # Semgrep writes its settings and log (#3677). The plan says so instead.
+    version_result = (
+        None
+        if planning_session() is not None
+        else verify_tool_version(
+            definition,
+            cwd=cwd,
+            resolved_commands=resolved_commands,
+        )
     )
     if version_result is not None:
         return version_result

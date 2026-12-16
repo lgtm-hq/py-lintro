@@ -16,10 +16,10 @@ set -euo pipefail
 #     image. Verifying that image against the CURRENT manifest is exactly how
 #     digest lag surfaces: the current manifest lists a tool the stale image
 #     lacks, so the check fails.
-#   - The verifier and one tool's version_command (vue_tsc →
-#     scripts/ci/resolve-vue-tsc-version.sh) live in scripts/, which is not
-#     re-copied into the runtime image, so the checkout must be mounted to run
-#     the current code path.
+#   - The verifier lives in scripts/, which is not re-copied into the runtime
+#     image, and it loads the package.json resolver for version_source tools
+#     (vue_tsc, #3758) from the checkout's lintro/tools/core, so the checkout
+#     must be mounted to run the current code path.
 #
 # Newly-added binary tools (#2192): docker-ci builds the app image from the
 # PR's Dockerfile (digest-pinned tools FROM + the install-tools.sh --docker
@@ -32,7 +32,7 @@ set -euo pipefail
 # The version_command subprocesses resolve their binaries from the image's own
 # PATH (the entrypoint is bypassed with `python3` so the container's baked
 # ENV — PATH, BUN_INSTALL, CARGO_HOME — is used as-is and no gosu redirect
-# rewrites BUN_INSTALL out from under resolve-vue-tsc-version.sh).
+# rewrites BUN_INSTALL before vue-tsc's package.json is located).
 #
 # Usage:
 #   IMAGE=ghcr.io/lgtm-hq/py-lintro:ci-123 \

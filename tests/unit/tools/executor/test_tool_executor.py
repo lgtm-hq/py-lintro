@@ -432,6 +432,9 @@ def test_executor_csv_stdout_is_clean_and_banners_go_to_stderr(
             "message",
             "doc_url",
             "notes",
+            "duration_seconds",
+            "skipped",
+            "skip_reason",
         ],
     )
     assert_that(any("F401" in row for row in rows[1:])).is_true()
@@ -439,6 +442,25 @@ def test_executor_csv_stdout_is_clean_and_banners_go_to_stderr(
     assert_that(captured.out).does_not_contain("[LINTRO]")
     assert_that(captured.out).does_not_contain("Configuration")
     assert_that(captured.err).contains("[LINTRO]")
+
+
+def _without_duration(payload: bytes) -> bytes:
+    """Drop the ``duration_seconds`` cell, which is a real clock reading.
+
+    Args:
+        payload: A CSV document with a ``duration_seconds`` column.
+
+    Returns:
+        The document with that column removed from every row.
+    """
+    import csv as _csv
+    import io as _io
+
+    rows = list(_csv.reader(_io.StringIO(payload.decode("utf-8"), newline="")))
+    at = rows[0].index("duration_seconds")
+    out = _io.StringIO(newline="")
+    _csv.writer(out).writerows([row[:at] + row[at + 1 :] for row in rows])
+    return out.getvalue().encode("utf-8")
 
 
 def test_executor_csv_stdout_bytes_match_file_artifact(
@@ -519,7 +541,9 @@ def test_executor_csv_stdout_bytes_match_file_artifact(
     artifact_bytes = artifact.read_bytes()
 
     # The stdout payload and the file artifact must not drift apart.
-    assert_that(stdout_bytes).is_equal_to(artifact_bytes)
+    assert_that(_without_duration(stdout_bytes)).is_equal_to(
+        _without_duration(artifact_bytes),
+    )
     # Neither side may carry a doubled carriage return.
     assert_that(stdout_bytes).does_not_contain(b"\r\r")
     assert_that(artifact_bytes).does_not_contain(b"\r\r")
@@ -542,6 +566,9 @@ def test_executor_csv_stdout_bytes_match_file_artifact(
             "message",
             "doc_url",
             "notes",
+            "duration_seconds",
+            "skipped",
+            "skip_reason",
         ],
     )
     assert_that(rows).is_length(2)
@@ -623,7 +650,9 @@ def test_executor_csv_stdout_survives_windows_newline_translation(
     )
 
     assert_that(stdout_bytes).does_not_contain(b"\r\r")
-    assert_that(stdout_bytes).is_equal_to(artifact.read_bytes())
+    assert_that(_without_duration(stdout_bytes)).is_equal_to(
+        _without_duration(artifact.read_bytes()),
+    )
 
 
 def test_executor_markdown_stdout_is_clean_and_banners_go_to_stderr(

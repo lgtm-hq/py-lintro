@@ -114,7 +114,7 @@ def test_ruff_check_keeps_valid_diagnostic_with_optional_code(
         result = ruff_plugin.check([temp_python_file], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_zero()
+    assert_that(result.parse_failures_count).is_not_none().is_zero()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.issues).extracting("file", "message", "code").is_equal_to(
         [(temp_python_file, "diagnostic retained", code or "")],

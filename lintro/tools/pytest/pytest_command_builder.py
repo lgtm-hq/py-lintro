@@ -16,6 +16,7 @@ from lintro.tools.pytest.coverage_source import (
     resolve_coverage_sources,
 )
 from lintro.tools.pytest.markers import check_plugin_installed
+from lintro.utils.option_paths import option_path_value
 
 if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
@@ -91,7 +92,7 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
 
     if junitxml_value:
         # User provided a truthy value, use it
-        cmd.extend(["--junitxml", junitxml_value])
+        cmd.extend(["--junitxml", option_path_value(junitxml_value)])
     else:
         # Auto-enable junitxml to capture all test results including skipped tests
         # Only if user didn't explicitly disable it
@@ -105,7 +106,7 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
     # Add pytest-html HTML report if specified
     html_report = options.get("html_report")
     if html_report:
-        cmd.extend(["--html", html_report])
+        cmd.extend(["--html", option_path_value(html_report)])
         logger.debug(f"HTML report enabled: {html_report}")
 
     return auto_junitxml_path
@@ -287,20 +288,7 @@ def add_ignore_options(cmd: list[str], tool: "PytestPlugin") -> None:
         if any(char in pattern for char in glob_chars):
             continue
 
-        # pytest --ignore expects directory paths, not glob patterns
-        # Convert glob patterns to directory paths where possible
-        if pattern.endswith("/*"):
-            # Remove /* from the end to get directory path
-            ignore_path = pattern[:-2]
-            cmd.extend(["--ignore", ignore_path])
-        elif pattern.endswith("/"):
-            # Pattern already ends with /, remove it
-            ignore_path = pattern[:-1]
-            cmd.extend(["--ignore", ignore_path])
-        else:
-            # For other patterns, try to use them as-is
-            # pytest --ignore works with directory names
-            cmd.extend(["--ignore", pattern])
+        cmd.extend(["--ignore", option_path_value(pattern.removesuffix("/"))])
 
 
 def build_check_command(

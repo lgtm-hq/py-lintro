@@ -449,12 +449,14 @@ def test_chained_groups_carry_absorbed_sites_forward() -> None:
 
 def test_synthesis_cli_schema_requires_the_narrative() -> None:
     """A structured CLI reply cannot omit the summary or the reasoning."""
-    assert_that(SYNTHESIS_CLI_SCHEMA["required"]).contains(
+    assert_that(SYNTHESIS_CLI_SCHEMA["required"]).is_instance_of(list).contains(
         "summary",
         "verdict_reasoning",
         "findings",
     )
-    assert_that(SYNTHESIS_CLI_SCHEMA["required"]).does_not_contain("duplicates")
+    assert_that(SYNTHESIS_CLI_SCHEMA["required"]).is_instance_of(list).does_not_contain(
+        "duplicates",
+    )
 
 
 def test_synthesis_outcome_serializes_narrative_missing() -> None:

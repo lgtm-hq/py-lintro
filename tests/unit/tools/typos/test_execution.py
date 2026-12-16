@@ -169,7 +169,7 @@ def test_check_runtime_error_is_not_a_clean_pass(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).contains("invalid config")
+    assert_that(result.output).is_not_none().contains("invalid config")
 
 
 def test_check_timeout_returns_failure(
@@ -194,7 +194,7 @@ def test_check_timeout_returns_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_corrects_all_typos(
@@ -296,7 +296,7 @@ def test_fix_write_failure_reports_error(
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("read-only file system")
+    assert_that(result.output).is_not_none().contains("read-only file system")
 
 
 def test_fix_timeout_returns_failure(
@@ -321,7 +321,7 @@ def test_fix_timeout_returns_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_does_not_write_when_initial_check_fails(
@@ -350,7 +350,7 @@ def test_fix_does_not_write_when_initial_check_fails(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("invalid config")
+    assert_that(result.output).is_not_none().contains("invalid config")
 
 
 def test_binary_files_never_reach_the_command_line(
@@ -467,7 +467,7 @@ def test_check_surfaces_a_failed_batch_alongside_findings(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).contains("unreadable path")
+    assert_that(result.output).is_not_none().contains("unreadable path")
 
 
 def test_fix_does_not_write_when_one_detect_batch_fails(
@@ -502,7 +502,7 @@ def test_fix_does_not_write_when_one_detect_batch_fails(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("unreadable path")
+    assert_that(result.output).is_not_none().contains("unreadable path")
 
 
 def test_fix_reports_a_failed_write_batch(
@@ -537,7 +537,7 @@ def test_fix_reports_a_failed_write_batch(
     assert_that(result.success).is_false()
     assert_that(result.execution_failed).is_true()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("read-only file system")
+    assert_that(result.output).is_not_none().contains("read-only file system")
 
 
 def test_check_reports_an_error_record_beside_findings_in_one_batch(
@@ -571,7 +571,7 @@ def test_check_reports_an_error_record_beside_findings_in_one_batch(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).contains("Permission denied")
+    assert_that(result.output).is_not_none().contains("Permission denied")
 
 
 def test_fix_does_not_write_when_a_batch_mixes_typos_and_an_error(
@@ -605,7 +605,7 @@ def test_fix_does_not_write_when_a_batch_mixes_typos_and_an_error(
 
     assert_that([c for c in commands if "--write-changes" in c]).is_empty()
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Permission denied")
+    assert_that(result.output).is_not_none().contains("Permission denied")
 
 
 def _three_files(tmp_path: Path) -> list[str]:
@@ -655,7 +655,7 @@ def test_check_timeout_keeps_findings_from_earlier_batches(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_write_pass_stops_after_a_failing_batch(
@@ -687,9 +687,9 @@ def test_fix_write_pass_stops_after_a_failing_batch(
     assert_that(write_calls).is_length(1)
     assert_that(result.success).is_false()
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("read-only file system")
+    assert_that(result.output).is_not_none().contains("read-only file system")
     # --write-changes ran, so the caller must be told disk state is uncertain.
-    assert_that(result.output).contains("may have been corrected on disk")
+    assert_that(result.output).is_not_none().contains("may have been corrected on disk")
 
 
 def test_fix_write_pass_timeout_flags_possible_disk_changes(
@@ -718,8 +718,8 @@ def test_fix_write_pass_timeout_flags_possible_disk_changes(
 
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("timed out")
-    assert_that(result.output).contains("may have been corrected on disk")
+    assert_that(result.output).is_not_none().contains("timed out")
+    assert_that(result.output).is_not_none().contains("may have been corrected on disk")
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
 
@@ -755,7 +755,7 @@ def test_fix_failed_detect_keeps_sibling_findings(
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.initial_issues).is_length(2)
     assert_that(result.fixed_issues_count).is_none()
-    assert_that(result.output).contains("unreadable path")
+    assert_that(result.output).is_not_none().contains("unreadable path")
 
 
 def test_fix_recheck_failure_flags_possible_disk_changes(
@@ -784,8 +784,8 @@ def test_fix_recheck_failure_flags_possible_disk_changes(
         result = typos_plugin.fix([str(target)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("config went missing")
-    assert_that(result.output).contains("may have been corrected on disk")
+    assert_that(result.output).is_not_none().contains("config went missing")
+    assert_that(result.output).is_not_none().contains("may have been corrected on disk")
 
 
 def test_check_oserror_is_a_tool_failure(
@@ -809,7 +809,7 @@ def test_check_oserror_is_a_tool_failure(
         result = typos_plugin.check([str(target)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Argument list too long")
+    assert_that(result.output).is_not_none().contains("Argument list too long")
     assert_that(result.parse_failures_count).is_none()
 
 
@@ -839,7 +839,7 @@ def test_check_nonzero_non_findings_exit_is_fatal_even_with_issues(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).contains("config problem")
+    assert_that(result.output).is_not_none().contains("config problem")
 
 
 def test_fix_grows_initial_when_recheck_finds_more(
@@ -924,4 +924,4 @@ def test_fix_recheck_fails_on_error_record(
         result = typos_plugin.fix([str(target)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Permission denied")
+    assert_that(result.output).is_not_none().contains("Permission denied")

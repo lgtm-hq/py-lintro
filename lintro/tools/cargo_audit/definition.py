@@ -28,7 +28,7 @@ from lintro.parsers.cargo_audit.cargo_audit_parser import (
     parse_cargo_audit_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.option_validators import (
     filter_none_options,
@@ -40,6 +40,7 @@ from lintro.utils.path_filtering import (
     resolve_exclude_anchors,
     should_exclude_path,
 )
+from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 from lintro.utils.tool_utils import VENV_PATTERNS
 
 # Constants for cargo-audit configuration
@@ -373,20 +374,8 @@ class _AuditSummary:
                 if self.not_audited
                 else None
             ),
-            (
-                "Not audited, excluded by lintro's exclude patterns "
-                f"{_lockfile_names(self.excluded)}."
-                if self.excluded
-                else None
-            ),
-            (
-                "Not audited, lockfiles under a vendor/ or target/ directory "
-                f"{_lockfile_names(self.vendored)}; cargo builds from the "
-                "top-level Cargo.lock. To audit them, set the cargo_audit option "
-                "include_vendored=True."
-                if self.vendored
-                else None
-            ),
+            self._excluded_message(),
+            self._vendored_message(),
             *(
                 f"{_shown(link)} is a symlink to {target}, outside the project; "
                 f"audited and reported as {_shown(link)}."
@@ -395,6 +384,65 @@ class _AuditSummary:
         ]
         shown = blocks + [note for note in notes if note]
         return "\n\n".join(shown) if shown else None
+
+    def _excluded_message(self) -> str | None:
+        """Word the lockfiles lintro's exclude patterns removed.
+
+        Returns:
+            The sentence, naming at most ``_NAMED_LIMIT`` lockfiles, or None.
+        """
+        if not self.excluded:
+            return None
+        return (
+            "Not audited, excluded by lintro's exclude patterns "
+            f"{_lockfile_names(self.excluded)}."
+        )
+
+    def _vendored_message(self) -> str | None:
+        """Word the lockfiles skipped as vendored or build-tree copies.
+
+        Returns:
+            The sentence, naming at most ``_NAMED_LIMIT`` lockfiles, or None.
+        """
+        if not self.vendored:
+            return None
+        return (
+            "Not audited, lockfiles under a vendor/ or target/ directory "
+            f"{_lockfile_names(self.vendored)}; cargo builds from the "
+            "top-level Cargo.lock. To audit them, set the cargo_audit option "
+            "include_vendored=True."
+        )
+
+    def structured_notes(self) -> list[ToolNote]:
+        """List the lockfiles left out on purpose, as structured notes.
+
+        These are the same sentences :meth:`text` prints, so a JSON or MCP
+        reader gets them without the output, which can hold whole audit
+        reports. Each names at most ``_NAMED_LIMIT`` lockfiles.
+
+        Returns:
+            One note per kind of lockfile left out; empty when none was.
+        """
+        candidates = [
+            (f"{len(self.excluded)} lockfile(s) excluded", self._excluded_message()),
+            (
+                f"{len(self.vendored)} vendored lockfile(s) skipped",
+                self._vendored_message(),
+            ),
+        ]
+        return [
+            ToolNote(summary=summary, message=message)
+            for summary, message in candidates
+            if message
+        ]
+
+    def metadata(self) -> dict[str, Any]:
+        """Build the result metadata carrying :meth:`structured_notes`.
+
+        Returns:
+            Metadata with a ``notes`` entry, or an empty dict.
+        """
+        return with_tool_notes({}, self.structured_notes())
 
 
 @dataclass(frozen=True)
@@ -453,6 +501,10 @@ class CargoAuditPlugin(BaseToolPlugin):
                 "include_vendored": False,
             },
             default_timeout=CARGO_AUDIT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "include_vendored": RUN.because("scopes the lockfiles lintro audits"),
+            },
         )
 
     def set_options(
@@ -657,7 +709,7 @@ class CargoAuditPlugin(BaseToolPlugin):
         # Nothing is in scope by configuration or by the copy rule, which is
         # what "no files" means for every tool (and what the no-silent-skip
         # gate accepts), but a security scanner names what it did not read.
-        notes = _AuditSummary(
+        left_out = _AuditSummary(
             [],
             [],
             excluded,
@@ -665,12 +717,14 @@ class CargoAuditPlugin(BaseToolPlugin):
             [],
             0,
             vendored,
-        ).text()
+        )
+        notes = left_out.text()
         return ToolResult.from_outcome(
             ToolOutcome(execution=NoFiles()),
             name=self.definition.name,
             output="No Cargo.lock in scope to audit."
             + (f"\n\n{notes}" if notes else ""),
+            metadata=left_out.metadata(),
         )
 
     def _audit_all(
@@ -805,6 +859,7 @@ class CargoAuditPlugin(BaseToolPlugin):
             # A lockfile without a complete report was not audited, whatever
             # the other lockfiles found.
             "execution_failed": failure is not None,
+            "metadata": summary.metadata(),
         }
         if summary.not_audited:
             return ToolResult.from_outcome(

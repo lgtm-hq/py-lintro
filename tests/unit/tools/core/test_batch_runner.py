@@ -203,7 +203,9 @@ def test_batch_fix_scores_the_difference_between_the_two_checks(
     assert_that(result.initial_issues_count).is_equal_to(1)
     assert_that(result.fixed_issues_count).is_equal_to(1)
     assert_that(result.remaining_issues_count).is_equal_to(0)
-    assert_that(result.output).contains("All issues were successfully auto-fixed")
+    assert_that(result.output).is_not_none().contains(
+        "All issues were successfully auto-fixed",
+    )
 
 
 @pytest.mark.parametrize("always_report", [False, True])
@@ -245,7 +247,7 @@ def test_deprecated_initial_issues_policy_keyword_is_a_noop(
     assert_that(result.initial_issues).is_equal_to(detected)
     assert_that(result.initial_issues_count).is_equal_to(len(detected))
     assert_that(result.fixed_issues_count).is_equal_to(len(detected))
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(result.issues).is_empty()
     assert_that(result.success).is_true()
 
@@ -551,6 +553,7 @@ def test_batch_check_keeps_timeout_warning_and_tool_name(
     assert_that(result.success).is_false()
     assert_that(result.timed_out).is_true()
     assert_that(result.issues_count).is_equal_to(0)
+    assert result.output is not None
     assert_that(result.output).contains("Formatter override execution timed out (0s")
     assert_that("".join(messages)).contains(result.output)
 

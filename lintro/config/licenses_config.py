@@ -122,11 +122,13 @@ def _load_named_yaml_section(
     """
     try:
         import yaml
+
+        from lintro.utils.yaml_loader import safe_load
     except ImportError:
         return None
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as exc:
         raise ConfigurationError(
             f"Failed to read YAML config at {path}: {exc}",

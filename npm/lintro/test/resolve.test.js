@@ -4,6 +4,10 @@ const { describe, it, expect } = require('bun:test');
 const {
   PLATFORM_PACKAGES,
   UNSUPPORTED_PLATFORM_HINTS,
+  MIN_GLIBC_VERSION,
+  compareVersions,
+  detectLibc,
+  libcProblem,
   packageForPlatform,
   unsupportedPlatformHint,
   supportedPlatforms,
@@ -73,13 +77,192 @@ describe('supportedPlatforms', () => {
   });
 });
 
+const GLIBC_OK = { family: 'glibc', version: MIN_GLIBC_VERSION };
+
+describe('compareVersions', () => {
+  it('orders dotted versions numerically, not lexically', () => {
+    expect(compareVersions('2.35', '2.38')).toBeLessThan(0);
+    expect(compareVersions('2.9', '2.38')).toBeLessThan(0);
+    expect(compareVersions('2.40', '2.38')).toBeGreaterThan(0);
+    expect(compareVersions('3.0', '2.38')).toBeGreaterThan(0);
+  });
+
+  it('treats missing trailing parts as zero', () => {
+    expect(compareVersions('2.38', '2.38.0')).toBe(0);
+    expect(compareVersions('2.38.1', '2.38')).toBeGreaterThan(0);
+  });
+});
+
+describe('detectLibc', () => {
+  const fakeFs = (entries) => ({
+    readdirSync: (dir) => {
+      if (!(dir in entries)) {
+        throw new Error('ENOENT');
+      }
+      return entries[dir];
+    },
+  });
+  const noLoaders = fakeFs({});
+  const fakeProcess = (data) => ({ report: { excludeNetwork: false, getReport: () => data } });
+
+  it('reads the glibc version from the report header', () => {
+    const proc = fakeProcess({ header: { glibcVersionRuntime: '2.35' }, sharedObjects: [] });
+    expect(detectLibc(proc, noLoaders)).toEqual({ family: 'glibc', version: '2.35' });
+  });
+
+  it('accepts a report delivered as a JSON string', () => {
+    const proc = fakeProcess(JSON.stringify({ header: { glibcVersionRuntime: '2.39' } }));
+    expect(detectLibc(proc, noLoaders)).toEqual({ family: 'glibc', version: '2.39' });
+  });
+
+  it('recognises musl from the loaded shared objects', () => {
+    const proc = fakeProcess({
+      header: {},
+      sharedObjects: ['/usr/bin/node', '/lib/ld-musl-x86_64.so.1'],
+    });
+    expect(detectLibc(proc, noLoaders)).toEqual({ family: 'musl' });
+  });
+
+  it('returns null when the C library cannot be told', () => {
+    expect(
+      detectLibc(fakeProcess({ header: {}, sharedObjects: ['/usr/bin/node'] }), noLoaders)
+    ).toBeNull();
+    expect(detectLibc({}, noLoaders)).toBeNull();
+    expect(detectLibc({ report: {} }, noLoaders)).toBeNull();
+  });
+
+  it('returns null when the report throws or is not JSON', () => {
+    const throwing = {
+      report: {
+        getReport: () => {
+          throw new Error('no report');
+        },
+      },
+    };
+    expect(detectLibc(throwing, noLoaders)).toBeNull();
+    expect(detectLibc(fakeProcess('not json'), noLoaders)).toBeNull();
+  });
+
+  it('restores the report network setting after reading it', () => {
+    const proc = fakeProcess({ header: { glibcVersionRuntime: '2.38' } });
+    detectLibc(proc, noLoaders);
+    expect(proc.report.excludeNetwork).toBe(false);
+  });
+
+  it('falls back to the loader files when the report says nothing (bun on Alpine)', () => {
+    const alpine = fakeFs({ '/lib': ['ld-musl-x86_64.so.1', 'libc.musl-x86_64.so.1'] });
+    expect(detectLibc({}, alpine)).toEqual({ family: 'musl' });
+  });
+
+  it('does not call a system musl when a glibc loader is present too', () => {
+    const both = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'], '/lib64': ['ld-linux-x86-64.so.2'] });
+    expect(detectLibc({}, both)).toBeNull();
+  });
+
+  it('prefers the report over the loader files', () => {
+    const proc = fakeProcess({ header: { glibcVersionRuntime: '2.38' } });
+    const alpine = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'] });
+    expect(detectLibc(proc, alpine)).toEqual({ family: 'glibc', version: '2.38' });
+  });
+
+  // A version that does not parse is unknown, not old: refusing would block a
+  // system that may be fine (the old comparison turned "unknown" into 0.0).
+  for (const version of ['unknown', 'glibc 2.41', '2.x']) {
+    it(`lets the binary run when the report gives glibc version "${version}"`, () => {
+      const proc = fakeProcess({ header: { glibcVersionRuntime: version } });
+      const alpine = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'] });
+      const libc = detectLibc(proc, alpine);
+      expect(libc).toBeNull();
+      expect(libcProblem('linux', libc)).toBeNull();
+      expect(libcProblem('linux', { family: 'glibc', version })).toBeNull();
+      expect(resolveBinary(() => ({ path: '/bin/lintro' }), 'linux', 'x64', libc)).toBe(
+        '/bin/lintro'
+      );
+    });
+  }
+
+  it('lets the binary run when the runtime is musl but a glibc loader exists too', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/lib/ld-musl-x86_64.so.1'] });
+    const both = fakeFs({ '/lib': ['ld-musl-x86_64.so.1'], '/lib64': ['ld-linux-x86-64.so.2'] });
+    const libc = detectLibc(proc, both);
+    expect(libc).toBeNull();
+    expect(resolveBinary(() => ({ path: '/bin/lintro' }), 'linux', 'x64', libc)).toBe(
+      '/bin/lintro'
+    );
+  });
+
+  it('refuses a musl runtime when no glibc loader is on the system', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/lib/ld-musl-aarch64.so.1'] });
+    const alpine = fakeFs({ '/lib': ['ld-musl-aarch64.so.1'] });
+    expect(detectLibc(proc, alpine)).toEqual({ family: 'musl' });
+  });
+
+  it('does not take a shared object merely named after musl for the musl loader', () => {
+    const proc = fakeProcess({ header: {}, sharedObjects: ['/opt/libmusl-helper.so'] });
+    expect(detectLibc(proc, noLoaders)).toBeNull();
+  });
+});
+
+describe('libcProblem', () => {
+  it('names musl and points at pip/uv and Docker', () => {
+    const message = libcProblem('linux', { family: 'musl' });
+    expect(message).toContain('musl');
+    expect(message).toContain('uv tool install lintro');
+    expect(message).toContain('pip install lintro');
+    expect(message).toContain('docker run');
+  });
+
+  it('reports a glibc older than the floor with both versions', () => {
+    const message = libcProblem('linux', { family: 'glibc', version: '2.35' });
+    expect(message).toContain(`glibc ${MIN_GLIBC_VERSION} or newer`);
+    expect(message).toContain('glibc 2.35');
+    expect(message).toContain('uv tool install lintro');
+  });
+
+  it('accepts a glibc at or above the floor', () => {
+    expect(libcProblem('linux', GLIBC_OK)).toBeNull();
+    expect(libcProblem('linux', { family: 'glibc', version: '2.41' })).toBeNull();
+  });
+
+  it('lets an unknown C library through', () => {
+    expect(libcProblem('linux', null)).toBeNull();
+  });
+
+  it('ignores the C library on other platforms', () => {
+    expect(libcProblem('darwin', { family: 'musl' })).toBeNull();
+  });
+});
+
 describe('resolveBinary', () => {
+  it('refuses musl before looking for the platform package', () => {
+    let required = false;
+    const fakeRequire = () => {
+      required = true;
+      return { path: 'x' };
+    };
+    expect(() => resolveBinary(fakeRequire, 'linux', 'x64', { family: 'musl' })).toThrow(/musl/);
+    expect(required).toBe(false);
+  });
+
+  it('refuses a glibc older than the floor on arm64 too', () => {
+    expect(() =>
+      resolveBinary(() => ({ path: 'x' }), 'linux', 'arm64', { family: 'glibc', version: '2.31' })
+    ).toThrow(/glibc 2\.31/);
+  });
+
+  it('does not run the Linux check for macOS', () => {
+    const result = resolveBinary(() => ({ path: '/mac/bin/lintro' }), 'darwin', 'arm64', {
+      family: 'musl',
+    });
+    expect(result).toBe('/mac/bin/lintro');
+  });
+
   it('returns the path exported by the resolved platform package', () => {
     const fakeRequire = (name) => {
       expect(name).toBe('@lgtm-hq/lintro-linux-x64');
       return { path: '/somewhere/node_modules/@lgtm-hq/lintro-linux-x64/bin/lintro' };
     };
-    const result = resolveBinary(fakeRequire, 'linux', 'x64');
+    const result = resolveBinary(fakeRequire, 'linux', 'x64', GLIBC_OK);
     expect(result).toBe('/somewhere/node_modules/@lgtm-hq/lintro-linux-x64/bin/lintro');
   });
 
@@ -105,7 +288,7 @@ describe('resolveBinary', () => {
   it('leaves the Intel hint off unsupported platforms that have none', () => {
     let message = '';
     try {
-      resolveBinary(() => ({ path: 'x' }), 'linux', 'riscv64');
+      resolveBinary(() => ({ path: 'x' }), 'linux', 'riscv64', GLIBC_OK);
     } catch (err) {
       message = err.message;
     }
@@ -129,7 +312,7 @@ describe('resolveBinary', () => {
   });
 
   it('mentions the cross-platform lockfile pitfall when not installed', () => {
-    expect(() => resolveBinary(moduleNotFoundRequire, 'linux', 'x64')).toThrow(
+    expect(() => resolveBinary(moduleNotFoundRequire, 'linux', 'x64', GLIBC_OK)).toThrow(
       /lockfile was generated on a different OS/
     );
   });
@@ -138,7 +321,7 @@ describe('resolveBinary', () => {
     const brokenPackageRequire = () => {
       throw new Error('boom from inside the platform package');
     };
-    expect(() => resolveBinary(brokenPackageRequire, 'linux', 'x64')).toThrow(
+    expect(() => resolveBinary(brokenPackageRequire, 'linux', 'x64', GLIBC_OK)).toThrow(
       /boom from inside the platform package/
     );
   });

@@ -16,6 +16,7 @@ import atexit
 import json
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from loguru import logger
 from lintro.config.lintro_config import LintroConfig
 from lintro.enums.config_format import ConfigFormat
 from lintro.enums.tool_name import ToolName
+from lintro.utils.planning import planning_session
 
 try:
     import yaml
@@ -173,6 +175,70 @@ def _cleanup_temp_files() -> None:
 atexit.register(_cleanup_temp_files)
 
 
+# The plugin option each enforced setting supersedes, per tool. The option's
+# own value is not passed while the setting is enforced.
+ENFORCE_OPTION_NAMES: dict[str, dict[str, str]] = {
+    "line_length": {"ruff": "line_length", "black": "line_length"},
+    "target_python": {
+        "ruff": "target_version",
+        "black": "target_version",
+        "mypy": "python_version",
+    },
+}
+
+
+@dataclass(frozen=True)
+class EnforcedOption:
+    """One ``enforce`` setting as a tool receives it on its command line.
+
+    Attributes:
+        setting: The ``enforce`` key, such as ``target_python``.
+        option: The plugin option it supersedes, such as ``target_version``.
+        flag: The command-line flag it is passed with.
+        value: The value passed, converted for the tool.
+    """
+
+    setting: str
+    option: str
+    flag: str
+    value: str
+
+
+def enforced_options(
+    tool_name: str,
+    lintro_config: LintroConfig,
+) -> list[EnforcedOption]:
+    """List the enforced settings a tool receives, as its argv carries them.
+
+    :func:`get_enforce_cli_args` builds the arguments from this list, and
+    ``lintro config explain`` reports the winning values from it (#3677).
+
+    Args:
+        tool_name: Name of the tool (e.g., "ruff", "black").
+        lintro_config: Lintro configuration.
+
+    Returns:
+        The enforced settings that apply to the tool, in argv order.
+    """
+    tool_lower = tool_name.lower()
+    enforce = lintro_config.enforce
+    values: list[tuple[str, object]] = [
+        ("line_length", enforce.line_length),
+        ("target_python", enforce.target_python),
+    ]
+    found: list[EnforcedOption] = []
+    for setting, raw in values:
+        flag = ENFORCE_CLI_FLAGS.get(setting, {}).get(tool_lower)
+        if raw is None or not flag:
+            continue
+        value = str(raw)
+        if setting == "target_python" and tool_lower == ToolName.MYPY.value:
+            value = _convert_python_version_for_mypy(value)
+        option = ENFORCE_OPTION_NAMES.get(setting, {}).get(tool_lower, setting)
+        found.append(EnforcedOption(setting, option, flag, value))
+    return found
+
+
 def get_enforce_cli_args(
     tool_name: str,
     lintro_config: LintroConfig,
@@ -190,34 +256,12 @@ def get_enforce_cli_args(
         list[str]: CLI arguments to inject (e.g., ["--line-length", "88"]).
     """
     args: list[str] = []
-    tool_lower = tool_name.lower()
-    enforce = lintro_config.enforce
-
-    # Inject line_length if set
-    if enforce.line_length is not None:
-        flag = ENFORCE_CLI_FLAGS.get("line_length", {}).get(tool_lower)
-        if flag:
-            args.extend([flag, str(enforce.line_length)])
-            logger.debug(
-                f"Injecting enforce.line_length={enforce.line_length} "
-                f"to {tool_name} as {flag}",
-            )
-
-    # Inject target_python if set
-    if enforce.target_python is not None:
-        flag = ENFORCE_CLI_FLAGS.get("target_python", {}).get(tool_lower)
-        if flag:
-            target_value = (
-                _convert_python_version_for_mypy(enforce.target_python)
-                if tool_lower == ToolName.MYPY.value
-                else enforce.target_python
-            )
-            args.extend([flag, target_value])
-            logger.debug(
-                f"Injecting enforce.target_python={target_value} "
-                f"to {tool_name} as {flag}",
-            )
-
+    for enforced in enforced_options(tool_name, lintro_config):
+        args.extend([enforced.flag, enforced.value])
+        logger.debug(
+            f"Injecting enforce.{enforced.setting}={enforced.value} "
+            f"to {tool_name} as {enforced.flag}",
+        )
     return args
 
 
@@ -233,11 +277,16 @@ def has_native_config(tool_name: str) -> bool:
     Returns:
         bool: True if a native config file exists.
     """
+    return find_native_config(tool_name) is not None
+
+
+def find_native_config(tool_name: str) -> Path | None:
+    """Return the native file that precludes fallback generation."""
     tool_lower = tool_name.lower()
     patterns = NATIVE_CONFIG_PATTERNS.get(tool_lower, [])
 
     if not patterns:
-        return False
+        return None
 
     # Search from current directory upward
     current = Path.cwd().resolve()
@@ -262,7 +311,7 @@ def has_native_config(tool_name: str) -> bool:
                 logger.debug(
                     f"Found native config for {tool_name}: {config_path}",
                 )
-                return True
+                return config_path
 
         # Move up one directory
         parent = current.parent
@@ -271,7 +320,7 @@ def has_native_config(tool_name: str) -> bool:
             break
         current = parent
 
-    return False
+    return None
 
 
 def generate_defaults_config(
@@ -358,12 +407,12 @@ def _transform_keys_for_native_config(
     return transformed
 
 
-def _write_defaults_config(
+def _render_defaults_config(
     defaults: dict[str, Any],
     tool_name: str,
     config_format: ConfigFormat,
-) -> Path:
-    """Write defaults configuration to a temporary file.
+) -> tuple[str, str]:
+    """Render the defaults config a tool is given, without writing it.
 
     Args:
         defaults: Default configuration dictionary.
@@ -371,7 +420,7 @@ def _write_defaults_config(
         config_format: Output format (json, yaml).
 
     Returns:
-        Path: Path to temporary config file.
+        The file suffix the tool requires and the file content.
 
     Raises:
         ImportError: If PyYAML is not installed and YAML format is requested.
@@ -388,14 +437,6 @@ def _write_defaults_config(
     else:
         suffix_map = {ConfigFormat.JSON: ".json", ConfigFormat.YAML: ".yaml"}
         suffix = suffix_map.get(config_format, ".json")
-
-    temp_fd, temp_path_str = tempfile.mkstemp(
-        prefix=f"lintro-{tool_name}-defaults-",
-        suffix=suffix,
-    )
-    os.close(temp_fd)
-    temp_path = Path(temp_path_str)
-    _temp_files.append(temp_path)
 
     # Transform keys to native format before writing
     native_defaults = _transform_keys_for_native_config(defaults, tool_lower)
@@ -415,6 +456,40 @@ def _write_defaults_config(
         content = yaml.dump(native_defaults, default_flow_style=False)
     else:
         content = json.dumps(native_defaults, indent=2)
+    return suffix, content
+
+
+def _write_defaults_config(
+    defaults: dict[str, Any],
+    tool_name: str,
+    config_format: ConfigFormat,
+) -> Path:
+    """Write defaults configuration to a temporary file.
+
+    Inside ``lintro config explain``'s read-only planning nothing is written:
+    the content is recorded on the planning session and its placeholder is
+    returned in place of a path (#3677).
+
+    Args:
+        defaults: Default configuration dictionary.
+        tool_name: Name of the tool.
+        config_format: Output format (json, yaml).
+
+    Returns:
+        Path: Path to temporary config file, or the planning placeholder.
+    """
+    suffix, content = _render_defaults_config(defaults, tool_name, config_format)
+    session = planning_session()
+    if session is not None:
+        return Path(session.generate(tool_name.lower(), suffix, content).placeholder)
+
+    temp_fd, temp_path_str = tempfile.mkstemp(
+        prefix=f"lintro-{tool_name}-defaults-",
+        suffix=suffix,
+    )
+    os.close(temp_fd)
+    temp_path = Path(temp_path_str)
+    _temp_files.append(temp_path)
 
     temp_path.write_text(content, encoding="utf-8")
     logger.debug(f"Generated defaults config for {tool_name}: {temp_path}")

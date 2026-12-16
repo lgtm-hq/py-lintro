@@ -28,10 +28,18 @@ from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.parsers.pylint.pylint_parser import parse_pylint_output
-from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.parsers.pylint.pylint_parser import PylintReport, parse_pylint_report
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.core.incomplete_run import (
+    incomplete_run_result,
+    malformed_report_reason,
+    tool_message_excerpt,
+)
+from lintro.tools.pylint.completeness import incomplete_reason, unreadable_paths
+from lintro.utils.duplicate_code import resolve_duplicate_code_baseline
+from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
 # pylint walks the full AST of every module and the similarity checker compares
@@ -78,10 +86,11 @@ PYLINT_NOTHING_TO_LINT: str = "No files to lint"
 #: ``tox.ini``.
 _INI_SECTION_PREFIX: str = "[pylint"
 
-#: ``ToolResult.metadata`` marker set only on a result built from a real pylint
-#: report. The duplicate-code gate (``lintro/utils/duplicate_code.py``) requires
-#: it before it reports a verdict, so a run that analysed nothing — no matching
-#: files, or none under ``include`` — cannot be read as "no duplication".
+#: ``ToolResult.metadata`` marker set only on a result built from a complete
+#: pylint report. The duplicate-code gate (``lintro/utils/duplicate_code.py``)
+#: requires it before it reports a verdict, so a run that analysed nothing — no
+#: matching files, or none under ``include`` — or stopped short (a fatal
+#: message, a crash, a usage error) cannot be read as "no new duplication".
 PYLINT_ANALYSED_METADATA_KEY: str = "pylint_analysed"
 
 #: Message shown when every discovered file was filtered out by ``include``.
@@ -300,6 +309,14 @@ class PylintPlugin(BaseToolPlugin):
                 "include": None,
             },
             default_timeout=PYLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "disable": RULE,
+                "enable": RULE,
+                "include": RUN.because(
+                    "scopes pylint's files and the duplicate-code gate",
+                ),
+            },
         )
 
     def set_options(
@@ -321,10 +338,8 @@ class PylintPlugin(BaseToolPlugin):
             include: Path prefixes the run is scoped to. Only discovered files
                 under one of them are analysed; everything else is dropped
                 before pylint is invoked. Unset means every discovered file.
-            **kwargs: Other tool options (e.g. ``timeout``). Keys owned by the
-                duplicate-code gate (``duplicate_code_baseline``) are accepted
-                and ignored here: they configure
-                ``lintro/utils/duplicate_code.py``, not the pylint command.
+            **kwargs: Other options, including ``timeout`` and the optional
+                ``duplicate_code_baseline`` that selects serial execution.
         """
         options: dict[str, Any] = {
             "disable": disable,
@@ -366,7 +381,7 @@ class PylintPlugin(BaseToolPlugin):
         cmd: list[str] = self._get_executable_command("pylint")
         cmd.append(f"--output-format={PYLINT_OUTPUT_FORMAT}")
         if config_path is not None:
-            cmd.extend(["--rcfile", str(config_path)])
+            cmd.extend(["--rcfile", option_safe_path(str(config_path))])
 
         # The ``--flag=value`` form is required, not cosmetic: pylint's
         # disable/enable actions treat a space-separated value as a usage
@@ -378,6 +393,12 @@ class PylintPlugin(BaseToolPlugin):
         enable = _format_message_list(self.options.get("enable"))
         if enable:
             cmd.append(f"--enable={enable}")
+
+        # The gate judges this report without rerunning pylint. Keep its
+        # cross-file comparison independent of worker assignment (#2368).
+        # Put the flag last so it wins over earlier flags and the rcfile.
+        if resolve_duplicate_code_baseline(config=self.options) is not None:
+            cmd.append("--jobs=1")
 
         cmd.extend(files)
         return cmd
@@ -447,23 +468,16 @@ class PylintPlugin(BaseToolPlugin):
                 name=self.definition.name,
             )
 
-        handed = set(files)
-        # pylint was handed only the files left after ``include`` (#3578).
-        self._record_checked(
-            path
-            for path, rel in zip(ctx.files, ctx.rel_files, strict=True)
-            if rel in handed
-        )
         stdout = (result.stdout or "").strip()
         stderr = (result.stderr or "").strip()
         if stderr:
             logger.debug(f"[pylint] stderr: {stderr[:500]}")
 
         if not stdout.startswith("{"):
-            # pylint prints usage errors (a bad rcfile, an unknown message id)
-            # to stderr with no report at all. A report is always JSON, so
-            # non-JSON plus a non-zero exit is an execution failure, while
-            # non-JSON with a zero exit is informational and clean.
+            # The json2 reporter prints a report on every finished run, even a
+            # clean one. Without one, pylint either had nothing to lint or did
+            # not finish: a usage error (a bad rcfile, an unknown option)
+            # goes to stderr with status 32, a crash prints a traceback.
             if PYLINT_NOTHING_TO_LINT in stdout or PYLINT_NOTHING_TO_LINT in stderr:
                 # pylint exits 32 here even though nothing went wrong, so this
                 # has to be recognised before the exit code is consulted. The
@@ -475,49 +489,102 @@ class PylintPlugin(BaseToolPlugin):
                     name=self.definition.name,
                     output=None,
                 )
-            if result.returncode != 0:
-                return ToolResult.from_outcome(
-                    ToolOutcome(execution=Checked(success=False)),
-                    name=self.definition.name,
-                    output=stderr or stdout or "pylint failed with no output",
-                )
-            logger.debug(f"[pylint] Non-report output treated as clean: {stdout!r}")
-            return ToolResult.from_outcome(
-                ToolOutcome(execution=Checked(success=True, inspected_files=True)),
+            return incomplete_run_result(
                 name=self.definition.name,
-                output=None,
+                reason=(
+                    f"pylint exited with status {result.returncode} and printed "
+                    f"no report: {tool_message_excerpt(stderr or stdout)}"
+                ),
+                cwd=ctx.cwd,
             )
 
         try:
-            issues = parse_pylint_output(output=stdout)
+            report = parse_pylint_report(output=stdout)
         except json.JSONDecodeError as exc:
             # Unreadable output must never be reported as a clean pass.
             logger.error(f"Failed to parse pylint output: {exc}")
-            return ToolResult.from_outcome(
-                ToolOutcome(execution=Checked(success=False)),
+            return incomplete_run_result(
                 name=self.definition.name,
-                output=stdout,
-                parse_failures_count=1,
+                reason=malformed_report_reason("pylint", 1),
+                parse_failures=1,
+                cwd=ctx.cwd,
             )
 
-        # Honour pylint's native verdict, including fail-under. A failed score
-        # uses msg_status or 1 in current pylint, not a dedicated status bit;
-        # status 16 is also used for convention messages. Let pylint resolve
-        # its own gate/configuration rather than guessing the cause from bits.
-        output = None
-        if result.returncode != 0 and not issues:
-            output = (
-                f"pylint exited with status {result.returncode} without reporting "
-                "any issues. Check the native pylint configuration "
-                "(including fail-under)."
-            )
+        return self._result_from_report(
+            ctx=ctx,
+            files=files,
+            returncode=result.returncode,
+            report=report,
+            stderr=stderr,
+        )
+
+    def _result_from_report(
+        self,
+        *,
+        ctx: PreparedExecution,
+        files: list[str],
+        returncode: int,
+        report: PylintReport,
+        stderr: str,
+    ) -> ToolResult:
+        """Turn a parsed json2 report into a complete or incomplete result.
+
+        Args:
+            ctx: Prepared execution inputs.
+            files: Relative paths pylint was handed.
+            returncode: pylint's exit status.
+            report: The parsed json2 report.
+            stderr: What pylint printed to standard error.
+
+        Returns:
+            A complete result only when pylint finished and analysed every
+            handed file; otherwise an incomplete run keeping the findings.
+        """
+        handed_names = set(files)
+        handed = [
+            (path, rel)
+            for path, rel in zip(ctx.files, ctx.rel_files, strict=True)
+            if rel in handed_names
+        ]
+        issues = report.issues
+        reason = incomplete_reason(
+            returncode=returncode,
+            report=report,
+            stderr=stderr,
+            unreadable=unreadable_paths(handed),
+        )
+        if reason is not None:
+            # Keep what pylint did report, but certify nothing: no clean files,
+            # no complete findings, and no duplicate-code verdict.
             if stderr:
-                output += f"\n{stderr}"
+                reason += f"\n{tool_message_excerpt(stderr)}"
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=reason,
+                issues=issues,
+                parse_failures=report.dropped or None,
+                cwd=ctx.cwd,
+            )
 
+        # pylint finished over the files left after ``include`` (#3578).
+        self._record_checked(path for path, _rel in handed)
+        # pylint finished, analysed every handed file, and every finding bit
+        # in its status is explained by a parsed message or a native gate. A
+        # zero status with findings is pylint's own pass (exit-zero, or a met
+        # fail-under); the findings still fail the check, as in most tools. A
+        # non-zero status is never turned green: a fail-under gate with no
+        # findings stays a failure, with nothing to acknowledge.
+        output = None
+        if returncode != 0 and not issues:
+            output = (
+                f"pylint exited with status {returncode}: its score "
+                f"{report.score} failed the native fail-under gate. There are "
+                "no findings to acknowledge."
+            )
         return ToolResult.from_outcome(
             ToolOutcome(
                 execution=Checked(
-                    success=result.returncode == 0 and (not issues),
+                    success=returncode == 0 and not issues,
                     inspected_files=True,
                 ),
                 issues_count=len(issues),
@@ -525,7 +592,11 @@ class PylintPlugin(BaseToolPlugin):
             name=self.definition.name,
             output=output,
             issues=issues,
+            findings_complete=True,
             metadata={PYLINT_ANALYSED_METADATA_KEY: True},
+            # json2 ``path`` is relative to the directory pylint ran in, which
+            # baseline fingerprints need to resolve it.
+            cwd=ctx.cwd,
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:

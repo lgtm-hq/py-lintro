@@ -624,7 +624,7 @@ def test_dogfood_lint_callers_carry_no_githubapp_grant(job_id: str) -> None:
     job_with = docker_ci["jobs"][job_id]["with"]
     allowed = set(str(job_with["allowed-endpoints"]).split())
 
-    assert_that(job_with["egress-policy"]).is_equal_to("audit")
+    assert_that(job_with["egress-policy"]).is_equal_to("block")
     assert_that(job_with["allowed-endpoints-mode"]).is_equal_to("append")
     for endpoint in allowed:
         assert_that(endpoint.lower()).described_as(endpoint).does_not_contain(

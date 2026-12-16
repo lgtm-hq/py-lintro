@@ -22,6 +22,14 @@ class InstallOutcome(StrEnum):
             ``node_modules/.bin`` binary).
         STILL_OUTDATED: Command succeeded and the tool is discoverable, but
             the probed version is still below ``min_version``.
+        REFUSED: Command succeeded, but the version found afterwards is on
+            the tool's known-bad list, or could not be read after replacing
+            a known-bad release, so ``lintro check`` would still refuse it
+            (#3567).
+        INCOMPLETE: Command succeeded and the tool is discoverable, but a
+            companion package is still missing or at a version the target
+            does not allow, or the tool is still outside the project's own
+            pin (#3644).
         FAILED: Command ran and exited non-zero (or could not be launched).
         TIMED_OUT: Command exceeded the install timeout.
         MANUAL_BLOCKED: No executable command exists in this environment.
@@ -30,6 +38,8 @@ class InstallOutcome(StrEnum):
     SUCCESS = auto()
     NOT_DISCOVERABLE = auto()
     STILL_OUTDATED = auto()
+    REFUSED = auto()
+    INCOMPLETE = auto()
     FAILED = auto()
     TIMED_OUT = auto()
     MANUAL_BLOCKED = auto()
@@ -48,9 +58,11 @@ class InstallOutcome(StrEnum):
         """Whether re-running the same command could still succeed.
 
         Only a timeout is worth retrying. A failed command, a blocked manual
-        step, an install that left the tool undiscoverable, and an upgrade
-        that left the version below ``min_version`` all reproduce identically,
-        so none of them may be re-emitted as a quick fix.
+        step, an install that left the tool undiscoverable or its companions
+        out of place, an upgrade that left the version below ``min_version``,
+        and a replacement that left a refused release all reproduce
+        identically, so none of them may be
+        re-emitted as a quick fix.
 
         Returns:
             True when retrying the identical command is meaningful.
@@ -71,6 +83,8 @@ _LABELS: dict[InstallOutcome, str] = {
     InstallOutcome.SUCCESS: "OK",
     InstallOutcome.NOT_DISCOVERABLE: "PATH",
     InstallOutcome.STILL_OUTDATED: "STALE",
+    InstallOutcome.REFUSED: "REFUSED",
+    InstallOutcome.INCOMPLETE: "PARTIAL",
     InstallOutcome.FAILED: "FAIL",
     InstallOutcome.TIMED_OUT: "TIMEOUT",
     InstallOutcome.MANUAL_BLOCKED: "MANUAL",

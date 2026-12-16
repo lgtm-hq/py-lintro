@@ -45,7 +45,8 @@
       "outside_diff": 0,
       "reanchored": 0,
       "unanchored": 0,
-      "occurrences_dropped": 0
+      "occurrences_dropped": 0,
+      "scrubbed_line": []
     },
     "timings": null,
     "generated_questions": [],
@@ -70,6 +71,7 @@
     "verification": {
       "enabled": false,
       "selected": 0,
+      "cut": [],
       "confirmed": 0,
       "refuted": 0,
       "downgraded": 0,
@@ -92,7 +94,15 @@
     "shadow_price_model": "",
     "cost_reported": false,
     "lint_facts_note": "",
-    "diff_source": "git"
+    "diff_source": "git",
+    "scrubbed_files": [
+      {
+        "path": "src/auth/session.py",
+        "redactions": 1
+      }
+    ],
+    "cli_isolation": "",
+    "agent_config_changes": []
   },
   "summary": "",
   "findings": [

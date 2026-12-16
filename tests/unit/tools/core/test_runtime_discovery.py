@@ -79,7 +79,7 @@ def test_discover_tool_unavailable() -> None:
 
         assert_that(result.name).is_equal_to("nonexistent")
         assert_that(result.available).is_false()
-        assert_that(result.error_message).contains("not found in PATH")
+        assert_that(result.error_message).is_not_none().contains("not found in PATH")
 
 
 def test_discover_tool_handles_timeout() -> None:

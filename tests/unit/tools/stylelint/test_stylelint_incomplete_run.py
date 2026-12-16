@@ -105,7 +105,9 @@ def test_check_malformed_report_keeps_findings_without_inspection(
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_equal_to(1)
     assert_that(result.issues).extracting("code").is_equal_to(["color-hex-length"])
-    assert_that(result.output).contains("could not be fully parsed").does_not_contain(
+    assert_that(result.output).is_not_none().contains(
+        "could not be fully parsed",
+    ).does_not_contain(
         "oops",
     )
 

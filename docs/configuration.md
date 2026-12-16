@@ -1,5 +1,8 @@
 # Configuration Guide
 
+What a tool checks goes in its own config. Whether and how Lintro runs it goes in
+`.lintro-config.yaml` under `tools.<name>`.
+
 This guide covers all configuration options for Lintro and the underlying tools it
 integrates. Learn how to customize behavior, set tool-specific options, and optimize
 Lintro for your project.
@@ -34,6 +37,18 @@ configure specific commands rather than tool resolution.
    injected as CLI arguments to ensure consistency
 3. **`defaults` provide fallbacks** - Only used when a tool has no native config file
 4. **Simple and transparent** - Users know exactly which config is used
+
+### YAML merge precedence
+
+With `<<: [*first, *second]`, keys in `first` take precedence over keys in `second`.
+Local keys override both. Lintro applies this on every PyYAML version. yamllint reads
+its own config with the installed PyYAML, so on PyYAML 6.0.4 it resolves a merge
+sequence whose mappings share a key of two or more characters the other way round, until
+PyYAML releases its fix.
+
+For duplicate local keys, the last value wins. YAML 1.1 rules still apply. For example,
+`yes` and `off` are booleans, `012` is octal, and `null` and `~` both mean null. Quote
+these values to keep them as strings.
 
 ### Section Types and Null Values
 
@@ -127,6 +142,14 @@ The configuration system works in a specific order:
      `skipped: false` and `success: true`; use `status` or `unavailable` to detect that
      it did not run. Runtime capabilities include `supports_stdin`: `true`/`false` when
      declared by the tool definition, or `null` when unspecified.
+   - `exit_code_detail`: When `true`, `lintro check` exits `3` when at least one tool
+     produced no usable verdict (execution failure, timeout, blocking incomplete
+     findings, or an unavailable tool under strict mode), `1` for findings only and `0`
+     for a pass; `3` wins over `1`. A bad invocation (an invalid `--tools` value, a
+     config that fails validation or a named baseline file that cannot be loaded) exits
+     `2`. The `--exit-code-detail` flag on `chk` sets it for one run and wins over this
+     key; a config that fails to load cannot turn it on. Default `false` keeps the 0/1
+     contract. See [Exit codes](guides/exit-codes.md).
    - `version_check_timeout`: Seconds one tool version probe (`<tool> --version`) may
      run (default: `30`, minimum `1`). A probe that times out is retried once with
      double the budget, capped at `120` seconds; a budget already at or above `120` is
@@ -137,6 +160,16 @@ The configuration system works in a specific order:
      `probe_seconds`, the wall-clock time both attempts took. That is distinct from
      `probe_failure: binary_missing`, which is reported only when launching the probe
      fails with "file not found" (or a tool without a version probe is not on PATH).
+   - `profile`: When `true`, `chk` and `fmt` render the per-tool performance profile and
+     add the `profile` block to JSON output, exactly as `--profile` does (default:
+     `false`). Use it where you cannot add a flag, such as a CI wrapper that builds the
+     command line itself. Precedence, highest first: the `--profile` flag (it can only
+     turn the profile on), the `LINTRO_PROFILE` environment variable (`1`/`true`/`yes`/
+     `on` or `0`/`false`/`no`/`off`; an unrecognised value is ignored with a warning),
+     then this key. This key must be a real YAML boolean (`true` or `false`); `1`,
+     `"false"` and other non-boolean values fail config validation. The profile is
+     diagnostic only: it never changes the exit code, and if building it fails the run
+     logs a warning and carries on without it.
 
 2. **Enforce Tier** - Cross-cutting settings injected as CLI flags
    - These settings override native configs via CLI arguments
@@ -150,13 +183,24 @@ The configuration system works in a specific order:
    - Example: If `.prettierrc` doesn't exist, use `defaults.prettier`
    - Generated as temporary config files when needed
 
-4. **Tools Tier** - Per-tool enable/disable, config metadata, and auto-install
+4. **Tools Tier** - Per-tool enable/disable and auto-install
    - `enabled`: Whether the tool is enabled
-   - `config_source`: Parsed and displayed metadata only in 0.180.34; no execution
-     consumer uses this field to select a native configuration file. Use native
-     discovery or an explicitly documented per-wrapper option instead.
    - `auto_install`: Per-tool auto-install override (`true`/`false`/omit to inherit
      global)
+   - Each tool finds its native config file itself. There is no cross-tool key for
+     choosing one; see the migration note below.
+
+   **Migration: `tools.<name>.config_source` is retired.** The key was shown by
+   `lintro config` but never changed which config file a tool loaded. Lintro now ignores
+   it, never passes it to the tool, and prints one warning per affected tool on stderr.
+   To pick a config file, use the tool's own option instead, for example `config_file`
+   for yamllint and mypy, `config` for semgrep or stylelint, `configfile` for bandit,
+   `ruleset` for spectral and `project` for tsc. Each of these is a run option, so set
+   it as `tools.<name>.<option>`. For tools without such an option, remove the key and
+   use native config discovery where the tool supports it; some, such as pip-audit, have
+   no native config file. Lintro never turns `config_source` into the tool's own option,
+   and a selector you set stays as written. The top-level `config_source` in
+   `lintro config`, which says where lintro's own settings came from, is unchanged.
 
 5. **AI Tier** - AI-powered summaries and fix suggestions (opt-in)
    - `enabled`: Master switch (default: `false`); `lint` and `review` are separate
@@ -310,8 +354,11 @@ defaults:
   yamllint:
     extends: default
 
-# Tier 4: TOOLS - Per-tool enable/disable, config metadata, and auto-install
+# Tier 4: TOOLS - Per-tool settings and run options
 tools:
+  semgrep:
+    jobs: 2
+    timeout: 120
   ruff:
     enabled: true
   prettier:
@@ -325,6 +372,88 @@ Each `tools.<name>` value must be a mapping (`ruff: {}` or `ruff: {enabled: true
 boolean (`ruff: true` / `ruff: false`). A bare `tools.ruff:` is YAML null and is
 rejected by `check`, `format`, and `config show` with exit 1. Use
 `lintro config validate` for a structured report.
+
+### Run options and rules
+
+Every option a tool plugin accepts is classified, and the classification decides where
+it belongs. The per-tool tables in [Per-Tool Options](tool-options.md) are generated
+from it.
+
+| Kind                     | What it is                                       | Where it goes              |
+| ------------------------ | ------------------------------------------------ | -------------------------- |
+| run                      | Whether and how Lintro runs the tool             | `tools.<name>` in YAML     |
+| rule                     | What the tool checks or formats                  | The tool's own config file |
+| rule-without-native-home | A rule the tool cannot read from any config file | `tools.<name>` in YAML     |
+
+Run options include timeouts, parallelism, file scope, output, the rule source to load
+(`config`, `config_file`, `configfile`, `ruleset`, `project`, `tsconfig`, semgrep's
+`rule_packs`) and failure policy. A severity or confidence threshold that decides which
+findings are reported is Lintro's gating policy, so it is a run option too (`severity`
+for semgrep, bandit and shellcheck, `min_alert_level` for vale). A rule list such as
+ruff's `select` or hadolint's `ignore` is a rule. pip-audit's `ignore_vulns`, cppcheck's
+options, dotenv-linter's `skip_checks` and semgrep's `exclude_rule` are rules without a
+native home.
+
+Every tool accepts a process `timeout` from 1 to 86,400 seconds (24 hours) in YAML,
+except pytest.
+
+Some run options are not read from `tools.<name>`, because a value there would be
+overwritten, ignored or unsafe. A key set there anyway produces a warning that says why
+and what to use instead. [Per-Tool Options](tool-options.md) marks each one "Not
+`tools.<name>`":
+
+- pytest's `timeout` also sets pytest-timeout's limit for each test; pass
+  `--tool-options pytest:timeout=N`.
+- pytest's inspection modes (`collect_only`, `list_plugins`, `check_plugins`,
+  `list_fixtures`, `fixture_info`, `list_markers`, `parametrize_help`) replace the test
+  run. A checked-in value would make every `lintro test` exit 0 without running a test,
+  so use the `lintro test` flags such as `--collect-only`. `required_plugins` is read
+  only by `--check-plugins`.
+- pytest's `capture`, `markers`, `keywords`, `exitfirst` and `last_failed` are accepted
+  but never passed to pytest.
+- `include_venv` for oxlint and oxfmt is set for every tool by `--include-venv`, which
+  overwrites a per-tool value.
+- hadolint's `format` stays `tty`, the only output Lintro parses.
+- hadolint's `failure_threshold` and `no_fail`, and yamllint's `strict`, only change the
+  tool's exit code. Lintro fails the run on any finding it parses, so they change
+  nothing.
+- commitlint's `message_from`: Lintro reads stdin before it loads `.lintro-config.yaml`.
+- bandit's `quiet`: Lintro passes `-q` unless `verbose` is set.
+- idiom-review's `enabled`: `tools.idiom-review.enabled` is Lintro's own switch for
+  running the tool. Opt in with `--tool-options idiom-review:enabled=true`.
+
+Semgrep's `rule_packs` has the same name as the reserved key, and
+`tools.semgrep.rule_packs` sets it.
+
+The example above passes `--jobs 2` to Semgrep and gives the process 120 seconds to
+finish. Use `rule_timeout` for the limit per rule per file. `metrics: off` fails the run
+whenever the registry `auto` ruleset is in effect, because Semgrep fetches it only with
+metrics enabled; set `config` to a ruleset or rule file next to it. For typos'
+`fix_code`, see [what `lintro format` writes](#what-lintro-format-writes).
+
+For each run option, Lintro uses the first valid setting in this order.
+
+1. `--tool-options`
+2. The project's `.lintro-config.yaml`
+3. `[tool.lintro.<name>]` in the project's `pyproject.toml`
+4. The user-level global YAML config
+5. The plugin default
+
+An invalid YAML value warns and falls back to the next tier. For example, global
+`tools.semgrep.jobs: 5` supplies a default across projects. A project with `jobs = 3` in
+`[tool.lintro.semgrep]` uses three workers, and adding `jobs: 2` under `tools.semgrep`
+in its project YAML selects two.
+
+A rule under `tools.<name>` is not applied. The warning names the tool's own config
+file. `--tool-options` and `[tool.lintro.<name>]` still apply rules until #1745 removes
+them from Lintro's configuration. On each run, `chk` and `fmt` group warnings about
+ignored, unknown, deprecated and invalid settings for selected tools into one line. The
+warnings identify the source file and leave the exit code unchanged. JSON output lists
+findings under `diagnostics`. Run `lintro config validate` to check all configured
+tools, including global settings, and
+[`lintro config explain <tool>`](#explaining-one-tool-lintro-config-explain) to see
+which value won for one tool and where it was set. Validation and JSON also note when
+project YAML overrides TOML, unless a command-line option supersedes both.
 
 ### Configuration Report Command
 
@@ -345,8 +474,209 @@ The config command shows:
 
 - **Enforce settings**: Central `line_length`, `target_python`
 - **Tool execution order**: Derived from each tool's declared claims
-- **Per-tool configuration**: Whether enabled, native config found
+- **Config source**: Where lintro's own settings came from (`config_source` in `--json`)
+- **Per-tool configuration**: Whether enabled, sync status and effective line length
 - **Defaults applied**: Which tools are using fallback defaults
+
+### Explaining One Tool: `lintro config explain`
+
+`lintro config explain <tool>` shows what a `lintro check` run applies to one tool, and
+where each value came from:
+
+```bash
+# Explain ruff as `lintro check .` applies it
+lintro config explain ruff
+
+# For one directory or file, with command-line overrides included
+lintro config explain semgrep --path src --tool-options semgrep:jobs=4
+
+# Machine-readable output (`--json` is the same as `--output json`)
+lintro config explain prettier --output json
+```
+
+The report is built by the code a run uses, not by a copy of it. Lintro loads the
+configuration, selects tools as `lintro check` does, filters `--tool-options` as a run
+does, configures the tool with the run's own configuration function and asks the plugin
+for the command lines its check builds. Explaining starts no process and writes no file:
+the version check is skipped (the report says so), tool probes are read from the
+snapshot cache and never run, the cache is not updated, and a config Lintro would
+generate is shown instead of written. When the Ruff/Black formatting decision needs a
+probe of Black that is not cached, the report says the decision is unconfirmed and shows
+Ruff's `format` and `format_check` as configured; running `lintro check` once caches the
+probe. It shows:
+
+- **The Lintro config file** the run selected, the user-level file if one was loaded,
+  and the `pyproject.toml` whose `[tool.lintro]` tables still apply.
+- **Selection**: whether a default run selects the tool. A tool a default run leaves out
+  is explained as `lintro check --tools <tool>` selects it, and the report says so. A
+  tool that `--tools <tool>` skips too, such as one with `enabled: false`, gets no
+  command line: the status is `not-run` with the skip reason.
+- **Effective options**: every option the tool gets, its value, its kind (`run`, `rule`
+  or `rule-without-native-home`, from [Per-Tool Options](tool-options.md)) and its
+  source. An `enforce` setting passed on the command line is the effective value of the
+  option it supersedes (`enforce.target_python` for Ruff's `target_version`). A
+  `timeout` the run rejects (not a finite number above 0) shows the plugin default the
+  run uses instead.
+- **Overridden requests**: values that were asked for but lost, such as
+  `--tool-options ruff:line_length=99` under `enforce.line_length: 80`, with what won.
+- **Ignored keys**: every key the run does not apply, with the reason a run prints as a
+  warning: a rule under `tools.<name>`, an unknown or retired key, an invalid value, a
+  rejected timeout, or a reserved `--tool-options` key that `lintro check` drops.
+- **Native config**: the tool's own config file, named only when a command line Lintro
+  built passes it to the tool. When the tool finds its config itself, or no command line
+  was built, the report says so and names no file.
+- **Command line**: each command the check runs, its working directory and the files it
+  is handed, one command per batch when Semgrep splits its files.
+
+Every URL in the output, in log lines and in errors is shown by scheme and host only,
+whether it is an option value, a mapping key, part of a message, or inside a generated
+config, so credentials in a rule URL or a rejected value are never printed.
+
+Each option's source is one of these kinds:
+
+| Source kind      | Meaning                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------- |
+| `cli`            | `--tool-options <tool>:<key>=…`                                                                      |
+| `lintro-config`  | A `tools.<tool>.<key>` or `enforce.<key>` key; `file` names the file that set it                     |
+| `pyproject`      | `[tool.lintro.<tool>]` or `[tool.lintro]` in `pyproject.toml`, spelled as written                    |
+| `native-config`  | A tool's own setting Lintro reads, such as `[tool.ruff] line-length`                                 |
+| `run`            | Set by the run itself: a global flag, the auto-install setting or the Ruff/Black formatting decision |
+| `plugin-default` | Nothing set it, or the run rejected the value that did                                               |
+
+The native config status is one of:
+
+| Status           | Meaning                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `selected`       | The command line passes the file; `path` is what is loaded                                                             |
+| `generated`      | A run writes the file from `defaults.<tool>`; `generated` holds its content                                            |
+| `none`           | The command line passes no config file, for example Semgrep's registry default                                         |
+| `tool-discovery` | The tool finds its own config; Lintro has not resolved it, so no path                                                  |
+| `unresolved`     | No command line was built (the tool would be skipped, or its plugin does not expose its argv), so nothing is confirmed |
+
+When the plugin's config selector option (`config`, `config_file`, `project` …) is set,
+`native_config.requested` names it. It is a request: only a `selected` status confirms
+the tool loads that file.
+
+A `generated` config is never written while explaining. The command line holds
+`native_config.generated.placeholder` where a run passes the file's path. To replay the
+command, write `native_config.generated.content` to a file whose name ends in
+`native_config.generated.suffix` and put its path in place of the placeholder. When
+`native_config.generated.redacted` is true, a URL in the content was shortened, so the
+content cannot be replayed as shown; the full value is in `defaults.<tool>`.
+
+The command line status is `resolved` when the plugin built it with the code its check
+runs (ruff, semgrep and prettier today). It is `not-run` when the check would stop first
+(no files, every file a symlink Semgrep refuses, an option error), and `not-exposed` for
+a plugin that does not report its command line yet; both give the reason in `detail`.
+For a plugin that does not expose it, `lintro check --tools <tool> --debug` logs the
+command line.
+
+The command reads `.lintro-config.yaml` from the current directory, as `lintro check`
+does. It exits 1 for an unknown tool, a path that does not exist, or a configuration the
+run would reject.
+
+#### `config explain` JSON schema
+
+`--output json` prints one strict JSON object (no `NaN` or `Infinity`; a non-finite
+value is printed as text). `schema_version` changes only when a field is removed,
+renamed or changes meaning; new fields can be added without a change.
+
+```json
+{
+  "schema_version": 1,
+  "tool": "semgrep",
+  "path": "src",
+  "config": {
+    "file": "/repo/.lintro-config.yaml",
+    "global_file": null,
+    "pyproject": "/repo/pyproject.toml"
+  },
+  "selection": { "selected": true, "detail": null },
+  "options": [
+    {
+      "name": "jobs",
+      "value": 2,
+      "kind": "run",
+      "source": {
+        "kind": "lintro-config",
+        "file": "/repo/.lintro-config.yaml",
+        "key": "tools.semgrep.jobs",
+        "text": "/repo/.lintro-config.yaml: tools.semgrep.jobs"
+      }
+    }
+  ],
+  "overridden": [],
+  "ignored": [
+    {
+      "code": "unknown_option",
+      "location": "tools.semgrep.jbos",
+      "message": "unknown option (/repo/.lintro-config.yaml)",
+      "suggestion": "jobs"
+    }
+  ],
+  "native_config": {
+    "status": "selected",
+    "path": ".semgrep.yml",
+    "detail": "Passed with --config, from the repository's Semgrep config in the directory Semgrep runs from.",
+    "requested": null,
+    "generated": null
+  },
+  "command": {
+    "status": "resolved",
+    "detail": null,
+    "commands": [
+      {
+        "argv": [
+          "semgrep",
+          "scan",
+          "--json",
+          "--config",
+          ".semgrep.yml",
+          "--jobs",
+          "2",
+          "app.py"
+        ],
+        "files": ["app.py"],
+        "cwd": "/repo/src"
+      }
+    ],
+    "notes": [
+      "Explain runs no tool, so it has not checked that semgrep is installed and new enough; a run skips it if not."
+    ]
+  }
+}
+```
+
+| Field                      | Type            | Meaning                                                                                                                 |
+| -------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `schema_version`           | integer         | `1`                                                                                                                     |
+| `tool`                     | string          | Registered tool name                                                                                                    |
+| `path`                     | string          | The `--path` explained                                                                                                  |
+| `config.file`              | string or null  | Project Lintro config file selected                                                                                     |
+| `config.global_file`       | string or null  | User-level `.lintro-config.yaml`, if loaded                                                                             |
+| `config.pyproject`         | string or null  | `pyproject.toml` whose `[tool.lintro]` tables apply                                                                     |
+| `selection.selected`       | boolean         | Whether a default `lintro check` selects the tool                                                                       |
+| `selection.detail`         | string or null  | Why not, and which selection was explained instead                                                                      |
+| `options[].name`           | string          | Plugin option name; options are sorted by name                                                                          |
+| `options[].value`          | any JSON value  | Value the tool gets                                                                                                     |
+| `options[].kind`           | string or null  | `run`, `rule`, `rule-without-native-home`, or null when unclassified                                                    |
+| `options[].source.kind`    | string          | A source kind from the table above                                                                                      |
+| `options[].source.file`    | string or null  | File holding the value                                                                                                  |
+| `options[].source.key`     | string or null  | Key or flag that set it; null for `plugin-default`                                                                      |
+| `options[].source.text`    | string          | The source as the text output shows it                                                                                  |
+| `overridden[]`             | array           | Requests that lost: `name`, `value`, `source`, `overridden_by` (sources)                                                |
+| `ignored[]`                | array           | Diagnostics: `code`, `location`, `message`, optional `suggestion`; `code` is a run diagnostic code or `reserved_option` |
+| `native_config.status`     | string          | A status from the table above                                                                                           |
+| `native_config.path`       | string or null  | Set only for `selected`                                                                                                 |
+| `native_config.detail`     | string          | What decided it                                                                                                         |
+| `native_config.requested`  | object or null  | `option`, `value`, `source` of a set config selector; not a confirmation                                                |
+| `native_config.generated`  | object or null  | For `generated`: `placeholder`, `suffix`, `content`, and `redacted` (true when URLs in `content` were shortened)        |
+| `command.status`           | string          | `resolved`, `not-run` or `not-exposed`                                                                                  |
+| `command.detail`           | string or null  | Why there is no command line, when there is none                                                                        |
+| `command.commands[].argv`  | array of string | Full command line, file operands included; one entry per batch                                                          |
+| `command.commands[].files` | array of string | The file operands, relative to `cwd`                                                                                    |
+| `command.commands[].cwd`   | string or null  | Directory the command runs from                                                                                         |
+| `command.notes`            | array of string | Further facts about the plan                                                                                            |
 
 ### Severity Counts and the Count Delta
 
@@ -441,8 +771,9 @@ both inspected and unknown results, for comparison and storage.
 #### JSON output
 
 In `--output-format json` the tallies appear under `summary`, alongside `total_issues`,
-`total_net_resolved`, `total_remaining`, `timed_out_tools` and `residual_unknown_tools`
-(the tools the two derived totals could not cover; see
+`total_net_resolved`, `total_remaining`, `timed_out_tools`, `not_run_tools` (the tools
+whose file discovery matched nothing) and `residual_unknown_tools` (the tools the two
+derived totals could not cover; see
 [Mutate-then-verify](#mutate-then-verify-lintro-format)). `summary.total_fixed` carries
 the same value as `total_net_resolved` and is **deprecated**: read the new key. It will
 be removed in a later release. The `summary.health_score` object is **gone** — this is a
@@ -500,12 +831,23 @@ A timed-out tool reports:
   detected _before_ the timeout (for example the pre-fix check of a `format` run) are
   still reported.
 
-Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`, or
-`unavailable` (see `lintro.enums.tool_result_status.ToolResultStatus`). Missing binaries
-set `status: unavailable` and `unavailable: true`; they are not a lint failure unless
-`execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which also
-reports a below-minimum tool as `unavailable` instead of `skipped`. `lintro list-tools`
-table output has a matching Status column.
+Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`,
+`unavailable` or `not_run` (see `lintro.enums.tool_result_status.ToolResultStatus`).
+`not_run` means the tool checked no file: its file discovery matched nothing, or it
+declined after discovery and said it inspected no file (`ToolResult.inspected_files` set
+to `false`, as import-linter does without configuration). It is not a pass and not a
+skip, and it does not fail the run. Such a tool keeps `success: true`, `skipped: false`
+and `issues_count: 0`, carries `not_run_reason` (`no files matched`, or the tool's own
+reason for declining), and is named in `summary.not_run_tools`. Incomplete evidence
+wins: a result that also could not be fully parsed keeps `incomplete: true` (alongside
+its existing `ok`/`failed` status), never `not_run`, so consumers must check
+`incomplete` before treating `status: "ok"` as a clean pass. For complete runs,
+`status: "ok"` never covers a tool that said it checked nothing. A result whose coverage
+is unknown (a plugin that leaves `inspected_files` unset) still reads `ok`. Missing
+binaries set `status: unavailable` and `unavailable: true`; they are not a lint failure
+unless `execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which
+also reports a below-minimum tool as `unavailable` instead of `skipped`.
+`lintro list-tools` table output has a matching Status column.
 
 A per-tool object may carry `metadata.notes`: things to know about a complete result
 that are neither findings nor a failure. Each note is an object with `summary` (a few
@@ -562,6 +904,85 @@ This makes the conservative CI classification expressible: **at least one tool t
 AND `total_issues == 0`**. A run with a real finding still reports a non-zero
 `total_issues`, and a non-timeout tool failure reports `timed_out: false`, so neither is
 ever mistaken for a flake.
+
+### Per-Tool Timing in the JSON Report
+
+Every JSON report records how long each tool took, with or without `--profile`. The
+fields are additive and their names are a stable contract: CI summaries read them.
+
+Per-tool object (`results[]`), in the stdout document and in `--output` / artifact
+files:
+
+- `duration_seconds` — wall-clock seconds the tool ran, rounded to two decimals (the
+  same precision as `--profile`). A timed-out or crashed tool reports the time it spent
+  before it failed. Under parallel execution the clock starts when a worker picks the
+  tool up, so time spent queued behind other tools is not counted.
+- `started_at` — ISO 8601 UTC instant the tool started, sampled together with the start
+  of `duration_seconds`.
+
+Both are `null` for a tool that did not run (`skipped`, `unavailable`, or no files to
+check), for a tool that failed before a worker started it, and for a result nobody
+timed. `null` means "no measurement", never zero seconds. `started_at` is also `null`
+when only a duration is known.
+
+`summary` gains a timing block, built from those same per-tool values:
+
+- `wall_seconds` — first tool start to last tool end. Under parallel execution this is
+  shorter than the sum. `null` when no tool has a start time.
+- `cumulative_tool_seconds` — sum of the per-tool durations. `null` when no tool ran.
+- `slowest_tools` — up to five `[name, seconds]` pairs, slowest first (ties by name).
+  Tools that did not run never appear. Empty when no tool ran.
+
+```json
+{
+  "summary": {
+    "total_issues": 0,
+    "wall_seconds": 92.4,
+    "cumulative_tool_seconds": 122.44,
+    "slowest_tools": [
+      ["pydoclint", 92.0],
+      ["mypy", 30.04],
+      ["ruff", 0.4]
+    ]
+  },
+  "results": [
+    {
+      "tool": "pydoclint",
+      "duration_seconds": 92.0,
+      "started_at": "2026-01-02T03:04:05+00:00"
+    },
+    { "tool": "bandit", "skipped": true, "duration_seconds": null, "started_at": null }
+  ]
+}
+```
+
+The same seconds appear in the other reports: CSV (`--output-format csv`) has a trailing
+`duration_seconds` column, empty for a tool that did not run; the Markdown report's
+summary table has a `Duration (s)` column, `-` for such a tool; and
+`--output-format github` ends with one line such as `Slowest tools: pydoclint 92.00s`.
+When `GITHUB_STEP_SUMMARY` is set, that line is also appended to the job summary file,
+after anything earlier steps wrote; if the file cannot be written lintro logs a warning
+and the run continues. `--profile` output is unchanged.
+
+### A Skipped Tool In Every Format
+
+A tool that was skipped (disabled in config, filtered out, or skipping what it could
+have checked) never reads as a clean result. JSON has `skipped: true` and `skip_reason`;
+the other formats say it too:
+
+- The Markdown and HTML reports label the tool `skipped` in the summary table and the
+  section heading, and print `<tool> was skipped, so nothing was checked. Reason: ...`
+  instead of "No issues found."; the plain-text report prints the same line.
+- CSV (`--output-format csv`, `--output <file>.csv` and the run directory's
+  `summary.csv`) has two more columns after the existing ones: `skipped` (`true` or
+  `false`) and `skip_reason` (empty unless skipped). No existing column moved or was
+  renamed. The `notes` column carries the same statement.
+- SARIF adds an invocation with a `warning` `toolExecutionNotifications` entry carrying
+  the statement, and no synthetic finding. `executionSuccessful` is `false` only when a
+  tool that fails the run (a refused security scanner, a timeout) is also reported, and
+  `true` when every entry is a skip, since a skipped tool does not fail the run.
+- The console prints the same statement in place of `✓ No issues found.` for a tool that
+  was skipped, did not run, or did not complete.
 
 ### Artifacts Under GitHub Actions
 
@@ -704,10 +1125,10 @@ The rule for recording a file is fail closed:
 
 Tools whose result depends on data that changes independently of the files declare
 `incremental_cacheable=False` and are never narrowed: `cargo_audit`, `cargo_deny`,
-`osv_scanner` and `pip_audit` (advisory databases), `semgrep` (its default
-`--config auto` fetches registry rules) and `commitlint` (it checks the commit message,
-not files). Under `--incremental` they check every file in scope and their output says
-so. `--diff` still narrows them.
+`osv_scanner` and `pip_audit` (advisory databases), `semgrep` (registry rules, including
+its default `auto`, are fetched at run time) and `commitlint` (it checks the commit
+message, not files). Under `--incremental` they check every file in scope and their
+output says so. `--diff` still narrows them.
 
 Records written by lintro before this rule existed could list files no tool had checked.
 They carry no format version and are discarded the first time each tool runs, so the
@@ -812,6 +1233,10 @@ export LINTRO_LOG_DIR=/tmp/lintro-runs
 # execution.version_check_timeout (default: 30)
 export LINTRO_VERSION_TIMEOUT=60
 
+# Render the per-tool performance profile without --profile; overrides
+# execution.profile. 1/true/yes/on enable it, 0/false/no/off disable it.
+export LINTRO_PROFILE=1
+
 # Force Docker install-context detection (set to 1)
 export LINTRO_DOCKER=1
 
@@ -837,6 +1262,7 @@ export LINTRO_AI_PROVIDERS__CURSOR__TRUST_WORKSPACE=false # one ai.providers.<na
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `LINTRO_LOG_DIR`                           | Base directory for run logs and artifacts                                                                                                                                                                                                       | `.lintro` |
 | `LINTRO_VERSION_TIMEOUT`                   | Timeout in seconds for tool version checks (must be `>= 1`)                                                                                                                                                                                     | `30`      |
+| `LINTRO_PROFILE`                           | Render the per-tool performance profile (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). Overrides `execution.profile`; `--profile` still wins. An unrecognised value is ignored with a warning                                               | -         |
 | `LINTRO_DOCKER`                            | Force Docker install-context detection when set to `1`                                                                                                                                                                                          | -         |
 | `LINTRO_CONFIG`                            | Shown in the `lintro` environment report; informational only                                                                                                                                                                                    | -         |
 | `LINTRO_ENABLE_EXTERNAL_PLUGINS`           | Opt in to loading external (third-party) plugins (`1`/`0`)                                                                                                                                                                                      | `0`       |
@@ -952,10 +1378,27 @@ adapter works with (`min_version` in `lintro/tools/manifest.src.json`), and the
 wrong results. Each entry has a version or range (`versions`), the reason and a
 reference. `versions` uses a deliberately small grammar, checked the same way when the
 manifest is generated and when lintro loads it: comma-separated clauses, each one of
-`==`, `!=`, `<`, `<=`, `>` or `>=` followed by a plain numeric release such as `2.7.0`,
-with a trailing `.*` allowed only after `==` and `!=` (`"==2.7.0"`, `">=2.4.0,<2.6.0"`,
-`"==2.7.*"`). Nothing else is accepted: no `~=`, no pre-release, post-release, epoch or
-local parts.
+`==`, `!=`, `<`, `<=`, `>` or `>=` followed by a numeric release such as `2.7.0`,
+optionally with one PEP 440 pre-release part `aN`, `bN` or `rcN` (`"==2.7.0rc1"`), and
+with a trailing `.*` allowed only after `==` and `!=` on a plain release (`"==2.7.0"`,
+`">=2.4.0,<2.6.0"`, `"==2.7.*"`). Nothing else is accepted: no `~=`, no dev,
+post-release, epoch or local parts, and no semver spelling such as `2.7.0-rc.1`.
+
+Lintro keeps a pre-release a tool reports. `2.7.0-rc.1`, `2.7.0-rc1` and `2.7.0rc1` all
+read as the PEP 440 pre-release `2.7.0rc1` (likewise `-beta.2` as `b2`, `-alpha` as
+`a0`, `-dev` as `.dev0`), which sorts below `2.7.0`. A dev build of a pre-release
+(`2.7.0rc1.dev2` or `2.7.0-rc.1.dev2`) is kept whole and sorts below `2.7.0rc1`, so
+`"==2.7.0rc1"` does not name it. If a pre-release tag follows that lintro cannot read
+whole (`2.7.0.dev1rc1`), lintro reports the version as unreadable rather than read the
+release in front of it. So a release candidate of the minimum is below the minimum, a
+known-bad entry `"==2.7.0rc1"` refuses that release candidate, and an entry `"==2.7.0"`
+does not. To name several release candidates use an inclusive bound such as
+`">=2.7.0rc1,<=2.7.0rc3"`: under PEP 440, `"<2.7.0"` leaves out the pre-releases of
+`2.7.0` itself. Build metadata after `+` is ignored. A hyphenated tag lintro does not
+know (for example `-nightly`, or a `git describe` suffix such as `-5-gabc123`) is not
+part of the version lintro reads; lintro reports the version in front of it, the same as
+before. rustfmt's `-stable`, `-beta` and `-nightly` name the Rust toolchain channel, not
+a rustfmt pre-release, so they are ignored.
 
 The installed version falls into one of three cases:
 
@@ -965,26 +1408,26 @@ The installed version falls into one of three cases:
    names the installed version, that it is refused, the reason and reference, and ends
    with `Install <pinned version>, the version lintro tests.`; `lintro versions`,
    `lintro doctor` (which marks the tool `[XX]`) and the MCP `lintro_versions` tool give
-   the same hint. Lintro does not yet replace a known-bad version for you:
-   `lintro install` treats it like any other installed version, so a known-bad release
-   at or above the pin is reported as installed (#3567). Install the pinned version by
-   hand. A refused security scanner (bandit, cargo-audit, cargo-deny, checkov, cppcheck,
-   gitleaks, osv-scanner, pip-audit, semgrep, trufflehog: the tools whose `tool_type`
-   includes `SECURITY`) **fails the run**: its row is `UNAVAIL`, the reason starts with
+   the same hint. `lintro install <tool>` replaces a known-bad version with the pinned
+   one, with or without `--upgrade` and whether it is older or newer than the pin (see
+   [Replacing a known-bad version](#replacing-a-known-bad-version)). A refused security
+   scanner (bandit, cargo-audit, cargo-deny, checkov, cppcheck, gitleaks, osv-scanner,
+   pip-audit, semgrep, trufflehog: the tools whose `tool_type` includes `SECURITY`)
+   **fails the run**: its row is `UNAVAIL`, the reason starts with
    `security scanner did not run`, and the exit code is 1, so a run without the scan
    never reads as a clean one. Any other refused tool is skipped, or fails the run under
    [strict mode](#strict-mode-for-missing-tools). Every report says the scanner did not
    run and why, never "No issues found": the Markdown, HTML and plain-text reports and
    the CSV `notes` column print it, JSON carries `status: unavailable` with
    `unavailable_reason`, and SARIF adds an invocation with `executionSuccessful: false`
-   and a `toolExecutionNotifications` entry instead of a finding. The same applies to
-   any tool reported `UNAVAIL`, and to a tool that ran without a complete result. A
-   security scanner whose version lintro cannot read (it runs, but prints no version
-   lintro can parse, such as a source build that reports `dev`) is refused the same way,
-   because neither the minimum nor the known-bad list can be checked: the run fails, and
-   the reason quotes what the tool printed, on one line, trimmed and escaped. Install
-   the pinned version to proceed. Any other tool whose version cannot be read still
-   runs.
+   (a refused scanner fails the run) and a `toolExecutionNotifications` entry instead of
+   a finding. The same applies to any tool reported `UNAVAIL`, and to a tool that ran
+   without a complete result. A security scanner whose version lintro cannot read (it
+   runs, but prints no version lintro can parse, such as a source build that reports
+   `dev`) is refused the same way, because neither the minimum nor the known-bad list
+   can be checked: the run fails, and the reason quotes what the tool printed, on one
+   line, trimmed and escaped. Install the pinned version to proceed. Any other tool
+   whose version cannot be read still runs.
 2. **Older than the pin**: the tool runs as usual, and lintro prints one suggestion per
    tool per run, saying the installed version works, which version lintro tests, and the
    upgrade command (`lintro install --upgrade <tool>`). This is not a failure and does
@@ -994,6 +1437,45 @@ The installed version falls into one of three cases:
 A tool that sets no `min_version` uses its pinned version as the minimum, so for those
 tools only the pinned version or newer runs. A test fails if a tool's pinned version is
 below its minimum or on its own known-bad list.
+
+### Replacing a Known-Bad Version
+
+`lintro install <tool>` replaces an installed version on the tool's known-bad list with
+the pinned one. It does so with or without `--upgrade`, and whether the refused version
+is older than the pin, a pre-release of it, or newer than it. The dry run
+(`lintro install --dry-run`) lists it under `To replace a refused version`, with the
+command and the reason the version is refused. Each command installs exactly the pinned
+version:
+
+| Install type | Command                                                                       |
+| ------------ | ----------------------------------------------------------------------------- |
+| pip (uv)     | `uv pip install --reinstall-package <pkg> '<pkg>==<pin>'`                     |
+| pip          | `pip install --force-reinstall '<pkg>==<pin>'`                                |
+| npm          | `<manager> add/install <pkg>@<pin>`, global or in the project as for installs |
+| cargo        | `cargo install --locked --force --version <pin> <pkg>`                        |
+| binary       | `install-tools.sh --replace --tools <tool>` (the pinned release download)     |
+
+The binary downloads are the same ones a fresh install uses: checked against the
+release's checksums where the project publishes them, and fetched directly otherwise
+(shfmt). Homebrew installs whatever version its formula ships, so lintro does not use it
+to replace a known-bad version. Where no command can install the pin (Homebrew only, no
+`install-tools.sh`, cppcheck, which the script gets from brew or apt, a rustup
+component, or a project `package.json` whose declaration allows the refused version,
+which lintro does not rewrite), the tool is listed under manual installation with a step
+that names the pinned version.
+
+After the command runs, lintro reads the version again. A replacement must leave exactly
+the pinned version (or, for an npm tool the project pins, a version its declaration
+allows). If a refused version is still the one found, another release is found instead,
+for example because another install comes first on `PATH`, or the version cannot be
+read, the action is reported as `REFUSED` with the path found and the manual step, and
+`lintro install` exits 1.
+
+`scripts/utils/install-tools.sh --replace --tools <tools>` installs the pinned release
+even when the tool is already on `PATH`; without `--replace` a tool already on `PATH` is
+kept. After any `--tools` run the script checks each tool it finds on `PATH` against the
+minimum and the known-bad list (and, under `--replace`, against the pin). It exits 42
+when a version is refused, 1 when anything else fails, and 0 otherwise.
 
 ### Strict Mode for Missing Tools
 
@@ -1050,7 +1532,10 @@ installs Node.js project dependencies, so it does not install a missing tool.
 "No files matched" covers Black too when it runs next to Ruff. Lintro decides whether
 Black or Ruff formats Python before it discovers files, but a Black that is missing or
 below the minimum only fails a strict run when the run has Python files for Black to
-check; otherwise its row reports no files, as it would for any other tool.
+check; otherwise its row reports no files, as it would for any other tool. If lintro
+cannot tell whether Black has files (its file discovery or configuration fails), Black
+is treated as having files, so the strict run still fails, and the failure is named on
+Black's own row: in the Notes column and in the JSON `unavailable_reason` and `output`.
 
 `lintro review --with-lint` reads the same config key (review has no flag). Its
 in-process lint pass over the changed files never fails the review on a missing tool,
@@ -1078,8 +1563,9 @@ enabled = false
 the YAML `execution:` / `enforce:` sections. Flat keys such as `fail_fast` under
 `[tool.lintro]` also work.
 
-`pyproject.toml` is a _fallback_: when a `.lintro-config.yaml` exists, it is the only
-configuration source and these tables are not consulted.
+`pyproject.toml` is a _fallback_: when a `.lintro-config.yaml` exists, use it for tool
+enablement. The separate plugin options in `[tool.lintro.<name>]` still apply unless
+overridden by YAML run options or the command line.
 
 ### Project Setup with `lintro init`
 
@@ -1098,6 +1584,59 @@ clobbering user-managed sections. Use `--force` to replace the file entirely.
 
 After init, run `lintro install --profile recommended` and `lintro doctor` to install
 and verify tools.
+
+#### Generate native rule files
+
+Upgrading Lintro leaves existing checks alone. To give your editor, hooks and CLI the
+same rules, run the following in the project root and review the new files together.
+
+```bash
+lintro init --with-native-configs
+lintro init --with-native-configs --profile full --line-length 100
+lintro init --update-native-configs
+```
+
+For a new project the profile selects the tools. Without any detected languages, the
+default profile also keeps the Markdown template. For an existing `.lintro-config.yaml`,
+native generation keeps the existing tool selection. It uses `execution.enabled_tools`,
+then the tools listed under `tools`, then the profile if neither lists tools. Disabled
+tools are skipped. A selector such as `tools.yamllint.config_file` or an alternative
+config such as `ruff.toml` takes precedence. Lintro reports those sources and leaves
+them alone. It never evaluates or edits JavaScript configs.
+
+| Tool          | File                       | Generated settings                                                                 |
+| ------------- | -------------------------- | ---------------------------------------------------------------------------------- |
+| Prettier      | `.prettierrc.json`         | `printWidth` and `proseWrap: always`                                               |
+| markdownlint  | `.markdownlint-cli2.jsonc` | `config.MD013.line_length`, excluding code blocks and tables                       |
+| yamllint      | `.yamllint`                | Default rules, `line-length.max` and one space before inline comments for Prettier |
+| Ruff          | `pyproject.toml`           | `line-length` under `[tool.ruff]`                                                  |
+| html-validate | `.htmlvalidate.json`       | The recommended preset followed by `html-validate:prettier`                        |
+
+`--line-length` seeds new values once and defaults to 88. Native generation adds no
+runtime `enforce` settings. An existing `enforce.line_length` continues to override Ruff
+and Black at runtime. Check the winning value with `lintro config explain ruff`. Semgrep
+keeps its existing source selection. Explicit `config` wins, followed by
+`SEMGREP_RULES`, then local `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/`, then
+registry `auto`. Rule packs supplement selected sources and run alone when no source was
+selected. Init writes no Semgrep rules.
+
+`--with-native-configs` skips existing native files, even with `--force`. To add a
+missing table or key, use `--update-native-configs`. Review the diff and confirm each
+file. Existing values, comments and formatting stay in place. If you prefer your own
+values, you can acknowledge a new recipe without editing the file. Change existing
+values directly in the native file.
+
+Commit the `generated` mapping in `.lintro-config.yaml` alongside the native files. Each
+file records the generating Lintro version, the inputs used, and SHA-256 hashes of the
+inputs, rendered recipe and actual content. Only the Ruff table is tracked in the shared
+TOML file. The mapping is historical data. Editing it does not set rules.
+
+`lintro doctor` compares the current recipe at the recorded inputs with the saved
+hashes. It stays silent while the recipe is unchanged, including after local edits. When
+the recipe changes, an untouched file gets an update notice. A user-edited file gets a
+warning and a diff limited to recipe keys. Missing or unreadable files get a separate
+notice. These advisories appear in `doctor --json` under `native_configs`. They never
+change the exit status or rewrite files, even with `doctor --fix`.
 
 ### Doctor: Config-Aware Health Checks
 
@@ -1163,17 +1702,31 @@ root unless that is where you ran the command — a stray `~/package.json` must 
 collect your tools.
 
 **Project pins are never replaced implicitly.** If `package.json` declares a version
-that differs from lintro's recommendation, `--upgrade` reports the difference and asks
-for an explicit decision instead of rewriting your manifest:
+that differs from lintro's recommendation but meets the tool's minimum, the project's
+pin wins: `lintro install` and `lintro install --upgrade` restore the declared version
+(and add any companion the project does not declare), count a tool installed at that
+version as installed, and print the difference as a note rather than a failure. The
+declaration is checked before lintro's own recommendation, so an installed version
+outside it, newer or older, is restored the same way as a missing one, and an install
+that still leaves it outside is reported as `PARTIAL`:
 
 ```console
-$ lintro install prettier --upgrade
+$ lintro install html_validate --upgrade
   Node package manager: npm (from lockfile) → project dev dependency
   …
-  prettier   Upgrade prettier explicitly: this project pins 3.1.0 in package.json but
-             lintro recommends 3.9.4. Run `npm install -D prettier@3.9.4` to adopt
-             lintro's version, or keep the project pin.
+  Already installed: 1 tools
+    html_validate
+      this project declares html-validate 11.10.0 in package.json and lintro recommends
+      11.29.0; the project's pin is kept. Run `npm install -D html-validate@11.29.0` to
+      adopt lintro's version.
 ```
+
+A declared version below the tool's minimum still stops the run, because restoring it
+would only end with a version lintro refuses to run. lintro reports the difference and
+asks for an explicit decision instead of rewriting your manifest; the adopt command it
+offers includes any companion the project does not declare. The same holds when an
+installed copy of the tool already meets lintro's version: the declaration still stops
+the run, and no companion is added to the project.
 
 lintro sorts the declared spec into one of three classes by its shape alone. It does not
 resolve semver ranges against the registry; the project's package manager does that.
@@ -1183,7 +1736,8 @@ resolve semver ranges against the registry; the project's package manager does t
   (`+build`) is ignored, as npm ignores it. One that names the recommended version —
   `3.9.4`, `^3.9.4`, `~3.9.4`, `=3.9.4`, `v3.9.4`, `^v3.9.4`, `3.9.4+build` — is not a
   conflict and upgrades normally. A different version, including `^3.9.0` that a
-  resolver _would_ satisfy with 3.9.4, is reported so you decide.
+  resolver _would_ satisfy with 3.9.4, is the project's pin: kept with a note when it
+  meets the tool's minimum, reported so you decide when it does not.
 - **Range** — `>=3.9.4`, `3.9.x`, `3`, `*`, `1.2.3 - 2.0.0`, `||` unions. When the range
   can reach lintro's minimum version for the tool, it is not a conflict: your range
   governs. A first install of a declared-but-missing package runs the project install
@@ -1204,9 +1758,9 @@ resolve semver ranges against the registry; the project's package manager does t
   prettier via the workspace protocol (`workspace:*`) in package.json; lintro will not
   override it") and leaves it to you.
 
-Why `^3.1.0` is a conflict while `>=3.1.0` is not, although both admit 3.9.4: a caret or
-tilde on a full version is how npm records the version a project actually adopted, so
-lintro compares that version with its own, and a difference is a decision for you. A
+Why `^3.1.0` is read as a pin of 3.1.0 while `>=3.1.0` is not, although both admit
+3.9.4: a caret or tilde on a full version is how npm records the version a project
+actually adopted, so lintro compares that version with its own and keeps it, while a
 comparator range such as `>=3.1.0` states only a floor, and lintro leaves the choice
 within it to your package manager.
 
@@ -1243,9 +1797,79 @@ a `packageManager` that does not name its own version. Yarn 1 keeps `yarn global
 only when there is no `packageManager` field or the field starts with `yarn@1.` (or
 `yarn@0.`), the check Yarn 1.22 itself makes before every command: `yarn@1.22.22` and
 `yarn@1.x` work, while under `yarn@1`, `yarn@^1.22.0` or `yarn@>=1` every yarn command,
-`yarn add` included, exits with an error. lintro then lists the tool for manual
-installation and suggests no yarn command: set the field to an exact version such as
-`yarn@1.22.22`, or install the tool through your own setup.
+`yarn add` and `yarn install` included, exits with an error. lintro then lists the tool
+for manual installation and plans or suggests no yarn command, with or without
+`--global`: not for a first install, an upgrade, a restore of the project's
+dependencies, a companion package, or the replacement of a known-bad release. Set the
+field to an exact version such as `yarn@1.22.22`, or install the tool through your own
+setup. Like Yarn, lintro reads the nearest `packageManager` field (from the working
+directory when there is no project, so a global install is covered too) all the way up
+to the filesystem root, past the repository and home directory boundary it uses
+everywhere else, and treats the check as off when `COREPACK_ROOT` or
+`SKIP_YARN_COREPACK_CHECK` is set to a non-empty value. That field only stops lintro
+from planning a yarn command; it never picks the package manager or a project.
+
+#### Companion packages
+
+Some npm tools need a second package to do anything useful. commitlint needs a shared
+config such as `@commitlint/config-conventional` to `extends`. The tool's manifest entry
+lists these companions, and `lintro install` adds each one in the same command as the
+tool, at the version this lintro release pins, to the same target:
+
+```console
+$ lintro install commitlint --global
+  …
+  To install (1):
+    commitlint           npm install -g @commitlint/cli@<pin> @commitlint/config-conventional@<pin>
+```
+
+After `lintro install` or `lintro install --upgrade`, the tool and every companion are
+present at this release's pins. The one exception is a package the project's
+`package.json` declares: the project's pin wins, and lintro never rewrites it.
+
+- **`--global`** (or no Node project) installs every companion at its pin, because the
+  project does not own the global prefix.
+- **Inside a Node project**, each companion the project does not declare is added as a
+  dev dependency at lintro's pin, and the plan says so
+  (`adds @commitlint/config-conventional@<pin> to devDependencies in …/package.json`). A
+  declared package is never part of a versioned add. This holds when the project
+  declares the tool itself, on install and on `--upgrade`: instead of the plain restore
+  (`npm install`), lintro runs `npm install -D @commitlint/config-conventional@<pin>`,
+  which restores the declared dependencies from the project's own declaration and adds
+  the companion in one run. When the project declares both, the plain restore runs and
+  nothing is added.
+- **An installed tool does not hide its companions.** When the tool is already at its
+  pin, lintro still checks each companion and plans an install for one that is missing
+  or at another version, so a lintro upgrade that moves only a companion's pin reaches
+  existing installs. Companions are looked up only in the target the install writes to:
+  the project's `node_modules` for a project install, and for a global install the
+  global directory the package manager reports (`npm root -g`, `pnpm root -g`,
+  `yarn global dir`, or the header of `bun pm ls -g`). That query runs once per plan,
+  and only for a tool that has companions. Packages in the other target never count, and
+  neither does where the tool's executable lives, so a launcher script on `PATH` does
+  not matter. When the manager does not report its global directory, lintro plans the
+  companions at their pins again and says why.
+- **A declared companion is checked against its declaration.** When the version in
+  `node_modules` is one the declaration does not allow (`1.0.0` declared, `2.0.0`
+  installed), lintro plans the manager's restore (`npm install`, `bun install`, …) and
+  says why; the declaration itself is never rewritten. A declaration whose allowed
+  versions lintro cannot read (`workspace:`, a git URL, a dist-tag), or an installed
+  prerelease, is checked for presence only.
+- **An install that leaves a companion out is not a success.** After the command exits,
+  lintro reads the target again; when a companion is still missing or outside its
+  declaration, the result is reported as `PARTIAL` ("companions not in place") and the
+  run exits non-zero.
+
+**`--global` looks only at the global target.** Under `--global` inside a Node project,
+an npm tool counts as installed only when it resolves from `PATH` outside every
+`node_modules/.bin` directory, as a run outside the project would find it. A `PATH`
+entry that is a symlink to such a directory is skipped too, as is an executable that
+resolves into the project's own `node_modules`; entries that cannot be resolved (a
+broken link, a symlink loop) are skipped, and the search continues with the next entry.
+A tool the project's `node_modules` holds is therefore installed globally too, with its
+companions, instead of being reported as already installed. This applies to every
+npm-managed tool (prettier, markdownlint-cli2 and the others), not only tools with
+companions; an install from Homebrew or another prefix on `PATH` still counts.
 
 **Planning matches execution.** The version probe for npm-installed tools resolves
 through the same chain a check uses, so `lintro install` reports on the binary
@@ -1296,6 +1920,55 @@ enforce:
 Prettier is not in this table: `enforce.line_length` is not injected as `--print-width`.
 Use `printWidth` in Prettier's native configuration, or under `defaults.prettier` when
 the project has no native Prettier config.
+
+**Line length precedence for Ruff and Black:**
+
+`enforce` wins over native configuration. Each setting is resolved on its own, so
+enforcing only `target_python` keeps the line length from the next source, and the
+reverse:
+
+1. `enforce.line_length`
+2. the tool's `line_length` option (`[tool.lintro.<tool>]`, `--tool-options`). For
+   Black, lintro also fills this option from `[tool.ruff] line-length` when that is set,
+   so without `enforce` Black follows Ruff's value
+3. the tool's own `line-length` (`[tool.black]` for Black, Ruff's own config for Ruff)
+4. the tool's default (88)
+
+When `enforce.line_length` or the `line_length` option sets a value, Black resolves it
+once per run and uses it for formatting and for its E501 line-length check, which runs
+`ruff check --select E501` with that explicit `--line-length`. When neither sets one,
+lintro passes no `--line-length`: Black reads its own configuration. For the project's
+own `pyproject.toml`, the one lintro loads, the E501 check lets Ruff read its own
+(`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested ones), as it always
+has. For a nested project, Black reads one configuration per invocation: it takes the
+common parent of the files, walks up to the first directory with `.git`, `.hg` or a
+`pyproject.toml` that has `[tool.black]`, and reads that `pyproject.toml` (or the
+user-level file when there is none). Lintro applies the same rules to each file and runs
+Black, and its E501 check, once per distinct configuration. A nested project's
+`[tool.black] line-length` then governs its own files, in Black and in the E501 check,
+and sibling projects with different lengths each keep theirs. Repositories with no
+`pyproject.toml` of their own are separated by their root, so one never inherits a
+parent's table. Files that share a configuration stay in one batch. A Black
+configuration that cannot be parsed, or whose `line-length` is not an integer, fails the
+run and names the file; set `enforce.line_length` or the `line_length` option to give
+Black one explicit length instead. A `line_length` that config loading only copied from
+the loaded `[tool.black]` is not an explicit length: a nested project's own value still
+governs its files, while files under the loaded configuration keep that copy. When a
+nested configuration sets no `line-length`, the E501 check lets Ruff read its own
+(`pyproject.toml`, `ruff.toml` or `.ruff.toml`, including nested ones). `ruff format`
+and `ruff check` receive the same `--line-length`.
+
+When `enforce.line_length` differs from a tool's own `line-length`, the tool's result
+carries one note naming both values and where each came from. It shows in the summary
+table's Notes column and under `metadata.notes` in JSON output. The native value is read
+next to the `pyproject.toml` lintro loads from the working directory: `[tool.black]` for
+Black, and for Ruff `.ruff.toml`, then `ruff.toml`, then `[tool.ruff]`, in Ruff's own
+precedence. Configs in subdirectories, which Black or Ruff discover from the target
+files (for example a package's own `pyproject.toml` in a monorepo), are not read, so an
+override of a nested value produces no note. Neither is a Ruff `extend` chain: with
+`ruff.toml` holding `extend = "base.toml"` and `base.toml` setting `line-length`, an
+override of that inherited value produces no note either. Both are known limits of the
+note; Black's and Ruff's own runs still use the enforced value.
 
 **Tools without CLI support:**
 
@@ -1690,6 +2363,14 @@ Rationale:
    (`bunx --package typescript@<pinned> tsc`). `npx` always uses `--yes --package` so it
    cannot hang waiting for a TTY prompt.
 
+   **Not inside the lintro Docker image.** The image sets `LINTRO_TOOLS_IMAGE=1` and
+   ships every Node tool, so this step is refused there: a Node tool that is neither
+   project-local nor on `PATH` is an image regression, not something to download while
+   linting. Lintro logs an error naming the package it did not fetch and reports the
+   tool unavailable, and that result fails the run even without
+   `--strict-missing-tools`. Adding the tool to the project's devDependencies makes step
+   1 answer instead.
+
    `npx` does not always run its pin. It reuses whatever npm finds installed or cached
    and then runs `<binary>` by name from any `node_modules/.bin` above the checked
    directory. A hoisted older copy, a pnpm store, a stale
@@ -2067,6 +2748,38 @@ exclude = [".git", "__pycache__", ".venv"]
 select = ["E", "W", "F", "I", "N", "D"]
 ```
 
+**Unsafe fixes.** `lintro format` applies Ruff's safe fixes only. Ruff marks a fix
+unsafe when it can change what the code does, such as deleting an unused local
+assignment (`F841`). Those findings stay in the file and are reported as remaining and
+not auto-fixable, with a hint to opt in. To apply unsafe fixes, set the Lintro option:
+
+```bash
+lintro format --tools ruff --tool-options ruff:unsafe_fixes=True
+```
+
+```toml
+[tool.lintro.ruff]
+unsafe_fixes = true
+```
+
+Or set Ruff's own `unsafe-fixes = true` in `[tool.ruff]` or `ruff.toml`. Precedence,
+from highest:
+
+1. `--tool-options ruff:unsafe_fixes=...`
+2. `unsafe_fixes` under `[tool.lintro.ruff]` (or `tools.ruff` in `.lintro-config.yaml`)
+3. Ruff's own `unsafe-fixes` setting, read by Ruff itself
+
+A Lintro value of `true` passes `--unsafe-fixes` and `false` passes `--no-unsafe-fixes`,
+so either overrides Ruff's setting. Leave it unset to let Ruff's setting decide. With
+neither set, Ruff applies safe fixes only. Lintro never runs `--unsafe-fixes` to find
+out which findings an unsafe fix would remove. It reads that from the fix applicability
+in Ruff's report.
+
+Ruff's own `fix` and `fix-only` settings do not apply under Lintro. Every read-only
+`ruff check` (`lintro check` and the verify pass of `lintro format`) passes
+`--no-fix --no-fix-only`, so it never writes. The fix pass passes `--no-fix-only` so
+Ruff still reports what remains; set `ruff:fix_only=True` to change that.
+
 If Ruff cannot run, for example because it cannot parse `pyproject.toml`, it exits 2 and
 prints only its own error. `lintro format --tools ruff` then fails the run as an
 execution error that quotes Ruff's message. It does not report "No fixes applied." and
@@ -2153,21 +2866,15 @@ Lintro also accepts `severity`, `confidence`, `tests`, `skips`, `configfile` and
 A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
 file given as the `configfile` option, is not scanned and gets no per-file entry in
 Bandit's report metrics. When that is true of every file Lintro passed, the run is
-reported as "no files": it passes without claiming any file was inspected. When only
-some files are excluded, the run is an ordinary one.
-
-A file Bandit's own configuration excludes, for example through `exclude_dirs` in the
-file given as the `configfile` option, is not scanned and gets no per-file entry in
-Bandit's report metrics. When that is true of every file Lintro passed, the run is
-reported as "no files": it passes without claiming any file was inspected. When only
-some files are excluded, the run is an ordinary one.
+reported as "no files": it shows as NOT RUN and does not fail the run. When only some
+files are excluded, the run is an ordinary one.
 
 #### Semgrep Configuration
 
 Semgrep is an open-source static analysis tool for security scanning and code quality
 enforcement across many languages.
 
-**File:** `.semgrep.yaml` or `.semgrep.yml`
+**File:** `.semgrep.yml`, `.semgrep.yaml` or a `.semgrep/` directory of rule files
 
 ```yaml
 rules:
@@ -2178,16 +2885,95 @@ rules:
     severity: ERROR
 ```
 
+**Which rules run.** lintro resolves the rule source once per scan, from the directory
+Semgrep runs in, and every batch uses the same one. The first source that is set wins:
+
+| Precedence | Source                                                                                | What lintro passes                                                |
+| ---------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 1          | `config` option (`tools.semgrep.config`, `--tool-options` or `[tool.lintro.semgrep]`) | One `--config` per entry; an explicit `auto` stays `auto`         |
+| 2          | `SEMGREP_RULES` environment variable, when it holds at least one entry                | No `--config`; Semgrep reads the variable itself                  |
+| 3          | `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/` in Semgrep's working directory        | One `--config` per file or directory found; no `auto`             |
+| 4          | Nothing set                                                                           | No `--config`; Semgrep's own default, the registry `auto` ruleset |
+
+Tiers 1, 2 and 4 follow Semgrep's own rules. Tier 3 is lintro policy: Semgrep stopped
+reading these files by itself in 1.38.0 and now aborts when one is present and no
+`--config` is given. A `.semgrep/` directory counts only when it holds rule YAML; when
+it also holds Semgrep's `settings.yml`, lintro passes each rule file instead of the
+directory, because Semgrep rejects the settings file as a rule file. Beside a
+`.semgrep/` with no rule YAML, tier 4 passes `--config auto` explicitly, so Semgrep does
+not abort. Configs in a parent directory are not used.
+
+Packaged rule packs (`rule_packs`) add one `--config` each in every tier. Any `--config`
+makes Semgrep ignore `SEMGREP_RULES`, so with packs lintro splits the variable the way
+Semgrep does (on whitespace, without shell quoting) and passes each entry. With packs
+and no other source, only the packs run, without registry rules.
+
+A missing or invalid config is never replaced by another ruleset: Semgrep's error fails
+the run. Each result carries a note, shown after the tool's output and in the JSON
+report's `notes`, naming the rule source and any registry or remote rules in use. A rule
+URL is passed to Semgrep exactly as given, but notes, logs and Semgrep's echoed errors
+show only its scheme and host: credentials, path, query and fragment can grant access to
+private rules, so lintro never writes them to a report.
+
+Upgrading: a project with a `.semgrep.yml` or rule files in `.semgrep/` and no `config`
+option used to get the registry `auto` rules. It now gets its own rules instead. Set
+`config` to `auto`, or to a list such as `auto|.semgrep.yml`, to keep the registry
+rules.
+
 **Available Options via `--tool-options`:**
 
-| Option              | Type   | Description                                              |
-| ------------------- | ------ | -------------------------------------------------------- |
-| `config`            | string | Rule config: `auto`, `p/python`, `p/javascript`, or path |
-| `exclude`           | list   | Patterns to exclude from scanning                        |
-| `include`           | list   | Patterns to include in scanning                          |
-| `severity`          | string | Minimum severity: `INFO`, `WARNING`, `ERROR`             |
-| `timeout_threshold` | int    | Per-file timeout in seconds                              |
-| `jobs`              | int    | Number of parallel jobs                                  |
+| Option                   | Type           | Description                                                                                                                                                                                       |
+| ------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config`                 | string or list | Rule sources, each passed as `--config`: `auto`, a ruleset such as `p/python`, or a rule file or directory. A pipe list (`a.yml\|p/python`) passes several. Overrides every other source          |
+| `exclude`                | list           | Patterns to exclude from scanning                                                                                                                                                                 |
+| `include`                | list           | Patterns to include in scanning                                                                                                                                                                   |
+| `severity`               | string         | Minimum severity: `INFO`, `WARNING`, `ERROR`                                                                                                                                                      |
+| `timeout`                | int            | Seconds lintro lets the whole Semgrep scan run before stopping it (default 300). One deadline shared by every batch (see below)                                                                   |
+| `rule_timeout`           | int            | Semgrep `--timeout`: seconds one rule may run on one file; `0` means no limit. Unset keeps Semgrep's default (5 seconds) or `SEMGREP_TIMEOUT`                                                     |
+| `rule_timeout_threshold` | int            | Semgrep `--timeout-threshold`: rule timeouts on one file before Semgrep skips that file; `0` means no limit. Unset keeps Semgrep's default (3)                                                    |
+| `timeout_threshold`      | int            | **Deprecated** alias for `rule_timeout` (it has always set `--timeout`). Warns; the run fails if `rule_timeout` is set to a different value                                                       |
+| `exclude_rule`           | list           | Semgrep `--exclude-rule`: rule ids to skip, one flag per id                                                                                                                                       |
+| `max_target_bytes`       | int or string  | Files larger than this are not scanned and are named in a note (see below). Bytes, or a size such as `1.5MB` or `512KiB`; `0` or a negative value disables the limit. Unset scans every file      |
+| `metrics`                | string         | Semgrep `--metrics`: `auto`, `on` or `off` (an unquoted YAML `on`/`off` is accepted). `off` fails the run, naming the conflict, whenever the registry `auto` ruleset is in effect from any source |
+| `jobs`                   | int            | Number of parallel jobs                                                                                                                                                                           |
+
+**Large trees:** lintro passes each discovered file to Semgrep on the command line. When
+the list does not fit in one command line (the OS `ARG_MAX` limit), lintro runs Semgrep
+once per batch of files, with the same flags each time, and merges the reports.
+Semgrep's open-source engine analyses each file on its own, so the findings are the same
+as one invocation. `timeout` is one deadline for the whole scan: each batch gets only
+the time left, so the worst case is still `timeout`, not `timeout` per batch. If any
+batch fails, times out or is not started before the deadline, the scan fails; findings
+from the batches that finished are still reported. With registry rules every batch
+fetches them again, so lintro keeps batches as large as the limit allows.
+
+**Symlinked files:** Semgrep refuses a symbolic link named on its command line and then
+scans nothing, so lintro leaves symlinked files out of the list, as Semgrep does when it
+scans a directory. A link to a file the run scans is covered by that file. After the
+scan the result carries a note, shown in the summary table and the JSON output, that
+names the links left out (up to five, then a count) and, separately, those whose target
+was not part of the scan (for example a link to a file outside the project) and those
+whose target was handed to Semgrep but is not listed as scanned in a clean Semgrep
+report (no rule for its language, or its batch failed or did not run). When every
+discovered file is a link, Semgrep does not run and the tool is reported as skipped,
+naming the links. Dangling links and links to directories are left out by file discovery
+for every tool.
+
+**Large files:** Semgrep's `--max-target-bytes` applies only to files Semgrep finds in a
+directory, not to files named on its command line, so lintro applies `max_target_bytes`
+itself and does not pass the flag. It accepts exactly the values the `semgrep`
+executable accepts during directory discovery: whole bytes (`2000`, `1_000`, `-1`), or a
+number followed by `B`, `KB`, `MB`, `GB`, `TB` (powers of 1000) or `KiB`, `MiB`, `GiB`,
+`TiB` (powers of 1024), in any ASCII case, where the number may have a fraction or
+exponent (`1.5MB`, `1e3KB`). A fraction or exponent without a unit (`1.5`, `1e6`) is
+rejected, as Semgrep rejects it, and limits past `semgrep-core`'s directory-discovery
+upper bound (such as `1e20MB`) are rejected too. A value Semgrep rejects fails the run.
+A exactly the limit is scanned. The result then carries a note, shown in the summary
+table and the JSON output, naming the files skipped for size (up to five, then a count).
+When every file is over the limit, Semgrep does not run and the tool is reported as
+skipped; the skip reason also names any symlinks left out. Unset, no file is left out:
+Semgrep's own 1 MB default never applied to files lintro names. To keep particular files
+out regardless of size, use `exclude`.
 
 **Example Usage:**
 
@@ -2200,6 +2986,10 @@ lintro check --tools semgrep --tool-options "semgrep:severity=ERROR"
 
 # Exclude test files
 lintro check --tools semgrep --tool-options "semgrep:exclude=tests/*|vendor/*"
+
+# Give each rule 10 seconds per file and skip two rules
+lintro check --tools semgrep \
+  --tool-options "semgrep:rule_timeout=10,semgrep:exclude_rule=rule.one|rule.two"
 ```
 
 #### Cppcheck Configuration
@@ -2828,7 +3618,8 @@ as `--rcfile`.
 [tool.pylint.main]
 disable = ["all"]
 enable = ["duplicate-code"]
-jobs = 0
+# 1 (serial) on Python 3.15: dill 0.4.1 breaks parallel mode there.
+jobs = 1
 
 [tool.pylint.similarities]
 min-similarity-lines = 12
@@ -2842,6 +3633,9 @@ ignore-imports = true
 - Project-scoped: every discovered file is passed to a **single** `pylint` invocation.
   Cross-module checkers only see clones that appear in one run, so per-file execution
   would silently miss every `R0801`.
+- Setting a nonnegative `duplicate_code_baseline` in `[tool.lintro.pylint]` opts into
+  the duplicate-code gate. Lintro passes `--jobs=1` for that run so worker assignment
+  cannot affect the clone count. Otherwise pylint uses its own worker setting.
 - Configuration is discovered by walking upward from the given paths and is passed as
   `--rcfile`. With no pylint configuration anywhere above the paths, pylint's built-in
   defaults apply — which overlap heavily with ruff, so configure it explicitly.
@@ -3124,7 +3918,7 @@ Stylelint resolves configuration per file (walking upward). Lintro supports:
 
 `.stylelintignore` (and the `ignoreFiles` config key) is honored by the underlying tool.
 When Stylelint's own ignore configuration excludes every file it was given, the run is
-reported as "no files": it passes without claiming any file was inspected. Lintro passes
+reported as "no files": it shows as NOT RUN and does not fail the run. Lintro passes
 `--allow-empty-input`, so a run excluded by `.stylelintignore` prints an empty report
 instead of failing on Stylelint's `AllFilesIgnoredError`, and a run excluded by
 `ignoreFiles` reports every file as `"ignored": true`. Lintro reads both as "no files".
@@ -3342,15 +4136,17 @@ template expressions.
 
 ```bash
 # bun (recommended)
-bun add -D @astrojs/check
+bun add -D @astrojs/check typescript
 
 # npm
-npm install -D @astrojs/check
+npm install -D @astrojs/check typescript
 ```
 
-`astro check` needs `@astrojs/check`, and Lintro runs Astro with `CI=1` so its
-interactive "install @astrojs/check?" prompt cannot complete. Add that package as a
-devDependency; `astro` is already a production dependency in an Astro project, and
+`astro check` needs `@astrojs/check` and `typescript` in the project. Lintro runs Astro
+with `CI=1` and stdin closed, so Astro never shows its interactive "install
+@astrojs/check?" prompt and never installs anything; when the packages are missing,
+astro-check fails as an execution failure that names them, instead of passing. Add them
+as devDependencies; `astro` is already a production dependency in an Astro project, and
 installing it with `-D` would move it out of `dependencies`. A project-local install of
 `@astrojs/check` is strongly preferred here; see
 [Node.js Tool Resolution](#nodejs-tool-resolution).
@@ -3445,6 +4241,14 @@ npm install -D vue-tsc
 Vue-tsc uses your project's `tsconfig.json` for configuration. No additional
 configuration is needed for Lintro.
 
+**Version:** lintro requires vue-tsc 3.2.4 or newer (`min_version` in
+`lintro/tools/manifest.src.json`), the release its adapter was added against. It reads
+the installed version from the `package.json` of the `vue-tsc` package the executable
+belongs to, never from `vue-tsc --version`, which prints the bundled TypeScript's
+version instead. When that `package.json` cannot be found or read, `lintro doctor` shows
+vue-tsc as `UNKNOWN`, `lintro check` treats the version as unreadable, and the strict
+post-install check of `install-tools.sh` refuses it.
+
 **Available Options via `--tool-options`:**
 
 | Option              | Type    | Description                                                       |
@@ -3517,7 +4321,7 @@ runtime. Branches 3 and 4 emit a one-time warning because they require network a
 the npm registry, and a failure on either path is reported with install guidance rather
 than html-validate's raw error.
 
-**Node runtime requirement:** the pinned html-validate (currently `11.18.0`) declares
+**Node runtime requirement:** the pinned html-validate (currently `11.29.0`) declares
 `engines: { "node": "^22.22.0 || >= 24.8.0" }`. Any consumer that installs it, or that
 reaches the `bunx`/`npx` fallback, needs a Node runtime satisfying that range — Node 20,
 21, and 22.0–22.21 are not supported. Size your CI matrix accordingly.
@@ -3530,8 +4334,8 @@ present. No additional configuration is required for Lintro.
 
 `.htmlvalidateignore` is honored by the underlying tool. When it excludes every file
 Lintro passed, html-validate exits 1 with `No files matching patterns`; Lintro reports
-that run as "no files", passing without claiming any file was inspected. Any other error
-from html-validate still fails the run.
+that run as "no files", shown as NOT RUN without failing the run. Any other error from
+html-validate still fails the run.
 
 html-validate treats every path it is given as a glob, so a path holding a glob shape
 can fail to match itself, or match a different file (`[slug].html` matches `s.html`).
@@ -3695,9 +4499,9 @@ extended_capitalisation_policy = "lower"
 file it lints, even a clean or empty one. It prints an empty report, with a warning, for
 a file it skips: one `.sqlfluffignore` excludes, or one larger than
 `large_file_skip_byte_limit` (20,000 bytes by default). When SQLFluff skips every file
-Lintro passed, check and format runs are reported as "no files": they pass without
-claiming any file was inspected, and the reason quotes SQLFluff's first skip warning.
-When only some files are skipped, the run is an ordinary one.
+Lintro passed, check and format runs are reported as "no files": they show as NOT RUN
+without failing the run, and the reason quotes SQLFluff's first skip warning. When only
+some files are skipped, the run is an ordinary one.
 
 **Supported Dialects:**
 
@@ -3785,6 +4589,33 @@ max = 120
 [tool.yamllint.rules.indentation]
 spaces = 2
 ```
+
+**The `relaxed` option.** yamllint has no `--relaxed` flag; its relaxed preset is
+configuration. Lintro's `relaxed: true` therefore runs yamllint with `-d relaxed`
+(inline config data). yamllint does not accept `-d` together with a config file (`-c`),
+so the option combines with the others as follows, and every combination it cannot
+honour fails the run with a lintro message instead of a yamllint usage error:
+
+| Combination                                         | Result                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `relaxed` alone                                     | `-d relaxed`                                                                    |
+| `relaxed` + `config_data` (a YAML mapping)          | `extends: relaxed` is merged into the data and passed with `-d`                 |
+| `relaxed` + `config_data` that sets `extends`       | Rejected: yamllint allows one preset                                            |
+| `relaxed` + `config_file`                           | Rejected: put `extends: relaxed` in the file instead                            |
+| `relaxed` + a discovered `.yamllint` project config | Rejected, naming the config: put `extends: relaxed` in that file instead        |
+| `config_file` + `config_data`                       | Rejected: yamllint takes one config source                                      |
+| `strict` or `no_warnings` with anything above       | Allowed: they are separate flags (`--strict`, `--no-warnings`) and always apply |
+
+The discovered-config rejection applies whenever the run would use a project
+`.yamllint`, `.yamllint.yml` or `.yamllint.yaml` found by walking up from a checked
+file. `set_options` rejects the combinations it can see at once; the options given for a
+single run are checked when the run starts.
+
+Every yamllint option (`format`, `config_file`, `config_data`, `strict`, `relaxed`,
+`no_warnings`) is read from the options merged for the run, so a value passed for one
+run takes precedence over the plugin's own for that run only. `format` only changes how
+the raw output is shown: findings are read from every yamllint format (`parsable`,
+`standard`, `colored`, `github`, `auto`), so none is lost.
 
 ### Markdown Tools
 
@@ -3935,7 +4766,8 @@ misspellings.
 >   in `[default.extend-words]`, and anything that is only correct in one context is
 >   better handled by a context-anchored `[default] extend-ignore-re` pattern so the
 >   same word is still caught elsewhere. `lintro format --tools typos` applies the
->   corrections typos is confident about, which clears most of the rest.
+>   corrections typos is confident about in prose files, which clears most of the rest
+>   (see [what `lintro format` writes](#what-lintro-format-writes) below).
 
 **File:** `typos.toml`, `.typos.toml`, or `_typos.toml`
 
@@ -3951,9 +4783,10 @@ extend-exclude = ["tests/fixtures/"]
 
 **Available Options:**
 
-| Option    | Type    | Description                                     |
-| --------- | ------- | ----------------------------------------------- |
-| `timeout` | integer | Per-invocation timeout in seconds (default: 30) |
+| Option     | Type    | Description                                                                                           |
+| ---------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `timeout`  | integer | Per-invocation timeout in seconds (default: 30)                                                       |
+| `fix_code` | boolean | Let `lintro format` write corrections in source code and other non-prose files too (default: `false`) |
 
 typos' word list and file scope are configured through its native `typos.toml` file
 rather than `--tool-options`. Lintro runs typos with `--force-exclude` so that
@@ -3964,13 +4797,58 @@ objects). That heuristic is not exhaustive — a binary format with no NUL byte 
 header can still reach `--write-changes` — so add the extensions you care about to
 `[files] extend-exclude` when a project stores unusual binary assets.
 
+##### What `lintro format` writes
+
+typos splits every file into words the same way. It cannot tell a comment from a string
+literal, a regular expression or a test expectation, so a "correction" in source code
+can change what the program does. One such rewrite completed the stem of a `(?:y|ies)`
+alternation in a Python regex, and the pattern stopped matching (#3581). By default
+`lintro format` therefore writes typos corrections only in prose files:
+
+- **Written:** Markdown (`.md`, `.markdown`), reStructuredText (`.rst`), AsciiDoc
+  (`.adoc`, `.asciidoc`) and plain text (`.txt`, `.text`). `CMakeLists.txt`,
+  `requirements*.txt` and `constraints*.txt` are not prose and are not written. Suffixes
+  and these names match regardless of case, so `README.MD` is prose and
+  `Requirements-dev.txt` is not. Code inside a fenced block of a prose file is still
+  prose to typos and can be corrected.
+- **Reported, not written:** every other file, including all source code, `.mdx`,
+  configuration files and files without a suffix. A prose-named path that is a symbolic
+  link, has more than one hard link, or cannot be inspected is also only reported: it
+  may be another name for a source file (`alias.md -> repro.py`). String literals and
+  regular expressions in those files are never rewritten. The finding stays in the
+  results as remaining (the verify pass counts it the same way), the summary says
+  `N typo(s) in source code reported, not written (...)`, and `lintro format` exits
+  non-zero, just as `lintro check` would. The file stays byte-identical, and
+  `--write-changes` never receives it.
+
+Set `fix_code` to `true` to restore the old behaviour and let typos write corrections in
+every file, string literals and regular expressions included. Turn it on only when every
+correction is reviewed, for example in a dedicated spelling commit. `fix_code` is a run
+option, so it is accepted in any of the places listed under
+[run options](#configuration-file-lintro-configyaml):
+
+```yaml
+# .lintro-config.yaml
+tools:
+  typos:
+    fix_code: true
+```
+
+```bash
+lintro format --tools typos --tool-options typos:fix_code=True
+```
+
+To keep a word that is correct in your code but flagged by typos, add it to
+`[default.extend-words]` or a context-anchored `[default] extend-ignore-re` pattern in
+`.typos.toml`, as described above.
+
 **Usage Examples:**
 
 ```bash
 # Check spelling across the project
 lintro check --tools typos
 
-# Auto-correct misspellings in place
+# Auto-correct misspellings in prose files; report the ones in source code
 lintro format --tools typos
 ```
 
@@ -4758,7 +5636,30 @@ repository's most recent commit message.
   `npm install -D @commitlint/cli @commitlint/config-conventional`. A project
   devDependency is preferred; a global or Homebrew install is used when there is no
   local one. See [Node.js Tool Resolution](#nodejs-tool-resolution).
+- In the Docker image, `@commitlint/config-conventional` ships pinned beside the CLI, so
+  a repository with no `node_modules` can still `extends` it. The image runs commitlint
+  with Bun's package auto-install off, so nothing is fetched at lint time; a repository
+  that has its own `node_modules` keeps using its own copy.
+- `lintro install commitlint` installs `@commitlint/config-conventional` with the CLI,
+  both at the versions this lintro release pins. See
+  [Companion packages](#companion-packages).
 - Cannot auto-fix — amend the commit to satisfy the rules.
+
+**Bare CI runner.** A runner with no Node project and no image can pin commitlint
+through lintro alone:
+
+```bash
+uv tool install lintro==X.Y.Z   # or download the standalone binary for that release
+lintro install commitlint --global
+lintro check --tools commitlint
+```
+
+`--global` installs `@commitlint/cli` and `@commitlint/config-conventional` into the
+package manager's global prefix at the versions that lintro release pins, so pinning
+lintro pins both. It leaves the repository's `package.json` and lockfiles untouched.
+Without `--global`, a checkout that has a `package.json` gets each package it does not
+already declare as a dev dependency instead; a package it declares keeps the project's
+pin.
 
 **File:** `commitlint.config.js` (or `.commitlintrc.{js,cjs,json,yaml,yml}`, or a
 `commitlint` key in `package.json`)
@@ -4770,9 +5671,10 @@ module.exports = { extends: ['@commitlint/config-conventional'] };
 
 **Available `--tool-options`:**
 
-| Option    | Type | Default | Description                        |
-| --------- | ---- | ------- | ---------------------------------- |
-| `timeout` | int  | `30`    | Max seconds to wait for commitlint |
+| Option         | Type | Default | Description                                                          |
+| -------------- | ---- | ------- | -------------------------------------------------------------------- |
+| `timeout`      | int  | `30`    | Max seconds to wait for commitlint                                   |
+| `message_from` | str  | `last`  | `last` lints the latest commit; `stdin` lints one message from stdin |
 
 ```bash
 # Validate the latest commit message
@@ -4781,6 +5683,45 @@ lintro check --tools commitlint
 # Increase the timeout
 lintro check --tools commitlint --tool-options "commitlint:timeout=60"
 ```
+
+##### Linting one message from stdin
+
+`commitlint:message_from=stdin` lints a single message piped to `lintro check`, such as
+a pull request title or a squash-merge message, with the repository's commitlint config:
+
+```bash
+printf '%s' "$TITLE" | lintro check --tools commitlint \
+  --tool-options commitlint:message_from=stdin --exit-code-detail
+```
+
+- `message_from` is meant for the command line. Setting `message_from = "stdin"` in
+  `[tool.lintro.commitlint]` puts every `lintro check` in stdin mode, so a plain run
+  that selects other tools stops with a usage error naming that setting as the cause;
+  remove it and pass the option on the command line. Under `tools.commitlint` in
+  `.lintro-config.yaml`, `message_from` is not applied and draws a warning, because
+  Lintro reads stdin before it loads that file.
+- Lintro reads its stdin once and pipes the bytes to `commitlint` unchanged: multiline
+  messages, CRLF line endings, a trailing newline and lines starting with `#` all reach
+  commitlint as given. No `--last`, no file discovery and no git repository are
+  involved, and `--diff` is ignored; commitlint runs in the directory the scan path
+  names, so it finds that project's config.
+- commitlint must be the only selected tool. Selecting another tool, a terminal on stdin
+  (nothing piped) and an empty message are usage errors: `2` with `--exit-code-detail`,
+  `1` without it.
+- Only an installed commitlint runs: the project's `node_modules/.bin`, then `PATH`. The
+  `bunx`/`npx` registry fallback is never used, for the version check or the run, so a
+  missing binary fails with an install hint rather than fetching a package.
+- Unlike the default mode, a missing config is not a skip. A missing config, a config
+  that fails to load (a syntax error, an `extends` preset that is not installed) or a
+  commitlint that cannot run is a tool with no verdict: `3` with `--exit-code-detail`,
+  `1` without it. A rule that throws is the same. A violation of an error-level rule is
+  `1`, a clean message `0`. See [Exit Codes](guides/exit-codes.md).
+- Warning-level findings are listed at warning severity but do not fail the run, as they
+  do not fail commitlint: a message with only warnings exits `0`. (The default `last`
+  mode still fails on warnings.)
+- On a bare CI runner, install lintro and commitlint with its config preset beside it,
+  for example with `lintro install commitlint --global`; pinning the companion preset
+  there is tracked in lgtm-hq/py-lintro#3640.
 
 ## Project-Specific Configuration
 
@@ -5104,7 +6045,17 @@ Illustrative JSON file for one Ruff finding, using the shipped output writer:
 `summary.tools_run` is a count. Findings belong to each tool entry in `results`; there
 is no top-level `issues` array or `summary.files_checked` field. The timestamp varies by
 run. `total_fixed` is a deprecated alias of `total_net_resolved`. Optional profiling,
-severity and baseline data add fields when enabled. See the
+severity and baseline data add fields when enabled.
+
+A tool entry whose result is not a complete verdict (it failed to run, timed out, could
+not parse part of its report, or left its residual unmeasured) keeps
+`"status": "failed"` and adds `"incomplete": true`, `incomplete_reason` (the same
+one-line reason the summary table's Notes column shows after `incomplete:`) and
+`diagnostics`. `diagnostics` lists what the tool reported about the parts it could not
+fully analyse, each as `{"path", "rule_id", "type", "message"}`; `path` and `rule_id`
+are left out when the tool does not name them, as for a rule or config error. Like other
+empty collections, `diagnostics` is left out when the tool reported none, and it also
+appears on a complete result whose tool reported any. See the
 [JSON file writer](https://github.com/lgtm-hq/py-lintro/blob/b9fd8c1740c1cfc209224d8257b51bcfed6ee778/lintro/utils/output/file_writer.py)
 for this release's complete file contract.
 

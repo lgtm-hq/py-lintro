@@ -124,4 +124,4 @@ def test_check_skips_without_config(
     assert_that(result).is_not_none()
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("Skipping vale")
+    assert_that(result.output).is_not_none().contains("Skipping vale")

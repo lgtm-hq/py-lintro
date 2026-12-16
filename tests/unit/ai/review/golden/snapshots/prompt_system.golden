@@ -68,6 +68,9 @@ and `&gt;` as `&`, `<` and `>`, so `src/a&amp;b.py` there is the changed file
 - Deferred scope explicitly listed in the PR summary (if provided)
 - Suggestions to refactor unrelated code
 - Issues already fixed in later commits (review the final merged state)
+- The `[REDACTED]` marker. lintro replaced a credential value there before sending the
+  diff; it is not code. Never report the marker itself (an undefined name, a syntax
+  error, a placeholder) as a defect
 
 **Severity (fixed scale — not configurable):**
 

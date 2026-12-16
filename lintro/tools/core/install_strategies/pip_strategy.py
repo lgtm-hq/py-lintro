@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from lintro.enums.install_context import InstallContext, PackageManager
-from lintro.tools.core.install_hints import isolated_install_hint
+from lintro.tools.core.install_hints import (
+    isolated_install_hint,
+    isolated_pinned_hint,
+)
 from lintro.tools.core.install_strategies.base import InstallStrategy
 from lintro.tools.core.install_strategies.environment import InstallEnvironment
 from lintro.tools.core.install_strategies.package_names import (
@@ -11,6 +16,9 @@ from lintro.tools.core.install_strategies.package_names import (
     ecosystem_package_name,
 )
 from lintro.tools.core.install_strategies.registry import register_strategy
+
+if TYPE_CHECKING:
+    from lintro.tools.core.manifest_models import ManifestTool
 
 
 class PipStrategy(InstallStrategy):
@@ -123,6 +131,52 @@ class PipStrategy(InstallStrategy):
         if not (env.has(PackageManager.UV) or env.has(PackageManager.PIP)):
             return f"Upgrade {tool_name} via pip/uv (neither found in PATH)"
         return f"{_pip_cmd(env)} --upgrade '{pkg}>={tool_version}'"
+
+    def pinned_hint(
+        self,
+        env: InstallEnvironment,
+        tool: ManifestTool,
+    ) -> str:
+        """Generate a pip command that installs exactly the pinned version.
+
+        The reinstall flag makes the command replace an installed release
+        whether it is older, newer or the same version (#3567). Homebrew
+        installs whatever its formula ships, so where Homebrew owns the tool
+        the answer is a manual step that names the pinned pip command.
+
+        Args:
+            env: The current install environment.
+            tool: Manifest entry of the tool.
+
+        Returns:
+            Shell command string, or a manual-action message.
+        """
+        pkg = ecosystem_package_name(tool.name, tool.install_package)
+        spec = f"'{pkg}=={tool.version}'"
+        isolated = isolated_pinned_hint(tool.name, pkg, tool.version)
+        if isolated is not None:
+            return isolated
+        has_pip = env.has(PackageManager.UV) or env.has(PackageManager.PIP)
+        brew_pkg = BREW_FORMULA_NAMES.get(tool.name)
+        if (
+            brew_pkg
+            and env.has(PackageManager.BREW)
+            and (_is_homebrew_context(env) or not has_pip)
+        ):
+            return (
+                f"Install {pkg} {tool.version} by hand: Homebrew installs "
+                f"whatever version its formula ships, so run "
+                f"`brew uninstall {brew_pkg}`, then `python3 -m pip install "
+                f"--force-reinstall {spec}`"
+            )
+        if not has_pip:
+            return (
+                f"Install {pkg} {tool.version} via pip/uv (neither found in "
+                f"PATH): `python3 -m pip install --force-reinstall {spec}`"
+            )
+        if env.has(PackageManager.UV):
+            return f"uv pip install --reinstall-package {pkg} {spec}"
+        return f"pip install --force-reinstall {spec}"
 
 
 def _pip_cmd(env: InstallEnvironment) -> str:

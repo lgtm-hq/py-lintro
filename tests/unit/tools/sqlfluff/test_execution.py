@@ -269,7 +269,7 @@ def test_check_with_no_sql_files(
     result = sqlfluff_plugin.check([str(non_sql_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")
 
 
 # Tests for SqlfluffPlugin.fix method
@@ -384,4 +384,4 @@ def test_fix_with_no_sql_files(
     result = sqlfluff_plugin.fix([str(non_sql_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No")
+    assert_that(result.output).is_not_none().contains("No")

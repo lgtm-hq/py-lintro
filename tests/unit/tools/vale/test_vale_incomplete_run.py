@@ -114,7 +114,9 @@ def test_malformed_report_keeps_real_alerts_without_claiming_inspection(
     assert_that(result.issues).extracting("file", "line", "check").is_equal_to(
         [("a.md", 3, "Vale.Repetition")],
     )
-    assert_that(result.output).contains("could not be fully parsed").does_not_contain(
+    assert_that(result.output).is_not_none().contains(
+        "could not be fully parsed",
+    ).does_not_contain(
         "not a list",
     )
 

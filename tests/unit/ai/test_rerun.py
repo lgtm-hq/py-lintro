@@ -199,8 +199,7 @@ def test_rerun_tools_with_missing_tools() -> None:
     with patch("lintro.tools.tool_manager", mock_tool_manager):
         results = rerun_tools(by_tool)
 
-    assert_that(results).is_not_none()
-    assert_that(results).is_empty()
+    assert_that(results).is_not_none().is_empty()
 
 
 # -- TestApplyRerunResults: Tests for apply_rerun_results. -------------------

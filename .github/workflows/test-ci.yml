@@ -51,10 +51,10 @@ jobs:
   test-compat:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       publish-test-summary: false
-      python-versions: '3.11,3.12,3.13,3.14'
+      python-versions: '3.11,3.12,3.13,3.14,3.15'
       test-path: tests
       extras: 'full'
       # No pytest extras: the matrix collects tests/integration too (#465),
@@ -67,12 +67,12 @@ jobs:
       job-name: Python Compatibility
       # lgtm-ci v0.76+ (#1091): two reusable-test-python calls in one run
       # need distinct artifact prefixes, or test-coverage's
-      # python-results-3.14 replaces this call's. test-coverage keeps the
+      # python-results-3.15 replaces this call's. test-coverage keeps the
       # default `python` so stage-coverage-html still finds python-coverage.
       artifact-prefix: python_compat
-      runner-image: ubuntu-24.04
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      runner-image: ubuntu-26.04
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -107,10 +107,10 @@ jobs:
   test-coverage:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-python.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       publish-test-summary: true
-      python-version: '3.14'
+      python-version: '3.15'
       test-path: tests
       extras: 'full'
       # No pytest extras: the matrix collects tests/integration too (#465),
@@ -123,9 +123,9 @@ jobs:
       # Hard-false: see file-header note on #2108 / interpolated job names.
       pipeline-skip: false
       job-name: Python Coverage
-      runner-image: ubuntu-24.04
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      runner-image: ubuntu-26.04
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -163,19 +163,21 @@ jobs:
   test-shell:
     if: '!cancelled()'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-shell.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-test-shell.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       job-name: 🐚 Shell Tests
       test-path: tests/bats
       coverage: false
       publish-test-summary: false
       draft-pr-skip: true
-      runner-image: ubuntu-24.04
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: github-tooling
-      # Replace semantics (see test-compat): the github-tooling baseline plus
-      # nothing else. bats-core and its helper libraries are cloned from
+      runner-image: ubuntu-26.04
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
+      # The reusable accepts only shell-test (lgtm-ci v0.120.0).
+      egress-preset: shell-test
+      # Replace semantics (see test-compat): the GitHub hosts and nothing else.
+      # The shell-test preset's apt hosts are only for kcov, and coverage is
+      # off here. bats-core and its helper libraries are cloned from
       # github.com by the reusable's install step.
       allowed-endpoints-mode: replace
       allowed-endpoints: >
@@ -195,9 +197,52 @@ jobs:
       # a caller that grants less fails at startup even with the summary off.
       pull-requests: write
 
+  # npm launcher tests: npm/lintro/test (bun's built-in runner) covers the
+  # launcher's platform resolution, exec-bit repair and C library check, and
+  # no workflow ran it before #3623. Pure JavaScript, no install step; it runs
+  # on every PR like the rest of this workflow (no path filter, see header).
+  test-npm:
+    name: 📦 npm Launcher Tests
+    if: '!cancelled()'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # setup-bun downloads the pinned bun release from github.com, which
+        # redirects to the release-asset hosts. Every host here is already in
+        # this workflow's other allowlists.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
+
+      - name: Checkout
+        # yamllint disable-line rule:line-length
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+
+      - name: Setup Bun
+        # Same action pin and bun version as lgtm-ci's setup-node action at
+        # the canonical lgtm-ci pin.
+        # yamllint disable-line rule:line-length
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Run npm launcher tests
+        run: ./scripts/ci/npm/test_launcher.sh
+
   test-gate:
     name: 🚦 Test Gate
-    needs: [test-compat, test-coverage, test-shell]
+    needs: [test-compat, test-coverage, test-shell, test-npm]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
     permissions: {}
@@ -218,6 +263,7 @@ jobs:
           COMPAT_RESULT: ${{ needs.test-compat.result }}
           COVERAGE_RESULT: ${{ needs.test-coverage.result }}
           SHELL_RESULT: ${{ needs.test-shell.result }}
+          NPM_RESULT: ${{ needs.test-npm.result }}
         run: |
           if bash scripts/ci/evaluate-test-gate.sh; then
             echo "result=success" >> "$GITHUB_OUTPUT"
@@ -234,16 +280,16 @@ jobs:
     needs: [test-gate]
     if: always() && !cancelled()
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
       contents: read
     with:
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
       job-name: '🧪 Test Suite & Coverage'
-      runner-image: ubuntu-24.04
+      runner-image: ubuntu-26.04
       upstream-result: ${{ needs.test-gate.outputs.result }}
       passed-output: ${{ needs.test-gate.outputs.passed }}
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block
       egress-preset: github-tooling
 
   stage-coverage-html:
@@ -262,7 +308,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           # raw.githubusercontent.com is required by astral-sh/setup-uv (versions
@@ -283,13 +329,13 @@ jobs:
 
       - name: Checkout
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
 
       - name: Setup Python and uv
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
           install-dependencies: 'true'
 
       - name: Download coverage artifact

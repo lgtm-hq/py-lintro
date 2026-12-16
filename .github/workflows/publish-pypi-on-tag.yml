@@ -66,7 +66,7 @@ jobs:
     steps:
       - name: Harden runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -94,7 +94,7 @@ jobs:
     name: Generate and verify SBOM
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
       target: .
       target-type: dir
@@ -104,10 +104,12 @@ jobs:
       # Remediation landed in #1126; Dependabot shows no open high alerts.
       fail-on-severity: high
       create-attestation: true
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: sbom
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       # read: SBOM generation, vuln scan and attestation only read the repo.
       # The contents:write release-asset upload moved out to
       # reusable-sbom-release-upload.yml upstream (lgtm-ci#770), so every job
@@ -127,7 +129,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
       # read: checkout and build sdist/wheel (reusable-build-python-dist)
       contents: read
@@ -142,17 +144,18 @@ jobs:
       # Policy recovery window (lgtm-hq/lgtm-ci#962): the reusable defaults
       # to 90 already; pinned so a default change upstream cannot shorten it.
       artifact-retention-days: 90
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
-      egress-preset: pypi
-      # Full list (v0.50.0+ replace semantics): the reusable passes
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
+      # The reusable accepts only python-dist (lgtm-ci v0.120.0).
+      egress-preset: python-dist
+      # Full list (replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the pypi preset baseline AND the hosts
-      # the reusable's own default list would have carried. Since lgtm-ci
+      # non-empty value must include the python-dist preset baseline AND the
+      # hosts the reusable's own default list would have carried. Since lgtm-ci
       # v0.70.0 the build job attests dist/*: the attest step fetches the
       # OIDC token from token.actions.githubusercontent.com and signs through
       # Sigstore (Fulcio certificate, Rekor entry, TUF root, timestamp). The
-      # pypi preset has none of those, so the replace list blocked them and
+      # old pypi preset had none of those, so the replace list blocked them and
       # the v0.160.3a3 checkpoint died with ECONNREFUSED to fulcio (#2562).
       # Same hosts as build-binaries.yml's attest allowlist; a wiring test
       # keeps every attesting job on them.
@@ -202,7 +205,7 @@ jobs:
         # Artifact service hops for download/upload-artifact, the GitHub API
         # for the attestations, and the sigstore TUF root gh verifies with.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -323,7 +326,7 @@ jobs:
     steps:
       - name: Harden runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           # lgtm-ci workflow-contract.md § PyPI upload (OIDC)
@@ -332,7 +335,6 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
-            actions.githubusercontent.com:443
             *.blob.core.windows.net:443
             ghcr.io:443
             pkg-containers.githubusercontent.com:443
@@ -348,11 +350,11 @@ jobs:
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
         with:
           artifact-name: python-dist
           python-version: '3.14'
-          tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
+          tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
           require-attestation: 'true'
           # The dist attestation was made inside lgtm-ci's build reusable,
           # which is the signer identity Fulcio recorded.
@@ -372,7 +374,7 @@ jobs:
     needs: [classify-tag, pypi-upload]
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
       # write: create GitHub Release and upload the gated assets
       contents: write
@@ -391,8 +393,8 @@ jobs:
       # hard-coded false and had to be edited by hand (#2562). Derived from
       # the same classifier that gates Homebrew, npm, Docker and the mirror.
       prerelease: ${{ needs.classify-tag.outputs.is_prerelease == 'true' }}
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      egress-policy: block
       egress-preset: github-tooling
       # Full list (v0.50.0+ replace semantics): the reusable passes
       # allowed-endpoints verbatim to step-security/harden-runner, so a
@@ -576,6 +578,8 @@ jobs:
       !startsWith(github.ref_name, 'actions-v')
     uses: ./.github/workflows/docker-build-publish.yml
     permissions:
+      # read: required by the lgtm-ci v0.119 reusable's jobs
+      actions: read
       # A called workflow may not request more than its caller's job grants
       # (#2484): this is the superset of docker-build-publish.yml's jobs.
       # read: checkout for Docker build context
@@ -636,7 +640,7 @@ jobs:
         # same entry release-gate carries; S1 of #2633 (v0.160.3rc1) died in
         # "Verify attestations on the staging digests" without it.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -730,7 +734,7 @@ jobs:
       # than a partially promoted, unsigned release.
       - name: Install Cosign
         # yamllint disable-line rule:line-length
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign staging digests (keyless)
         env:
           IMAGES: |
@@ -767,6 +771,67 @@ jobs:
           TAGS: ${{ steps.meta-ai.outputs.tags }}
         run: scripts/ci/promote-ci-docker-images.sh
 
+  action-runtime:
+    name: Propose public action runtime
+    needs: [classify-tag, pypi-upload, docker-build, docker-promote]
+    if: >-
+      github.ref_type == 'tag' &&
+      !startsWith(github.ref_name, 'actions-v') &&
+      needs.classify-tag.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # Leave a red job and annotation without failing CLI publication.
+    continue-on-error: true
+    concurrency:
+      group: action-runtime
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+      - name: Checkout release pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate the runtime manifest
+        env:
+          FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
+          AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
+        run: python3 -m scripts.ci.update_action_runtime
+      - name: Checkout signed commit tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lgtm-hq/lgtm-ci
+          ref: 3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0 lgtm-hq/lgtm-ci
+          path: .lgtm-ci-tooling
+          sparse-checkout: scripts/ci/
+          persist-credentials: false
+      - name: Mint release app token
+        id: app
+        # yamllint disable-line rule:line-length
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open runtime pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash scripts/ci/open-action-runtime-pr.sh
+      - name: Report action runtime proposal failure separately
+        if: failure()
+        run: bash scripts/ci/open-action-runtime-pr.sh --report-failure
+
   notify-failure:
     name: Report release failure
     # #2562 PR (d): one deduplicated issue per failed tag run, with the
@@ -774,7 +839,7 @@ jobs:
     # every publish job unless the run was cancelled (a human stop is not an
     # incident); a green run closes the tag's
     # issue if one exists. Skipped channels (prereleases, no mirror token)
-    # count as success. Every job in the file is listed, build stage
+    # count as success. Every publication job is listed, build stage
     # included: when a build job fails, the gate and every publisher are
     # skipped, and a table made only of skipped rows would read as a green
     # run (and close an open issue), so the failed build must be a row too.
@@ -799,7 +864,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@b830ca6972f0c9cbaeb1363283de594f68d66acf # v0.87.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     permissions:
       # read: failed-job logs for the infra-signature classifier
       actions: read
@@ -826,7 +891,7 @@ jobs:
         Get "https://registry-1.docker.io/v2/": context deadline exceeded
         No lint verdict (runner loss); auto-rerun will retry
         ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/
-      tooling-ref: 'b830ca6972f0c9cbaeb1363283de594f68d66acf' # v0.87.0
+      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
       # The reusable hardens its own runner first and resolves the
       # github-minimal allowlist itself; the caller passes no endpoints.
-      egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+      egress-policy: block

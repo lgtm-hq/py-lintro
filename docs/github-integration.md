@@ -3,6 +3,16 @@
 This guide explains how to set up Lintro with GitHub Actions for automated code quality
 checks, coverage reporting, and CI/CD integration.
 
+## Pinning public actions
+
+For each published action, resolve its `actions-v2.x.y` tag to a full commit SHA. That
+commit pins the CLI, image digests and companion packages. Keep the tag comment in sync
+with the SHA using the [Renovate rule](../actions/README.md#renovate).
+
+```yaml
+- uses: lgtm-hq/py-lintro/actions/<name>@<sha> # actions-v2.x.y
+```
+
 ## Quick Setup
 
 The repository includes pre-configured GitHub Actions workflows. To activate them:
@@ -220,6 +230,94 @@ context failure, checked before filters.
 Exit `2` disambiguates a provider or context error from the P1-findings exit `1`, so
 consumers never have to guess whether stdout holds a review or an error — check for the
 top-level `error` key.
+
+#### Review result file (schema 1)
+
+Use `lintro review --pr 7 --post --result-file result.json` to capture the outcome
+independently of stdout and stderr. The parent directory must exist and be writable. In
+a container, mount the **directory** rather than a single result file. Lintro writes a
+temporary file beside the destination and atomically renames it over the result. Both
+records use mode `0644` so another runner user can read them.
+
+After argument parsing and before loading review configuration, the CLI atomically
+replaces any previous result with a `started` record. An unwritable result path exits 2
+before any review or posting runs. An initial write failure or argument parsing error
+can leave an older file in place. Treat a record whose `attempt_id` differs from the
+current attempt as missing. Use a fresh path for each standalone invocation. A handled
+exit replaces the start record again. A crash or kill can leave `started` even after
+GitHub accepted a comment.
+
+The JSON object always has these fields. Unknown or inapplicable values are `null`.
+
+| Field                                    | Meaning                                                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`, `lintro_version`               | Integer `1` and the CLI version string.                                                                                                                                                                          |
+| `attempt_id`                             | `GITHUB_RUN_ID:GITHUB_RUN_ATTEMPT` in Actions, otherwise a generated UUID in hex.                                                                                                                                |
+| `repository`, `pull_request`, `head_sha` | Repository slug, integer PR number and reviewed head when known.                                                                                                                                                 |
+| `started_at`, `finished_at`              | ISO 8601 UTC strings. The finish time is null until exit.                                                                                                                                                        |
+| `status`                                 | `started`, then `reviewed`, `skipped` or `no-review`.                                                                                                                                                            |
+| `reason`, `reason_text`                  | Stable code and safe description without raw provider or command output.                                                                                                                                         |
+| `exit_code`                              | Null until exit, then the original integer exit code (0, 1 or 2).                                                                                                                                                |
+| `posting`                                | `disabled` without `--post`, `not-attempted` when no write was tried, `confirmed` for an acknowledged write by this invocation, `failed` for rejection or publication failure, `unknown` for uncertain delivery. |
+| `comment_kind`                           | `sticky` for a board or skip banner, `failure_notice` for an error notice.                                                                                                                                       |
+| `comment_id`, `comment_url`              | Numeric GitHub issue comment ID and API-supplied `html_url` after confirmation, when available.                                                                                                                  |
+| `posting_error`                          | Safe failure description, including HTTP status when available.                                                                                                                                                  |
+| `notice_lookup`                          | Author lookup method. `viewer` and `environment` identify a login before posting. `marker` creates first without editing any candidate.                                                                          |
+| `notice_author`                          | REST login used for matching or learned from the create response.                                                                                                                                                |
+
+A failed post leaves the review exit code unchanged. Confirmation covers only a primary
+comment write acknowledged during this invocation. Looking up an old board, archiving it
+or posting inline findings cannot confirm delivery. HTTP 4xx means `failed`. HTTP 5xx, a
+timeout or a missing create ID means `unknown` because GitHub may have accepted the
+write. With `--post` and no token, `posting` is `failed` and `posting_error` is
+`missing_github_token`.
+
+For a caller that requested posting, reconcile an unknown outcome by marker and current
+attempt ID before issuing a notice. Treat a missing, unparseable or mismatched record as
+`unknown`. Use the author rules below during reconciliation. If delivery is already
+confirmed, no fallback notice is owed. `disabled` also requires no notice.
+
+**Yes** means post a “review did not run” notice. **Delivery** means post “review
+produced but not delivered”, including a partial review interrupted before posting.
+**No** means no notice is owed. A dash means the combination cannot occur.
+
+| Status      | Reason                                                                 | `not-attempted` | `failed` | `unknown` |
+| ----------- | ---------------------------------------------------------------------- | --------------- | -------- | --------- |
+| Missing     | Absent, unparseable or wrong `attempt_id`                              | —               | —        | Yes       |
+| `started`   | `started`                                                              | —               | —        | Yes       |
+| `reviewed`  | `completed`                                                            | Delivery        | Delivery | Delivery  |
+| `reviewed`  | `partial`                                                              | Delivery        | Delivery | Delivery  |
+| `skipped`   | `already_reviewed`                                                     | No              | No       | No        |
+| `skipped`   | `converged`                                                            | No              | No       | No        |
+| `skipped`   | `no_changes`                                                           | No              | No       | No        |
+| `skipped`   | `diff-too-large`                                                       | Yes             | Yes      | Yes       |
+| `skipped`   | `gh-diff-size-refused`                                                 | Yes             | Yes      | Yes       |
+| `skipped`   | `budget` before any work                                               | Yes             | Yes      | Yes       |
+| `no-review` | `nothing_reviewed`                                                     | Yes             | Yes      | Yes       |
+| `no-review` | `command_error`                                                        | Yes             | Yes      | Yes       |
+| `no-review` | Any other context code or provider kind above, including `auth_failed` | Yes             | Yes      | Yes       |
+| `no-review` | `no_review_requested`                                                  | No              | No       | No        |
+
+A size refusal still exits 2. A skip banner needs recoverable board state, so
+`no_changes` or `converged` can legitimately leave the board untouched.
+
+With the flag, a failure leaves the board intact and posts a separate notice. A fallback
+must use the same GitHub account. Resolve GraphQL `viewer.login`, adding `[bot]` for a
+`Bot`. If GitHub refuses that query, use the `LINTRO_NOTICE_AUTHOR` environment variable
+(there is no flag). Set it to the exact REST `user.login`, for example
+`lintro-review[bot]` or `github-actions[bot]`.
+
+With a known login, edit only that author's newest comment matching both opening lines
+below, substituting the current attempt ID. Create if no match exists or the edit
+returns 403 or 404. Without a known login, **always create first**. Anyone can copy the
+marker and public attempt ID. Only a create response can establish a new author. After
+confirmation, delete only anchored notices by the same author with IDs lower than the
+confirmed comment ID. Skip cleanup if the response lacks a login.
+
+```html
+<!-- lintro-ai-review-failure-notice -->
+<!-- attempt_id: 314:2 -->
+```
 
 #### Requesting a review from a pull-request comment
 
@@ -680,7 +778,7 @@ Reference installation docs:
 
 # Infrastructure quality check
 - name: Infrastructure Quality
-  run: uv run lintro check Dockerfile* --tools hadolint --output-format grid
+  run: uv run lintro check --tools hadolint --output-format grid -- Dockerfile*
 ```
 
 ### Matrix Builds
@@ -698,11 +796,11 @@ strategy:
 - name: Run Lintro on changed files
   run: |
     # Get changed files
-    git diff --name-only HEAD^ HEAD > changed-files.txt
+    git diff --name-only --diff-filter=ACMR -z HEAD^ HEAD > "$RUNNER_TEMP/changed-files"
 
     # Run Lintro only on changed files
-    if [ -s changed-files.txt ]; then
-      uv run lintro check $(cat changed-files.txt) --output-format grid
+    if [ -s "$RUNNER_TEMP/changed-files" ]; then
+      xargs -0 uv run lintro check --output-format grid -- < "$RUNNER_TEMP/changed-files"
     else
       echo "No files changed"
     fi

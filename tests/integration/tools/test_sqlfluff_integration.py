@@ -227,8 +227,8 @@ def test_unknown_dialect_is_an_execution_failure_not_a_malformed_report(
         assert_that(result.success).is_false()
         assert_that(result.execution_failed).is_true()
         assert_that(result.findings_complete).is_false()
-        assert_that(result.parse_failures_count).is_zero()
-        assert_that(result.output).contains(
+        assert_that(result.parse_failures_count).is_not_none().is_zero()
+        assert_that(result.output).is_not_none().contains(
             "SQLFluff could not run (exit 2): Error: Unknown dialect 'bogus'",
         ).does_not_contain("Malformed")
     assert_that(fixed.residual_unknown).is_true()
@@ -260,8 +260,8 @@ def test_malformed_config_is_an_unmeasured_execution_failure(
     for result in (checked, fixed):
         assert_that(result.success).is_false()
         assert_that(result.execution_failed).is_true()
-        assert_that(result.parse_failures_count).is_zero()
-        assert_that(result.output).contains(
+        assert_that(result.parse_failures_count).is_not_none().is_zero()
+        assert_that(result.output).is_not_none().contains(
             "SQLFluff printed no report (exit 1): configparser."
             "MissingSectionHeaderError",
         ).does_not_contain("Traceback")
@@ -387,7 +387,7 @@ def test_files_sqlfluffignore_excludes_are_not_claimed(
         assert_that(result.success).is_true()
         assert_that(result.no_files).is_true()
         assert_that(result.inspected_files).is_false()
-        assert_that(result.output).contains(".sqlfluffignore")
+        assert_that(result.output).is_not_none().contains(".sqlfluffignore")
     assert_that(ignored.read_text()).is_equal_to("select * from t\n")
     assert_that(mixed.no_files).is_false()
     assert_that(mixed.inspected_files).is_true()
@@ -419,6 +419,10 @@ def test_file_over_the_size_limit_is_named_as_skipped(
     assert_that(result.success).is_true()
     assert_that(result.no_files).is_true()
     assert_that(result.inspected_files).is_false()
-    assert_that(result.output).contains("SQLFluff skipped every file given").contains(
+    assert_that(result.output).is_not_none().contains(
+        "SQLFluff skipped every file given",
+    ).contains(
         "over the limit of 20000 bytes",
-    ).does_not_contain("ignore pattern")
+    ).does_not_contain(
+        "ignore pattern",
+    )

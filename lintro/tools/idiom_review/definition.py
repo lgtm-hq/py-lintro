@@ -15,8 +15,10 @@ so it never runs under ``lintro chk`` (and never feeds its issue counts).
 
 The tool ships disabled by default via the ``enabled: False`` option in
 ``default_options``: ``check()`` returns a skipped result immediately unless
-the caller opts in via ``tools.idiom-review`` config or
-``--tool-options idiom-review:enabled=true``. When no AI provider is
+the caller opts in with ``--tool-options idiom-review:enabled=true`` (or
+``enabled = true`` in ``[tool.lintro.idiom-review]``). ``tools.idiom-review.enabled``
+in ``.lintro-config.yaml`` is lintro's enable flag for the tool and never
+reaches this option (#3676). When no AI provider is
 available (missing SDK, key, or credits) it degrades gracefully to a
 skipped result rather than failing the run.
 """
@@ -38,7 +40,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import Checked, Skipped, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.idiom_review.signatures import (
     Signature,
@@ -119,6 +121,26 @@ class IdiomReviewPlugin(BaseToolPlugin):
                 "max_files": IDIOM_REVIEW_DEFAULT_MAX_FILES,
             },
             default_timeout=IDIOM_REVIEW_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "enabled": RUN.because(
+                    "tools.idiom-review.enabled is lintro's enable flag; opt "
+                    "in with --tool-options idiom-review:enabled=true",
+                    cli_only=True,
+                ),
+                "mode": RUN.because(
+                    "idiom-review is lintro's own tool, so every setting is lintro's",
+                ),
+                "language": RUN.because(
+                    "idiom-review is lintro's own tool, so every setting is lintro's",
+                ),
+                "min_confidence": RUN.because(
+                    "idiom-review is lintro's own tool, so every setting is lintro's",
+                ),
+                "max_files": RUN.because(
+                    "idiom-review is lintro's own tool, so every setting is lintro's",
+                ),
+            },
         )
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
@@ -141,8 +163,7 @@ class IdiomReviewPlugin(BaseToolPlugin):
             return ToolResult.from_outcome(
                 ToolOutcome(
                     execution=Skipped(
-                        "idiom-review is disabled by default; enable it via "
-                        "tools.idiom-review or "
+                        "idiom-review is disabled by default; enable it with "
                         "--tool-options idiom-review:enabled=true",
                     ),
                 ),

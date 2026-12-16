@@ -26,6 +26,11 @@ import sys
 from pathlib import Path
 
 from ..exit_codes import EXIT_DRIFT, EXIT_INPUT_ERROR, EXIT_OK
+from .companions import (
+    build_companion_versions,
+    count_companion_lists,
+    render_companions,
+)
 from .errors import GenerationError
 from .inputs import (
     read_binary_tool_versions,
@@ -42,6 +47,7 @@ from .outputs import (
 )
 from .paths import GeneratorPaths
 from .seed import Seed, parse_seed
+from .version_source import validate_version_sources
 
 # Pypi seed packages whose version is read from a requirements*.txt file
 # rather than pyproject.toml. Values are paths relative to the repo root.
@@ -116,6 +122,7 @@ def collect_outputs(seed: Seed, paths: GeneratorPaths) -> tuple[str, str]:
             f"manifest.src.json is not valid JSON: {exc}",
         ) from exc
     validate_known_bad_versions(manifest_src_data)
+    validate_version_sources(manifest_src_data)
     target_versions = build_target_versions(
         manifest_data=manifest_src_data,
         npm_versions=npm_versions,
@@ -123,9 +130,14 @@ def collect_outputs(seed: Seed, paths: GeneratorPaths) -> tuple[str, str]:
         binary_versions=binary_versions,
     )
     validate_seed_coverage(seed, target_versions)
+    companion_versions = build_companion_versions(manifest_src_data, npm_versions)
 
     generated_text = render_generated_module(npm_versions, pypi_versions)
-    manifest_text = render_manifest(manifest_src, target_versions)
+    manifest_text = render_companions(
+        render_manifest(manifest_src, target_versions),
+        companion_versions,
+        expected_lists=count_companion_lists(manifest_src_data),
+    )
     return generated_text, manifest_text
 
 

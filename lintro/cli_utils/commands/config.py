@@ -4,6 +4,7 @@ Provides:
 
 - ``lintro config`` / ``lintro config show``: display effective configuration.
 - ``lintro config validate``: validate a config file against the schema.
+- ``lintro config explain <tool>``: each effective setting and its source.
 - ``lintro config init``: scaffold a starter config (delegates to ``init``).
 """
 
@@ -13,15 +14,18 @@ from typing import Any, cast
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from lintro.cli_utils.commands.config_ai import ai_config_json, print_ai_config
+from lintro.cli_utils.commands.config_explain import config_explain_command
 from lintro.cli_utils.commands.init import init_command
 from lintro.config import LintroConfig, get_config
 from lintro.config.config_validator import ValidationResult, validate_config_file
 from lintro.exceptions.errors import ConfigurationError
 from lintro.tools.core.scheduler import derive_execution_order
+from lintro.utils.execution.tool_configuration import tool_option_diagnostics
 from lintro.utils.unified_config import (
     _load_native_tool_config,
     is_tool_injectable,
@@ -81,6 +85,7 @@ def config_command(
     \u0008
     - config show      Display the effective configuration.
     - config validate  Validate a config file against the schema.
+    - config explain   Show each effective setting of one tool and its source.
     - config init      Scaffold a starter .lintro-config.yaml.
 
     Group-level flags given before a subcommand (e.g.
@@ -293,7 +298,7 @@ def config_validate_command(
     Raises:
         SystemExit: With code 1 when the configuration is invalid.
     """
-    result = validate_config_file(config_path)
+    result = validate_config_file(config_path, check_options=tool_option_diagnostics)
 
     if json_output:
         _output_validation_json(result)
@@ -351,13 +356,13 @@ def _output_validation_rich(result: ValidationResult, console: Console) -> None:
     if result.warnings:
         console.print("[bold yellow]Warnings:[/bold yellow]")
         for msg in result.warnings:
-            console.print(f"  [yellow]⚠️[/yellow]  {msg.render()}")
+            console.print(f"  [yellow]⚠️[/yellow]  {escape(msg.render())}")
         console.print()
 
     if result.errors:
         console.print("[bold red]Errors:[/bold red]")
         for msg in result.errors:
-            console.print(f"  [red]✗[/red] {msg.render()}")
+            console.print(f"  [red]✗[/red] {escape(msg.render())}")
         console.print()
 
     n_err = len(result.errors)
@@ -375,6 +380,7 @@ def _output_validation_rich(result: ValidationResult, console: Console) -> None:
 
 # Reuse the top-level init scaffolding as `config init`.
 config_command.add_command(init_command, name="init")
+config_command.add_command(config_explain_command, name="explain")
 
 
 def _config_to_export_dict(config: LintroConfig) -> dict[str, Any]:
@@ -483,7 +489,6 @@ def _output_json(
             "enabled": tool_config.enabled,
             "is_injectable": is_tool_injectable(tool_name),
             "effective_line_length": effective_ll,
-            "config_source": tool_config.config_source,
         }
         if verbose:
             native = _load_native_tool_config(tool_name)
@@ -656,13 +661,11 @@ def _output_rich(
     config_table.add_column("Tool", style="cyan")
     config_table.add_column("Sync Status", justify="center")
     config_table.add_column("Line Length", justify="center", style="yellow")
-    config_table.add_column("Config Source", style="dim")
 
     if verbose:
         config_table.add_column("Native Config", style="dim")
 
     for tool_name in tool_names:
-        tool_config = config.get_tool_config(tool_name)
         injectable = is_tool_injectable(tool_name)
         status = (
             "[green]✓ Syncable[/green]"
@@ -672,9 +675,7 @@ def _output_rich(
         effective_ll = config.get_effective_line_length(tool_name)
         ll_display = str(effective_ll) if effective_ll else "[dim]default[/dim]"
 
-        cfg_source = tool_config.config_source or "[dim]auto[/dim]"
-
-        row = [tool_name, status, ll_display, cfg_source]
+        row = [tool_name, status, ll_display]
 
         if verbose:
             native = _load_native_tool_config(tool_name)

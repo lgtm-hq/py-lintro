@@ -52,7 +52,7 @@ def test_snapshot_refuses_to_exceed_its_memory_ceiling(
         )
 
     assert_that(str(excinfo.value.code)).is_equal_to("execution_error")
-    assert_that(excinfo.value.envelope.detail).contains_entry(
+    assert_that(excinfo.value.envelope.detail).is_not_none().contains_entry(
         {"reason": "snapshot_too_large"},
     )
 
@@ -72,7 +72,7 @@ def test_snapshot_fails_loudly_when_a_candidate_cannot_be_read(
     with pytest.raises(McpError) as excinfo:
         snapshot_files(paths=[str(tmp_path)], tool_names=["ruff"])
 
-    assert_that(excinfo.value.envelope.detail).contains_entry(
+    assert_that(excinfo.value.envelope.detail).is_not_none().contains_entry(
         {"reason": "snapshot_read_failed"},
     )
 
@@ -94,7 +94,7 @@ def test_changes_since_fails_loudly_when_a_file_cannot_be_read(
     with pytest.raises(McpError) as excinfo:
         changes_since(snapshot=captured, workspace=tmp_path)
 
-    assert_that(excinfo.value.envelope.detail).contains_entry(
+    assert_that(excinfo.value.envelope.detail).is_not_none().contains_entry(
         {"reason": "diff_read_failed"},
     )
 

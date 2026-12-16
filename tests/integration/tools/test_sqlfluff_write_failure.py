@@ -147,7 +147,7 @@ def test_fixable_violation_is_fixed_and_measured(project: Path, name: str) -> No
     assert_that(result.residual_unknown).is_false()
     assert_that(result.initial_issues_count).is_greater_than(0)
     assert_that(result.fixed_issues_count).is_equal_to(result.initial_issues_count)
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(query.read_text()).is_equal_to("select 1;\n")
 
 
@@ -194,5 +194,5 @@ def test_parse_errors_stay_measured_when_stderr_echoes_the_path(
 
     assert_that(result.execution_failed).is_false()
     assert_that(result.residual_unknown).is_false()
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_greater_than(0)

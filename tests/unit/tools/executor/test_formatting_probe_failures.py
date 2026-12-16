@@ -122,7 +122,10 @@ def test_ownership_probe_error_is_a_failing_artifact(
     assert_that(black.execution_failed).is_true()
     assert_that(black.skipped).is_false()
     assert_that(black.unavailable).is_false()
-    assert_that(black.output).contains(failure.__name__, "broken ownership probe")
+    assert_that(black.output).is_not_none().contains(
+        failure.__name__,
+        "broken ownership probe",
+    )
     assert_that(results["ruff"].success).is_true()
     assert_that(results["mypy"].success).is_true()
     assert_that(

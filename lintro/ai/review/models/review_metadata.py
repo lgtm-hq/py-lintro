@@ -17,6 +17,7 @@ from lintro.ai.review.models.moved_verification import (
     MovedVerificationSummary,
 )
 from lintro.ai.review.models.review_timings import ReviewTimings
+from lintro.ai.review.models.scrubbed_file import ScrubbedFile
 from lintro.ai.review.models.skipped_file import SkippedFile
 from lintro.ai.review.models.synthesis_outcome import SynthesisOutcome
 from lintro.ai.review.models.verification_outcome import VerificationSummary
@@ -177,6 +178,17 @@ class ReviewMetadata:
             from the diff alone. Empty when facts were loaded or never asked
             for.
         diff_source (str): Source of the diff (github, local-git, or git).
+        scrubbed_files (tuple[ScrubbedFile, ...]): Reviewed files whose diff
+            had secret values replaced by ``[REDACTED]`` before it was sent
+            (#3485), each with its redaction count, sorted by path. Empty
+            when nothing was scrubbed.
+        cli_isolation (str): How a ``--pr`` run kept the agent CLI from the
+            PR head's configuration (#3759): ``cli-enforced``,
+            ``workspace-masked`` or ``unisolated``. Empty off ``--pr`` and
+            when no agent CLI read a head tree.
+        agent_config_changes (tuple[str, ...]): Agent configuration files
+            (hooks, rules, skills, instruction files) a ``--pr`` run's pull
+            request adds or changes, found before any model ran (#3759).
     """
 
     model: str
@@ -246,6 +258,9 @@ class ReviewMetadata:
     cost_reported: bool = False
     lint_facts_note: str = ""
     diff_source: str = ""
+    scrubbed_files: tuple[ScrubbedFile, ...] = field(default_factory=tuple)
+    cli_isolation: str = ""
+    agent_config_changes: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def findings_coverage_complete(self) -> bool:

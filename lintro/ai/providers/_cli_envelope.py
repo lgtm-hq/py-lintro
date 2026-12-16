@@ -37,8 +37,13 @@ from lintro.ai.raw_response import (
     describe_raw_response,
     recover_prose_envelope,
     sanitize_for_display,
+    sanitize_for_display_with_position,
 )
-from lintro.ai.secrets import redact_secrets
+from lintro.ai.secrets import (
+    REDACTED_MARKER,
+    redact_secrets,
+    redact_secrets_with_position,
+)
 
 __all__ = [
     "CliEnvelope",
@@ -155,8 +160,18 @@ class JsonlEvents:
     unparsed_tail: str | None
 
 
+def _marker_boundary(text: str, edge: int) -> int:
+    """Move a cut inside a redaction marker back to the marker's start."""
+    overlap = len(REDACTED_MARKER) - 1
+    start = text.find(REDACTED_MARKER, max(0, edge - overlap), edge + overlap)
+    return start if start >= 0 else edge
+
+
 def _bounded_fragment(text: str, *, position: int | None = None) -> str:
     """Return a bounded, display-safe span of *text* around *position*.
+
+    Redact the complete output, sanitise it for display, then clip at
+    whole-marker boundaries. Carry the parse offset through every change.
 
     Args:
         text: Raw CLI output.
@@ -166,12 +181,21 @@ def _bounded_fragment(text: str, *, position: int | None = None) -> str:
         The span with terminal escapes neutralised and secrets redacted,
         at most :data:`_FRAGMENT_LIMIT` characters.
     """
-    if position is None:
-        span = text[:_FRAGMENT_LIMIT]
-    else:
-        start = max(0, position - _FRAGMENT_CONTEXT)
-        span = text[start : start + _FRAGMENT_LIMIT]
-    return redact_secrets(sanitize_for_display(text=span)).strip()
+    redacted, anchor = redact_secrets_with_position(text, position or 0)
+    shown, anchor = sanitize_for_display_with_position(redacted, anchor)
+    if shown != redacted:
+        # Removing colour codes can join the pieces of another credential.
+        shown, anchor = redact_secrets_with_position(shown, anchor)
+        # A long prefix may already have matched on its own, hiding the
+        # token from the second pass and leaving its suffix exposed. When
+        # the two orders disagree we cannot safely quote either version.
+        if redacted != text and shown != redact_secrets(
+            sanitize_for_display(text=text),
+        ):
+            return REDACTED_MARKER
+    start = _marker_boundary(shown, max(0, anchor - _FRAGMENT_CONTEXT))
+    end = _marker_boundary(shown, start + _FRAGMENT_LIMIT)
+    return shown[start:end].strip()
 
 
 def _looks_like_json(text: str) -> bool:

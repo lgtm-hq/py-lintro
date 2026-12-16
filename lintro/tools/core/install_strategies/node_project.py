@@ -20,6 +20,7 @@ silently replace a project's pin with lintro's manifest recommendation.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,13 +86,21 @@ NODE_MANAGER_COMMANDS: dict[PackageManager, NodeManagerCommands] = {
     ),
 }
 
-#: ``packageManager`` values under which Yarn 1 still runs ``yarn global``.
-#: Yarn 1.22 checks the nearest field against exactly this pattern and
-#: otherwise exits with "This project's package.json defines packageManager:
-#: yarn@^1.22.0. However the current global version of Yarn is 1.22.22", so
-#: ``yarn@1.22.22`` and ``yarn@1.x`` pass while ``yarn@1``, ``yarn@^1.22.0``
-#: and ``yarn@>=1`` do not (#2045).
-_YARN_CLASSIC_GLOBAL_FIELD = re.compile(r"yarn@[01]\.")
+#: ``packageManager`` values under which Yarn 1 still runs any command.
+#: Yarn 1.22 checks the nearest field against exactly this pattern before
+#: every command (``yarn add`` and ``yarn install`` as much as ``yarn
+#: global``) and otherwise exits with "This project's package.json defines
+#: packageManager: yarn@^1.22.0. However the current global version of Yarn is
+#: 1.22.22", so ``yarn@1.22.22`` and ``yarn@1.x`` pass while ``yarn@1``,
+#: ``yarn@^1.22.0`` and ``yarn@>=1`` do not (#2045, #3539).
+_YARN_CLASSIC_FIELD = re.compile(r"yarn@[01]\.")
+
+#: Environment variables that make Yarn 1.22 skip that check when set to a
+#: non-empty value (Corepack sets ``COREPACK_ROOT`` for the Yarn it launches).
+YARN_COREPACK_CHECK_SKIP_VARS: tuple[str, ...] = (
+    "COREPACK_ROOT",
+    "SKIP_YARN_COREPACK_CHECK",
+)
 
 #: Derived so it can never disagree with the command table above.
 NODE_MANAGERS: frozenset[PackageManager] = frozenset(NODE_MANAGER_COMMANDS)
@@ -134,16 +143,22 @@ class NodeProject:
     package_manager_field: str | None = None
 
     @property
-    def yarn_classic_refuses_global(self) -> bool:
-        """Report whether Yarn 1 would refuse ``yarn global`` here.
+    def yarn_classic_refuses_to_run(self) -> bool:
+        """Report whether Yarn 1 would refuse to run any command here.
+
+        This is the single answer for every command lintro could plan with
+        Yarn 1 in a project: ``yarn global add``, ``yarn add --dev`` and
+        ``yarn install`` alike. The upward lookup runs only when this is
+        asked, so a project that does not use Yarn never walks its ancestors
+        (see :func:`yarn_refusing_field`).
 
         Returns:
-            True when a ``packageManager`` field is declared and does not
-            name a 0.x or 1.x version the way Yarn 1 requires
-            (``yarn@1.22.22``, ``yarn@1.x``).
+            True when Yarn 1 would check a ``packageManager`` field that does
+            not name a 0.x or 1.x version the way it requires
+            (``yarn@1.22.22``, ``yarn@1.x``), and the environment does not
+            turn that check off.
         """
-        field = self.package_manager_field
-        return field is not None and _YARN_CLASSIC_GLOBAL_FIELD.match(field) is None
+        return yarn_refusing_field(self.root) is not None
 
     def declared_spec(self, package: str) -> str | None:
         """Return the version spec this project declares for *package*.
@@ -156,6 +171,86 @@ class NodeProject:
             not declare the package.
         """
         return self.dependencies.get(package)
+
+
+def _yarn_corepack_check_skipped() -> bool:
+    """Report whether the environment turns off Yarn 1's ``packageManager`` check.
+
+    Returns:
+        True when ``COREPACK_ROOT`` or ``SKIP_YARN_COREPACK_CHECK`` is set to
+        a non-empty value; Yarn tests them for truthiness, so an empty one
+        does not skip the check.
+    """
+    return any(os.environ.get(name) for name in YARN_COREPACK_CHECK_SKIP_VARS)
+
+
+def _yarn_search_dirs(directory: Path) -> tuple[Path, ...]:
+    """Return the directories Yarn 1 reads ``package.json`` from, nearest first.
+
+    Args:
+        directory: Directory the yarn command runs in.
+
+    Returns:
+        *directory* followed by every ancestor up to the filesystem root.
+    """
+    return (directory, *directory.parents)
+
+
+def _yarn_check_field(directory: Path) -> str | None:
+    """Find the ``packageManager`` value Yarn 1 checks from *directory*.
+
+    Mirrors Yarn 1.22's own lookup: the nearest ``package.json`` whose
+    ``packageManager`` is a string, walking up to the filesystem root. A
+    manifest Yarn cannot stat, read or parse is skipped, exactly as Yarn
+    skips it (its read sits in a ``try``); the same user runs both, so
+    lintro sees what Yarn would see. It does not stop at ``.git`` or
+    ``$HOME``, unlike :func:`search_chain`, because Yarn does not.
+
+    Args:
+        directory: Directory the yarn command runs in.
+
+    Returns:
+        The field value, or None when no readable manifest on the way up
+        has one.
+    """
+    for candidate in _yarn_search_dirs(directory):
+        manifest_path = candidate / "package.json"
+        try:
+            if not manifest_path.is_file():
+                continue
+            field = _read_manifest(manifest_path).get("packageManager")
+        except OSError as exc:
+            logger.debug(f"Skipping {manifest_path} for the yarn check: {exc}")
+            continue
+        if isinstance(field, str):
+            return field
+    return None
+
+
+def yarn_refusing_field(directory: Path) -> str | None:
+    """Return the ``packageManager`` field that makes Yarn 1 refuse to run.
+
+    Every command Yarn 1.22 runs in *directory* is refused when the nearest
+    ``packageManager`` field it finds does not start ``yarn@0.`` or
+    ``yarn@1.``, unless ``COREPACK_ROOT`` or ``SKIP_YARN_COREPACK_CHECK`` is
+    set to a non-empty value. The lookup reaches the filesystem root, past the
+    ``.git`` / ``$HOME`` boundary that bounds every other lookup, and is only
+    ever used to stop lintro from planning a command Yarn would refuse: the
+    field it finds never selects a manager, a project or a dependency (#3539).
+
+    Args:
+        directory: Directory the yarn command runs in.
+
+    Returns:
+        The refused field, or None when Yarn accepts the directory, there is
+        no field, or the environment skips the check.
+    """
+    if _yarn_corepack_check_skipped():
+        return None
+    field = _yarn_check_field(directory)
+    if field is None or _YARN_CLASSIC_FIELD.match(field) is not None:
+        return None
+    return field
 
 
 def _parse_package_manager_field(value: object) -> PackageManager | None:

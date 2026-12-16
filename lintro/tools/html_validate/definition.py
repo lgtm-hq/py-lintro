@@ -47,7 +47,7 @@ from lintro.parsers.html_validate.html_validate_parser import (
     parse_html_validate_output_with_stats,
 )
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.incomplete_run import (
@@ -344,6 +344,9 @@ class HtmlValidatePlugin(BaseToolPlugin):
                 "timeout": HTML_VALIDATE_DEFAULT_TIMEOUT,
             },
             default_timeout=HTML_VALIDATE_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+            },
         )
 
     def doc_url(self, code: str) -> str | None:
@@ -913,12 +916,9 @@ class HtmlValidatePlugin(BaseToolPlugin):
         # Always pass the literal files lintro discovered, never a glob or a
         # directory: html-validate expands those through ``fs.globSync``, which
         # aborts the whole run on Bun builds that lack it (issue #1727).
-        # A name starting with "-" would be read as an option; "./" keeps it
-        # a path, and html-validate still reports it under its full path.
-        file_args: list[str] = [
-            f"./{path}" if path.startswith("-") else path
-            for path in ctx.rel_files or ctx.files
-        ]
+        # ``rel_files`` already carries a name starting with "-" as "./-name"
+        # (#3584); absolute paths cannot be read as options.
+        file_args: list[str] = ctx.rel_files or ctx.files
         cmd = [*invocation.cmd, *file_args]
 
         logger.debug(

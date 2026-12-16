@@ -274,7 +274,7 @@ def test_run_lint_tools_simple_test_action_exclude_patterns() -> None:
 
     merged = {key: value for options in applied for key, value in options.items()}
     assert_that(merged).contains_key("exclude_patterns")
-    assert_that(merged["exclude_patterns"]).contains("*.venv")
+    assert_that(merged["exclude_patterns"]).is_instance_of(list).contains("*.venv")
     assert_that(exit_code).is_equal_to(0)
 
 

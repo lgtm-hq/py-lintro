@@ -25,7 +25,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.hadolint.hadolint_parser import parse_hadolint_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import run_per_file_check
 from lintro.tools.core.option_validators import (
@@ -89,6 +89,29 @@ class HadolintPlugin(BaseToolPlugin):
                 "no_color": HADOLINT_DEFAULT_NO_COLOR,
             },
             default_timeout=HADOLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "format": RUN.because(
+                    "lintro parses only hadolint's tty output, so another "
+                    "format loses findings",
+                    cli_only=True,
+                ),
+                "failure_threshold": RUN.because(
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
+                ),
+                "ignore": RULE,
+                "trusted_registries": RULE,
+                "require_labels": RULE,
+                "strict_labels": RULE,
+                "no_fail": RUN.because(
+                    "lintro fails the run on any parsed finding, so this "
+                    "exit-code setting changes nothing",
+                    cli_only=True,
+                ),
+                "no_color": RUN,
+            },
         )
 
     def set_options(

@@ -13,7 +13,7 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from contextlib import suppress
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -54,6 +54,33 @@ SAMPLES = {
 }
 
 
+#: The empty json2 report the stub answers pylint with.
+_PYLINT_REPORT = '{"messages": [], "statistics": {}}'
+
+
+def runs_pylint(cmd: list[str]) -> bool:
+    """Report whether an argv launches pylint.
+
+    Only a token that *is* pylint counts: the executable (``pylint``,
+    ``.../bin/pylint``, ``pylint.exe``) or the module after ``-m``. A checkout
+    or virtual environment whose path merely contains ``pylint`` does not,
+    so ``.../pylint-review/.venv/bin/python -m ruff check`` stays Ruff.
+
+    Args:
+        cmd: The argv lintro asked to spawn.
+
+    Returns:
+        True when the command runs pylint.
+    """
+    names = {"pylint", "pylint.exe"}
+    for index, arg in enumerate(cmd):
+        if arg == "-m":
+            return index + 1 < len(cmd) and cmd[index + 1] in names
+        if PurePath(arg).name in names or PureWindowsPath(arg).name in names:
+            return True
+    return False
+
+
 class _Stub:
     """Stand-in for the subprocess layer that remembers what it was given."""
 
@@ -76,7 +103,8 @@ class _Stub:
 
         Returns:
             Exit 0 with no output; an empty JSON array for ``ruff check`` and
-            spectral, whose reports are JSON.
+            spectral, and an empty json2 report for pylint, whose reports are
+            JSON.
         """
         cwd = kwargs.get("cwd", args[1] if len(args) > 1 else None)
         self.calls.append((list(cmd), cwd or os.getcwd()))
@@ -96,6 +124,10 @@ class _Stub:
             "spectral" in token for token in cmd
         )
         out = "[]" if json_report else ""
+        # pylint's json2 reporter prints a report on every finished run; no
+        # report at all is an incomplete run (#3699).
+        if runs_pylint(cmd):
+            out = _PYLINT_REPORT
         return SubprocessResult(returncode=0, stdout=out, stderr="", output=out)
 
     def received(self, paths: set[str]) -> set[str]:
@@ -521,3 +553,59 @@ def test_a_failed_or_partly_parsed_batch_states_nothing(
     record_handed(tool, result, ["/p/a.md"])
 
     assert_that(tool.incremental_checked).is_empty()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["pylint", "--output-format=json2", "a.py"],
+        ["/opt/venv/bin/pylint", "a.py"],
+        ["C:\\tools\\pylint.exe", "a.py"],
+        ["/usr/bin/python3", "-m", "pylint", "a.py"],
+        ["uv", "run", "pylint", "a.py"],
+    ],
+    ids=["bare", "absolute", "windows-exe", "python-m", "uv-run"],
+)
+def test_stub_answers_pylint_for_its_executable_or_module_control(
+    cmd: list[str],
+) -> None:
+    """Control: every way lintro launches pylint gets the empty json2 report.
+
+    Args:
+        cmd: An argv that runs pylint.
+    """
+    assert_that(_Stub()(cmd).stdout).is_equal_to(_PYLINT_REPORT)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected"),
+    [
+        (
+            ["/work/pylint-review/.venv/bin/python", "-m", "ruff", "check", "a.py"],
+            "[]",
+        ),
+        (["/work/pylint-review/.venv/bin/ruff", "check", "a.py"], "[]"),
+        (["/usr/bin/python3", "-m", "ruff", "check", "pylint_notes.py"], "[]"),
+        (["/work/pylint-review/.venv/bin/shellcheck", "a.sh"], ""),
+    ],
+    ids=[
+        "python-m-ruff-in-pylint-checkout",
+        "ruff-in-pylint-checkout",
+        "ruff-on-pylint-named-file",
+        "other-tool-in-pylint-checkout",
+    ],
+)
+def test_stub_never_answers_pylint_for_a_path_that_only_contains_it(
+    cmd: list[str],
+    expected: str,
+) -> None:
+    """A path that merely contains ``pylint`` never gets pylint's json2 report.
+
+    ``.../pylint-review/.venv/bin/python -m ruff check`` must get Ruff's
+    ``[]``, or Ruff reports a malformed diagnostic and stops stating paths.
+
+    Args:
+        cmd: An argv that does not run pylint.
+        expected: The stdout the stub must answer with.
+    """
+    assert_that(_Stub()(cmd).stdout).is_equal_to(expected)

@@ -147,6 +147,6 @@ def test_doc_url_resolves_for_every_detected_linter(tmp_path: Path) -> None:
             # A finding with no originating sub-linter has no per-linter page.
             assert_that(plugin.doc_url(code)).is_none()
             continue
-        assert_that(plugin.doc_url(code)).described_as(code).starts_with(
+        assert_that(plugin.doc_url(code)).is_not_none().described_as(code).starts_with(
             "https://golangci-lint.run",
         )

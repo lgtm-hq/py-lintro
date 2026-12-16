@@ -22,7 +22,7 @@ from lintro.parsers.dotenv_linter.dotenv_linter_parser import (
     parse_dotenv_linter_output,
 )
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import PerFileCheckPolicy, run_per_file_check
 from lintro.tools.core.fix_runner import (
@@ -35,6 +35,7 @@ from lintro.tools.core.option_validators import (
     normalize_str_or_list,
     validate_bool,
 )
+from lintro.utils.option_paths import option_path_value
 
 if TYPE_CHECKING:
     pass
@@ -92,6 +93,13 @@ class DotenvLinterPlugin(BaseToolPlugin):
                 "schema": None,
             },
             default_timeout=DOTENV_LINTER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "recursive": RUN.because("scopes the files lintro hands the tool"),
+                "exclude": RUN.because("scopes the files lintro hands the tool"),
+                "skip_checks": no_native_home("dotenv-linter reads no config file"),
+                "schema": RUN.because("selects the schema file, the rule source"),
+            },
         )
 
     def set_options(
@@ -152,7 +160,7 @@ class DotenvLinterPlugin(BaseToolPlugin):
         exclude_opt = self.options.get("exclude")
         if isinstance(exclude_opt, list):
             for path in exclude_opt:
-                args.extend(["--exclude", str(path)])
+                args.extend(["--exclude", option_path_value(str(path))])
 
         skip_checks_opt = self.options.get("skip_checks")
         if isinstance(skip_checks_opt, list):
@@ -161,7 +169,7 @@ class DotenvLinterPlugin(BaseToolPlugin):
 
         schema_opt = self.options.get("schema")
         if schema_opt is not None:
-            args.extend(["--schema", str(schema_opt)])
+            args.extend(["--schema", option_path_value(str(schema_opt))])
 
         return args
 

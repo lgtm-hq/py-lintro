@@ -520,15 +520,22 @@ are unaffected: the review still ran.
 A GitHub `suggestion` block is a one-click commit, so every one is checked against the
 real file at HEAD before any surface renders it — the terminal panels, the JSON payload,
 and `--post` alike. The file is read at the head revision (locally, or through `gh` in
-`--pr` mode); the PR tree is never checked out or executed.
+`--pr` mode); this read uses git objects, never a checkout, and runs nothing.
 
 - **Exact match** — the suggestion is posted as-is.
 - **Drifted but unique** — the change's `before` block occurs exactly once elsewhere in
   the file, so the hunk and the comment anchor are re-anchored to it.
+- **Too wide** — the `before` block occurs exactly once, at the named start line, but
+  covers fewer lines than the named range. The range is narrowed to the block, so the
+  suggestion never replaces lines past it.
 - **Anything else** — the one-click patch is withheld. The finding keeps its prose and
   its described `fix`, and is tagged with why: `stale_anchor` (the block is not there),
   `ambiguous_anchor` (it is there more than once), or `file_missing` (the file is
   unreadable at HEAD).
+
+A change that carries no `before` block has nothing to compare against, so it gets a
+weaker check: its line range must exist in the file at HEAD, and it is never
+re-anchored.
 
 Drops are never silent. Terminal output marks each affected finding and prints a run
 total, `--output json` carries `suggestions_dropped` plus a
@@ -827,13 +834,30 @@ escalation-model knob belongs to the cascade issue, not this step.
 
 ```yaml
 review:
-  verify: p1+low-confidence # default; also `p1` or `off`
+  verify: p1+inline-p2 # default; also `p1` or `off`
 ```
 
-- `p1+low-confidence` (default) re-checks every P1 and every finding the reviewer marked
-  `confidence: low`, P1s first, then low-confidence P2s, then P3s, at most 12 per round.
-  `p1` re-checks the P1s only. `off` skips the call. Questions are never re-checked:
-  they carry no severity and never move the verdict.
+- `p1+inline-p2` (default) spends the slots on the findings that move the verdict
+  (#3698): every P1 first, then every P2 the
+  [confidence gate](#confidence-gate-on-inline-posting) will post inline — the findings
+  that request changes — medium confidence before high, then, only while slots remain,
+  the findings the reviewer marked `confidence: low` (P2s before P3s), which the gate
+  keeps in the notes block at its default floor
+  (`review_inline_min_confidence: medium`). Low-confidence findings rank last even when
+  that floor is lowered to `low` and they post inline, so they never take a slot from a
+  medium or high P2. A P2 counts as inline only after the severity gates that run after
+  verification: an unevidenced `code-smell`, `test-gap` or `contract-drift` P2 that the
+  P2 evidence gate turns into a P3 note takes no inline slot. At most 12 per round. `p1`
+  re-checks the P1s only. `off` skips the call. Questions are never re-checked: they
+  carry no severity and never move the verdict.
+- `p1+low-confidence`, the old default, is **deprecated**: it is accepted as an alias of
+  `p1+inline-p2` and logs a warning. Its selection verified low-confidence findings that
+  never post inline and never verified the P2s that do, so it is aliased rather than
+  kept, and a config that restated the old default gets the fix too.
+- **The cap is visible.** When more findings are eligible than the 12 slots, the ones
+  left out stay unverified, are logged, and are named as `"<severity> <file>:<line>"` in
+  the JSON `verification.cut` list and the run record's `verification_cut`, so a cut is
+  never read as a pass.
 - Three outcomes per finding. **Confirmed** (`unrefuted`): kept, marked `verified`.
   **Refuted**: dropped from the round; the finding's location, title, severity and the
   verifier's evidence are recorded so a dropped finding is never silent. **Weakened**:
@@ -2211,22 +2235,149 @@ authoritative.
 **A `--pr` review reads the pull request's head, never the tree the command runs in**
 (#2733). Before the first provider call lintro fetches `refs/pull/<n>/head` into a
 private ref, verifies it is the head `gh` reported, and checks it out in a temporary
-worktree under `.git/lintro/pr-heads/`; that worktree is the working directory of every
-CLI call of the run (the question pass, each chunk, the synthesis and verification
-passes) and is removed when the run ends — completed, stopped by a cost cap or a
-`SIGTERM`, or failed. A worktree a killed process left behind is pruned by the next run.
-So a corpus replay of a merged PR from a moved-on `main` no longer lets the agent read
-today's code and cite lines the PR never had (#2732), and the "working tree side not
-determined" instruction is gone for `--pr`. When the command does not run inside a clone
-of the repository (or the head cannot be fetched and the checkout is neither end of the
-range), the run has **no tree**: every CLI call runs in an empty temporary repository
-and without tools (the diff is always embedded, never delegated to `git diff`), the
-prompt says so, and the run records a `no_tree_for_agent` narrative degradation. The
-ambient checkout is never the fallback, whatever commit it is at: a matching commit says
-nothing about uncommitted edits. The worktree cache lives under the git directory, where
-no tracked file can plant a symlink, and is never followed through one anyway; the prune
-only removes the `<pr>-<oid>-<pid>` entries lintro wrote whose owning process no longer
-holds its lock, so concurrent reviews on one clone keep their trees.
+worktree in your private cache (`<user cache>/lintro/pr-heads/<repo key>/`, see below);
+that worktree is the working directory of every CLI call of the run (the question pass,
+each chunk, the synthesis and verification passes) and is removed when the run ends —
+completed, stopped by a cost cap or a `SIGTERM`, or failed. A worktree a killed process
+left behind is pruned by the next run. So a corpus replay of a merged PR from a moved-on
+`main` no longer lets the agent read today's code and cite lines the PR never had
+(#2732), and the "working tree side not determined" instruction is gone for `--pr`. When
+the command does not run inside a clone of the repository (or the head cannot be fetched
+and the checkout is neither end of the range), the run has **no tree**: every CLI call
+runs in an empty temporary repository and without tools (the diff is always embedded,
+never delegated to `git diff`), the prompt says so, and the run records a
+`no_tree_for_agent` narrative degradation. The ambient checkout is never the fallback,
+whatever commit it is at: a matching commit says nothing about uncommitted edits. The
+worktree cache lives outside every working tree of the repository (#3759):
+`$LINTRO_PR_HEAD_CACHE_DIR` when set, else `~/Library/Caches` on macOS, `%LOCALAPPDATA%`
+on Windows, or `$XDG_CACHE_HOME` / `~/.cache`, under
+`lintro/pr-heads/<hash of the git directory>/`. The Cursor CLI reads rules and
+instruction files from its working directory and every ancestor, so a tree nested in a
+clone that is checked out on the pull request would hand it the files the mask keeps
+out. The directories lintro creates there are private (`0700`), owned by you and never
+symlinks. An existing one that someone else owns or that group or others can write to is
+refused, never tightened, since files could already be planted in it; lintro moves on to
+the next base. So is a base with an unsafe ancestor: one inside any git checkout, or one
+that someone other than you or root owns or that group or others can write to, such as
+`/tmp`, where anyone could plant an `AGENTS.md` the Cursor CLI would read. A base inside
+a working tree of the repository, such as an override that points into the clone or a
+clone that sits where lintro's directory would go, is skipped for the platform cache
+before anything is created or changed there. The empty no-tree repository goes through
+the same check and lives in the same private cache. When no base is outside the clone,
+the head has no tree, and a run that needs the empty workspace is refused
+(`pr-workspace-unsafe`, exit 2) rather than placed in the clone or a shared temporary
+directory. The prune only removes the `<pr>-<oid>-<pid>` entries lintro wrote whose
+owning process no longer holds its lock, so concurrent reviews on one clone keep their
+trees.
+
+#### Agent CLI isolation on `--pr` reviews
+
+The head worktree is pull-request content, read as data: lintro runs nothing from it. It
+is also the agent CLI's working directory, and each CLI would otherwise load project
+configuration from there, so anyone who can open the pull request could steer the
+reviewer through a `CLAUDE.md` or `AGENTS.md`, or plant hooks and MCP servers that run
+commands where the review's credentials live (#2925). Two layers keep that configuration
+from the agent, and every `--pr` run prints which one it had before any model runs.
+
+**The masked head (#3759).** The head is checked out with its agent configuration left
+off disk. Any path with a component that names `.cursor/`, `.cursorrules`,
+`.cursorignore`, `.cursorindexingignore`, `.agents/`, `.codex/`, `.claude/`, `.grok/`,
+`.mcp.json`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.local.md` is
+masked, at any depth. Names are compared the way a case-insensitive or normalising
+filesystem would compare them: case, Unicode compatibility forms, the code points HFS+
+ignores, trailing dots and spaces, and NTFS stream suffixes all fold. Lintro creates the
+worktree with `--no-checkout`, `core.hooksPath=/dev/null` and `core.fsmonitor=false`, so
+no repository hook or filesystem monitor runs, and marks the masked paths skip-worktree.
+Everything else is written from raw git objects (`git cat-file --batch`), never
+`checkout-index`, so no smudge, clean or process filter that your git config names for a
+`.gitattributes` entry runs either, and lintro runs no `git status` in the tree. Regular
+files are written first, exclusively, then symlinks. Symlinks whose target is absolute,
+leaves the tree, or lands on a masked path are left off disk the same way, and so is a
+link that only reaches such a link. The last step is a walk of the tree that refuses the
+mask if any masked name or escaping link is still there, or if a directory cannot be
+read. `git status` stays clean, every other file reads as usual, and masked files still
+read as git objects (`git show HEAD:AGENTS.md`). The review prompt's diff comes from
+GitHub or git objects, never this tree, so a change to a masked file is still reviewed
+as text.
+
+**The CLI's own switches (#2925).** When a `--pr` run checked out the PR head
+(`ReviewCheckout.HEAD` with a head worktree), every provider call is marked as running
+in an untrusted directory:
+
+| CLI              | On a `--pr` head worktree                                                   | Isolation status   |
+| ---------------- | --------------------------------------------------------------------------- | ------------------ |
+| `claude`         | `--setting-sources user --strict-mcp-config`, on the masked head            | `cli-enforced`     |
+| `codex exec`     | `-c project_doc_max_bytes=0` on the masked head; your `config.toml` applies | `workspace-masked` |
+| `agent` (Cursor) | unchanged argv (no switch exists) on the masked head                        | `workspace-masked` |
+| Cursor API       | inference only, in an empty directory: not an agent CLI                     | none               |
+| any              | the head could not be masked and `--allow-unisolated-cli` was passed        | `unisolated`       |
+
+Branch and `--uncommitted` reviews run in your own checkout and are unchanged: your
+project configuration loads as before. That includes a branch review whose checkout is
+the head of its range: only a `--pr` head worktree is masked and isolated.
+
+**What the run shows.** Before any provider is built, the terminal prints
+`Agent CLI isolation: <status>` with what it means and how many paths were masked; the
+line is printed, not logged, so it shows at the default log level. When the pull request
+adds or changes agent configuration (a hook, rule, skill, instruction or MCP file) the
+run also warns and names the files. That check reads the pull request's full file list,
+deterministically, before path filters narrow it: the warning says whether the files are
+off the agent's workspace or, on a head checked out in full, on it, and names any that a
+path filter or `ai.exclude_paths` kept out of the review. It changes nothing about
+review depth. `--output json` carries the same facts as `metadata.cli_isolation` and
+`metadata.agent_config_changes`.
+
+**When the run is refused.** `--allow-unisolated-cli` exists only on the command line.
+No config key or environment variable sets it, because a pull request can change the
+config. Without it, two cases end the review with exit code 2 before any model runs:
+
+- The head could not be masked (`pr-head-unmasked`): a git step failed, or the final
+  walk found a masked name on disk. With the flag, the head is checked out in full and
+  the status is `unisolated` (for Claude, still `cli-enforced`). Codex then also gets
+  `--ignore-user-config`, as before #3759.
+- The Cursor CLI on a head not positively known to be the base repository's own
+  (`pr-head-unisolated`): a fork, or a head of unknown origin, where GitHub's
+  `headRepository` is missing, null or incomplete. Cursor cannot switch project hooks
+  off, so the mask is its only layer, and the mask is a list of the paths Cursor is
+  known to read. A fork's author needs no write access to the repository, so that is not
+  enough by default. The check runs on the empty worktree, before any file of the head
+  is written. With the flag the run proceeds and says what protects it. A
+  same-repository pull request (a complete head repository equal, ignoring case, to the
+  `--repo` / `GITHUB_REPOSITORY` you named) needs no flag, and neither does Cursor's API
+  transport.
+
+- **Claude.** Both flags are required on these calls. A `claude` binary whose `--help`
+  does not list them is refused before any session starts, as for `--tools`, rather than
+  having a flag dropped. So is a binary older than 2.1.211 or whose version cannot be
+  read: before 2.1.211, path-scoped and nested `.claude/rules/` files still loaded on
+  demand with project settings excluded. The floor applies to these calls only. `--bare`
+  is still decided by `ai.providers.anthropic.cli_bare`, and an `apiKeyHelper` that only
+  the head's project settings declare no longer counts as an API key, so a pull request
+  cannot switch `--bare` on. An OAuth session (`LINTRO_CLI_BARE=never`, #1838) keeps
+  working because user settings still load. Verified against claude 2.1.318 and 2.1.347
+  with a planted head tree.
+- **Codex.** `project_doc_max_bytes=0` stops the `AGENTS.md` read. codex loads a project
+  `.codex/config.toml` (instructions, MCP servers, hooks) for a trusted project, and
+  resolves a linked worktree's trust to the clone it belongs to. It also discovers
+  repository skills under `.agents/skills/` whatever the config says, and has no switch
+  that turns them off. On the masked head neither directory exists, so lintro no longer
+  sends `--ignore-user-config`, and your own `$CODEX_HOME/config.toml` (a custom
+  `model_provider`, proxy settings, profiles) applies to `--pr` reviews again. Verified
+  against codex 0.159.2 and 0.177.4 in a worktree of a trusted clone with a planted
+  head. On the full head without the flag, the head's `developer_instructions` and both
+  planted skills (one spelled `.Agents/`) reached the model, and its MCP server started.
+  With `--ignore-user-config` the skills still did. On the masked head without the flag,
+  none of them did, and the file under review still read normally.
+- **Cursor.** The `agent` CLI loads the workspace's rules, `AGENTS.md` / `CLAUDE.md` and
+  project hooks files (`.cursor/hooks.json`, `.claude/settings.json`), and skills and
+  agents under `.grok/`, and offers no option to skip them. All of those are masked. It
+  also looks for rules and instruction files in every ancestor of the workspace, which
+  is why the head lives in your private cache rather than inside the clone. Withholding
+  `--trust` would not help: under `--print` an untrusted workspace refuses to run.
+  Lintro never sends `--approve-mcps`. The residual risk is a configuration path Cursor
+  starts reading that the mask does not yet list, which is why fork and unknown-origin
+  pull requests need the opt-in. A live run of the Cursor CLI on a planted head has not
+  been recorded yet.
 
 ```yaml
 ai:

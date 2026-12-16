@@ -45,4 +45,4 @@ def test_doc_url_formats_lint_name(clippy_plugin: ClippyPlugin) -> None:
         clippy_plugin: The ClippyPlugin instance to test.
     """
     url = clippy_plugin.doc_url("needless_return")
-    assert_that(url).contains("needless_return")
+    assert_that(url).is_not_none().contains("needless_return")

@@ -22,7 +22,7 @@ from lintro.models.core.tool_outcome import FixPartial, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.oxlint.oxlint_issue import OxlintIssue
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import (
     BatchCheckPolicy,
@@ -42,6 +42,7 @@ from lintro.tools.core.option_validators import (
     validate_str,
 )
 from lintro.tools.oxlint.parsing import OxlintOutputParser
+from lintro.utils.option_paths import option_path_value
 
 # Constants for Oxlint configuration
 OXLINT_DEFAULT_TIMEOUT: int = 30
@@ -131,6 +132,29 @@ class OxlintPlugin(BaseToolPlugin):
                 "quiet": False,
             },
             default_timeout=OXLINT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "quiet": RUN.because("reporting errors only is a severity threshold"),
+                "exclude_patterns": RUN.because(
+                    "scopes the files lintro hands the tool",
+                ),
+                "include_venv": RUN.because(
+                    "set by --include-venv for every tool, which overwrites "
+                    "a per-tool value; pass --include-venv",
+                    cli_only=True,
+                ),
+                "verbose_fix_output": RUN,
+                "config": RUN.because("selects the native config file the tool loads"),
+                "tsconfig": RUN.because(
+                    "selects the TypeScript project oxlint resolves",
+                ),
+                "type_aware": RUN.because(
+                    "turns on the type-aware pass: a run mode, not a rule",
+                ),
+                "allow": RULE,
+                "deny": RULE,
+                "warn": RULE,
+            },
         )
 
     def __post_init__(self) -> None:
@@ -260,12 +284,12 @@ class OxlintPlugin(BaseToolPlugin):
         # Config file override
         config = options.get("config")
         if config:
-            args.extend(["--config", str(config)])
+            args.extend(["--config", option_path_value(str(config))])
 
         # TypeScript config
         tsconfig = options.get("tsconfig")
         if tsconfig:
-            args.extend(["--tsconfig", str(tsconfig)])
+            args.extend(["--tsconfig", option_path_value(str(tsconfig))])
 
         # Type-aware linting (requires oxlint-tsgolint + TypeScript >= 7.0)
         if options.get("type_aware"):

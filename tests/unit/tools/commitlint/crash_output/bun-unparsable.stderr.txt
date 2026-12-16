@@ -1,0 +1,11 @@
+137 | main(cli.argv).catch((err) => {
+138 |     setTimeout(() => {
+139 |         if (err.type === pkg.name) {
+140 |             process.exit(err.error_code);
+141 |         }
+142 |         throw err;
+                    ^
+BuildMessage: Expected "}" but found "{"
+      at <anonymous> (/opt/bun/install/global/node_modules/@commitlint/cli/lib/cli.js:142:15)
+
+Bun v1.4.5 (macOS arm64)

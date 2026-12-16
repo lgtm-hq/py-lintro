@@ -96,12 +96,13 @@ def test_file_patterns_exclude_surfaces_other_tools_own(
     """
     patterns = checkov_plugin.definition.file_patterns
 
-    assert_that(patterns).does_not_contain(
-        "Dockerfile",
-        "Dockerfile.*",
-        "*.yaml",
-        "*.yml",
-        "*.json",
+    (
+        assert_that(patterns)
+        .does_not_contain("Dockerfile")
+        .does_not_contain("Dockerfile.*")
+        .does_not_contain("*.yaml")
+        .does_not_contain("*.yml")
+        .does_not_contain("*.json")
     )
 
 
@@ -253,7 +254,9 @@ def test_doc_url_returns_policy_index(checkov_plugin: CheckovPlugin) -> None:
     Args:
         checkov_plugin: The plugin under test.
     """
-    assert_that(checkov_plugin.doc_url("CKV_AWS_23")).contains("checkov.io")
+    assert_that(checkov_plugin.doc_url("CKV_AWS_23")).is_not_none().contains(
+        "checkov.io",
+    )
     assert_that(checkov_plugin.doc_url("")).is_none()
 
 
@@ -387,7 +390,7 @@ def test_default_options_reach_the_built_command(
     assert_that(defaults["compact"]).is_true()
     assert_that(cmd).contains("--compact")
     # Defaults that are None must contribute no flag at all.
-    assert_that(cmd).does_not_contain("--check", "--skip-check")
+    assert_that(cmd).does_not_contain("--check").does_not_contain("--skip-check")
 
 
 _CONFIGURATION_DOCS = Path(__file__).resolve().parents[4] / "docs" / "configuration.md"

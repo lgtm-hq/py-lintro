@@ -21,6 +21,11 @@ execution:
   # (#3083, #2521). The lint job runs through lgtm-ci, which does not forward
   # LINTRO_VERSION_TIMEOUT into the container, so the budget is set here.
   version_check_timeout: 120
+  # Record per-tool timings on every dogfood run (#3691). The lint job runs
+  # through lgtm-ci, which cannot pass extra flags, so this stands in for
+  # `--profile`: the table lands in the job log and the `profile` block in the
+  # JSON report. It only renders; it never changes the lint verdict.
+  profile: true
   # artifacts: ['sarif', 'json']  # Side-channel outputs alongside primary display
   # Supported: json, csv, markdown, html, sarif, plain
   # SARIF auto-emits in GitHub Actions even without this

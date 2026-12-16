@@ -19,6 +19,8 @@ from lintro.utils.jsonc import (
 
 try:
     import yaml
+
+    from lintro.utils.yaml_loader import safe_load
 except ImportError:
     yaml = None  # type: ignore[assignment]
 
@@ -102,7 +104,7 @@ def _load_native_tool_config(tool_name: str) -> dict[str, Any]:
                     return {}
                 try:
                     with config_path.open(encoding="utf-8") as f:
-                        content = yaml.safe_load(f)
+                        content = safe_load(f)
                         return content if isinstance(content, dict) else {}
                 except yaml.YAMLError as e:
                     logger.warning(
@@ -147,7 +149,7 @@ def _load_native_tool_config(tool_name: str) -> dict[str, Any]:
                     continue
                 try:
                     with config_path.open(encoding="utf-8") as f:
-                        content = yaml.safe_load(f)
+                        content = safe_load(f)
                         # Handle multi-document YAML (coerce to dict)
                         if isinstance(content, list) and len(content) > 0:
                             logger.debug(

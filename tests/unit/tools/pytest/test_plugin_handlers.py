@@ -63,10 +63,10 @@ def test_handle_list_plugins_with_plugins(
     result = handle_list_plugins(mock_tool)
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("pytest 7.4.0")
-    assert_that(result.output).contains("Installed pytest plugins (2):")
-    assert_that(result.output).contains("pytest-cov (4.1.0)")
-    assert_that(result.output).contains("pytest-mock (3.11.1)")
+    assert_that(result.output).is_not_none().contains("pytest 7.4.0")
+    assert_that(result.output).is_not_none().contains("Installed pytest plugins (2):")
+    assert_that(result.output).is_not_none().contains("pytest-cov (4.1.0)")
+    assert_that(result.output).is_not_none().contains("pytest-mock (3.11.1)")
 
 
 @patch("lintro.tools.pytest.pytest_handlers.get_pytest_version_info")
@@ -88,7 +88,7 @@ def test_handle_list_plugins_no_plugins(
     result = handle_list_plugins(mock_tool)
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No pytest plugins found")
+    assert_that(result.output).is_not_none().contains("No pytest plugins found")
 
 
 # =============================================================================
@@ -109,7 +109,7 @@ def test_handle_check_plugins_all_installed(mock_check: MagicMock) -> None:
     result = handle_check_plugins(mock_tool, "pytest-cov, pytest-mock")
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("Installed plugins (2)")
+    assert_that(result.output).is_not_none().contains("Installed plugins (2)")
     assert_that(result.issues_count).is_equal_to(0)
 
 
@@ -126,8 +126,8 @@ def test_handle_check_plugins_some_missing(mock_check: MagicMock) -> None:
     result = handle_check_plugins(mock_tool, "pytest-cov, pytest-missing")
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Missing plugins (1)")
-    assert_that(result.output).contains("pytest-missing")
+    assert_that(result.output).is_not_none().contains("Missing plugins (1)")
+    assert_that(result.output).is_not_none().contains("pytest-missing")
     assert_that(result.issues_count).is_equal_to(1)
 
 
@@ -138,7 +138,9 @@ def test_handle_check_plugins_no_plugins_specified() -> None:
     result = handle_check_plugins(mock_tool, None)
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("required_plugins must be specified")
+    assert_that(result.output).is_not_none().contains(
+        "required_plugins must be specified",
+    )
 
 
 # =============================================================================
@@ -157,8 +159,8 @@ def test_handle_collect_only_success() -> None:
     result = handle_collect_only(mock_tool, ["tests/"])
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("Collected")
-    assert_that(result.output).contains("test_one")
+    assert_that(result.output).is_not_none().contains("Collected")
+    assert_that(result.output).is_not_none().contains("test_one")
 
 
 def test_handle_collect_only_failure() -> None:
@@ -180,7 +182,7 @@ def test_handle_collect_only_exception() -> None:
     result = handle_collect_only(mock_tool, ["tests/"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Error collecting tests")
+    assert_that(result.output).is_not_none().contains("Error collecting tests")
 
 
 # =============================================================================
@@ -196,7 +198,7 @@ def test_handle_list_fixtures_success() -> None:
     result = handle_list_fixtures(mock_tool, ["tests/"])
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("tmp_path")
+    assert_that(result.output).is_not_none().contains("tmp_path")
 
 
 def test_handle_list_fixtures_failure() -> None:
@@ -217,7 +219,7 @@ def test_handle_list_fixtures_exception() -> None:
     result = handle_list_fixtures(mock_tool, ["tests/"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Error listing fixtures")
+    assert_that(result.output).is_not_none().contains("Error listing fixtures")
 
 
 # =============================================================================
@@ -238,7 +240,7 @@ def test_handle_fixture_info_found() -> None:
     result = handle_fixture_info(mock_tool, "tmp_path", ["tests/"])
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("tmp_path")
+    assert_that(result.output).is_not_none().contains("tmp_path")
 
 
 def test_handle_fixture_info_not_found() -> None:
@@ -249,7 +251,7 @@ def test_handle_fixture_info_not_found() -> None:
     result = handle_fixture_info(mock_tool, "nonexistent", ["tests/"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("not found")
+    assert_that(result.output).is_not_none().contains("not found")
 
 
 def test_handle_fixture_info_exception() -> None:
@@ -260,7 +262,7 @@ def test_handle_fixture_info_exception() -> None:
     result = handle_fixture_info(mock_tool, "tmp_path", ["tests/"])
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Error getting fixture info")
+    assert_that(result.output).is_not_none().contains("Error getting fixture info")
 
 
 # =============================================================================
@@ -279,7 +281,7 @@ def test_handle_list_markers_success() -> None:
     result = handle_list_markers(mock_tool)
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("pytest.mark")
+    assert_that(result.output).is_not_none().contains("pytest.mark")
 
 
 def test_handle_list_markers_failure() -> None:
@@ -300,7 +302,7 @@ def test_handle_list_markers_exception() -> None:
     result = handle_list_markers(mock_tool)
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Error listing markers")
+    assert_that(result.output).is_not_none().contains("Error listing markers")
 
 
 # =============================================================================
@@ -315,6 +317,6 @@ def test_handle_parametrize_help_returns_help_text() -> None:
     result = handle_parametrize_help(mock_tool)
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("Parametrization Help")
-    assert_that(result.output).contains("@pytest.mark.parametrize")
-    assert_that(result.output).contains("Example:")
+    assert_that(result.output).is_not_none().contains("Parametrization Help")
+    assert_that(result.output).is_not_none().contains("@pytest.mark.parametrize")
+    assert_that(result.output).is_not_none().contains("Example:")

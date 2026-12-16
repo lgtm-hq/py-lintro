@@ -36,10 +36,12 @@ Example:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from lintro.enums.execution_class import ExecutionClass
+from lintro.enums.option_kind import OptionKind
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 
@@ -87,6 +89,145 @@ def is_compatible_api_version(declared: object) -> bool:
     return declared == LINTRO_PLUGIN_API_VERSION
 
 
+COMMON_RUN_OPTIONS = frozenset({"timeout"})
+# Default for an omitted run_options. Its identity, not its value, tells
+# __post_init__ that no declaration was given; it is never stored.
+_OMITTED_RUN_OPTIONS: frozenset[str] = frozenset({"timeout"})
+
+
+@dataclass(frozen=True)
+class OptionSpec:
+    """Classification of one per-tool option (#3676).
+
+    Attributes:
+        kind: Whether lintro or the tool owns the option.
+        reason: One line explaining a judgement call. Required for a rule
+            without a native home and for a ``cli_only`` option.
+        cli_only: The option is lintro's but is not read from
+            ``tools.<name>``, because it is not wired, not safe or set
+            elsewhere there. ``reason`` says why and what to use instead.
+    """
+
+    kind: OptionKind
+    reason: str = ""
+    cli_only: bool = False
+
+    def __post_init__(self) -> None:
+        """Require a reason wherever the classification is a judgement call.
+
+        Raises:
+            ValueError: If a reason is missing, or a rule is marked cli_only.
+        """
+        needs_reason = self.cli_only or (
+            self.kind is OptionKind.RULE_WITHOUT_NATIVE_HOME
+        )
+        if needs_reason and not self.reason.strip():
+            raise ValueError(f"a {self.kind} option needs a one-line reason")
+        if self.cli_only and self.kind is OptionKind.RULE:
+            raise ValueError("a rule is never read from tools.<name>")
+
+    @property
+    def applies_from_yaml(self) -> bool:
+        """Report whether ``tools.<name>.<option>`` is forwarded to the plugin.
+
+        Returns:
+            True for run options and rules without a native home, unless the
+            option is ``cli_only``.
+        """
+        return self.kind is not OptionKind.RULE and not self.cli_only
+
+    def because(self, reason: str, *, cli_only: bool = False) -> OptionSpec:
+        """Return this classification with the reason for a judgement call.
+
+        Args:
+            reason: One line saying why the option was classified this way.
+            cli_only: Keep the option out of ``tools.<name>``.
+
+        Returns:
+            A copy carrying the reason.
+        """
+        return replace(self, reason=reason, cli_only=cli_only)
+
+
+def no_native_home(reason: str) -> OptionSpec:
+    """Classify a rule that the tool cannot read from any config file.
+
+    Args:
+        reason: One line saying why the tool has no native home for it.
+
+    Returns:
+        A rule kept under ``tools.<name>`` in ``.lintro-config.yaml``.
+    """
+    return OptionSpec(OptionKind.RULE_WITHOUT_NATIVE_HOME, reason)
+
+
+#: A run option that needs no explanation: lintro owns it.
+RUN = OptionSpec(OptionKind.RUN)
+#: A rule that belongs in the tool's own config file.
+RULE = OptionSpec(OptionKind.RULE)
+
+
+class _OptionKinds(Mapping[str, OptionSpec]):
+    """Read-only snapshot of a definition's option classification.
+
+    A caller that later changes its own dict cannot change a definition, and
+    the snapshot pickles and deep-copies like a dict.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: Mapping[str, OptionSpec]) -> None:
+        """Copy the classification.
+
+        Args:
+            data: Option name to classification.
+        """
+        self._data = dict(data)
+
+    def __getitem__(self, key: str) -> OptionSpec:
+        """Return one option's classification.
+
+        Args:
+            key: Option name.
+
+        Returns:
+            Its classification.
+        """
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over option names.
+
+        Returns:
+            An iterator over the classified option names.
+        """
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        """Count classified options.
+
+        Returns:
+            How many options are classified.
+        """
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        """Show the classification.
+
+        Returns:
+            A readable representation.
+        """
+        return f"{type(self).__name__}({self._data!r})"
+
+    def __reduce__(self) -> tuple[type[_OptionKinds], tuple[dict[str, OptionSpec]]]:
+        """Pickle as the plain mapping it wraps.
+
+        Returns:
+            Constructor and arguments.
+        """
+        return type(self), (self._data,)
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     """Metadata describing a Lintro tool.
@@ -132,6 +273,11 @@ class ToolDefinition:
         min_version: Minimum required version string.
         default_options: Default tool-specific options.
         default_timeout: Default execution timeout in seconds.
+        run_options: Options accepted under tools.<name> in YAML. Derived
+            from ``option_kinds`` when a plugin classifies its options.
+        option_kinds: Classification of every option the plugin accepts,
+            keyed by option name. Keyword-only. Every builtin tool declares
+            one; a test fails when an option is missing (#3676).
     """
 
     # Identity
@@ -166,15 +312,66 @@ class ToolDefinition:
     # Default options
     default_options: dict[str, object] = field(default_factory=dict)
     default_timeout: int = 30
+    run_options: frozenset[str] = _OMITTED_RUN_OPTIONS
+    option_kinds: Mapping[str, OptionSpec] = field(
+        default_factory=dict,
+        kw_only=True,
+    )
+    # The run_options this definition derived, carried by dataclasses.replace
+    # so a copy can tell its own inherited value from an explicit one. Private:
+    # plugins never pass it, and it is not part of equality or repr (#3676).
+    _derived_run_options: frozenset[str] | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
-        """Validate tool definition.
+        """Validate tool definition and derive its YAML run options.
+
+        ``option_kinds`` is copied into a read-only snapshot. With a
+        classification, an omitted ``run_options`` is derived from it, and an
+        explicit one, even ``frozenset({"timeout"})``, must agree with it.
+        Without one, ``run_options`` is the plugin's own declaration and is
+        kept as given, including a value copied from another definition, and
+        an omitted one becomes ``COMMON_RUN_OPTIONS``.
+
+        ``dataclasses.replace`` passes the old ``run_options`` back in together
+        with the private ``_derived_run_options`` it was derived as. A value
+        equal to that carried set is this definition's own derived value, so it
+        is derived again from the (possibly replaced) ``option_kinds``; an
+        empty classification then resets it to ``COMMON_RUN_OPTIONS``. Any
+        other value is explicit and validated, whatever the mapping type and
+        however long other definitions live.
 
         Raises:
-            ValueError: If name is empty.
+            ValueError: If name is empty, or an explicit ``run_options``
+                disagrees with ``option_kinds``, which then is the only
+                declaration.
         """
         if not self.name:
             raise ValueError("Tool name cannot be empty")
+        kinds = _OptionKinds(self.option_kinds)
+        object.__setattr__(self, "option_kinds", kinds)
+        inherited = self._derived_run_options
+        derive = self.run_options is _OMITTED_RUN_OPTIONS or (
+            inherited is not None and self.run_options == inherited
+        )
+        if not kinds:
+            if derive:
+                object.__setattr__(self, "run_options", COMMON_RUN_OPTIONS)
+            object.__setattr__(self, "_derived_run_options", None)
+            return
+        derived = frozenset(
+            name for name, spec in kinds.items() if spec.applies_from_yaml
+        )
+        if not derive and self.run_options != derived:
+            raise ValueError(
+                f"{self.name}: declare run options in option_kinds, not run_options",
+            )
+        object.__setattr__(self, "run_options", derived)
+        object.__setattr__(self, "_derived_run_options", derived)
 
     @property
     def is_advisory(self) -> bool:

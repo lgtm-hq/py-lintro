@@ -18,30 +18,7 @@ from assertpy import assert_that
 
 from lintro.plugins.subprocess_executor import validate_subprocess_command
 from lintro.tools.astro_check.definition import AstroCheckPlugin
-
-
-@pytest.fixture
-def astro_project(tmp_path: Path) -> Path:
-    """Create a minimal Astro project with dependencies installed.
-
-    A non-empty ``node_modules`` ensures the plugin does not short-circuit on
-    dependency installation, so the subprocess invocation is exercised.
-
-    Args:
-        tmp_path: Temporary directory provided by pytest.
-
-    Returns:
-        Path to the project root.
-    """
-    (tmp_path / "astro.config.mjs").write_text("export default {};")
-    (tmp_path / "package.json").write_text('{"name": "site"}')
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "index.astro").write_text("---\n---\n<h1>hi</h1>\n")
-    node_modules = tmp_path / "node_modules" / "astro"
-    node_modules.mkdir(parents=True)
-    (node_modules / "package.json").write_text('{"name": "astro"}')
-    return tmp_path
+from tests.unit.tools.astro_check.captured_output import CLEAN_RUN
 
 
 def test_check_runs_non_interactively(
@@ -58,7 +35,7 @@ def test_check_runs_non_interactively(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with patch.object(astro_check_plugin, "_run_subprocess", side_effect=capture):
         result = astro_check_plugin.check([str(astro_project)], {})
@@ -89,7 +66,7 @@ def test_check_prefers_local_astro_binary(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with patch.object(astro_check_plugin, "_run_subprocess", side_effect=capture):
         astro_check_plugin.check([str(astro_project)], {})
@@ -118,7 +95,7 @@ def test_check_prefers_local_astro_cmd_on_windows(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with (
         patch(
@@ -195,7 +172,7 @@ def test_check_windows_shell_shim_falls_back_to_global(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with (
         patch(
@@ -233,7 +210,7 @@ def test_check_ignores_astro_directory_in_bin(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with (
         patch(
@@ -263,7 +240,7 @@ def test_check_falls_back_to_global_astro(
 
     def capture(**kwargs: Any) -> tuple[bool, str]:
         captured.update(kwargs)
-        return (True, "")
+        return (True, CLEAN_RUN)
 
     with (
         patch(
@@ -301,4 +278,4 @@ def test_check_timeout_returns_timeout_result(
         result = astro_check_plugin.check([str(astro_project)], {"timeout": 1})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")

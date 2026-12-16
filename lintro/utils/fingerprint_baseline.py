@@ -26,8 +26,11 @@ FindingT = TypeVar("FindingT", bound=BaselineFinding)
 
 #: Rule codes a certified producer uses when it could not parse a source file.
 #: Ruff reports ``invalid-syntax``; older releases used a null code or ``E999``.
+#: pylint reports ``syntax-error`` (``E0001``) and runs no other check on that
+#: module; its unloadable-file messages are fatal and fail the run instead.
 SOURCE_PARSE_CODES: dict[str, frozenset[str]] = {
     "ruff": frozenset({"", "invalid-syntax", "E999"}),
+    "pylint": frozenset({"E0001"}),
 }
 
 
@@ -140,6 +143,34 @@ def baseline_incomplete_reason(result: ToolResult) -> str | None:
     return None
 
 
+def prune_refusal_reason(result: ToolResult) -> str | None:
+    """Explain why a producer's file coverage cannot remove baseline entries.
+
+    Exact coverage alone does not prove that every finding over it was
+    reported: a producer whose report may be partial would prune entries for
+    findings it silently dropped. A result that states ``inspected_paths``
+    must therefore also certify that coverage, either with
+    ``findings_complete`` or by naming the codes outside it in
+    ``uninspected_codes``. Results without ``inspected_paths`` never prune, so
+    legacy producers that never certified keep their behaviour (#3610).
+
+    Args:
+        result: Producer's completed result.
+
+    Returns:
+        Refusal reason, or None when the result's coverage may prune.
+    """
+    if (reason := baseline_incomplete_reason(result)) is not None:
+        return reason
+    if (
+        result.inspected_paths is not None
+        and not result.findings_complete
+        and not result.uninspected_codes
+    ):
+        return "producer reports file coverage without certifying its findings"
+    return None
+
+
 def snapshot(results: Sequence[ToolResult], *, root: Path) -> FingerprintBaseline:
     """Count observed fingerprints, retaining a deterministic line hint.
 
@@ -198,7 +229,7 @@ def maintain_baseline(
     """
     coverage: dict[tuple[str, str], frozenset[str]] = {}
     for result in results:
-        if baseline_incomplete_reason(result) is not None:
+        if prune_refusal_reason(result) is not None:
             continue
         unparsed = {
             relative_file(issue.file, root=root, cwd=result.cwd)

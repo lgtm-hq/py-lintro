@@ -22,3 +22,13 @@ def semgrep_plugin() -> Generator[SemgrepPlugin, None, None]:
         return_value=None,
     ):
         yield SemgrepPlugin()
+
+
+@pytest.fixture(autouse=True)
+def _no_semgrep_rules_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's ``SEMGREP_RULES`` out of rule-source resolution.
+
+    Args:
+        monkeypatch: Removes the variable for the test.
+    """
+    monkeypatch.delenv("SEMGREP_RULES", raising=False)

@@ -29,10 +29,15 @@ from lintro.tools.core.install_strategies.declared_spec import (
     exact_version,
 )
 from lintro.tools.core.install_strategies.node_project import detect_node_project
+from lintro.tools.core.install_strategies.npm_strategy import NpmStrategy
 from lintro.tools.core.tool_installer import ToolInstaller
 from lintro.tools.core.tool_registry import ManifestRegistry
 
 PM = PackageManager
+
+# Yarn 1 reads ``packageManager`` up to the filesystem root and honours
+# ``COREPACK_ROOT``; neither may come from outside the test (#3539).
+pytestmark = pytest.mark.usefixtures("isolated_yarn_check")
 
 _EXACT_SPECS: tuple[str, ...] = (
     "3.9.4",
@@ -410,7 +415,7 @@ def test_opaque_spec_gets_a_hint_naming_its_form(
         f"manages prettier via {form} (`{spec}`)",
         "lintro will not override it",
     )
-    assert_that(hint).does_not_contain("recommends", "npm install -D")
+    assert_that(hint).does_not_contain("recommends").does_not_contain("npm install -D")
 
 
 def test_differing_exact_pin_is_still_a_conflict(tmp_path: Path) -> None:
@@ -425,6 +430,52 @@ def test_differing_exact_pin_is_still_a_conflict(tmp_path: Path) -> None:
 
     assert_that(hint).starts_with("Install prettier from the project")
     assert_that(hint).contains("declares ^3.1.0", "recommends 3.9.4")
+
+
+def test_differing_exact_pin_above_the_minimum_is_restored(tmp_path: Path) -> None:
+    """A declared pin at or above the minimum is the project's to keep (#3644).
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+    """
+    env = _env(_project(tmp_path, declared="^3.5.0"))
+
+    hint = NpmStrategy().install_hint(
+        env,
+        "prettier",
+        "3.9.4",
+        "prettier",
+        None,
+        min_version="3.2.0",
+    )
+
+    assert_that(hint).is_equal_to("npm install")
+
+
+def test_differing_exact_pin_above_the_minimum_is_explained_on_upgrade(
+    tmp_path: Path,
+) -> None:
+    """The upgrade hint explains the pin instead of offering a no-op restore.
+
+    ``lintro doctor`` shows this hint for a tool installed at the project's
+    pin; ``npm install`` there would change nothing (#3644).
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+    """
+    env = _env(_project(tmp_path, declared="^3.5.0"))
+
+    hint = NpmStrategy().upgrade_hint(
+        env,
+        "prettier",
+        "3.9.4",
+        "prettier",
+        None,
+        min_version="3.2.0",
+    )
+
+    assert_that(hint).starts_with("Upgrade prettier explicitly")
+    assert_that(hint).contains("declares ^3.5.0", "keep the project pin")
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +539,7 @@ def test_plan_for_an_excluding_range_runs_nothing(tmp_path: Path) -> None:
 
     assert_that(project_installs).is_empty()
     assert_that(output).contains("Manual installation required", "range `2.x`")
-    assert_that(output).does_not_contain("To install", "whole project")
+    assert_that(output).does_not_contain("To install").does_not_contain("whole project")
 
 
 def test_plan_does_not_announce_a_single_package_add(tmp_path: Path) -> None:
@@ -627,7 +678,12 @@ def test_yarn_classic_refuses_global_under_a_field_it_rejects(
         "does not name an exact Yarn 1 version",
         "`yarn@1.22.22`",
     )
-    assert_that(hint).does_not_contain("yarn add", "yarn global", "Yarn Berry")
+    (
+        assert_that(hint)
+        .does_not_contain("yarn add")
+        .does_not_contain("yarn global")
+        .does_not_contain("Yarn Berry")
+    )
 
 
 @pytest.mark.parametrize(

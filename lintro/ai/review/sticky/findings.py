@@ -1,8 +1,7 @@
 """Finding-table and finding-fold renderers for the sticky board.
 
-The sections a reviewer is actually here for: the round's delta table, the
-open-findings index, the folded detail shown when an inline comment could not
-be posted, and the resolved list.
+The sections a reviewer is actually here for: the round's delta table and the
+folded detail shown when an inline comment could not be posted.
 """
 
 from __future__ import annotations
@@ -46,9 +45,8 @@ from lintro.ai.review.sticky.scope import _scope_line
 def _open_pruning_marker(*, dropped: int) -> str:
     """Return the one marker naming open findings the size budget dropped.
 
-    Both surfaces that can shrink an open-findings table — the round's Δ table
-    and the standalone index — say the same thing when they drop rows, so they
-    say it from one place (#2418).
+    The round's Δ table appends it when the size budget drops open rows
+    (#2418).
 
     Args:
         dropped: Open findings not rendered.
@@ -282,59 +280,6 @@ def _findings_coverage_label(
     return f"⚠️ {counts.covered_at_head}/{counts.eligible} files"
 
 
-def _open_findings_section(
-    *,
-    records: list[FindingRecord],
-    match: FindingMatchResult,
-    total: int,
-    repo: str = "",
-    pr_number: int | None = None,
-) -> str:
-    """Render the open-findings index table.
-
-    Titles only, one line each: the detail lives on the inline comments, and
-    duplicating it here is what made the previous sticky unreadable. Each title
-    links to that detail so the index is one click from the thread.
-
-    Args:
-        records: Open records to render, already ordered and limited.
-        match: Cross-round matching outcome, for the ``Δ`` column.
-        total: Total number of open findings before any limit was applied.
-        repo: ``owner/name`` slug used to build the per-finding links.
-        pr_number: Pull request number used for the same links.
-
-    Returns:
-        The ``Open findings`` section, always present so a reader never has to
-        infer that nothing is open.
-    """
-    if total == 0:
-        return "### Open findings (0)\n\n✅ Nothing open."
-
-    inline_records, nit_records = split_records_by_tier(records=records)
-    lines = [f"### Open findings ({total})"]
-    if inline_records:
-        lines.extend(
-            [
-                "",
-                "| Δ | Sev | Finding | Where | Since |",
-                "|:-:|:-:|---|---|---|",
-            ],
-        )
-    for record in inline_records:
-        lines.append(
-            f"| {_delta_cell(record=record, match=match)} "
-            f"| {_severity_cell(record=record)} "
-            f"| {_finding_cell(record=record, repo=repo, pr_number=pr_number)} "
-            f"| `{_location(record=record)}` "
-            f"| round {record.since_round} |",
-        )
-    lines.extend(_nits_block(records=nit_records, match=match))
-    dropped = total - len(records)
-    if dropped > 0:
-        lines.extend(["", _open_pruning_marker(dropped=dropped)])
-    return "\n".join(lines)
-
-
 def _degraded_details(
     *,
     failure: InlinePostFailure | None,
@@ -433,43 +378,3 @@ def _folded_finding(
             lines.append(linked)
     lines.append("")
     return lines
-
-
-def _resolved_section(*, records: list[FindingRecord], total: int) -> str:
-    """Render the resolved-findings table with fixing-commit provenance.
-
-    Args:
-        records: Resolved records to render, already ordered and limited.
-        total: Total number of resolved findings before any limit was applied.
-
-    Returns:
-        The ``Resolved`` section, or an empty string when nothing is resolved.
-    """
-    if total == 0:
-        return ""
-
-    lines = [
-        f"### ✔ Resolved ({total})",
-        "",
-        "| Sev | Finding | Fixed in |",
-        "|:-:|---|---|",
-    ]
-    for record in records:
-        short = _short_sha(sha=record.resolved_sha)
-        fixed_in = f"`{short}` · round {record.resolved_round}" if short else "—"
-        lines.append(
-            f"| {_severity_cell(record=record)} "
-            f"| ~~{_cell(text=record.title, limit=_TITLE_LIMIT)}~~ "
-            f"| {fixed_in} |",
-        )
-    dropped = total - len(records)
-    if dropped > 0:
-        lines.extend(
-            [
-                "",
-                f"> ✂️ **{dropped} older resolved "
-                f"{_plural(count=dropped, noun='finding')} not listed** "
-                "(history truncated to fit GitHub's size limit).",
-            ],
-        )
-    return "\n".join(lines)

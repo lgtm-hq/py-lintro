@@ -1,0 +1,33 @@
+"""Live contract for the wheel selected by the public action runtime."""
+
+import json
+import os
+
+import pytest
+from assertpy import assert_that
+
+from actions._lib.runtime import MANIFEST, validate
+from lintro.plugins.subprocess_executor import run_subprocess
+from tests.contract.action_flags import assert_action_flags
+
+
+@pytest.mark.network
+@pytest.mark.skipif(
+    os.environ.get("LINTRO_CONTRACT_NETWORK") != "1",
+    reason="set LINTRO_CONTRACT_NETWORK=1 to query PyPI and run the pinned wheel",
+)
+def test_published_action_wheel() -> None:
+    """Check that PyPI serves the pinned wheel and it exposes the expected flag."""
+    pins = validate(json.loads(MANIFEST.read_text(encoding="utf-8")))
+    result = run_subprocess(
+        cmd=[
+            "bash",
+            "scripts/ci/mirror/wait-for-pypi-wheel.sh",
+            "lintro",
+            pins["lintro"],
+            "1",
+        ],
+        timeout=40,
+    )
+    assert_that(result.returncode).described_as(result.stdout).is_zero()
+    assert_action_flags(command=["check"], flags=["--tools"])

@@ -15,7 +15,7 @@ import datetime
 import html
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,11 +34,16 @@ from lintro.formatters.formatter import (
 )
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
+from lintro.models.core.tool_result import DURATION_PRECISION
 from lintro.parsers.base_issue import BaseIssue
-from lintro.utils.json_output import serialize_tool_result, timed_out_tool_names
+from lintro.utils.json_output import (
+    not_run_tool_names,
+    serialize_tool_result,
+    timed_out_tool_names,
+)
 from lintro.utils.output.helpers import (
-    NOT_RUN,
     csv_notes,
+    not_run_cell,
     render_html_notes,
     render_markdown_notes,
     render_plain_notes,
@@ -48,6 +53,7 @@ from lintro.utils.output.helpers import (
 from lintro.utils.output.parser_registration import ParserError
 from lintro.utils.output.parser_registry import ParserRegistry
 from lintro.utils.output.text_blocks import bound_diagnostic, markdown_code_block
+from lintro.utils.result_reason import skipped_reason
 
 try:
     import tabulate as _tabulate_module
@@ -203,7 +209,32 @@ _CSV_REPORT_HEADER: list[str] = [
     # Appended after the original columns so their positions do not change:
     # the notes a tool attached to a complete result (#3352).
     "notes",
+    # Appended last for the same reason: the tool's wall-clock seconds, empty
+    # for a tool that did not run (#2335).
+    "duration_seconds",
+    # Appended after those, again leaving every earlier position alone: whether
+    # the tool was skipped and why, the same two fields the JSON report has
+    # (#3544). ``skipped`` is ``true`` or ``false``; ``skip_reason`` is empty
+    # unless the tool was skipped.
+    "skipped",
+    "skip_reason",
 ]
+
+
+def _duration_cell(result: ToolResult, *, empty: str) -> str:
+    """Format a result's wall-clock seconds for a tabular report.
+
+    Args:
+        result: The tool result to describe.
+        empty: Text for a tool that did not run, so it never reads as ``0``.
+
+    Returns:
+        The rounded seconds, or ``empty`` when the tool has no measured run.
+    """
+    duration = result.measured_duration_seconds
+    if duration is None:
+        return empty
+    return f"{duration:.{DURATION_PRECISION}f}"
 
 
 def render_csv_report(all_results: Sequence[ToolResult]) -> str:
@@ -224,6 +255,12 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
         merged_issues = _merged_issues(result)
         merged_count = len(merged_issues)
         notes = csv_notes(result)
+        duration = _duration_cell(result, empty="")
+        why_skipped = skipped_reason(result)
+        skip_cells = [
+            "true" if why_skipped is not None else "false",
+            sanitize_csv_value(why_skipped or ""),
+        ]
         if merged_issues:
             for issue in merged_issues:
                 rows.append(
@@ -236,12 +273,14 @@ def render_csv_report(all_results: Sequence[ToolResult]) -> str:
                         sanitize_csv_value(str(issue.message or "")),
                         sanitize_csv_value(str(issue.doc_url or "")),
                         notes,
+                        duration,
+                        *skip_cells,
                     ],
                 )
         else:
             rows.append(
                 [sanitize_csv_value(result.name), sanitize_csv_value(str(merged_count))]
-                + ["", "", "", "", "", notes],
+                + ["", "", "", "", "", notes, duration, *skip_cells],
             )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -268,10 +307,13 @@ def render_markdown_report(
     """
     lines: list[str] = ["# Lintro Report", ""]
     lines.append("## Summary\n")
-    lines.append("| Tool | Issues |")
-    lines.append("|------|--------|")
+    lines.append("| Tool | Issues | Duration (s) |")
+    lines.append("|------|--------|--------------|")
     for result in all_results:
-        lines.append(f"| {result.name} | {_issue_cell(result)} |")
+        lines.append(
+            f"| {result.name} | {_issue_cell(result)} "
+            f"| {_duration_cell(result, empty='-')} |",
+        )
     lines.append("")
     for result in all_results:
         lines.append(f"### {result.name} ({_issue_heading(result)})")
@@ -316,10 +358,10 @@ def _issue_cell(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        The issue count, or ``did not run`` for a tool that never ran, whose
-        zero would read as a clean pass.
+        The issue count, or the :func:`not_run_cell` label for a tool that
+        never ran; a zero would read as a clean pass.
     """
-    return NOT_RUN if result.unavailable else str(_merged_issue_count(result))
+    return not_run_cell(result) or str(_merged_issue_count(result))
 
 
 def _issue_heading(result: ToolResult) -> str:
@@ -329,9 +371,10 @@ def _issue_heading(result: ToolResult) -> str:
         result: Tool result to summarize.
 
     Returns:
-        ``N issues``, or ``did not run`` for a tool that never ran.
+        ``N issues``, or the :func:`not_run_cell` label for a tool that never
+        ran.
     """
-    return NOT_RUN if result.unavailable else f"{_merged_issue_count(result)} issues"
+    return not_run_cell(result) or f"{_merged_issue_count(result)} issues"
 
 
 def _render_markdown_execution_failure(result: ToolResult) -> list[str]:
@@ -362,17 +405,24 @@ class JsonReportExtras:
     (``PLR0913``) as the JSON summary grows.
 
     Attributes:
+        diagnostics: Source-qualified configuration warnings.
         profile_data: ``--profile`` payload, attached under ``profile`` so the
             file matches the stdout document.
         severity_counts: Issue tallies by normalized severity, added under
             ``summary.severity_counts``.
         severity_delta: Change in those tallies since the previous comparable
             run, added under ``summary.severity_delta``.
+        timing_summary: Always-on timing block (``wall_seconds``,
+            ``cumulative_tool_seconds``, ``slowest_tools``) merged into
+            ``summary``. Built by the caller from ``lintro.profiling`` because
+            this package may not import it (#2335).
     """
 
+    diagnostics: list[dict[str, str]] | None = None
     profile_data: ProfileData | None = None
     severity_counts: SeverityCounts | None = None
     severity_delta: SeverityDelta | None = None
+    timing_summary: Mapping[str, Any] | None = None
 
 
 def write_output_file(
@@ -421,16 +471,22 @@ def write_output_file(
                 # Timeouts are execution failures, not findings, so they never
                 # appear in ``total_issues``; a consumer reads them here.
                 "timed_out_tools": timed_out_tool_names(all_results),
+                # Tools that checked no file, status ``not_run`` (#3579).
+                "not_run_tools": not_run_tool_names(all_results),
             },
             "results": [],
         }
         # Additive, and mirrors the stdout JSON document so a consumer reading
         # the file sees the same severity evidence (issue #1739).
         extras = json_extras or JsonReportExtras()
+        if extras.diagnostics:
+            json_data["diagnostics"] = extras.diagnostics
         if any(result.baselined_count is not None for result in all_results):
             json_data["summary"]["total_baselined"] = sum(
                 result.baselined_count or 0 for result in all_results
             )
+        if extras.timing_summary is not None:
+            json_data["summary"].update(extras.timing_summary)
         if extras.severity_counts is not None:
             json_data["summary"]["severity_counts"] = extras.severity_counts.to_dict()
         if extras.severity_delta is not None:

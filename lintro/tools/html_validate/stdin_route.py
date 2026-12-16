@@ -222,7 +222,7 @@ def _symlinked(path: Path) -> bool:
     return os.path.realpath(path) != os.path.abspath(path)
 
 
-def _flat_config(directory: Path) -> Path | None:
+def flat_config(directory: Path) -> Path | None:
     """Find a flat config in a directory or above it.
 
     Args:
@@ -382,7 +382,7 @@ class StdinRoute:
         for place in (directory, cwd):
             if _symlinked(place):
                 return f"{SYMLINKED_PATH}: {place}"
-            flat = _flat_config(place)
+            flat = flat_config(place)
             if flat is not None:
                 return f"{FLAT_CONFIG_PRESENT}: {flat}"
         for folder in _ancestors(directory):

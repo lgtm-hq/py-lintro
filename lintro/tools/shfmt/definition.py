@@ -18,7 +18,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.shfmt.shfmt_parser import parse_shfmt_output
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.check_runner import run_per_file_check
 from lintro.tools.core.fix_runner import PerFileFixPolicy, run_per_file_fix
@@ -79,6 +79,15 @@ class ShfmtPlugin(BaseToolPlugin):
                 "simplify": False,
             },
             default_timeout=SHFMT_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "indent": RULE,
+                "binary_next_line": RULE,
+                "switch_case_indent": RULE,
+                "space_redirects": RULE,
+                "language_dialect": RULE,
+                "simplify": RULE,
+            },
         )
 
     def set_options(

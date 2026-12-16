@@ -133,8 +133,8 @@ def test_check_timeout_handling(oxlint_plugin: OxlintPlugin, tmp_path: Path) -> 
         result = oxlint_plugin.check([str(test_file)], {})
 
         assert_that(result.success).is_false()
-        assert_that(result.output).contains("timed out")
-        assert_that(result.output).contains("30s")
+        assert_that(result.output).is_not_none().contains("timed out")
+        assert_that(result.output).is_not_none().contains("30s")
         # A timeout is an execution failure, not a lint finding: it is reported
         # via ``timed_out`` rather than a synthetic TIMEOUT pseudo-issue, so it
         # never inflates the issue counts (#1768).

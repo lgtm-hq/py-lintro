@@ -30,7 +30,8 @@ _REASONING_HEADINGS: dict[ReviewVerdict, str] = {
     ReviewVerdict.INCOMPLETE: "Why the verdict is withheld",
 }
 
-#: Noun naming the finding class that decides each verdict, for the pill.
+#: Noun naming the finding class that decides each verdict, for the notice
+#: :func:`~lintro.ai.review.sticky.sections._verdict_basis` renders.
 _VERDICT_NOUNS: dict[ReviewVerdict, str] = {
     ReviewVerdict.BLOCKED: "blocker",
     ReviewVerdict.CHANGES_REQUESTED: "warning",
@@ -39,9 +40,9 @@ _VERDICT_NOUNS: dict[ReviewVerdict, str] = {
     ReviewVerdict.INCOMPLETE: "file",
 }
 
-#: Severity that decides each verdict, used to count the pill's subject.
+#: Severity that decides each verdict, used to name the deciding findings.
 #: ``READY`` is deliberately absent — it is decided by the *absence* of open
-#: findings, and :func:`_readiness_pill` returns before consulting this table.
+#: findings, so there is nothing of a deciding severity to name.
 _VERDICT_SEVERITY: dict[ReviewVerdict, Severity] = {
     ReviewVerdict.BLOCKED: Severity.P1,
     ReviewVerdict.CHANGES_REQUESTED: Severity.P2,
@@ -62,7 +63,7 @@ for _table_name, _table in (
 
 # _VERDICT_SEVERITY is guarded separately because READY is deliberately absent
 # from it. Without this a new non-READY verdict would pass the loop above and
-# then KeyError inside _readiness_pill on a live PR.
+# then silently lose the deciding findings from its reasoning notice.
 _missing = (
     set(ReviewVerdict)
     - {ReviewVerdict.READY, ReviewVerdict.INCOMPLETE}

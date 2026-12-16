@@ -153,9 +153,15 @@ def test_node_modules_in_cwd_or_any_ancestor_refuses(
 
     reason = _refusal(nested)
 
-    assert_that(reason).contains("only npx is available and a node_modules tree")
-    assert_that(reason).contains((owner.resolve() / "node_modules").as_posix())
-    assert_that(reason).contains(f"Install prettier@{_PIN} locally or install bun.")
+    assert_that(reason).is_not_none().contains(
+        "only npx is available and a node_modules tree",
+    )
+    assert_that(reason).is_not_none().contains(
+        (owner.resolve() / "node_modules").as_posix(),
+    )
+    assert_that(reason).is_not_none().contains(
+        f"Install prettier@{_PIN} locally or install bun.",
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,7 +189,7 @@ def test_package_json_that_npm_would_load_from_refuses(
     member.mkdir(parents=True)
     (clean_dir / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    assert_that(_refusal(member)).contains(expected)
+    assert_that(_refusal(member)).is_not_none().contains(expected)
 
 
 @pytest.mark.parametrize(
@@ -200,7 +206,9 @@ def test_unreadable_package_json_refuses(clean_dir: Path, content: str) -> None:
     """
     (clean_dir / "package.json").write_text(content, encoding="utf-8")
 
-    assert_that(_refusal(clean_dir)).contains("package.json cannot be read")
+    assert_that(_refusal(clean_dir)).is_not_none().contains(
+        "package.json cannot be read",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +232,9 @@ def test_workspace_selected_in_the_environment_refuses(
     """
     reason = _refusal(clean_dir, {key: "app"})
 
-    assert_that(reason).contains(f"npm workspace selection is configured ({key}=app)")
+    assert_that(reason).is_not_none().contains(
+        f"npm workspace selection is configured ({key}=app)",
+    )
 
 
 @pytest.mark.parametrize(
@@ -353,7 +363,7 @@ def test_command_without_lintros_cache_is_refused(
     """
     reason = _cache_refusal(clean_dir, _npx_command(*options))
 
-    assert_that(reason).contains("does not use lintro's own npm cache")
+    assert_that(reason).is_not_none().contains("does not use lintro's own npm cache")
 
 
 @pytest.mark.parametrize(
@@ -389,7 +399,9 @@ def test_only_the_platform_path_separator_is_refused(
     reason = _cache_refusal(clean_dir, pathsep=pathsep)
 
     if refused:
-        assert_that(reason).contains(f"contains the PATH separator {pathsep!r}")
+        assert_that(reason).is_not_none().contains(
+            f"contains the PATH separator {pathsep!r}",
+        )
     else:
         assert_that(reason).is_none()
 
@@ -404,7 +416,7 @@ def test_cache_path_that_is_a_file_is_refused(clean_dir: Path) -> None:
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("", encoding="utf-8")
 
-    assert_that(_cache_refusal(clean_dir)).contains("is not a directory")
+    assert_that(_cache_refusal(clean_dir)).is_not_none().contains("is not a directory")
 
 
 def test_cache_symlinked_outside_lintros_root_is_refused(
@@ -423,7 +435,7 @@ def test_cache_symlinked_outside_lintros_root_is_refused(
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.symlink_to(elsewhere)
 
-    assert_that(_cache_refusal(clean_dir)).contains("outside")
+    assert_that(_cache_refusal(clean_dir)).is_not_none().contains("outside")
 
 
 def test_tampered_cache_entry_is_repaired_and_the_pin_trusted(clean_dir: Path) -> None:
@@ -539,9 +551,11 @@ def test_npx_only_beside_a_node_modules_tree_is_unavailable(
 
     assert_that(snapshot.available).is_false()
     assert_that(snapshot.version).is_none()
-    assert_that(snapshot.probe_error).contains("npx may run an unpinned copy")
+    assert_that(snapshot.probe_error).is_not_none().contains(
+        "npx may run an unpinned copy",
+    )
     assert verdict is not None
-    assert_that(verdict.unavailable_reason).contains("Install prettier@")
+    assert_that(verdict.unavailable_reason).is_not_none().contains("Install prettier@")
 
 
 def test_concrete_local_binary_wins_over_the_npx_rule(
@@ -660,4 +674,6 @@ def test_node_modules_only_above_the_project_is_still_refused(
     """
     (clean_dir / "node_modules").mkdir()
 
-    assert_that(_cache_refusal(clean_dir)).contains("a node_modules tree exists")
+    assert_that(_cache_refusal(clean_dir)).is_not_none().contains(
+        "a node_modules tree exists",
+    )

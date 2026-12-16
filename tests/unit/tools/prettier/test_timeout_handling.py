@@ -43,8 +43,8 @@ def test_create_timeout_result_basic(prettier_plugin: PrettierPlugin) -> None:
     )
 
     assert_that(expected_result.success).is_false()
-    assert_that(expected_result.output).contains("timed out")
-    assert_that(expected_result.output).contains("30s")
+    assert_that(expected_result.output).is_not_none().contains("timed out")
+    assert_that(expected_result.output).is_not_none().contains("30s")
     assert_that(expected_result.issues_count).is_greater_than(0)
 
 

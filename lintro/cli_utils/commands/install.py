@@ -17,12 +17,16 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from lintro.cli_utils.install_output import (
     render_install_results,
+    render_kept_project_pins,
     render_manual_installs,
     render_outcome_summary,
+    render_package_json_additions,
     render_planned_install,
+    render_replacement_note,
     unresolved_tool_names,
 )
 from lintro.cli_utils.onboarding import (
@@ -143,9 +147,11 @@ def install_command(
     predefined sets.
 
     Exits 1 when any planned action is not a full success. That includes a
-    command that ran but left the tool undiscoverable (NOT_DISCOVERABLE) or
-    still below min_version (STILL_OUTDATED), not only a non-zero install
-    command.
+    command that ran but left the tool undiscoverable (NOT_DISCOVERABLE),
+    still below min_version (STILL_OUTDATED) or still on its known-bad list
+    (REFUSED), not only a non-zero install command. An installed release on
+    the tool's known-bad list is replaced with the pinned version even
+    without --upgrade, whether it is older or newer than the pin.
 
     \u000c
 
@@ -162,7 +168,7 @@ def install_command(
 
     Raises:
         SystemExit: When any install/upgrade action is not a full success
-            (including NOT_DISCOVERABLE and STILL_OUTDATED).
+            (including NOT_DISCOVERABLE, STILL_OUTDATED and REFUSED).
         click.UsageError: When conflicting options or invalid profile given.
 
     Examples:
@@ -336,18 +342,36 @@ def _display_plan(console: Console, plan: object) -> None:
         for tool, cmd in plan.to_install:
             render_planned_install(console, plan, tool, cmd)
 
-    if plan.to_upgrade:
-        console.print(f"  [bold]To upgrade ({len(plan.to_upgrade)}):[/bold]")
-        for tool, current, cmd in plan.to_upgrade:
+    upgrades = [u for u in plan.to_upgrade if u[0].name not in plan.replacement_notes]
+    replacements = [u for u in plan.to_upgrade if u[0].name in plan.replacement_notes]
+    if upgrades:
+        console.print(f"  [bold]To upgrade ({len(upgrades)}):[/bold]")
+        for tool, current, cmd in upgrades:
             console.print(
                 f"    {tool.name:<20} [yellow]{current}[/yellow] → "
                 f"[green]{tool.version}[/green]  [dim]{cmd}[/dim]",
             )
+            render_package_json_additions(console, plan, tool)
+
+    if replacements:
+        # A known-bad release is replaced even when it is newer than the
+        # pin, so this is not called an upgrade (#3567).
+        console.print(
+            f"  [bold]To replace a refused version ({len(replacements)}):[/bold]",
+        )
+        for tool, current, cmd in replacements:
+            console.print(
+                f"    {tool.name:<20} [red]{current}[/red] → "
+                f"[green]{tool.version}[/green]  [dim]{escape(cmd)}[/dim]",
+            )
+            render_replacement_note(console, plan, tool)
+            render_package_json_additions(console, plan, tool)
 
     if plan.already_ok:
         console.print(
             f"  [dim]Already installed: {len(plan.already_ok)} tools[/dim]",
         )
+        render_kept_project_pins(console, plan)
 
     render_manual_installs(console, plan)
 

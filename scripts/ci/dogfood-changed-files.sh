@@ -189,11 +189,11 @@ if [[ "$MAP_HOST_USER" == "true" ]]; then
 fi
 docker_args+=("$LINTRO_IMAGE")
 
-declare -a lintro_args=(chk)
+declare -a lintro_args=(chk --profile)
 if [[ -n "$TOOL_OPTIONS" ]]; then
 	lintro_args+=(--tool-options "$TOOL_OPTIONS")
 fi
-lintro_args+=("${lint_paths[@]}" --output-format grid)
+lintro_args+=(--output-format grid -- "${lint_paths[@]}")
 
 log_info "Running lintro check in container (${lint_mode})..."
 set +e

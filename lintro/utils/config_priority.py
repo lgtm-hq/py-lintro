@@ -9,13 +9,31 @@ from __future__ import annotations
 
 from typing import Any
 
+from lintro.enums.option_source_kind import OptionSourceKind
+from lintro.models.core.option_source import OptionSource
 from lintro.utils.config import (
+    _find_pyproject,
     load_lintro_global_config,
     load_lintro_tool_config,
     load_pyproject,
 )
 from lintro.utils.config_constants import GLOBAL_SETTINGS
 from lintro.utils.native_parsers import _load_native_tool_config
+
+#: Private tool option set when ``line_length`` comes only from the tool's own
+#: native configuration, not from anything the user gave lintro (#3079).
+INHERITED_LINE_LENGTH_OPTION: str = "_inherited_line_length"
+
+
+def mark_inherited_line_length(tool: Any) -> None:
+    """Record that a tool's ``line_length`` option was inherited, not requested.
+
+    Args:
+        tool: Tool plugin whose options were just applied.
+    """
+    options = getattr(tool, "options", None)
+    if isinstance(options, dict):
+        options[INHERITED_LINE_LENGTH_OPTION] = True
 
 
 def _get_nested_value(config: dict[str, Any], key_path: str) -> Any:
@@ -38,8 +56,20 @@ def _get_nested_value(config: dict[str, Any], key_path: str) -> Any:
     return current
 
 
-def get_effective_line_length(tool_name: str) -> int | None:
-    """Get the effective line length for a specific tool.
+def _pyproject_label() -> str:
+    """Name the ``pyproject.toml`` lintro reads, for a source label.
+
+    Returns:
+        Its path, or ``pyproject.toml`` when none is found.
+    """
+    found = _find_pyproject()
+    return str(found) if found else "pyproject.toml"
+
+
+def line_length_resolution(
+    tool_name: str,
+) -> tuple[int | None, bool, OptionSource | None]:
+    """Resolve the shared line length for a tool and say where it came from.
 
     Priority:
     1. [tool.lintro.<tool>] line_length
@@ -48,49 +78,95 @@ def get_effective_line_length(tool_name: str) -> int | None:
     4. Native tool config
     5. None (use tool default)
 
+    A value is *inherited* when only the tool's own native configuration in
+    the working directory's ``pyproject.toml`` supplied it (step 4). Nobody
+    asked lintro for it: the tool would read the same file itself, and a
+    nested project's configuration, which lintro does not load, may differ
+    (#3079).
+
     Args:
         tool_name: Name of the tool.
 
     Returns:
-        Effective line length, or None to use tool default.
+        The effective line length (None to use the tool default), whether it
+        is inherited from the tool's native configuration, and the source
+        ``lintro config explain`` reports for it (#3677).
     """
-    # 1. Check tool-specific lintro config
-    lintro_tool = load_lintro_tool_config(tool_name)
-    if "line_length" in lintro_tool and isinstance(lintro_tool["line_length"], int):
-        return lintro_tool["line_length"]
-    if "line-length" in lintro_tool and isinstance(lintro_tool["line-length"], int):
-        return lintro_tool["line-length"]
+    tiers = (
+        (load_lintro_tool_config(tool_name), f"[tool.lintro.{tool_name}]"),
+        (load_lintro_global_config(), "[tool.lintro]"),
+    )
+    for source, table in tiers:
+        for key in ("line_length", "line-length"):
+            value = source.get(key)
+            if type(value) is int and value > 0:
+                return (
+                    value,
+                    False,
+                    OptionSource(
+                        OptionSourceKind.PYPROJECT,
+                        file=_pyproject_label(),
+                        key=f"{table} {key}",
+                    ),
+                )
 
-    # 2. Check global lintro config
-    lintro_global = load_lintro_global_config()
-    if "line_length" in lintro_global and isinstance(
-        lintro_global["line_length"],
-        int,
-    ):
-        return lintro_global["line_length"]
-    if "line-length" in lintro_global and isinstance(
-        lintro_global["line-length"],
-        int,
-    ):
-        return lintro_global["line-length"]
-
-    # 3. Fall back to Ruff's line-length as source of truth
     pyproject = load_pyproject()
-    tool_section_raw = pyproject.get("tool", {})
-    tool_section = tool_section_raw if isinstance(tool_section_raw, dict) else {}
-    ruff_config_raw = tool_section.get("ruff", {})
-    ruff_config = ruff_config_raw if isinstance(ruff_config_raw, dict) else {}
-    if "line-length" in ruff_config and isinstance(ruff_config["line-length"], int):
-        return ruff_config["line-length"]
-    if "line_length" in ruff_config and isinstance(ruff_config["line_length"], int):
-        return ruff_config["line_length"]
+    tool_section = pyproject.get("tool", {})
+    ruff_config = tool_section.get("ruff", {}) if isinstance(tool_section, dict) else {}
+    if isinstance(ruff_config, dict):
+        for key in ("line-length", "line_length"):
+            value = ruff_config.get(key)
+            if type(value) is int and value > 0:
+                return (
+                    value,
+                    False,
+                    OptionSource(
+                        OptionSourceKind.NATIVE_CONFIG,
+                        file=_pyproject_label(),
+                        key=f"[tool.ruff] {key}",
+                    ),
+                )
 
-    # 4. Check native tool config (for non-Ruff tools)
     native = _load_native_tool_config(tool_name)
     setting_key = GLOBAL_SETTINGS.get("line_length", {}).get("tools", {}).get(tool_name)
     if setting_key:
-        native_value = _get_nested_value(native, setting_key)
-        if isinstance(native_value, int):
-            return native_value
+        value = _get_nested_value(native, setting_key)
+        if type(value) is int and value > 0:
+            return (
+                value,
+                True,
+                OptionSource(
+                    OptionSourceKind.NATIVE_CONFIG,
+                    key=f"{tool_name}'s native config: {setting_key}",
+                ),
+            )
+    return None, False, None
 
-    return None
+
+def get_effective_line_length_origin(tool_name: str) -> tuple[int | None, bool]:
+    """Get the effective line length for a tool and whether it is inherited.
+
+    See :func:`line_length_resolution` for the priority.
+
+    Args:
+        tool_name: Name of the tool.
+
+    Returns:
+        The effective line length, or None to use the tool default, and
+        whether the value is inherited from the tool's native configuration.
+    """
+    value, inherited, _source = line_length_resolution(tool_name)
+    return value, inherited
+
+
+def get_effective_line_length(tool_name: str) -> int | None:
+    """Get the effective line length for a specific tool.
+
+    Args:
+        tool_name: Name of the tool.
+
+    Returns:
+        Effective line length, or None to use tool default. See
+        :func:`get_effective_line_length_origin` for the priority.
+    """
+    return get_effective_line_length_origin(tool_name)[0]

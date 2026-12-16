@@ -100,7 +100,9 @@ def test_introspection_does_not_spawn_fallback_but_probes_installed_tools(
     if surface == "snapshots":
         rows = snapshots.probe_all_tools(tool_names=_TOOLS, for_introspection=True)
         assert_that(rows["stylelint"].available).is_false()
-        assert_that(rows["stylelint"].probe_error).contains("registry fallback only")
+        assert_that(rows["stylelint"].probe_error).is_not_none().contains(
+            "registry fallback only",
+        )
         assert_that(rows["stylelint"].version).is_none()
         for name in _TOOLS[1:]:
             assert_that(rows[name].available).is_true()

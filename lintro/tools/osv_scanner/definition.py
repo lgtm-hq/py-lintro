@@ -36,7 +36,7 @@ from lintro.plugins.execution_preparation import (
     get_effective_timeout,
     verify_tool_version,
 )
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import (
     incomplete_run_result,
@@ -49,6 +49,7 @@ from lintro.tools.osv_scanner.extraction_log import (
     resolution_note,
 )
 from lintro.tools.osv_scanner.report import ReportCheck, check_report
+from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
 from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
@@ -166,6 +167,12 @@ class OsvScannerPlugin(BaseToolPlugin):
                 "check_suppressions": True,
             },
             default_timeout=OSV_SCANNER_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "check_suppressions": RUN.because(
+                    "lintro's own audit of the suppressions in .osv-scanner.toml",
+                ),
+            },
         )
 
     def set_options(self, **kwargs: Any) -> None:
@@ -209,7 +216,7 @@ class OsvScannerPlugin(BaseToolPlugin):
 
         config = self._find_config_file(scan_root)
         if config is not None:
-            cmd.extend(["--config", str(config)])
+            cmd.extend(["--config", option_safe_path(str(config))])
 
         cmd.append(str(scan_root))
         return cmd

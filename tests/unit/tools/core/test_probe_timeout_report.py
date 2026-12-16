@@ -350,4 +350,4 @@ def test_module_launch_that_exits_nonzero_is_not_binary_missing() -> None:
 
     assert_that(result.available).is_false()
     assert_that(result.probe_failure).is_none()
-    assert_that(result.probe_error).contains("Command failed")
+    assert_that(result.probe_error).is_not_none().contains("Command failed")

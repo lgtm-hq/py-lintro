@@ -240,4 +240,4 @@ def test_check_timeout_handling(
         result = vue_tsc_plugin.check([str(tmp_path)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timeout")
+    assert_that(result.output).is_not_none().contains("timeout")

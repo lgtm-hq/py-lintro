@@ -292,8 +292,10 @@ def collect_lintro_info() -> LintroInfo:
             try:
                 import yaml
 
+                from lintro.utils.yaml_loader import safe_load
+
                 with open(path, encoding="utf-8") as f:
-                    yaml.safe_load(f)
+                    safe_load(f)
                 config_valid = True
             except (FileNotFoundError, OSError, UnicodeDecodeError):
                 config_valid = False

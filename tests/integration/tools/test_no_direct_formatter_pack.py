@@ -211,7 +211,8 @@ def test_plugin_reports_native_commands(
     assert_that(reported).is_equal_to(
         _annotated_scripts() if expected is None else expected,
     )
-    assert_that(reported).does_not_contain(*OUT_OF_SCOPE)
+    for path in OUT_OF_SCOPE:
+        assert_that(reported).does_not_contain(path)
     assert_that({issue.check_id for issue in findings}).is_equal_to({RULE_ID})
     assert_that({issue.severity for issue in findings}).is_equal_to({"WARNING"})
     assert_that(findings[0].message).contains("lintro fmt", "uv run lintro fmt")
@@ -298,7 +299,7 @@ def test_tree_without_project_marker_is_incomplete(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains(
+    assert_that(result.output).is_not_none().contains(
         PACK,
         "1 file(s) under scripts/ were not checked",
         "(first: fmt.sh)",
@@ -340,7 +341,7 @@ def test_nested_script_without_marker_is_incomplete(
     assert_that(result.success).is_false()
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).contains(PACK, "(first: fmt.sh)")
+    assert_that(result.output).is_not_none().contains(PACK, "(first: fmt.sh)")
 
 
 def test_started_inside_scripts_scanning_sub_exits_incomplete(

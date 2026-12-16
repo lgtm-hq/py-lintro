@@ -11,13 +11,13 @@ Usage:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import click
 from rich.console import Console
 from rich.panel import Panel
 
+from lintro.cli_utils.native_configs import initialize_native
 from lintro.cli_utils.onboarding import print_install_next_steps
 from lintro.cli_utils.order_explain import format_ownership_notice
 from lintro.tools.core.tool_registry import ManifestRegistry
@@ -124,33 +124,12 @@ def _extract_tool_names(config_content: str) -> list[str]:
     return names
 
 
-def _write_file(
-    path: Path,
-    content: str,
-    console: Console,
-    *,
-    force: bool,
-) -> bool:
-    """Write content to a file, handling existing files."""
-    if path.exists() and not force:
-        console.print(f"  [yellow]Skipped {path} (already exists)[/yellow]")
-        return False
-
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        console.print(f"  [green]Created {path}[/green]")
-        return True
-    except OSError as exc:
-        console.print(f"  [red]Failed to write {path}: {exc}[/red]")
-        return False
-
-
 def _generate_config(
     tools: list[str],
     detected_langs: list[str],
     *,
     minimal: bool,
+    native: bool = False,
 ) -> str:
     """Generate .lintro-config.yaml content for the given tools."""
     lines = [
@@ -163,7 +142,7 @@ def _generate_config(
         lines.append(f"# Detected languages: {langs}")
         lines.append("")
 
-    if "python" in detected_langs and not minimal:
+    if not native and "python" in detected_langs and not minimal:
         lines.extend(
             [
                 "enforce:",
@@ -172,7 +151,7 @@ def _generate_config(
                 "",
             ],
         )
-    else:
+    elif not native:
         lines.append("enforce:")
         lines.append("  line_length: 88")
         lines.append("")
@@ -202,6 +181,8 @@ def _merge_config(
     """
     try:
         import yaml
+
+        from lintro.utils.yaml_loader import safe_load
     except ImportError:
         console.print(
             f"  [yellow]{path} exists; install PyYAML to merge, "
@@ -211,7 +192,7 @@ def _merge_config(
 
     try:
         existing_raw = path.read_text(encoding="utf-8")
-        existing = yaml.safe_load(existing_raw)
+        existing = safe_load(existing_raw)
     except (OSError, yaml.YAMLError) as exc:
         console.print(
             f"  [yellow]Could not parse {path}: {exc}; "
@@ -226,7 +207,7 @@ def _merge_config(
         )
         raise SystemExit(1)
 
-    new = yaml.safe_load(new_content)
+    new = safe_load(new_content)
     if not isinstance(new, dict):
         return new_content
 
@@ -268,27 +249,47 @@ def _merge_config(
     return yaml.dump(existing, default_flow_style=False, sort_keys=False)
 
 
-def _generate_native_configs(console: Console, *, force: bool) -> list[str]:
-    """Generate optional native tool configuration files."""
-    created: list[str] = []
-    template = {
-        "config": {
-            "MD013": {
-                "line_length": 88,
-                "code_blocks": False,
-                "tables": False,
-            },
-        },
-    }
-    path = Path(".markdownlint-cli2.jsonc")
-    if _write_file(
-        path,
-        json.dumps(template, indent=2) + "\n",
-        console,
-        force=force,
-    ):
-        created.append(str(path))
-    return created
+def _write_project(
+    output_path: Path,
+    config_content: str,
+    console: Console,
+    *,
+    force: bool,
+) -> list[str]:
+    """Write or merge the ordinary project-only template."""
+    if output_path.exists() and not force:
+        merged = _merge_config(output_path, config_content, console)
+        if merged is None:
+            return []
+        config_content = merged
+    try:
+        output_path.write_text(config_content, encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[red]Error: Failed to write {output_path}: {exc}[/red]")
+        raise SystemExit(1) from exc
+    return [str(output_path)]
+
+
+def _print_written(console: Console, created_files: list[str], tool_count: int) -> None:
+    """Summarize the project and any native files."""
+    console.print()
+    if len(created_files) == 1:
+        console.print(
+            Panel.fit(
+                f"[bold green]Created {created_files[0]}[/bold green] "
+                f"with {tool_count} tools",
+                border_style="green",
+            ),
+        )
+    else:
+        files_list = "\n".join(f"  • {f}" for f in created_files)
+        console.print(
+            Panel.fit(
+                f"[bold green]Created {len(created_files)} files:[/bold green]\n"
+                f"{files_list}",
+                border_style="green",
+            ),
+        )
 
 
 @click.command("init")
@@ -302,7 +303,7 @@ def _generate_native_configs(console: Console, *, force: bool) -> list[str]:
     "--force",
     "-f",
     is_flag=True,
-    help="Overwrite existing configuration files.",
+    help="Replace the Lintro config only. Never overwrite native configs.",
 )
 @click.option(
     "--output",
@@ -314,7 +315,17 @@ def _generate_native_configs(console: Console, *, force: bool) -> list[str]:
 @click.option(
     "--with-native-configs",
     is_flag=True,
-    help="Also generate native tool configs (.markdownlint-cli2.jsonc).",
+    help="Create missing native tool configs and record their provenance.",
+)
+@click.option(
+    "--update-native-configs",
+    is_flag=True,
+    help="Review and confirm additions to existing native tool configs.",
+)
+@click.option(
+    "--line-length",
+    type=click.IntRange(1, 500),
+    help="Seed native widths at generation time (default: 88).",
 )
 @click.option(
     "--profile",
@@ -332,6 +343,8 @@ def init_command(
     force: bool,
     output: str,
     with_native_configs: bool,
+    update_native_configs: bool,
+    line_length: int | None,
     profile: str | None,
     static: bool,
 ) -> None:
@@ -347,11 +360,12 @@ def init_command(
         force: Overwrite existing config file if it exists.
         output: Output file path for the config file.
         with_native_configs: Also generate native tool config files.
+        update_native_configs: Review additive edits.
+        line_length: Generation-only width seed.
         profile: Profile used to select tools for enabled_tools.
         static: Use static templates instead of detection.
 
     Raises:
-        SystemExit: If file exists and --force not provided, or write fails.
         click.UsageError: If the selected profile does not exist.
     """
     console = Console()
@@ -383,40 +397,45 @@ def init_command(
             minimal=minimal,
         )
 
-    if output_path.exists() and not force:
-        merged = _merge_config(output_path, config_content, console)
-        if merged is None:
-            return
-        config_content = merged
-
-    try:
-        output_path.write_text(config_content, encoding="utf-8")
-    except OSError as exc:
-        console.print(f"[red]Error: Failed to write {output_path}: {exc}[/red]")
-        raise SystemExit(1) from exc
-
-    created_files = [str(output_path)]
-    if with_native_configs:
-        created_files.extend(_generate_native_configs(console, force=force))
-
-    console.print()
-    if len(created_files) == 1:
-        console.print(
-            Panel.fit(
-                f"[bold green]Created {output_path}[/bold green] "
-                f"with {len(tool_names)} tools",
-                border_style="green",
-            ),
+    native = with_native_configs or update_native_configs
+    kept_selection = native and output_path.exists() and not force
+    if native:
+        # Keep the existing empty-project Markdown template. Native generation
+        # never installs a runtime override for the width it just seeded.
+        if not (detected_langs or profile or static or minimal):
+            tool_names.append("markdownlint")
+        template = _generate_config(
+            tool_names,
+            detected_langs,
+            minimal=minimal,
+            native=True,
         )
+        created_files = initialize_native(
+            output_path,
+            template,
+            tool_names,
+            line_length,
+            update=update_native_configs,
+            force=force,
+        )
+    elif line_length is not None:
+        raise click.UsageError("--line-length requires native config generation")
     else:
-        files_list = "\n".join(f"  • {f}" for f in created_files)
-        console.print(
-            Panel.fit(
-                f"[bold green]Created {len(created_files)} files:[/bold green]\n"
-                f"{files_list}",
-                border_style="green",
-            ),
+        created_files = _write_project(
+            output_path,
+            config_content,
+            console,
+            force=force,
         )
+    if not created_files:
+        return
+    if kept_selection:
+        # A profile recommendation or ownership notice based on detection
+        # could contradict the tools the existing project actually enables.
+        click.echo("Updated " + ", ".join(created_files))
+        return
+
+    _print_written(console, created_files, len(tool_names))
 
     # Both templates enable ruff and black, the canonical contending FORMAT
     # pair, so the notice belongs on the static path as much as the detected

@@ -9,10 +9,11 @@ name: AI Review - Dogfood
 # supplied this workflow definition (github.workflow_sha: the tip of the PR's
 # base branch, main for every dogfood PR, or the default branch on a
 # comment-triggered run), never the PR head,
-# so PR-controlled code never executes with a provider credential in scope.
-# The PR is still reviewed — `lintro review --pr <N>` fetches the diff through
-# `gh` (GitHub API), so the PR's lintro/** changes are reviewed as data, never
-# run with the token. See the security note on the job below.
+# so PR-controlled lintro code never runs with a provider credential in
+# scope. The PR is still reviewed — `lintro review --pr <N>` fetches the diff
+# through `gh` (GitHub API), so the PR's lintro/** changes are reviewed as
+# data. The head is checked out with its agent config (hooks, rules,
+# skills) masked off disk (#3759). See the security note on the job below.
 #
 # REVIEW LANES (ADR-0011, #2869/#2870): where the review goes is a named row
 # in the committed manifest scripts/ci/ai_review_lanes.json, and nowhere
@@ -175,7 +176,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -229,7 +230,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -272,7 +273,7 @@ jobs:
     steps:
       - name: Harden Runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -281,7 +282,7 @@ jobs:
       - name: Mint lintro-review App token
         id: lintro-review-app
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.LINTRO_REVIEW_APP_ID }}
           private-key: ${{ secrets.LINTRO_REVIEW_APP_PRIVATE_KEY }}
@@ -347,9 +348,24 @@ jobs:
     # exfiltrate the token. Agent CLI versions are pinned in that commit's
     # Dockerfile for the same reason. Each CLI install is gated on the
     # resolved lane's provider and runs its installer from this trusted
-    # checkout — never a PR-head side-checkout. The PR is reviewed as data:
-    # `lintro review --pr <N>` fetches the diff via `gh` (GitHub API), it
-    # does not execute the PR's working tree.
+    # checkout. The PR is reviewed as data: `lintro review --pr <N>` fetches
+    # the diff via `gh` (GitHub API) and checks the PR head out as a
+    # temporary worktree in the runner user's private cache, outside the
+    # checkout (#2733, #3759), that the agent reads as data;
+    # lintro itself runs nothing from it. Because that worktree is the
+    # agent's cwd, lintro starts the
+    # agent CLI there with project config kept from it. The worktree is
+    # checked out with the head's agent config masked off disk (#3759):
+    # .cursor/, .agents/, .codex/, .claude/, .grok/, .mcp.json, AGENTS*.md
+    # and CLAUDE*.md at any depth, case-folded, written from raw objects
+    # with no git hook, filter or fsmonitor run and no symlink out of the
+    # tree. On top of that (#2925) the Claude lanes pass
+    # `--setting-sources user --strict-mcp-config` and the Codex lane
+    # `-c project_doc_max_bytes=0`. The Cursor CLI has no switch of its own,
+    # so the mask is its only layer; fork or unknown-origin PRs on the
+    # Cursor CLI are refused without
+    # --allow-unisolated-cli, which this workflow never passes. A head that
+    # cannot be masked fails the review (exit 2) instead of running unmasked.
     # Trade-off: a PR that breaks the review code itself won't be caught by this
     # job (that is covered by the unit tests in tests/), which is the correct
     # security posture. The credential is therefore safe to enable.
@@ -484,7 +500,7 @@ jobs:
         # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
         # #2488). This job allows no wildcard endpoints at all.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -591,7 +607,7 @@ jobs:
             --exact --format github >>"$GITHUB_OUTPUT"
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.pins.outputs.node-version }}
 
@@ -619,10 +635,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: 'latest'
 
@@ -656,7 +672,7 @@ jobs:
         # `permission-contents: read` 422s the whole mint when Contents is
         # not on the install; compare then degrades instead of posting nothing.
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.LINTRO_REVIEW_APP_ID }}
           private-key: ${{ secrets.LINTRO_REVIEW_APP_PRIVATE_KEY }}

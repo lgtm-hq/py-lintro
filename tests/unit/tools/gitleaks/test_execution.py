@@ -315,5 +315,5 @@ def test_check_non_zero_exit_surfaces_stderr(
         result = gitleaks_plugin.check([str(test_file)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("no such file")
+    assert_that(result.output).is_not_none().contains("no such file")
     assert_that(result.parse_failures_count).is_none()

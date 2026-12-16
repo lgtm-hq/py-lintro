@@ -118,7 +118,7 @@ def test_check_no_cargo_toml(
     result = plugin.check([str(deny_toml)], {})
 
     assert_that(result).is_not_none()
-    assert_that(result.output).contains("No Cargo.toml found")
+    assert_that(result.output).is_not_none().contains("No Cargo.toml found")
 
 
 # --- Tests for CargoDenyPlugin.set_options method ---

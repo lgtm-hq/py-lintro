@@ -13,6 +13,7 @@ Both build each per-tool object via :func:`serialize_tool_result` so their
 schemas cannot silently drift.
 """
 
+import datetime
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -27,10 +28,17 @@ from lintro.models.core.tool_outcome import (
     Skipped,
     TimedOut,
     Unavailable,
+    matched_no_files,
 )
-from lintro.models.core.tool_result import ToolResult
+from lintro.models.core.tool_result import DURATION_PRECISION, ToolResult
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
-from lintro.utils.tool_metadata import normalize_tool_metadata
+from lintro.utils.result_reason import incomplete_reason, not_run_reason
+from lintro.utils.tool_metadata import (
+    NOTES_KEY,
+    normalize_tool_metadata,
+    tool_diagnostics,
+    tool_notes,
+)
 
 if TYPE_CHECKING:
     from lintro.parsers.base_issue import BaseIssue
@@ -48,8 +56,13 @@ def status_for_tool_result(
         issue_count: Optional serialized issue count.
 
     Returns:
-        Stable JSON status for the execution outcome.
+        Stable JSON status for the execution outcome. A tool that checked no
+        file (:func:`~lintro.utils.result_reason.not_run_reason`: its file
+        discovery matched nothing, or it declined) is ``not_run``, never
+        ``ok`` (#3579). Incomplete evidence wins over ``not_run``.
     """
+    if not_run_reason(result) is not None:
+        return ToolResultStatus.NOT_RUN
     outcome = result.outcome
     match outcome.execution:
         case Unavailable():
@@ -118,6 +131,28 @@ def timed_out_tool_names(results: Sequence[ToolResult]) -> list[str]:
     return names
 
 
+def not_run_tool_names(results: Sequence[ToolResult]) -> list[str]:
+    """Collect the names of tools whose status is ``not_run``.
+
+    Used to populate ``summary.not_run_tools`` in every JSON payload, beside
+    ``timed_out_tools``, so a consumer counting ``status: "ok"`` results can
+    see which tools checked nothing (#3579): file discovery matched nothing,
+    or the tool declined.
+
+    Args:
+        results: Tool results from the run, in execution order.
+
+    Returns:
+        Tool names whose status is ``not_run``, in execution order and
+        de-duplicated. Empty when every tool checked something.
+    """
+    return list(
+        dict.fromkeys(
+            result.name for result in results if not_run_reason(result) is not None
+        ),
+    )
+
+
 def _unavailable_fields(execution: Unavailable) -> dict[str, Any]:
     """Serialize the probe evidence of an unavailable result.
 
@@ -137,6 +172,112 @@ def _unavailable_fields(execution: Unavailable) -> dict[str, Any]:
     if execution.probe_seconds is not None:
         data["probe_seconds"] = float(execution.probe_seconds)
     return data
+
+
+def _not_run_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize why a ``not_run`` result checked no file (#3579).
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``not_run_reason`` for a ``not_run`` result, else an empty dict.
+    """
+    reason = not_run_reason(result)
+    return {} if reason is None else {"not_run_reason": reason}
+
+
+def _incomplete_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize why a result is no complete verdict, from its structured fields.
+
+    ``status`` stays ``failed`` for such a result; these fields say why, so a
+    consumer need not read it off ``output`` (#3612).
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``incomplete: true`` and ``incomplete_reason`` for an incomplete
+        result, and ``diagnostics`` when the tool reported any. Like the
+        other collections, an empty ``diagnostics`` list is left out.
+    """
+    data: dict[str, Any] = {}
+    reason = incomplete_reason(result)
+    if reason is not None:
+        data["incomplete"] = True
+        data["incomplete_reason"] = reason
+    diagnostics = tool_diagnostics(result.metadata)
+    if diagnostics:
+        data["diagnostics"] = diagnostics
+    return data
+
+
+def verdict_gap_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize what keeps a result from reading as a plain, complete pass.
+
+    The MCP tool summary builds its keys here from the same helpers the
+    per-tool JSON object uses, so the two surfaces cannot drift. ``no_files``
+    and a top-level ``notes`` are MCP-only; the JSON object keeps its notes
+    under ``metadata``.
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``skipped`` for a skipped tool; ``no_files`` for a tool whose file
+        discovery found nothing, so no file got a verdict;
+        ``not_run_reason`` for a tool whose status is ``not_run`` (empty
+        discovery or a decline);
+        ``unavailable``, ``unavailable_reason``
+        and any probe evidence for a tool that did not run; ``incomplete``,
+        ``incomplete_reason`` and ``diagnostics`` for an incomplete result;
+        and ``notes`` when the tool reported any (inputs left out,
+        version-lag overrides). Keys with nothing to say are left out, so a
+        clean result returns an empty dict.
+    """
+    data: dict[str, Any] = {}
+    execution = result.outcome.execution
+    if isinstance(execution, Skipped):
+        data["skipped"] = True
+    if matched_no_files(result):
+        data["no_files"] = True
+    data.update(_not_run_fields(result))
+    if isinstance(execution, Unavailable):
+        data.update(_unavailable_fields(execution))
+    data.update(_incomplete_fields(result))
+    notes = tool_notes(result.metadata)
+    if notes:
+        data[NOTES_KEY] = notes
+    return data
+
+
+def _timing_fields(result: ToolResult) -> dict[str, Any]:
+    """Serialize when a tool started and how long it ran.
+
+    Both come from the executor's single measurement on the result. A tool
+    that did not run (skipped, unavailable, no files) or was never timed
+    reports ``null`` for both, which cannot be mistaken for a measured run; a
+    crashed or timed-out tool reports its elapsed time.
+
+    Args:
+        result: The tool result to serialize.
+
+    Returns:
+        ``duration_seconds`` (rounded seconds or ``None``) and ``started_at``
+        (ISO 8601 UTC string or ``None``).
+    """
+    duration = result.measured_duration_seconds
+    if duration is None:
+        return {"duration_seconds": None, "started_at": None}
+    started = result.started_at
+    return {
+        "duration_seconds": round(float(duration), DURATION_PRECISION),
+        "started_at": (
+            started.astimezone(datetime.UTC).isoformat()
+            if started is not None
+            else None
+        ),
+    }
 
 
 def serialize_tool_result(
@@ -169,15 +310,19 @@ def serialize_tool_result(
 
     Returns:
         The per-tool JSON object: always ``tool``, ``success``,
-        ``issues_count``, ``skipped``, ``skip_reason``, ``timed_out`` and
+        ``issues_count``, ``skipped``, ``skip_reason``, ``timed_out``,
         ``output``; plus ``parse_failures_count`` when set, ``execution_failed``
         and ``residual_unknown`` (with its reason) when set,
-        ``fixed``/``remaining`` in FIX mode, normalized ``metadata`` when
-        present, and ``issues`` when any exist. ``status`` names the execution
-        verdict; unavailable results also carry ``unavailable: true`` and
+        ``fixed``/``remaining`` in FIX mode, ``incomplete`` and
+        ``incomplete_reason`` for an incomplete result, ``diagnostics`` when
+        the tool reported any, normalized ``metadata`` when present, and
+        ``issues`` when any exist. ``status`` names the execution verdict;
+        unavailable results also carry ``unavailable: true`` and
         ``unavailable_reason`` separately from deliberate skip evidence, plus
         ``probe_failure`` (``binary_missing`` or ``probe_timeout``) when the
-        probe knows its cause and ``probe_seconds`` when it timed out.
+        probe knows its cause and ``probe_seconds`` when it timed out. The
+        last two keys are always ``duration_seconds`` and ``started_at``
+        (both ``null`` for a tool that never ran).
     """
     outcome = result.outcome
     execution = outcome.execution
@@ -195,6 +340,7 @@ def serialize_tool_result(
         "output": result.output,
     }
     data["status"] = status_for_tool_result(result)
+    data.update(_not_run_fields(result))
     if isinstance(execution, Unavailable):
         data.update(_unavailable_fields(execution))
     if result.parse_failures_count is not None:
@@ -233,6 +379,7 @@ def serialize_tool_result(
                 data["remaining"] = remaining if remaining is not None else 0
     if action == Action.FIX and isinstance(execution, Unavailable):
         data.update(net_resolved=None, fixed=None, remaining=None)
+    data.update(_incomplete_fields(result))
     metadata = result.metadata
     if metadata:
         normalized_metadata = normalize_tool_metadata(metadata)
@@ -240,6 +387,8 @@ def serialize_tool_result(
             data["metadata"] = normalized_metadata
     if merged_issues:
         data["issues"] = [serialize_issue(issue) for issue in merged_issues]
+    # Last, so every key an existing consumer reads keeps its position.
+    data.update(_timing_fields(result))
     return data
 
 
@@ -297,6 +446,10 @@ def create_json_output(
             # failures, not findings, so they never appear in ``total_issues``;
             # this list is where a consumer reads them instead.
             "timed_out_tools": timed_out_tool_names(results),
+            # Names of tools that checked no file (#3579): discovery matched
+            # nothing, or they declined. Their ``status`` is ``not_run``; this
+            # list saves a consumer the walk over ``results``.
+            "not_run_tools": not_run_tool_names(results),
             # Names of tools whose residual the verify pass could not measure
             # (#1743). The two derived totals above leave them out rather
             # than folding a zero in, so this list is what tells a consumer

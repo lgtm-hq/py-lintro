@@ -74,7 +74,7 @@ def test_fix_retains_findings_newly_reported_by_module_recheck(
     assert_that(result.success).is_false()
     assert_that(result.initial_issues).is_length(1)
     assert_that(result.initial_issues_count).is_equal_to(2)
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(2)
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.issues).extracting("code").is_equal_to(
@@ -215,7 +215,7 @@ def test_check_skips_without_go_mod(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("go.mod")
+    assert_that(result.output).is_not_none().contains("go.mod")
     assert_that(called).is_false()
 
 
@@ -301,7 +301,7 @@ def test_fix_failure_is_not_masked_as_success(
     # Neither stage printed a report: an execution failure, not a parse one.
     assert_that(result.parse_failures_count).is_none()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains("build error")
+    assert_that(result.output).is_not_none().contains("build error")
 
 
 def test_fix_failure_output_preserved_with_remaining_issues(
@@ -343,7 +343,7 @@ def test_fix_failure_output_preserved_with_remaining_issues(
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.issues_count).is_equal_to(1)
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains("build error")
+    assert_that(result.output).is_not_none().contains("build error")
 
 
 def test_fix_aborts_when_initial_check_fails_without_issues(
@@ -379,7 +379,7 @@ def test_fix_aborts_when_initial_check_fails_without_issues(
     assert_that(result.remaining_issues_count).is_none()
     assert_that(result.residual_unknown).is_true()
     assert_that(result.execution_failed).is_true()
-    assert_that(result.output).contains("build error")
+    assert_that(result.output).is_not_none().contains("build error")
 
 
 def test_fix_skips_without_go_mod(
@@ -534,7 +534,7 @@ def test_check_timeout_in_one_module_preserves_others(
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.timed_out).is_true()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_fix_initial_check_timeout_reports_no_phantom_issue(

@@ -9,7 +9,8 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from lintro.utils.result_reason import verdict_gap
+from lintro.models.core.tool_outcome import matched_no_files
+from lintro.utils.result_reason import not_run_reason, skipped_reason, verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
 if TYPE_CHECKING:
@@ -72,6 +73,41 @@ def note_messages(result: ToolResult) -> list[str]:
 #: Shown in place of an issue count for a tool that did not run.
 NOT_RUN: str = "did not run"
 
+#: Shown in place of an issue count for a tool that was skipped (#3544).
+SKIPPED: str = "skipped"
+
+#: Shown in place of an issue count for a tool whose file discovery matched
+#: nothing (#3579): it checked no file, so a zero would read as a pass.
+NOT_RUN_NO_FILES: str = "not run (no files matched)"
+
+#: Shown in place of an issue count for a tool that declined to check
+#: anything (#3579); the report's statement quotes its reason.
+NOT_RUN_DECLINED: str = "not run (declined)"
+
+
+def not_run_cell(result: ToolResult) -> str | None:
+    """Return what a report shows in place of a count for a tool that did not run.
+
+    The Markdown and HTML reports share this, so a skipped, unavailable or
+    file-less tool reads the same in each of them.
+
+    Args:
+        result: The tool result.
+
+    Returns:
+        :data:`SKIPPED`, :data:`NOT_RUN` for an unavailable tool,
+        :data:`NOT_RUN_NO_FILES` for a tool that matched no files,
+        :data:`NOT_RUN_DECLINED` for one that declined, or None for a tool
+        that ran (an incomplete result included).
+    """
+    if skipped_reason(result) is not None:
+        return SKIPPED
+    if result.unavailable:
+        return NOT_RUN
+    if not_run_reason(result) is None:
+        return None
+    return NOT_RUN_NO_FILES if matched_no_files(result) else NOT_RUN_DECLINED
+
 
 def says_no_issues(result: ToolResult) -> bool:
     """Whether a report may say "No issues found" for a result without issues.
@@ -80,8 +116,8 @@ def says_no_issues(result: ToolResult) -> bool:
         result: The tool result.
 
     Returns:
-        False when the tool did not run or did not complete: its silence is
-        no clean verdict (:func:`verdict_gap`).
+        False when the tool was skipped, did not run or did not complete: its
+        silence is no clean verdict (:func:`verdict_gap`).
     """
     return verdict_gap(result) is None
 

@@ -217,7 +217,9 @@ def test_fix_recomputes_totals_after_ai_changes(monkeypatch, fake_logger):
         all_results,
         total_issues,
         total_remaining,
+        detail,
     ):
+        del detail
         captured["total_issues"] = total_issues
         captured["total_remaining"] = total_remaining
         return 0 if total_remaining == 0 else 1
@@ -251,8 +253,10 @@ def test_ai_disabled_means_no_ai_and_unchanged_exit_code(monkeypatch, fake_logge
         all_results,
         total_issues,
         total_remaining,
+        detail,
     ):
         captured["total_remaining"] = total_remaining
+        captured["detail"] = detail
         return 0 if total_remaining == 0 else 1
 
     monkeypatch.setattr(run_aggregation, "determine_exit_code", _capture_exit_code)
@@ -261,6 +265,7 @@ def test_ai_disabled_means_no_ai_and_unchanged_exit_code(monkeypatch, fake_logge
 
     assert_that(exit_code).is_equal_to(1)
     assert_that(captured.get("total_remaining")).is_equal_to(1)
+    assert_that(captured.get("detail")).is_false()
 
 
 def test_executor_alone_runs_no_ai(monkeypatch, fake_logger):

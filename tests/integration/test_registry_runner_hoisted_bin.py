@@ -60,7 +60,7 @@ from lintro.utils import file_cache
 from lintro.utils.execution.result_shaping import classify_runner_failure
 from lintro.utils.npx_install_lock import install_lock, install_lock_path
 from lintro.utils.npx_integrity import NpxIntegrityError, verify_entry
-from tests.integration._tools import NO_MIN_VERSION, require_command
+from tests.integration._tools import NO_MIN_VERSION, TOOLS_IMAGE_ENV, require_command
 
 _PIN = get_tool_version("prettier") or ""
 _OLDER = "1.0.0"
@@ -431,6 +431,9 @@ def _isolate(
     monkeypatch.setenv("npm_config_fund", "false")
     monkeypatch.setenv("BUN_CONFIG_REGISTRY", registry_url)
     monkeypatch.setenv("BUN_INSTALL_CACHE_DIR", str(tmp_path / "bun-cache"))
+    # These tests exercise the registry fallback as it runs outside the lintro
+    # image; inside it lintro refuses that fallback (#3619).
+    monkeypatch.delenv(TOOLS_IMAGE_ENV, raising=False)
     for key, value in extra_env.items():
         monkeypatch.setenv(key, value)
     return dict(os.environ)
@@ -864,7 +867,7 @@ def test_npx_only_with_reusable_npm_state_is_refused(
     assert_that(launched).contains(npx_ran)
     assert_that(snapshot.available).is_false()
     assert_that(snapshot.version).is_none()
-    assert_that(snapshot.probe_error).contains(_REFUSAL).contains(reason)
+    assert_that(snapshot.probe_error).is_not_none().contains(_REFUSAL).contains(reason)
     _assert_never_a_false_pass(snapshot, launched, code)
 
 
@@ -941,7 +944,7 @@ def test_npx_only_with_a_workspace_selected_in_the_environment_is_refused(
     assert_that(code).is_not_zero()
     assert_that(launched).contains("npm error")
     assert_that(snapshot.available).is_false()
-    assert_that(snapshot.probe_error).contains(
+    assert_that(snapshot.probe_error).is_not_none().contains(
         f"npm workspace selection is configured ({key}=app)",
     )
     _assert_never_a_false_pass(snapshot, launched, code)
@@ -1699,7 +1702,7 @@ def test_symlinked_lintro_cache_is_refused(
 
     assert_that(launched).is_equal_to(f"cache older {_OLDER}")
     assert_that(snapshot.available).is_false()
-    assert_that(snapshot.probe_error).contains("outside")
+    assert_that(snapshot.probe_error).is_not_none().contains("outside")
     _assert_never_a_false_pass(snapshot, launched, code)
 
 

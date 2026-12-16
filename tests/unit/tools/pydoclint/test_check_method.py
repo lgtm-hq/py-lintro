@@ -121,4 +121,4 @@ def test_check_with_no_python_files(
         result = pydoclint_plugin.check([str(non_py_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("No .py/.pyi files found")
+    assert_that(result.output).is_not_none().contains("No .py/.pyi files found")

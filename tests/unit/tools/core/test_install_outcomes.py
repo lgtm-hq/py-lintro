@@ -152,7 +152,7 @@ def test_unparseable_version_output_still_counts_as_installed() -> None:
 
 
 def test_wrapper_script_probe_is_not_treated_as_undiscoverable() -> None:
-    """A repo-relative wrapper probe (vue_tsc) cannot prove undiscoverability."""
+    """A repo-relative wrapper probe cannot prove undiscoverability."""
     installer = _installer()
     tool = ManifestTool(
         name="vue_tsc",
@@ -160,7 +160,7 @@ def test_wrapper_script_probe_is_not_treated_as_undiscoverable() -> None:
         min_version="3.1.5",
         install_type="npm",
         install_package="vue-tsc",
-        version_command=("bash", "scripts/ci/resolve-vue-tsc-version.sh"),
+        version_command=("bash", "scripts/ci/print-tool-version.sh"),
     )
 
     with (
@@ -206,7 +206,7 @@ def test_probe_failure_never_reaches_known_invalid() -> None:
         min_version="3.1.5",
         install_type="npm",
         install_package="vue-tsc",
-        version_command=("bash", "scripts/ci/resolve-vue-tsc-version.sh"),
+        version_command=("bash", "scripts/ci/print-tool-version.sh"),
     )
 
     with (

@@ -74,7 +74,7 @@ uv run lintro check lintro/ tests/ --tools ruff,pydoclint
 uv run lintro check .github/ --tools yamllint
 
 # JSON formatting
-uv run lintro check *.json --tools prettier
+uv run lintro check --tools prettier -- *.json
 ```
 
 ### 3. Auto-fixing
@@ -131,3 +131,23 @@ uv run lintro check lintro/ --output-format json
 # Markdown format - for documentation
 uv run lintro check lintro/ --output-format markdown
 ```
+
+## Where This Repository's `[tool.lintro]` Settings Go
+
+Lintro's own settings will live only in `.lintro-config.yaml`; #1747 removes
+`[tool.lintro]` from `pyproject.toml`. This repository still keeps these settings there.
+Each row says where it moves, following the classification in
+[Per-Tool Options](tool-options.md).
+
+| Setting in `pyproject.toml`                    | Kind                       | Destination in `.lintro-config.yaml`                         |
+| ---------------------------------------------- | -------------------------- | ------------------------------------------------------------ |
+| `[tool.lintro] line_length`                    | Lintro-wide                | `enforce.line_length`, already set to the same 88            |
+| `[tool.lintro.pip_audit] ignore_vulns`         | rule-without-native-home   | `tools.pip_audit.ignore_vulns`; works there today            |
+| `[tool.lintro.pylint] include`                 | run                        | `tools.pylint.include`; works there today                    |
+| `[tool.lintro.pylint] duplicate_code_baseline` | Lintro gate, not an option | A gate section #1747 adds; pylint never reads this key       |
+| `[tool.lintro.module_size]` (all four keys)    | Lintro gate, not a tool    | A gate section #1747 adds; no tool owns the module-size gate |
+| `[tool.lintro.ruff]`                           | None (the table is empty)  | Nothing to move; delete the table                            |
+
+The two gate settings are not tool options, so they do not belong under `tools.<name>`.
+Until #1747 gives them a home, `lintro/utils/duplicate_code.py` and
+`lintro/utils/module_size.py` keep reading them from `pyproject.toml`.

@@ -7,7 +7,9 @@ understanding programming conventions (identifiers, escape sequences, etc.).
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
+import stat
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,9 +34,10 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.typos.typos_issue import TyposIssue
 from lintro.parsers.typos.typos_parser import parse_typos_report
 from lintro.plugins.base import BaseToolPlugin, PreparedExecution
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.argv_batching import argv_cost, chunk_paths
+from lintro.tools.core.option_validators import validate_bool
 from lintro.utils.execution.fix_retry import APPLIED_CHANGES_KEY
 
 # Constants for typos configuration
@@ -90,6 +93,24 @@ BINARY_PATH_SUFFIXES: frozenset[str] = frozenset(
 )
 # Bytes sampled from the head of each file when sniffing for binary content.
 BINARY_SNIFF_BYTES: int = 8192
+# Prose formats: the only files ``fix`` lets ``--write-changes`` touch unless
+# ``fix_code`` is set. typos tokenises every file the same way, so it cannot
+# tell a comment from a string literal or a regular expression; in source code
+# a "correction" can change what the program does: it completed the stem of a
+# ``(?:y|ies)`` alternation in a regex, which then stopped matching (#3581).
+# Source-code findings are therefore reported, not written, by default.
+TYPOS_PROSE_SUFFIXES: frozenset[str] = frozenset(
+    {".adoc", ".asciidoc", ".markdown", ".md", ".rst", ".text", ".txt"},
+)
+# File names that carry a prose suffix but hold code or package lists, so a
+# spelling "fix" there changes behaviour too. Matched against the base name
+# without regard to case, like the suffixes: on a case-insensitive volume
+# ``cmakelists.TXT`` is the same file as ``CMakeLists.txt``.
+TYPOS_NON_PROSE_NAMES: tuple[str, ...] = (
+    "CMakeLists.txt",
+    "constraints*.txt",
+    "requirements*.txt",
+)
 # Appended when a fix run fails after ``--write-changes`` has already executed:
 # files on disk may be fully or partially corrected even though the counts
 # below could not be verified.
@@ -100,6 +121,12 @@ _AFTER_WRITE_NOTE: str = (
     "`lintro check --tools typos` to confirm."
 )
 
+
+# Explains, in a fix summary, why source-code findings were not written.
+_HELD_HINT: str = (
+    "typos cannot tell string literals and regular expressions from comments; "
+    "set fix_code to write them"
+)
 
 # Heads the per-correction listing in a fix run's output.
 _APPLIED_HEADER: str = (
@@ -189,18 +216,47 @@ class TyposPlugin(BaseToolPlugin):
             min_version=get_min_version(ToolName.TYPOS),
             default_options={
                 "timeout": TYPOS_DEFAULT_TIMEOUT,
+                "fix_code": False,
             },
             default_timeout=TYPOS_DEFAULT_TIMEOUT,
+            option_kinds={
+                "timeout": RUN,
+                "fix_code": RUN.because(
+                    "decides which files lintro fmt rewrites, not what is found",
+                ),
+            },
         )
 
-    def set_options(self, **kwargs: Any) -> None:
+    def set_options(self, fix_code: bool | None = None, **kwargs: Any) -> None:
         """Set typos-specific options.
 
         Args:
-            **kwargs: Tool options (currently only shared options such as
-                ``timeout`` are supported).
+            fix_code: When True, ``fix`` also writes corrections in source
+                code and other non-prose files, including string literals
+                and regular expressions. Off by default (#3581).
+            **kwargs: Shared tool options such as ``timeout``.
         """
+        validate_bool(fix_code, "fix_code")
+        if fix_code is not None:
+            kwargs["fix_code"] = fix_code
         super().set_options(**kwargs)
+
+    def _fix_code_enabled(self, options: dict[str, object]) -> bool:
+        """Resolve ``fix_code`` from runtime options over configured ones.
+
+        Args:
+            options: Runtime options passed to ``fix``.
+
+        Returns:
+            True only when ``fix_code`` resolves to the boolean True.
+
+        Raises:
+            ValueError: If the runtime value is not a boolean.
+        """
+        value = options.get("fix_code", self.options.get("fix_code", False))
+        if not isinstance(value, bool):
+            raise ValueError("fix_code must be a boolean")
+        return value
 
     def _build_command(self, cwd: str | None = None) -> list[str]:
         """Build the base typos command.
@@ -439,6 +495,12 @@ class TyposPlugin(BaseToolPlugin):
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Auto-correct typos with ``typos --write-changes``.
 
+        Only prose files (:func:`is_prose_file`) that are neither symbolic
+        links nor multiply linked are written unless ``fix_code`` is set.
+        typos cannot tell comments from string literals or regular
+        expressions, so findings in source code are reported as remaining and
+        their files are left byte-identical (#3581).
+
         Args:
             paths: List of file or directory paths to fix.
             options: Runtime options that override defaults.
@@ -447,6 +509,7 @@ class TyposPlugin(BaseToolPlugin):
             ToolResult with fix results, satisfying the invariant
             ``initial = fixed + remaining``.
         """
+        fix_code = self._fix_code_enabled(options)
         ctx = self.prepare(
             paths=paths,
             options=options,
@@ -478,9 +541,28 @@ class TyposPlugin(BaseToolPlugin):
                 initial_measured=False,
             )
 
+        # Source code is report-only unless ``fix_code`` is set: typos would
+        # rewrite string literals and regular expressions as readily as
+        # comments (#3581).
+        writable = (
+            files
+            if fix_code
+            else [
+                f for f in files if is_prose_file(f) and _has_one_name(f, cwd=ctx.cwd)
+            ]
+        )
+        if not writable:
+            # Every file is report-only: skip --write-changes entirely, so
+            # none of them is ever opened for writing.
+            return self._report_only_result(
+                initial_issues=initial_issues,
+                held=_single_candidate_findings(initial_issues),
+                cwd=ctx.cwd,
+            )
+
         # Fingerprint the files the write pass may touch, so the listing
         # below only names files whose bytes actually changed.
-        candidates = _single_candidate_findings(initial_issues)
+        candidates = _single_candidate_findings(initial_issues, within=writable)
         before_write = _file_digests(candidates, cwd=ctx.cwd)
 
         # Apply corrections in place. A clean ``--write-changes`` run prints
@@ -493,7 +575,7 @@ class TyposPlugin(BaseToolPlugin):
         # re-check would then look for the old path. File-name typos are
         # still detected by the scans and reported as remaining.
         written = self._run_batched(
-            files=files,
+            files=writable,
             ctx=ctx,
             extra_args=["--write-changes", "--no-check-filenames"],
             stop_on_failure=True,
@@ -526,6 +608,11 @@ class TyposPlugin(BaseToolPlugin):
 
         remaining_issues = recheck.issues
         remaining_count = len(remaining_issues)
+        held = (
+            []
+            if fix_code
+            else _single_candidate_findings(remaining_issues, outside=writable)
+        )
         fixed_count = max(0, initial_count - remaining_count)
         # A re-check can report more issues than the pre-scan (new findings
         # after a rewrite). Grow initial so ToolResult's
@@ -553,6 +640,7 @@ class TyposPlugin(BaseToolPlugin):
                 fixed=fixed_count,
                 remaining=remaining_count,
                 applied=applied,
+                held=len(held),
             ),
             # The fix-retry merge carries these across convergence passes,
             # so a later pass that wrote nothing cannot hide them.
@@ -563,6 +651,41 @@ class TyposPlugin(BaseToolPlugin):
             issues=remaining_issues,
             initial_issues=initial_issues,
             cwd=ctx.cwd,
+        )
+
+    def _report_only_result(
+        self,
+        initial_issues: list[TyposIssue],
+        held: list[TyposIssue],
+        cwd: str | None,
+    ) -> ToolResult:
+        """Build the result of a fix run that wrote nothing.
+
+        Used when every file is report-only, so ``--write-changes`` never
+        ran. Every finding stays reported as remaining.
+
+        Args:
+            initial_issues: Findings from the scan before the (skipped) write.
+            held: The findings left unwritten only because their file is
+                report-only.
+            cwd: Working directory the scan ran in.
+
+        Returns:
+            A measured fix result with nothing fixed and every finding remaining.
+        """
+        count = len(initial_issues)
+        return ToolResult.from_outcome(
+            ToolOutcome(
+                execution=Checked(success=count == 0, inspected_files=True),
+                accounting=FixMeasured(initial=count, fixed=0, remaining=count),
+                issues_count=count,
+            ),
+            name=self.definition.name,
+            output=_fix_summary(fixed=0, remaining=count, held=len(held)),
+            metadata={APPLIED_CHANGES_KEY: []},
+            issues=initial_issues,
+            initial_issues=initial_issues,
+            cwd=cwd,
         )
 
     def _error_result(
@@ -636,7 +759,56 @@ def _display_safe(text: str) -> str:
     )
 
 
-def _single_candidate_findings(issues: list[TyposIssue]) -> list[TyposIssue]:
+def is_prose_file(path: str) -> bool:
+    """Tell whether ``fix`` may write typos corrections into ``path`` by default.
+
+    Args:
+        path: File path, absolute or relative.
+
+    Returns:
+        True for documentation formats (Markdown, reStructuredText, AsciiDoc,
+        plain text) other than the known code or package-list names in
+        :data:`TYPOS_NON_PROSE_NAMES`; False for everything else, source
+        code included. Suffixes and names match regardless of case.
+    """
+    name = Path(path).name.casefold()
+    if Path(name).suffix not in TYPOS_PROSE_SUFFIXES:
+        return False
+    return not any(
+        fnmatch.fnmatchcase(name, pattern.casefold())
+        for pattern in TYPOS_NON_PROSE_NAMES
+    )
+
+
+def _has_one_name(path: str, cwd: str | None) -> bool:
+    """Tell whether ``path`` is a plain file reachable under this name only.
+
+    A prose file name says nothing about the bytes behind it: ``alias.md``
+    can be a symbolic link to ``repro.py``, or a second hard link to it, and
+    typos writes through either one (#3581). Such a path is kept out of the
+    default write pass, and so is one that cannot be inspected.
+
+    Args:
+        path: Candidate path, relative to ``cwd`` when it is set.
+        cwd: Working directory the path is relative to.
+
+    Returns:
+        True only for a path that is not a symbolic link and has exactly one
+        hard link; False for anything else, including an ``lstat`` failure.
+    """
+    base = Path(cwd) if cwd else Path.cwd()
+    try:
+        info = (base / path).lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and info.st_nlink == 1
+
+
+def _single_candidate_findings(
+    issues: list[TyposIssue],
+    within: list[str] | None = None,
+    outside: list[str] | None = None,
+) -> list[TyposIssue]:
     """Select the findings ``--write-changes`` applies.
 
     typos auto-applies a finding only when it offers exactly one correction.
@@ -644,12 +816,25 @@ def _single_candidate_findings(issues: list[TyposIssue]) -> list[TyposIssue]:
     runs with ``--no-check-filenames``.
 
     Args:
-        issues: Findings from the scan taken just before the write pass.
+        issues: Findings from a scan.
+        within: When given, keep only findings in these files (the files the
+            write pass is handed).
+        outside: When given, keep only findings outside these files: the
+            ones left unwritten because their file is report-only.
 
     Returns:
-        The findings the write pass rewrites, in report order.
+        The selected findings, in report order.
     """
-    return [i for i in issues if len(i.corrections) == 1 and i.line > 0]
+    selected = [i for i in issues if len(i.corrections) == 1 and i.line > 0]
+    # typos echoes each path as given on the command line; normalising both
+    # sides also covers a ``./`` prefix.
+    if within is not None:
+        keep = {str(Path(f)) for f in within}
+        selected = [i for i in selected if str(Path(i.file)) in keep]
+    if outside is not None:
+        drop = {str(Path(f)) for f in outside}
+        selected = [i for i in selected if str(Path(i.file)) not in drop]
+    return selected
 
 
 def _file_digests(issues: list[TyposIssue], cwd: str | None) -> dict[str, str]:
@@ -706,6 +891,7 @@ def _fix_summary(
     fixed: int,
     remaining: int,
     applied: list[str] | None = None,
+    held: int = 0,
 ) -> str:
     """Compose the human-readable summary of a fix run.
 
@@ -714,18 +900,24 @@ def _fix_summary(
         remaining: Number of typos that survived the fix pass.
         applied: One ``file:line: old -> new`` line per correction written,
             listed under the summary so a spelling rewrite is never silent.
+        held: How many of ``remaining`` were left unwritten only because
+            their file is source code (``fix_code`` is off).
 
     Returns:
         The summary line, followed by the applied corrections if any.
     """
-    if fixed and remaining:
-        summary = f"Fixed {fixed} typo(s); {remaining} could not be auto-corrected."
-    elif fixed:
-        summary = f"Fixed {fixed} typo(s)."
-    elif remaining:
-        summary = f"{remaining} typo(s) could not be auto-corrected."
-    else:
-        summary = "No typos found."
+    parts: list[str] = []
+    if fixed:
+        parts.append(f"Fixed {fixed} typo(s)")
+    if held:
+        parts.append(
+            f"{held} typo(s) in source code reported, not written ({_HELD_HINT})",
+        )
+    unfixable = remaining - held
+    if unfixable:
+        noun = "" if parts else "typo(s) "
+        parts.append(f"{unfixable} {noun}could not be auto-corrected")
+    summary = "; ".join(parts) + "." if parts else "No typos found."
     if not applied:
         return summary
     return "\n".join(

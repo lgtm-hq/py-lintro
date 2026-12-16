@@ -21,8 +21,12 @@ from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
-from lintro.plugins.protocol import ToolDefinition
+from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.pytest.option_kinds import (
+    PYTEST_CLI_ONLY_REASONS,
+    PYTEST_RUN_OPTIONS,
+)
 from lintro.tools.pytest.output import (
     load_file_patterns_from_config,
     load_pytest_config,
@@ -39,10 +43,14 @@ from lintro.tools.pytest.pytest_output_processor import (
 from lintro.tools.pytest.pytest_result_processor import (
     PytestResultProcessor,
 )
+from lintro.utils.option_paths import option_safe_paths
 from lintro.utils.path_utils import load_lintro_ignore
 
 # Constants for pytest configuration
 PYTEST_DEFAULT_TIMEOUT: int = 300  # 5 minutes for test runs
+
+# pytest-timeout's --timeout-method values.
+PYTEST_TIMEOUT_METHODS: frozenset[str] = frozenset({"signal", "thread"})
 PYTEST_FILE_PATTERNS: list[str] = ["test_*.py", "*_test.py"]
 
 
@@ -143,6 +151,13 @@ class PytestPlugin(BaseToolPlugin):
                 "collect_only": False,
             },
             default_timeout=PYTEST_DEFAULT_TIMEOUT,
+            option_kinds={
+                **dict.fromkeys(PYTEST_RUN_OPTIONS, RUN),
+                **{
+                    key: RUN.because(reason, cli_only=True)
+                    for key, reason in PYTEST_CLI_ONLY_REASONS.items()
+                },
+            },
         )
 
     def set_options(self, **kwargs: Any) -> None:
@@ -153,7 +168,17 @@ class PytestPlugin(BaseToolPlugin):
 
         Delegates to PytestConfiguration for option management and validation.
         Forwards unrecognized options (like timeout) to the base class.
+
+        Raises:
+            ValueError: If ``timeout_method`` is not a pytest-timeout method.
         """
+        method = kwargs.get("timeout_method")
+        if method is not None and method not in PYTEST_TIMEOUT_METHODS:
+            raise ValueError(
+                f"timeout_method must be one of {sorted(PYTEST_TIMEOUT_METHODS)}, "
+                f"not {method!r}",
+            )
+
         # Extract pytest-specific options
         config_fields = {
             f.name for f in self.pytest_config.__dataclass_fields__.values()
@@ -307,6 +332,8 @@ class PytestPlugin(BaseToolPlugin):
         ):
             # If just "." is provided, also default to "tests" directory
             target_files = ["tests"]
+        # Guard against option and argument-file parsing (#3584).
+        target_files = option_safe_paths(list(target_files))
 
         # Handle special modes first (these don't run tests)
         from lintro.enums.pytest_enums import PytestSpecialMode
@@ -394,6 +421,8 @@ class PytestPlugin(BaseToolPlugin):
                 return_code=return_code,
                 issues=issues,
                 total_available_tests=total_available_tests,
+                junitxml_path=auto_junitxml_path,
+                report_started_at=subprocess_start_time,
             )
 
             # Build result using result processor

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+# Shared by build-binaries.yml (release) and binary-build-pr.yml (#3071).
+name: Smoke-test the tool registry
+description: >-
+  Assert the frozen binary ships a populated tool registry (#2006). Callers
+  bound it with timeout-minutes.
+inputs:
+  binary:
+    description: Path to the compiled binary.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Smoke-test the tool registry
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: python3 scripts/ci/smoke-test-binary.py "$BINARY"

@@ -96,7 +96,11 @@ def test_inactive_producers_preserve_legacy_console_rendering(
             "no files matched",
         )
     else:
-        assert_that(text).does_not_contain("No files processed", "no files matched")
+        (
+            assert_that(text)
+            .does_not_contain("No files processed")
+            .does_not_contain("no files matched")
+        )
         assert_that(text).contains(
             "missing configuration" if isinstance(execution, Skipped) else "FAIL",
         )
@@ -418,7 +422,10 @@ def test_unmeasured_adapter_preserves_null_json_and_failure_exit() -> None:
         '"skip_reason": null, "timed_out": false, "output": null, "status": "failed", '
         '"net_resolved": null, "fixed": null, "remaining": null, '
         '"residual_unknown": true, "residual_unknown_reason": "verify failed", '
-        '"issues": [{"file": "a.py", "line": 1, "code": "", "message": "finding"}]}',
+        '"incomplete": true, '
+        '"incomplete_reason": "remaining issues unknown (verify failed)", '
+        '"issues": [{"file": "a.py", "line": 1, "code": "", "message": "finding"}], '
+        '"duration_seconds": null, "started_at": null}',
     )
     assert_that(result.initial_issues_count).is_none()
     assert_that(aggregate_tool_results([result], Action.FIX)).is_equal_to((1, 0, 0))
@@ -439,7 +446,7 @@ def test_measured_zero_residual_does_not_erase_execution_failure(
     )
 
     assert_that(result.success).is_false()
-    assert_that(result.remaining_issues_count).is_zero()
+    assert_that(result.remaining_issues_count).is_not_none().is_zero()
     assert_that(result.outcome.execution).is_equal_to(execution)
     assert_that(aggregate_tool_results([result], Action.FIX)).is_equal_to((0, 2, 0))
     assert_that(determine_exit_code(Action.FIX, [result], 0, 0)).is_equal_to(1)

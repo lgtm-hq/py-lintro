@@ -55,7 +55,7 @@ def test_disabled_by_default_skips(tmp_path: Path) -> None:
 
     assert_that(result.skipped).is_true()
     assert_that(result.success).is_true()
-    assert_that(result.skip_reason).contains("disabled by default")
+    assert_that(result.skip_reason).is_not_none().contains("disabled by default")
 
 
 def test_no_ai_provider_degrades_gracefully(
@@ -68,7 +68,7 @@ def test_no_ai_provider_degrades_gracefully(
     result = IdiomReviewPlugin().check([_write_py(tmp_path)], {"enabled": True})
 
     assert_that(result.skipped).is_true()
-    assert_that(result.skip_reason).contains("No AI provider")
+    assert_that(result.skip_reason).is_not_none().contains("No AI provider")
 
 
 class _FakeEngine:
@@ -246,10 +246,10 @@ def test_unset_provider_fails_before_the_engine(
 
     assert_that(result.success).is_false()
     assert_that(result.skipped).is_false()
-    assert_that(result.output).contains("ai.provider is required")
-    assert_that(result.output).contains("`ai.provider` in config")
-    assert_that(result.output).contains("LINTRO_AI_PROVIDER")
-    assert_that(result.output).contains("--provider")
+    assert_that(result.output).is_not_none().contains("ai.provider is required")
+    assert_that(result.output).is_not_none().contains("`ai.provider` in config")
+    assert_that(result.output).is_not_none().contains("LINTRO_AI_PROVIDER")
+    assert_that(result.output).is_not_none().contains("--provider")
     assert_that(result.metadata).is_equal_to(
         {"advisory_error": "provider_required"},
     )
@@ -342,7 +342,7 @@ def test_ai_error_degrades_gracefully(
     )
 
     assert_that(result.skipped).is_true()
-    assert_that(result.skip_reason).contains("AI provider error")
+    assert_that(result.skip_reason).is_not_none().contains("AI provider error")
 
 
 def test_fix_raises_not_implemented() -> None:
@@ -367,8 +367,8 @@ def test_invalid_mode_fails_loudly(
 
     assert_that(result.success).is_false()
     assert_that(result.skipped).is_false()
-    assert_that(result.output).contains("invalid mode")
-    assert_that(result.output).contains("bothh")
+    assert_that(result.output).is_not_none().contains("invalid mode")
+    assert_that(result.output).is_not_none().contains("bothh")
 
 
 def test_invalid_max_files_string_fails_loudly(
@@ -384,7 +384,7 @@ def test_invalid_max_files_string_fails_loudly(
     )
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("invalid max_files")
+    assert_that(result.output).is_not_none().contains("invalid max_files")
 
 
 def test_zero_max_files_rejected_not_unlimited(
@@ -400,4 +400,4 @@ def test_zero_max_files_rejected_not_unlimited(
     )
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("invalid max_files")
+    assert_that(result.output).is_not_none().contains("invalid max_files")

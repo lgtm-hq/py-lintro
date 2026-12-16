@@ -43,6 +43,7 @@ from lintro.cli_utils.install_output import (
     unresolved_tool_names,
 )
 from lintro.cli_utils.order_explain import render_doctor_order_section
+from lintro.config.generated import format_notices, native_notices
 from lintro.enums.tool_status import ToolStatus
 from lintro.tools.core.install_context import RuntimeContext
 from lintro.tools.core.install_quickfix import build_quick_fix
@@ -528,6 +529,7 @@ def doctor_command(
     from lintro.config.config_loader import get_config
 
     config = get_config()
+    notices = native_notices(config, tool_names)
     ai_config, ai_config_check = _resolve_doctor_ai_config(config)
     if ai_config is None:
         # Liveness is skipped: there is no resolved configuration to probe.
@@ -601,6 +603,8 @@ def doctor_command(
             ai_checks=ai_checks,
         )
         click.echo(markdown)
+        if notices:
+            click.echo("\n### Native configuration\n\n" + format_notices(notices))
         if (
             missing_count > 0
             or outdated_count > 0
@@ -625,6 +629,7 @@ def doctor_command(
             unknown_count,
             ai_checks=ai_checks,
             oxlint_checks=oxlint_checks,
+            native_configs=notices,
         )
         if (
             missing_count > 0
@@ -679,6 +684,8 @@ def doctor_command(
     _render_oxlint_checks(display_console, oxlint_checks)
     _render_mcp_extra(display_console)
     render_doctor_order_section(display_console)
+    if notices:
+        click.echo(format_notices(notices))
 
     # Summary
     display_console.print()
@@ -754,6 +761,7 @@ def _output_json(
     *,
     ai_checks: list[AICheckResult] | None = None,
     oxlint_checks: list[OxlintCheckResult] | None = None,
+    native_configs: list[dict[str, str]] | None = None,
 ) -> None:
     """Output doctor results as JSON."""
     disabled_count = sum(
@@ -873,6 +881,7 @@ def _output_json(
         "issues": issues,
         "ai": ai_json,
         "oxlint": oxlint_json,
+        "native_configs": native_configs or [],
         "optional_extras": [mcp_extra_status()],
         "summary": {
             "total": (
@@ -993,8 +1002,20 @@ def _run_fix(
         r.status in (ToolStatus.OUTDATED, ToolStatus.INCOMPATIBLE) for r in fixable
     )
     plan = installer.plan(tools=tool_names, upgrade=has_outdated)
-    for tool, command in plan.to_install:
-        if tool.name in plan.project_installs:
+    # Upgrade entries can add companions to package.json or keep a project
+    # pin too, so they are announced like installs (#3644).
+    planned = [
+        *plan.to_install,
+        *((tool, command) for tool, _current, command in plan.to_upgrade),
+    ]
+    for tool, command in planned:
+        if (
+            tool.name in plan.project_installs
+            or tool.name in plan.package_json_additions
+            or tool.name in plan.companion_notes
+            or tool.name in plan.project_pin_notes
+            or tool.name in plan.replacement_notes
+        ):
             render_planned_install(console, plan, tool, command)
     install_results = installer.execute(plan)
 

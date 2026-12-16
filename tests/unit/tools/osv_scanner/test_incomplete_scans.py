@@ -1,6 +1,6 @@
 """OSV-Scanner runs without a complete scan report (#3352).
 
-Each process below is what osv-scanner 2.4.0 or 2.7.1 prints for the case at
+Each process below is what osv-scanner 2.4.0 or 2.7.1 prints for the case at  # meta-guard: allow
 ``--verbosity error``, where a scan that went well prints nothing.
 """
 
@@ -24,7 +24,7 @@ _NO_SOURCES_STDERR = "No package sources found, --help for usage information.\n"
 
 _LOCKFILE: dict[str, str] = {"requirements.txt": "flask==3.0.0\n"}
 
-#: What osv-scanner 2.7.1 logs when its vulnerability queries fail.
+#: What osv-scanner 2.7.1 logs when its vulnerability queries fail.  # meta-guard: allow
 _QUERY_FAILED_STDERR = (
     "Error during extraction: (extracting as vulnmatch/osvdev) max retries "
     "exceeded: attempt 4: request failed: Post "
@@ -219,7 +219,7 @@ def test_incomplete_report_is_an_execution_failure(
     assert_that(result.execution_failed).is_true()
     assert_that(result.inspected_files).is_none()
     assert_that(result.parse_failures_count).is_equal_to(parse_failures)
-    assert_that(result.output).starts_with(reason)
+    assert_that(result.output).is_not_none().starts_with(reason)
     assert_that(result.issues).is_empty()
 
 
@@ -304,7 +304,7 @@ def test_readable_lockfile_beside_a_broken_one_keeps_its_findings(
     assert_that(result.issues).extracting("vuln_id").is_equal_to(
         ["GHSA-68rp-wp8r-4726"],
     )
-    assert_that(result.output).ends_with(
+    assert_that(result.output).is_not_none().ends_with(
         "package-lock.json: could not extract: invalid character 'g' looking "
         "for beginning of value",
     )
@@ -366,7 +366,7 @@ def test_failed_exit_with_an_empty_report_is_not_a_clean_scan(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.inspected_files).is_none()
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         f"OSV-Scanner reported an error (exit code {returncode})",
     ).contains(quoted)
 
@@ -387,6 +387,6 @@ def test_failed_exit_beside_findings_keeps_them_and_is_incomplete(
     assert_that(result.execution_failed).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(result.issues_count).is_equal_to(1)
-    assert_that(result.output).starts_with(
+    assert_that(result.output).is_not_none().starts_with(
         "OSV-Scanner reported an error (exit code 127)",
     ).contains("error when retrieving vulns")

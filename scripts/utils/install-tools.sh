@@ -8,7 +8,16 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/install-tools.sh [--help] [--dry-run] [--verbose] [--local|--docker]
-#                              [--tools tool1,tool2,...]
+#                              [--tools tool1,tool2,...] [--replace]
+#
+# Exit status (lintro install relies on it, #3567):
+#   0   every requested tool is installed and, after a --tools run, accepted
+#       by lintro's post-install version check
+#   42  the install ran, but the version found on PATH is refused: below the
+#       minimum, on the known-bad list, or (under --replace) not the pin or
+#       unreadable; lintro install reports this as REFUSED
+#   1   anything else failed: usage, download, checksum, or a version check
+#       that could not run under --replace (lintro install reports FAILED)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -65,11 +74,38 @@ print(mod['get_min_version'](mod['ToolName']('$tool_name')))
 	echo "$version"
 }
 
+# Print the companion npm packages a tool installs with (install.companions in
+# lintro/tools/manifest.src.json, the list `lintro install` also reads) as
+# space-separated "package@version" specs, versions from _tool_versions.py.
+# Prints nothing for a tool without companions (#3621).
+get_companion_specs() {
+	local tool_name="$1"
+	python3 -c '
+import json
+import runpy
+import sys
+
+root, name = sys.argv[1], sys.argv[2]
+sys.path.insert(0, root)
+mod = runpy.run_path(f"{root}/lintro/_tool_versions.py")
+with open(f"{root}/lintro/tools/manifest.src.json", encoding="utf-8") as fh:
+    tools = json.load(fh)["tools"]
+entry = next(tool for tool in tools if tool["name"] == name)
+specs = []
+for package in entry.get("install", {}).get("companions", []):
+    version = mod["get_tool_version"](package)
+    if not version:
+        sys.exit(f"ERROR: Version for companion {package!r} not found")
+    specs.append(f"{package}@{version}")
+print(" ".join(specs))
+' "$PROJECT_ROOT" "$tool_name"
+}
+
 # Show help if requested
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	cat <<'EOF'
 Usage: install-tools.sh [--help] [--dry-run] [--verbose] [--local|--docker]
-                       [--tools tool1,tool2,...]
+                       [--tools tool1,tool2,...] [--replace]
 
 Tool Installation Script
 Installs all required linting and formatting tools.
@@ -81,6 +117,13 @@ Options:
   --local        Install tools locally (default)
   --docker       Install tools system-wide for Docker
   --tools LIST   Only install the specified tools (comma-separated)
+  --replace      Install the pinned release even when the tool is already on
+                 PATH, replacing whatever version is there (requires --tools;
+                 lintro install uses it for a known-bad release). Without it,
+                 a tool already on PATH is kept.
+
+After a --tools run, each tool found on PATH is checked against lintro's
+minimum version and known-bad list; a refused version exits non-zero.
 
 This script installs:
   - Ruff (Python linter and formatter)
@@ -129,6 +172,11 @@ DRY_RUN=0
 # Note: VERBOSE may already be set by utils.sh, so use default
 VERBOSE="${VERBOSE:-0}"
 TOOL_FILTER=""
+# --replace: install the pinned release over a tool already on PATH (#3567).
+REPLACE=0
+# Exit status for a refused version; see the header. lintro's check module
+# exits with the same status.
+EXIT_REFUSED=42
 
 # Parse flags and collect positional args
 POSITIONAL=()
@@ -140,6 +188,10 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--verbose)
 		VERBOSE=1
+		shift
+		;;
+	--replace)
+		REPLACE=1
 		shift
 		;;
 	--tools)
@@ -230,6 +282,91 @@ if [[ -n "$TOOL_FILTER" ]]; then
 	fi
 	unset _filter_entries _invalid _entry _found _supported
 fi
+
+# Tools whose install path downloads (or uv-installs) exactly the pinned
+# release, so --replace can put that release in place of an existing one.
+# cppcheck comes from brew/apt, which install whatever version they ship.
+REPLACEABLE_TOOLS=(
+	"actionlint" "buf" "checkov" "dotenv-linter" "gitleaks" "golangci-lint"
+	"hadolint" "osv-scanner" "shellcheck" "shfmt" "taplo" "trufflehog" "vale"
+)
+
+if [[ $REPLACE -eq 1 ]]; then
+	if [[ -z "$TOOL_FILTER" ]]; then
+		echo "Error: --replace requires --tools; name the tools to replace" >&2
+		exit 1
+	fi
+	IFS=',' read -ra _filter_entries <<<"${TOOL_FILTER//_/-}"
+	for _entry in "${_filter_entries[@]}"; do
+		_entry="${_entry## }"
+		_entry="${_entry%% }"
+		_found=false
+		for _replaceable in "${REPLACEABLE_TOOLS[@]}"; do
+			[[ "$_entry" == "$_replaceable" ]] && {
+				_found=true
+				break
+			}
+		done
+		if [[ "$_found" == false ]]; then
+			echo "Error: --replace cannot install a pinned release of $_entry: this script gets it from a package manager that does not pin versions. Install the version lintro pins by hand." >&2
+			exit 1
+		fi
+	done
+	unset _filter_entries _entry _found _replaceable
+fi
+
+# Whether a tool already on PATH may stand in for the pinned install.
+# Under --replace it never does: the caller asked for the pinned release.
+keep_installed() {
+	[[ $REPLACE -eq 0 ]] && command -v "$1" &>/dev/null
+}
+
+# Check each named tool found on PATH the way `lintro check` does: a version
+# below the manifest minimum or on the tool's known-bad list is refused, and
+# the run exits $EXIT_REFUSED (#3567). Under --replace (the module's --strict)
+# a version that cannot be read, or any version other than the pin, is
+# refused too. The check runs lintro's own module, under LINTRO_PYTHON when
+# lintro passes the Python it runs with. The module exits $EXIT_REFUSED for a
+# refusal; any other failure means the check could not run (no Python that
+# imports lintro, no generated manifest). Under --replace that fails the run
+# (exit 1); otherwise it is skipped with a warning.
+check_installed_versions() {
+	[[ $# -eq 0 ]] && return 0
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log_info "[DRY-RUN] Would check $* against lintro's minimum versions and known-bad list"
+		return 0
+	fi
+	local python="${LINTRO_PYTHON:-python3}"
+	local strict=()
+	local check_path="$PATH"
+	if [[ $REPLACE -eq 1 ]]; then
+		strict=(--strict)
+		check_path="${CALLER_PATH:-$PATH}"
+	fi
+	echo -e "${YELLOW}Checking versions against lintro's minimum and known-bad list...${NC}"
+	local rc=0
+	PATH="$check_path" \
+		PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+		"$python" -m lintro.tools.core.installed_version_check \
+		${strict[@]+"${strict[@]}"} "$@" || rc=$?
+	case "$rc" in
+	0)
+		echo -e "${GREEN}✓ Versions accepted${NC}"
+		;;
+	"$EXIT_REFUSED")
+		echo -e "${RED}✗ lintro refuses the version found on PATH.${NC}" >&2
+		echo -e "${RED}  This run installs into $BIN_DIR. If another install comes first on PATH, remove it or put $BIN_DIR first.${NC}" >&2
+		exit "$EXIT_REFUSED"
+		;;
+	*)
+		if [[ $REPLACE -eq 1 ]]; then
+			echo -e "${RED}✗ Cannot check the replaced version: $python could not run lintro's version check (exit $rc). Run lintro install instead, or set LINTRO_PYTHON to the Python lintro runs with.${NC}" >&2
+			exit 1
+		fi
+		echo -e "${YELLOW}⚠ Skipped the version check: $python could not run lintro's version check (exit $rc)${NC}"
+		;;
+	esac
+}
 
 # Script-specific logging (prefixed)
 install_log() { echo "[install-tools] $*"; }
@@ -322,6 +459,10 @@ fi
 # reinstalled) purely because the caller's shell has not been reloaded. This
 # only affects this process; the reminder above still applies to the user's
 # own shell.
+# Preserve the caller's PATH so --replace checks the executable the caller will
+# actually resolve rather than one only reachable via the temporary BIN_DIR
+# prepend below.
+CALLER_PATH="$PATH"
 case ":$PATH:" in
 *":$BIN_DIR:"*) ;;
 *) export PATH="$BIN_DIR:$PATH" ;;
@@ -480,6 +621,10 @@ install_hadolint_via_brew() {
 		echo -e "${RED}✗ hadolint publishes no release asset for $platform; --docker does not fall back to Homebrew${NC}"
 		exit 1
 	fi
+	if [ "$REPLACE" -eq 1 ]; then
+		echo -e "${RED}✗ hadolint publishes no release asset for $platform; --replace does not fall back to Homebrew, which cannot install the pinned release${NC}" >&2
+		exit 1
+	fi
 	if ! command -v brew &>/dev/null; then
 		echo -e "${RED}✗ hadolint publishes no release asset for $platform and Homebrew is unavailable${NC}"
 		exit 1
@@ -600,10 +745,10 @@ ensure_cargo_audit_deps() {
 
 	# Check which packages are missing
 	local missing_pkgs=()
-	if ! dpkg-query -W -f='${Status}' libssl-dev 2>/dev/null | grep -q "install ok installed"; then
+	if ! dpkg-query -W -f='${Status}' libssl-dev 2>/dev/null | grep "install ok installed" >/dev/null; then
 		missing_pkgs+=("libssl-dev")
 	fi
-	if ! command -v pkg-config &>/dev/null && ! dpkg-query -W -f='${Status}' pkg-config 2>/dev/null | grep -q "install ok installed"; then
+	if ! command -v pkg-config &>/dev/null && ! dpkg-query -W -f='${Status}' pkg-config 2>/dev/null | grep "install ok installed" >/dev/null; then
 		missing_pkgs+=("pkg-config")
 	fi
 
@@ -653,7 +798,7 @@ main() {
 		GITLEAKS_VERSION=$(get_tool_version "gitleaks") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install gitleaks v${GITLEAKS_VERSION}"
-		elif command -v gitleaks &>/dev/null; then
+		elif keep_installed gitleaks; then
 			echo -e "${GREEN}✓ gitleaks already installed${NC}"
 		else
 			tmpdir=$(mktemp -d)
@@ -774,7 +919,7 @@ main() {
 
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install golangci-lint v${GOLANGCI_LINT_VERSION}"
-		elif command -v golangci-lint &>/dev/null; then
+		elif keep_installed golangci-lint; then
 			# Honor the pinned version: a stale binary (notably a v1 binary that
 			# cannot parse the v2 config this plugin targets) must be upgraded
 			# rather than silently accepted.
@@ -809,7 +954,7 @@ main() {
 		OSV_SCANNER_VERSION=$(get_tool_version "osv_scanner") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install osv-scanner v${OSV_SCANNER_VERSION}"
-		elif command -v osv-scanner &>/dev/null; then
+		elif keep_installed osv-scanner; then
 			echo -e "${GREEN}✓ osv-scanner already installed${NC}"
 		else
 			os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -869,7 +1014,7 @@ main() {
 		TRUFFLEHOG_VERSION=$(get_tool_version "trufflehog") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install trufflehog v${TRUFFLEHOG_VERSION}"
-		elif command -v trufflehog &>/dev/null; then
+		elif keep_installed trufflehog; then
 			echo -e "${GREEN}✓ trufflehog already installed${NC}"
 		else
 			tmpdir=$(mktemp -d)
@@ -1006,7 +1151,7 @@ main() {
 		SHFMT_VERSION=$(get_tool_version "shfmt") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install shfmt v${SHFMT_VERSION}"
-		elif command -v shfmt &>/dev/null; then
+		elif keep_installed shfmt; then
 			echo -e "${GREEN}✓ shfmt already installed${NC}"
 		else
 			os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -1033,7 +1178,7 @@ main() {
 		VALE_VERSION=$(get_tool_version "vale") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install vale v${VALE_VERSION}"
-		elif command -v vale &>/dev/null; then
+		elif keep_installed vale; then
 			echo -e "${GREEN}✓ vale already installed${NC}"
 		else
 			tmpdir=$(mktemp -d)
@@ -1224,7 +1369,7 @@ main() {
 		# version; a stale binary would otherwise fail lintro's min_version
 		# check at runtime.
 		buf_needs_install=1
-		if [ $DRY_RUN -eq 0 ] && command -v buf &>/dev/null; then
+		if [ $DRY_RUN -eq 0 ] && keep_installed buf; then
 			# A failed buf binary or unparseable --version must not abort
 			# the installer under set -euo pipefail; treat that as "not
 			# installed" so the download branch still runs.
@@ -1545,8 +1690,11 @@ main() {
 
 	if should_install "commitlint"; then
 		# Install commitlint via bun (Conventional Commits message linting).
-		# The shared config package is installed alongside so user configs that
-		# extend @commitlint/config-conventional resolve.
+		# Its companions (the manifest's install.companions, the shared config
+		# @commitlint/config-conventional) are installed alongside so user
+		# configs that extend it resolve from the copy beside the CLI. The
+		# tools image runs this CLI on real Node.js, which never fetches a
+		# missing package at lint time (#3619, #3607).
 		echo -e "${BLUE}Installing commitlint...${NC}"
 
 		# Ensure bun is available
@@ -1557,11 +1705,12 @@ main() {
 		# Read versions from _tool_versions.py (single source of truth).
 		# Package alias: "@commitlint/cli" -> ToolName.COMMITLINT
 		COMMITLINT_VERSION=$(get_tool_version "@commitlint/cli") || exit 1
-		COMMITLINT_CONFIG_VERSION=$(get_tool_version "@commitlint/config-conventional") || exit 1
+		COMMITLINT_COMPANIONS=$(get_companion_specs "commitlint") || exit 1
+		read -r -a COMMITLINT_COMPANION_SPECS <<<"$COMMITLINT_COMPANIONS"
 
 		if [ $DRY_RUN -eq 1 ]; then
-			log_info "[DRY-RUN] Would install @commitlint/cli@${COMMITLINT_VERSION} and @commitlint/config-conventional@${COMMITLINT_CONFIG_VERSION} globally via bun"
-		elif bun add -g "@commitlint/cli@${COMMITLINT_VERSION}" "@commitlint/config-conventional@${COMMITLINT_CONFIG_VERSION}"; then
+			log_info "[DRY-RUN] Would install @commitlint/cli@${COMMITLINT_VERSION} ${COMMITLINT_COMPANIONS} globally via bun"
+		elif bun add -g "@commitlint/cli@${COMMITLINT_VERSION}" ${COMMITLINT_COMPANION_SPECS[@]+"${COMMITLINT_COMPANION_SPECS[@]}"}; then
 			echo -e "${GREEN}✓ commitlint@${COMMITLINT_VERSION} installed successfully${NC}"
 		else
 			echo -e "${RED}✗ Failed to install commitlint${NC}"
@@ -1897,7 +2046,7 @@ main() {
 
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install shellcheck v${SHELLCHECK_VERSION}"
-		elif command -v shellcheck &>/dev/null; then
+		elif keep_installed shellcheck; then
 			# Check if installed version meets minimum requirement
 			installed_version=$(shellcheck --version 2>/dev/null | grep -oE 'version: [0-9]+\.[0-9]+\.[0-9]+' | cut -d' ' -f2)
 			if [ -n "$installed_version" ]; then
@@ -1975,7 +2124,7 @@ main() {
 
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install dotenv-linter v${DOTENV_LINTER_VERSION}"
-		elif command -v dotenv-linter &>/dev/null; then
+		elif keep_installed dotenv-linter; then
 			# Check if installed version meets minimum requirement
 			installed_version=$(dotenv-linter --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
 			if [ -n "$installed_version" ] && version_ge "$installed_version" "$DOTENV_LINTER_VERSION"; then
@@ -2121,7 +2270,7 @@ main() {
 		TAPLO_VERSION=$(get_tool_version "taplo") || exit 1
 		if [ $DRY_RUN -eq 1 ]; then
 			log_info "[DRY-RUN] Would install taplo v${TAPLO_VERSION}"
-		elif command -v taplo &>/dev/null; then
+		elif keep_installed taplo; then
 			echo -e "${GREEN}✓ taplo already installed${NC}"
 		else
 			taplo_installed=false
@@ -2379,6 +2528,10 @@ main() {
 			else
 				echo -e "${RED}✗ rustfmt: not found (requires rustup component add rustfmt)${NC}"
 			fi
+		elif [ "$tool" = "vue-tsc" ] && command -v vue-tsc &>/dev/null; then
+			# vue-tsc --version prints TypeScript's version, not vue-tsc's
+			# (#3758); its own version is checked from package.json below.
+			echo -e "${GREEN}✓ vue-tsc: installed${NC}"
 		elif command -v "$tool" &>/dev/null; then
 			version=$("$tool" --version 2>/dev/null || echo "installed")
 			echo -e "${GREEN}✓ $tool: $version${NC}"
@@ -2386,6 +2539,12 @@ main() {
 			echo -e "${RED}✗ $tool: not found in PATH${NC}"
 		fi
 	done
+
+	# A --tools run (lintro install, the image's per-tool steps) ends with
+	# the version check; a full run keeps the availability report above.
+	if [[ -n "$TOOL_FILTER" ]]; then
+		check_installed_versions ${tools_to_verify[@]+"${tools_to_verify[@]}"}
+	fi
 
 	if [ "$INSTALL_MODE" != "--docker" ] && [ "$INSTALL_MODE" != "docker" ]; then
 		echo ""

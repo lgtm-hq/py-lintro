@@ -331,3 +331,34 @@ def test_main_fails_closed_on_invalid_json(
 
     assert_that(exit_code).is_equal_to(0)
     assert_that(output_path.read_text(encoding="utf-8")).contains("timeout-flake=false")
+
+
+def test_report_with_timing_fields_classifies_like_one_without() -> None:
+    """The additive ``duration_seconds`` / ``summary.slowest_tools`` change nothing."""
+    from lintro.utils.json_output import create_json_output
+
+    timed_out = ToolResult(
+        name="mypy",
+        success=False,
+        timed_out=True,
+        output=_TIMEOUT_OUTPUT,
+        duration_seconds=120.0,
+    )
+    payload = create_json_output(
+        action=Action.CHECK,
+        results=[
+            ToolResult(name="ruff", success=True, duration_seconds=0.4),
+            timed_out,
+        ],
+        total_issues=0,
+        total_fixed=0,
+        total_remaining=0,
+        exit_code=1,
+    )
+    payload["summary"]["slowest_tools"] = [["mypy", 120.0], ["ruff", 0.4]]
+
+    verdict = mod.classify(payload)
+
+    assert_that(payload["results"][1]["duration_seconds"]).is_equal_to(120.0)
+    assert_that(verdict.timeout_flake).is_true()
+    assert_that(verdict.timed_out_tools).is_equal_to(("mypy",))

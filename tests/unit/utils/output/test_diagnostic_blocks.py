@@ -128,7 +128,7 @@ def test_diagnostic_cannot_break_out_of_its_markdown_block() -> None:
     assert_that(bodies).is_length(1)
     assert_that("\n".join(bodies[0])).is_equal_to(HOSTILE_DIAGNOSTIC)
     outside = report.split(bodies[0][0])[0]
-    assert_that(outside).does_not_contain("<img", "| injected |")
+    assert_that(outside).does_not_contain("<img").does_not_contain("| injected |")
 
 
 def test_fix_mode_tool_output_cannot_break_out_of_its_block() -> None:

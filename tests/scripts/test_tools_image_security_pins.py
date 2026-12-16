@@ -20,12 +20,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # with the compromised root still in pip's private CA bundle. Later digests
 # are not pinned here: the build-time seed check in each Dockerfile validates
 # whatever base Renovate selects, so only this known-bad one is rejected.
-PYTHON_BASE_TAG = "python:3.14-slim"
+PYTHON_BASE_TAG = "python:3.15-slim"
 STALE_PYTHON_BASE_DIGEST = (
     "fbecd461fc72d21b2143c6eaba25143738079154a6d0ea3da3aec724f50eed4a"
 )
 PYTHON_BASE_FROM = re.compile(
-    r"^FROM python:3\.14-slim@sha256:([0-9a-f]{64}) AS (\w+)$",
+    r"^FROM python:3\.15-slim@sha256:([0-9a-f]{64}) AS (\w+)$",
     re.MULTILINE,
 )
 SEED_CHECK_VENV = "/tmp/lintro-seed-check"
@@ -107,7 +107,7 @@ def _python_base_digest(dockerfile: Path, stage: str) -> str:
         stage: Name of the stage expected to build FROM the python base.
 
     Returns:
-        str: The 64-hex sha256 digest pinned on the ``python:3.14-slim`` tag.
+        str: The 64-hex sha256 digest pinned on the ``python:3.15-slim`` tag.
     """
     matches: list[tuple[str, str]] = PYTHON_BASE_FROM.findall(dockerfile.read_text())
     assert len(matches) == 1, f"{dockerfile.name} must pin {PYTHON_BASE_TAG} once"

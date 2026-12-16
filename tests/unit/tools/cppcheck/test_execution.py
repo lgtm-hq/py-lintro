@@ -133,7 +133,7 @@ def test_check_execution_failure_fails_closed(
 
     assert_that(result.success).is_false()
     assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("unknown option")
+    assert_that(result.output).is_not_none().contains("unknown option")
 
 
 def test_check_timeout_returns_failure(
@@ -161,7 +161,7 @@ def test_check_timeout_returns_failure(
         result = cppcheck_plugin.check([str(source)], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("timed out")
+    assert_that(result.output).is_not_none().contains("timed out")
 
 
 def test_check_skips_when_no_files(cppcheck_plugin: CppcheckPlugin) -> None:

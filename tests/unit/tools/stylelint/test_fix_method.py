@@ -69,7 +69,7 @@ def test_invalid_report_cannot_verify_a_stylelint_fix(
         result = stylelint_plugin.fix([str(tmp_path / "a.css")], {})
 
     assert_that(result.success).is_false()
-    assert_that(result.parse_failures_count).is_positive()
+    assert_that(result.parse_failures_count).is_not_none().is_positive()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
     if stage:
@@ -107,13 +107,15 @@ def test_fix_preserves_warnings_exposed_by_recheck(
     assert_that(result.success).is_false()
     assert_that(result.initial_issues).is_length(1)
     assert_that(result.initial_issues_count).is_equal_to(2)
-    assert_that(result.fixed_issues_count).is_zero()
+    assert_that(result.fixed_issues_count).is_not_none().is_zero()
     assert_that(result.remaining_issues_count).is_equal_to(2)
     assert_that(result.issues_count).is_equal_to(2)
     assert_that(result.issues).extracting("code").is_equal_to(
         ["color-hex-length", "block-no-empty"],
     )
-    assert_that(result.output).contains("Found 2 issue(s)").does_not_contain("Fixed")
+    assert_that(result.output).is_not_none().contains(
+        "Found 2 issue(s)",
+    ).does_not_contain("Fixed")
 
 
 def test_fix_partial_preserves_invariant(
@@ -156,7 +158,7 @@ def test_fix_partial_preserves_invariant(
     remaining = result.remaining_issues_count or 0
     assert_that(fixed + remaining).is_equal_to(result.initial_issues_count)
     assert_that(result.success).is_false()
-    assert_that(result.output).contains("Fixed 1")
+    assert_that(result.output).is_not_none().contains("Fixed 1")
 
 
 def test_fix_all_resolved(
@@ -194,7 +196,7 @@ def test_fix_all_resolved(
     assert_that(result.success).is_true()
     assert_that(result.remaining_issues_count).is_equal_to(0)
     assert_that(result.fixed_issues_count).is_equal_to(2)
-    assert_that(result.output).contains("successfully auto-fixed")
+    assert_that(result.output).is_not_none().contains("successfully auto-fixed")
 
 
 def test_fix_uses_fix_flag(
@@ -270,4 +272,4 @@ def test_fix_skips_when_no_config(
         result = stylelint_plugin.fix([str(tmp_path / "a.css")], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).contains("no stylelint configuration")
+    assert_that(result.output).is_not_none().contains("no stylelint configuration")

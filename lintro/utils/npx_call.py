@@ -56,6 +56,7 @@ import contextlib
 import os
 import re
 import shlex
+import subprocess  # nosec B404 - TimeoutExpired only
 import tempfile
 import threading
 import time
@@ -71,12 +72,16 @@ from lintro.utils.npx_integrity import (
     NpxExit,
     NpxInstallError,
     NpxIntegrityError,
+    await_settled,
     check_unchanged,
     existing_change,
+    interrupted_message,
+    note_own_change,
     verified_cache,
     wait_limit,
 )
 from lintro.utils.npx_unfinished import BoundCache, bound_cache
+from lintro.utils.wait_cancel import waits_cancelled
 
 #: npx/bunx flags that take the package spec as the next argument.
 PACKAGE_FLAGS: frozenset[str] = frozenset({"-p", "--package"})
@@ -347,8 +352,10 @@ def npx_shell_safe_command(
     that has no executables either. On a timeout the caller has killed npx
     and waited for it, as ``subprocess.run`` does; processes npx started
     (an install script) are not stopped and may still write into the entry
-    afterwards, in which case the next run finds an unfinished entry and its
-    repair removes it.
+    afterwards (#3548). The next run treats such writes as an install in
+    progress: under the exclusive lock it waits until ``_npx`` stops
+    changing and removes any entry without ``package-lock.json`` before
+    npx installs, instead of refusing it (:func:`_settle_cold`).
 
     Args:
         cmd: Command about to be spawned.
@@ -372,7 +379,9 @@ def npx_shell_safe_command(
             run's first install held the per-pin lock past *timeout*
             (:class:`~lintro.utils.npx_install_lock.NpxInstallLockTimeoutError`),
             or that lock cannot be used or was replaced
-            (:class:`~lintro.utils.npx_install_lock.NpxInstallLockError`).
+            (:class:`~lintro.utils.npx_install_lock.NpxInstallLockError`),
+            or an unfinished entry kept changing past *timeout* or could not
+            be removed.
     """
     cache = npx_cache_option(cmd)
     if cache is None:
@@ -384,15 +393,18 @@ def npx_shell_safe_command(
         before = verified_cache(cache, timeout=_remaining(deadline))
     with contextlib.ExitStack() as cold_install:
         installing: _ColdInstall | None = None
-        if not before.entries:
+        if not before.entries or before.unfinished:
             # A cold pin: install it under the exclusive lock, held until the
             # run is checked, so no other lintro run sees npx's half-written
             # entry (#3421). Check again once the lock is held: the run that
-            # held it may have installed the pin meanwhile.
+            # held it may have installed the pin meanwhile. Writes a stopped
+            # npx's leftover process still makes are waited out, and entries
+            # npm never finished are removed, under the same lock (#3548).
             held = cold_install.enter_context(
                 install_lock(cache, shared=False, deadline=deadline),
             )
             before = verified_cache(cache, timeout=_remaining(deadline))
+            before = _settle_cold(cache, before, held, deadline)
             if before.entries:
                 # Installed while this run waited: run warm, without the lock.
                 cold_install.close()
@@ -460,8 +472,9 @@ class _ColdInstall:
         entries that show npm never finished
         (:func:`~lintro.utils.npx_integrity.install_unfinished`). Never
         raises, so the exception that ended the run is the one reported.
-        A process npx started can outlive this removal; see
-        :func:`_after_unfinished_run` for that limit (#3548).
+        A process npx started can outlive this removal and recreate the
+        entry; the next run waits for it to settle (#3548). See
+        :func:`_after_unfinished_run`.
 
         Args:
             before: What the cache held before the spawn.
@@ -498,14 +511,17 @@ def _after_unfinished_run(
     An interruption (``KeyboardInterrupt``, ``SystemExit``) is left to
     propagate unchanged.
 
-    Limit (#3548): lintro stops npx, not what npx started. If such a process
-    outlives npx and keeps writing into the removed entry by absolute path, a
-    later run can reinstall the pin there and npx can run the tool while that
-    process writes into the new entry. ``--ignore-scripts`` on every npx
-    fallback keeps install scripts, the usual source of such a process, from
-    running. The post-run check still marks that run's results untrusted,
-    though only after the tool ran; ``main`` before #3530 refused every later
-    run before spawning anything, until the entry was repaired.
+    Limit (#3548): lintro stops npx, not what npx started, and signals no
+    other process. If such a process outlives npx and keeps writing into the
+    removed entry by absolute path, the next run finds that entry without
+    ``package-lock.json`` and waits, within its timeout, until the writes
+    stop before removing it and installing afresh (:func:`_settle_cold`).
+    A process that stays quiet for longer than
+    :data:`~lintro.utils.npx_integrity.UNFINISHED_QUIET_SECONDS` and then
+    writes into the new entry while the tool runs is not seen beforehand; the
+    post-run check marks that run's results untrusted. ``--ignore-scripts``
+    on every npx fallback keeps install scripts, the usual source of such a
+    process, from running.
 
     Args:
         cache: The ``--cache`` the npx command carried.
@@ -529,6 +545,115 @@ def _after_unfinished_run(
         raise NpxChangedDuringRunError(
             f"{changed} The run also ended early: {type(exc).__name__}: {exc}",
         ) from exc
+
+
+def _settle_cold(
+    cache: Path,
+    before: CacheState,
+    held: HeldInstallLock,
+    deadline: float,
+) -> CacheState:
+    """Let a cold cache settle and drop what npm never finished (#3548).
+
+    lintro stops npx on a timeout and never anything npx started, so such a
+    process can outlive npx and keep writing into its entry, recreating it
+    after lintro removed it. With the exclusive install lock held, so no
+    other lintro run is installing, the run treats those writes as an
+    install in progress rather than tampering: it waits until ``_npx`` has
+    stopped changing, verifies again, removes any entry without
+    ``package-lock.json`` from the cache directory it records, and repeats
+    until the cache is settled with no such entry. A fresh or idle cache
+    passes at once. No process is signalled.
+
+    Args:
+        cache: The ``--cache`` the npx command carries.
+        before: What :func:`~lintro.utils.npx_integrity.verified_cache` found
+            with *held* taken.
+        held: The exclusive per-pin install lock.
+        deadline: :func:`time.monotonic` time when the run's wait budget
+            runs out.
+
+    Returns:
+        The cache as verified once settled with no unfinished entry.
+
+    Raises:
+        NpxIntegrityError: The cache was still changing at *deadline*, an
+            unfinished entry could not be removed, or the run was interrupted
+            (#3543); lintro did not run the tool.
+    """
+    npx_root = Path(os.path.realpath(cache)) / "_npx"
+    started = time.monotonic()
+    while True:
+        await_settled(npx_root, deadline)
+        after = verified_cache(cache, timeout=_remaining(deadline))
+        if not after.unfinished:
+            return after
+        removed: set[str] = set()
+        with bound_cache(cache) as bound:
+            if bound is not None:
+                held.check()
+                removed = bound.discard_unfinished(
+                    keep=after.entries,
+                    npx_stopped=True,
+                )
+        if removed:
+            # The entries removed had settled: removing them is lintro's own
+            # change to ``_npx`` and starts no new wait. An entry recreated
+            # after this still shows up as an entry.
+            note_own_change(npx_root)
+        if not removed and after.unfinished == before.unfinished:
+            left = ", ".join(str(npx_root / name) for name in after.unfinished)
+            raise NpxIntegrityError(
+                f"lintro could not remove npx's unfinished install {left} "
+                "(no package-lock.json), so lintro did not run the tool and "
+                "its findings are incomplete. Delete it once no npm or npx "
+                "process is running, then run lintro again.",
+            )
+        if waits_cancelled():
+            raise NpxIntegrityError(
+                interrupted_message(
+                    f"lintro's npm cache {npx_root} to settle",
+                    time.monotonic() - started,
+                ),
+            )
+        if time.monotonic() >= deadline:
+            raise NpxIntegrityError(
+                f"lintro's npm cache {npx_root} kept getting unfinished "
+                "installs until the tool's timeout, probably from a process "
+                "that a stopped npx started, so lintro did not run the tool "
+                "and its findings are incomplete. Run lintro again once that "
+                "process has finished, or raise the tool's timeout.",
+            )
+        before = after
+
+
+def child_timeout(cmd: Sequence[str], timeout: float, started: float) -> float:
+    """Return what is left of the tool's timeout for the npx child (#3548).
+
+    Waiting for the install lock, for npm's lock and for the cache to settle
+    all happen inside :func:`npx_shell_safe_command` and count against the
+    tool's timeout, so the child gets only what is left of it, never the
+    whole timeout again. Any other command, which waits for nothing first,
+    gets *timeout* unchanged.
+
+    Args:
+        cmd: Command as lintro built it.
+        timeout: The tool's timeout in seconds.
+        started: :func:`time.monotonic` time before the context was entered.
+
+    Returns:
+        Seconds the child may run.
+
+    Raises:
+        subprocess.TimeoutExpired: Nothing is left; the child is not started
+            and the run is reported as a timeout.
+    """
+    if timeout <= 0 or npx_cache_option(cmd) is None:
+        return timeout
+    left = timeout - (time.monotonic() - started)
+    if left <= 0:
+        raise subprocess.TimeoutExpired(cmd=list(cmd), timeout=timeout)
+    return left
 
 
 def _remaining(deadline: float) -> float:

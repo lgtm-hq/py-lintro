@@ -100,7 +100,7 @@ is_transient_oidc_error() {
 	local output="$1"
 	local marker
 	for marker in "${oidc_flake_markers[@]}"; do
-		if printf '%s' "$output" | grep -qiF -- "$marker"; then
+		if printf '%s' "$output" | grep -iF -- "$marker" >/dev/null; then
 			return 0
 		fi
 	done

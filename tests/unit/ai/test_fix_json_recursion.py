@@ -148,11 +148,12 @@ def _quiet_transcript(diagnostics: list[tuple[str, bool]], content: str) -> str:
     """Assert diagnostics contain neither response content nor traceback noise."""
     transcript = "\n".join(text for text, _ in diagnostics)
     assert_that(content in transcript).is_false()
-    assert_that(transcript).does_not_contain(
-        "private-recursion-payload",
-        "RecursionError",
-        "JSONDecodeError",
-        "Traceback",
+    (
+        assert_that(transcript)
+        .does_not_contain("private-recursion-payload")
+        .does_not_contain("RecursionError")
+        .does_not_contain("JSONDecodeError")
+        .does_not_contain("Traceback")
     )
     assert_that(any(noisy for _, noisy in diagnostics)).is_false()
     return transcript
@@ -234,7 +235,7 @@ def test_fix_decoder_normalizes_recursion_with_ordinary_controls(
                 if shape == "single"
                 else "Invalid JSON in batch AI response for nested.py"
             ),
-        ).does_not_contain(content, "private-recursion-payload")
+        ).does_not_contain(content).does_not_contain("private-recursion-payload")
     assert_that(sys.getrecursionlimit()).is_equal_to(limit)
 
 

@@ -82,7 +82,7 @@ def test_definition_has_version_command(
     svelte_check_plugin = get_plugin("svelte-check")
     version_cmd = svelte_check_plugin.definition.version_command
     assert_that(version_cmd).is_not_none()
-    assert_that(version_cmd).contains("--version")
+    assert_that(version_cmd).is_not_none().contains("--version")
     # Resolution may yield a local path, a PATH binary, or a pinned
     # ``bunx svelte-check@<version>`` spec (#1811); all name the package.
     assert_that(" ".join(version_cmd or [])).contains("svelte-check")

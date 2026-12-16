@@ -23,6 +23,7 @@
   name: lintro check
   description: Run lintro quality checks on the staged files (system lintro).
   entry: lintro check
+  args: ['--']
   language: system
   types: [file]
   require_serial: true
@@ -30,6 +31,7 @@
   name: lintro format
   description: Run lintro auto-formatting on the staged files (system lintro).
   entry: lintro format
+  args: ['--']
   language: system
   types: [file]
   require_serial: true
@@ -40,6 +42,7 @@
     (Python-based tools only). Installs the ``full`` extra so ruff,
     black, mypy, bandit, pydoclint, and yamllint are present.
   entry: lintro check
+  args: ['--']
   language: python
   types: [file]
   require_serial: true
@@ -51,6 +54,7 @@
     (Python-based tools only). Installs the ``full`` extra so the
     Python formatters are present.
   entry: lintro format
+  args: ['--']
   language: python
   types: [file]
   require_serial: true
