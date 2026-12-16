@@ -43,6 +43,7 @@ from lintro.tools.core.npm_package_version import (
     package_json_source,
     package_json_stamp,
 )
+from lintro.utils.planning import planning_session
 from lintro.utils.tool_snapshots import (
     SnapshotProvider,
     register_snapshot_provider,
@@ -1182,6 +1183,13 @@ def probe_all_tools(
         merged = _merge_cache_entries(merged, fresh)
         _memory_caches[cache_file] = merged
 
+    if planning_session() is not None:
+        # Read-only planning keeps what it probed in memory only (#3677).
+        return {
+            name: snap
+            for name in names
+            if (snap := lookup_snapshot(merged, name)) is not None
+        } | diagnostics
     # Filesystem work stays outside the memory lock. Each entry retains its age.
     with _disk_write_lock:
         with _cache_lock:

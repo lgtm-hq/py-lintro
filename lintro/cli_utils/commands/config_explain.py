@@ -2,18 +2,24 @@
 
 The report itself is resolved by :mod:`lintro.cli_utils.config_explain`; this
 module renders it as text or as the versioned JSON documented in
-``docs/configuration.md``.
+``docs/configuration.md``. Every string it prints, and every log line written
+while it runs, has its URLs reduced to scheme and host first: a value lintro
+rejected can still carry credentials.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import shlex
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import PurePath
 from typing import Any
 
 import click
+from loguru import logger
 
 from lintro.cli_utils.config_explain import (
     EXPLAIN_SCHEMA_VERSION,
@@ -23,33 +29,57 @@ from lintro.cli_utils.config_explain import (
 )
 from lintro.exceptions.errors import ConfigurationError
 from lintro.models.core.check_plan import PlannedCommand
+from lintro.models.core.option_source import OptionSource
+from lintro.utils.url_redaction import redact_text
 
 #: Above this many file operands the text output collapses them to a count.
 _FILES_SHOWN = 5
 
 
 def _jsonable(value: object) -> Any:
-    """Convert an option value into JSON's types.
+    """Convert a value into strict JSON's types, with URLs redacted.
 
     Args:
-        value: Option value.
+        value: Option value or report field.
 
     Returns:
-        The value, with tuples and sets as lists and other objects as text.
+        The value with tuples and sets as lists, other objects as text, and
+        non-finite floats as text, which strict JSON cannot hold.
     """
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if value is None or isinstance(value, (bool, int, float)):
         return value
+    if isinstance(value, str):
+        return redact_text(value)
     if isinstance(value, Enum):
         return str(value.value)
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     if isinstance(value, (set, frozenset)):
-        return sorted(_jsonable(item) for item in value)
-    if isinstance(value, dict):
-        return {str(key): _jsonable(item) for key, item in value.items()}
+        return sorted((_jsonable(item) for item in value), key=str)
     if isinstance(value, PurePath):
-        return str(value)
-    return str(value)
+        return redact_text(str(value))
+    return redact_text(str(value))
+
+
+def _source(source: OptionSource) -> dict[str, Any]:
+    """Render an option source.
+
+    Args:
+        source: The source.
+
+    Returns:
+        Its JSON object.
+    """
+    return {
+        "kind": str(source.kind),
+        "file": source.file,
+        "key": source.key,
+        "text": source.describe(),
+    }
 
 
 def report_to_json(report: ExplainReport) -> dict[str, Any]:
@@ -59,55 +89,83 @@ def report_to_json(report: ExplainReport) -> dict[str, Any]:
         report: The resolved report.
 
     Returns:
-        The document, in the schema of :data:`EXPLAIN_SCHEMA_VERSION`.
+        The document, in the schema of :data:`EXPLAIN_SCHEMA_VERSION`, with
+        every string's URLs redacted except the generated config's content,
+        which a replay must write verbatim.
     """
-    return {
-        "schema_version": EXPLAIN_SCHEMA_VERSION,
-        "tool": report.tool,
-        "path": report.path,
-        "config": {
-            "file": report.config_file,
-            "global_file": report.global_config_file,
-            "pyproject": report.pyproject_file,
-        },
-        "selection": {
-            "selected": report.selected,
-            "detail": report.selection_detail,
-        },
-        "options": [
-            {
-                "name": option.name,
-                "value": _jsonable(option.value),
-                "kind": option.kind,
-                "source": {
-                    "kind": str(option.source.kind),
-                    "file": option.source.file,
-                    "key": option.source.key,
-                    "text": option.source.describe(),
-                },
-            }
-            for option in report.options
-        ],
-        "ignored": [dict(item) for item in report.ignored],
-        "native_config": {
-            "status": str(report.native_config.status),
-            "path": report.native_config.path,
-            "detail": report.native_config.detail,
-        },
-        "command": {
-            "status": str(report.command_status),
-            "detail": report.command_detail,
-            "commands": [
+    native = report.native_config
+    generated = native.generated
+    requested = report.requested_config
+    document: dict[str, Any] = _jsonable(
+        {
+            "schema_version": EXPLAIN_SCHEMA_VERSION,
+            "tool": report.tool,
+            "path": report.path,
+            "config": {
+                "file": report.config_file,
+                "global_file": report.global_config_file,
+                "pyproject": report.pyproject_file,
+            },
+            "selection": {
+                "selected": report.selected,
+                "detail": report.selection_detail,
+            },
+            "options": [
                 {
-                    "argv": list(command.argv),
-                    "files": list(command.files),
-                    "cwd": command.cwd,
+                    "name": option.name,
+                    "value": option.value,
+                    "kind": option.kind,
+                    "source": _source(option.source),
                 }
-                for command in report.commands
+                for option in report.options
             ],
-            "notes": list(report.notes),
+            "overridden": [
+                {
+                    "name": item.name,
+                    "value": item.value,
+                    "source": _source(item.source),
+                    "overridden_by": _source(item.overridden_by),
+                }
+                for item in report.overridden
+            ],
+            "ignored": [dict(item) for item in report.ignored],
+            "native_config": {
+                "status": str(native.status),
+                "path": native.path,
+                "detail": native.detail,
+                "requested": (
+                    {
+                        "option": requested.option,
+                        "value": requested.value,
+                        "source": _source(requested.source),
+                    }
+                    if requested is not None
+                    else None
+                ),
+                "generated": (
+                    {"placeholder": generated.placeholder, "suffix": generated.suffix}
+                    if generated is not None
+                    else None
+                ),
+            },
+            "command": {
+                "status": str(report.command_status),
+                "detail": report.command_detail,
+                "commands": [
+                    {
+                        "argv": list(command.argv),
+                        "files": list(command.files),
+                        "cwd": command.cwd,
+                    }
+                    for command in report.commands
+                ],
+                "notes": list(report.notes),
+            },
         },
-    }
+    )
+    if generated is not None:
+        document["native_config"]["generated"]["content"] = generated.content
+    return document
 
 
 def _shown_argv(command: PlannedCommand) -> str:
@@ -132,6 +190,72 @@ def _shown_argv(command: PlannedCommand) -> str:
     return shlex.join(argv)
 
 
+def _option_lines(report: ExplainReport) -> list[str]:
+    """Render the effective and overridden options.
+
+    Args:
+        report: The resolved report.
+
+    Returns:
+        The lines to print.
+    """
+    lines = ["", "Effective options:"]
+    for option in report.options:
+        kind = f" [{option.kind}]" if option.kind else ""
+        value = json.dumps(_jsonable(option.value), allow_nan=False)
+        lines.append(f"  {option.name} = {value}{kind}  <- {option.source.describe()}")
+    if report.overridden:
+        lines += ["", "Overridden requests:"]
+        lines += [
+            f"  {item.name} = {json.dumps(_jsonable(item.value), allow_nan=False)} "
+            f"({item.source.describe()}), overridden by "
+            f"{item.overridden_by.describe()}"
+            for item in report.overridden
+        ]
+    lines += ["", "Ignored keys:"]
+    lines += [
+        f"  {item.get('location', '')}: {item.get('message', '')}"
+        for item in report.ignored
+    ] or ["  none"]
+    return lines
+
+
+def _native_lines(report: ExplainReport) -> list[str]:
+    """Render the native config section.
+
+    Args:
+        report: The resolved report.
+
+    Returns:
+        The lines to print.
+    """
+    native = report.native_config
+    lines = ["", f"Native config: {native.status}"]
+    if native.path:
+        lines.append(f"  file: {native.path}")
+    lines.append(f"  {native.detail}")
+    requested = report.requested_config
+    if requested is not None:
+        lines.append(
+            (
+                f"  requested by {requested.option} = "
+                f"{json.dumps(_jsonable(requested.value), allow_nan=False)} "
+                f"({requested.source.describe()}); not confirmed by a command line"
+                if native.status == "unresolved"
+                else f"  requested by {requested.option} "
+                f"({requested.source.describe()})"
+            ),
+        )
+    if native.generated is not None:
+        lines.append(
+            f"  a run writes this to a temporary *{native.generated.suffix} file "
+            f"and passes its path where the command shows "
+            f"{native.generated.placeholder}:",
+        )
+        lines += [f"    {line}" for line in native.generated.content.splitlines()]
+    return lines
+
+
 def _text_lines(report: ExplainReport) -> list[str]:
     """Render a report for people.
 
@@ -139,7 +263,7 @@ def _text_lines(report: ExplainReport) -> list[str]:
         report: The resolved report.
 
     Returns:
-        The lines to print.
+        The lines to print, URLs redacted outside the generated config.
     """
     lines = [
         f"{report.tool}: as `lintro check {report.path}` applies it",
@@ -151,31 +275,40 @@ def _text_lines(report: ExplainReport) -> list[str]:
         lines.append(f"[tool.lintro] read from: {report.pyproject_file}")
     if not report.selected:
         lines.append(f"Selection: {report.selection_detail}")
-    lines += ["", "Effective options:"]
-    for option in report.options:
-        kind = f" [{option.kind}]" if option.kind else ""
-        lines.append(
-            f"  {option.name} = {json.dumps(_jsonable(option.value))}{kind}"
-            f"  <- {option.source.describe()}",
-        )
-    lines += ["", "Ignored keys:"]
-    lines += [
-        f"  {item.get('location', '')}: {item.get('message', '')}"
-        for item in report.ignored
-    ] or ["  none"]
-    native = report.native_config
-    lines += ["", f"Native config: {native.status}"]
-    if native.path:
-        lines.append(f"  file: {native.path}")
-    lines.append(f"  {native.detail}")
-    lines += ["", f"Command line: {report.command_status}"]
+    lines += _option_lines(report)
+    lines = [redact_text(line) for line in lines]
+    lines += _native_lines(report)
+    tail = ["", f"Command line: {report.command_status}"]
     if report.command_detail:
-        lines.append(f"  {report.command_detail}")
+        tail.append(f"  {report.command_detail}")
     for command in report.commands:
-        lines.append(f"  cwd: {command.cwd}")
-        lines.append(f"  {_shown_argv(command)}")
-    lines += [f"  note: {note}" for note in report.notes]
-    return lines
+        tail.append(f"  cwd: {command.cwd}")
+        tail.append(f"  {_shown_argv(command)}")
+    tail += [f"  note: {note}" for note in report.notes]
+    return lines + [redact_text(line) for line in tail]
+
+
+def _scrub_record(record: Any) -> None:
+    """Reduce the URLs in a log record's message.
+
+    Args:
+        record: Loguru record, changed in place.
+    """
+    record["message"] = redact_text(record["message"])
+
+
+@contextmanager
+def _redacted_logs() -> Iterator[None]:
+    """Redact URLs in every log line written while explaining.
+
+    Yields:
+        None: Control, with the redacting patcher installed.
+    """
+    logger.configure(patcher=_scrub_record)
+    try:
+        yield
+    finally:
+        logger.configure(patcher=lambda _record: None)
 
 
 @click.command("explain")
@@ -219,9 +352,10 @@ def config_explain_command(
 
     Reports the lintro config file in use; every effective option of the
     tool with its value and source (command line, a .lintro-config.yaml key,
-    [tool.lintro] in pyproject.toml, or the plugin default); the keys the run
-    ignores and why; the native config file the tool loads, or that the tool
-    discovers it itself; and the command line the check runs.
+    [tool.lintro] in pyproject.toml, or the plugin default); requests that
+    lost to another setting; the keys the run ignores and why; the native
+    config file the tool loads, or that the tool discovers it itself; and the
+    command lines the check runs. It runs no tool and writes no file.
 
     \u000c
 
@@ -236,12 +370,13 @@ def config_explain_command(
         SystemExit: With code 1 when the tool or its configuration cannot be
             explained.
     """
-    try:
-        report = explain_tool(tool, path=target, tool_options=tool_options)
-    except (ExplainError, ConfigurationError) as exc:
-        click.echo(f"Error: {exc}", err=True)
-        raise SystemExit(1) from exc
+    with _redacted_logs():
+        try:
+            report = explain_tool(tool, path=target, tool_options=tool_options)
+        except (ExplainError, ConfigurationError) as exc:
+            click.echo(f"Error: {redact_text(str(exc))}", err=True)
+            raise SystemExit(1) from exc
     if json_output or output.lower() == "json":
-        click.echo(json.dumps(report_to_json(report), indent=2))
+        click.echo(json.dumps(report_to_json(report), indent=2, allow_nan=False))
         return
     click.echo("\n".join(_text_lines(report)))

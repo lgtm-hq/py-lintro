@@ -45,6 +45,7 @@ from lintro.tools.semgrep.batching import (
     BatchRun,
     confirmed_scanned,
     run_batches,
+    split_batches,
     summarize_batches,
 )
 from lintro.tools.semgrep.rule_source import (
@@ -852,20 +853,18 @@ class SemgrepPlugin(BaseToolPlugin):
         plan = self._plan_scan(paths)
         if isinstance(plan, ToolResult):
             return plan
-        files = tuple(plan.sized.rel_files)
+        # The same split run_batches makes: one command per batch.
+        batches = split_batches(plan.sized.rel_files, plan.prefix)
         return CheckPlan(
-            commands=(
+            commands=tuple(
                 PlannedCommand(
-                    argv=(*plan.prefix, *files),
-                    files=files,
+                    argv=(*plan.prefix, *batch),
+                    files=tuple(batch),
                     cwd=plan.prepared.cwd,
-                ),
+                )
+                for batch in batches
             ),
-            native_config=semgrep_native_config(plan.source),
-            notes=(
-                "lintro may split the files across several Semgrep "
-                "invocations; each one gets the same flags.",
-            ),
+            native_config=semgrep_native_config(plan.source, plan.prepared.cwd),
         )
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:

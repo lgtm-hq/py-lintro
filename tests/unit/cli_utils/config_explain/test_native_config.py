@@ -1,8 +1,8 @@
 """``lintro config explain`` reports the native config only as far as it knows it.
 
-A file is named only when lintro passes it to the tool. When the tool finds
-its own config, possibly per file, the report says so and names no file
-(#3677).
+A file is named only when lintro passes it to the tool on a command line it
+built. When the tool finds its own config, possibly per file, or when no
+command line was built, the report says so and names no file (#3677).
 """
 
 from __future__ import annotations
@@ -38,6 +38,17 @@ PY_FILE = {"src/app.py": "VALUE = 1\n"}
             "rules/mine.yml",
             id="semgrep-config-option",
         ),
+        pytest.param(
+            "semgrep",
+            {
+                ".lintro-config.yaml": (
+                    "tools:\n  semgrep:\n    rule_packs: [python/none-coercion]\n"
+                ),
+            },
+            "selected",
+            "none-coercion.yaml",
+            id="semgrep-packs-only",
+        ),
         pytest.param("semgrep", {}, "none", None, id="semgrep-registry-default"),
         pytest.param(
             "ruff",
@@ -46,18 +57,10 @@ PY_FILE = {"src/app.py": "VALUE = 1\n"}
             None,
             id="ruff",
         ),
-        pytest.param(
-            "yamllint",
-            {".lintro-config.yaml": "tools:\n  yamllint:\n    config_file: lint.yml\n"},
-            "selected",
-            "lint.yml",
-            id="selector-without-plan",
-        ),
-        pytest.param("yamllint", {}, "tool-discovery", None, id="no-selector-set"),
     ],
 )
 @pytest.mark.usefixtures("no_version_gate")
-def test_native_config_is_named_only_when_known(
+def test_native_config_follows_the_command_line(
     project: Callable[[dict[str, str]], Path],
     cli_runner: CliRunner,
     tool: str,
@@ -65,7 +68,7 @@ def test_native_config_is_named_only_when_known(
     status: str,
     path: str | None,
 ) -> None:
-    """The report names the file the tool loads, or says lintro does not know.
+    """The status and file come from the ``--config`` the plan passes.
 
     Args:
         project: Fixture project writer.
@@ -73,17 +76,110 @@ def test_native_config_is_named_only_when_known(
         tool: Tool to explain.
         files: Project files besides the Python source.
         status: Expected native config status.
-        path: Expected file, or None.
+        path: Expected end of the file entry, or None.
     """
-    project({**PY_FILE, "src/conf.yaml": "a: 1\n", **files})
+    project({**PY_FILE, **files})
 
-    native = explain(cli_runner, tool, "--path", "src")["native_config"]
+    document = explain(cli_runner, tool, "--path", "src")
 
+    native = document["native_config"]
+    assert_that(document["command"]["status"]).is_equal_to("resolved")
     assert_that(native["status"]).is_equal_to(status)
     if path is None:
         assert_that(native["path"]).is_none()
     else:
+        argv = document["command"]["commands"][0]["argv"]
         assert_that(native["path"]).ends_with(path)
+        assert_that(argv[argv.index("--config") + 1]).ends_with(path)
+
+
+@pytest.mark.parametrize(
+    ("tool", "files", "args", "requested"),
+    [
+        pytest.param(
+            "yamllint",
+            {".lintro-config.yaml": "tools:\n  yamllint:\n    config_file: lint.yml\n"},
+            (),
+            ("config_file", "lint.yml", "tools.yamllint.config_file"),
+            id="not-exposed-with-selector",
+        ),
+        pytest.param("yamllint", {}, (), None, id="not-exposed"),
+        pytest.param(
+            "trufflehog",
+            {},
+            ("--tool-options", "trufflehog:config=missing.yaml"),
+            ("config", "missing.yaml", "--tool-options trufflehog:config"),
+            id="missing-requested-file",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("no_version_gate")
+def test_no_command_line_confirms_no_config(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    tool: str,
+    files: dict[str, str],
+    args: tuple[str, ...],
+    requested: tuple[str, str, str] | None,
+) -> None:
+    """Without a built command line, a selector is a request, not a file.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        tool: Tool to explain.
+        files: Project files besides the Python source.
+        args: Further explain arguments.
+        requested: Expected selector option, value and source key, or None.
+    """
+    project({**PY_FILE, "src/conf.yaml": "a: 1\n", **files})
+
+    native = explain(cli_runner, tool, "--path", "src", *args)["native_config"]
+
+    assert_that(native["status"]).is_equal_to("unresolved")
+    assert_that(native["path"]).is_none()
+    if requested is None:
+        assert_that(native["requested"]).is_none()
+    else:
+        option, value, key = requested
+        assert_that(native["requested"]).contains_entry(
+            {"option": option},
+            {"value": value},
+        )
+        assert_that(native["requested"]["source"]["key"]).is_equal_to(key)
+
+
+@pytest.mark.usefixtures("no_version_gate")
+def test_skipped_check_keeps_its_reason_and_claims_no_config(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+) -> None:
+    """A Semgrep scan of a symlink alone says why it is skipped.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+    """
+    root = project(
+        {
+            "src/real.py": "VALUE = 1\n",
+            ".lintro-config.yaml": "tools:\n  semgrep:\n    config: rules.yml\n",
+        },
+    )
+    (root / "src" / "link.py").symlink_to("real.py")
+
+    document = explain(cli_runner, "semgrep", "--path", "src/link.py")
+
+    command = document["command"]
+    assert_that(command["status"]).is_equal_to("not-run")
+    assert_that(command["detail"]).contains(
+        "semgrep refuses a symbolic link",
+        "link.py",
+    )
+    assert_that(document["native_config"]["status"]).is_equal_to("unresolved")
+    assert_that(document["native_config"]["requested"]["value"]).is_equal_to(
+        "rules.yml",
+    )
 
 
 @pytest.mark.usefixtures("no_version_gate")
@@ -120,11 +216,11 @@ def test_prettier_config_found_by_lintro_is_not_claimed(
 
 
 @pytest.mark.usefixtures("no_version_gate")
-def test_prettier_generated_defaults_file_is_the_one_on_the_command_line(
+def test_prettier_generated_config_is_shown_not_written(
     project: Callable[[dict[str, str]], Path],
     cli_runner: CliRunner,
 ) -> None:
-    """With no Prettier config, the file lintro writes and passes is named.
+    """The generated config is reported as content and an argv placeholder.
 
     Args:
         project: Fixture project writer.
@@ -140,11 +236,14 @@ def test_prettier_generated_defaults_file_is_the_one_on_the_command_line(
     document = explain(cli_runner, "prettier", "--path", "docs")
 
     native = document["native_config"]
+    generated = native["generated"]
     argv = document["command"]["commands"][0]["argv"]
     assert_that(native["status"]).is_equal_to("generated")
-    assert_that(argv[argv.index("--config") + 1]).is_equal_to(native["path"])
-    written = json.loads(Path(native["path"]).read_text(encoding="utf-8"))
-    assert_that(written).contains_entry({"printWidth": 70})
+    assert_that(native["path"]).is_none()
+    assert_that(argv[argv.index("--config") + 1]).is_equal_to(generated["placeholder"])
+    assert_that(generated["suffix"]).is_equal_to(".json")
+    assert_that(json.loads(generated["content"])).contains_entry({"printWidth": 70})
+    assert_that(Path(generated["placeholder"]).exists()).is_false()
 
 
 @pytest.mark.usefixtures("no_version_gate")
@@ -172,3 +271,55 @@ def test_semgrep_config_option_names_its_source(
         ("lintro-config", "tools.semgrep.config"),
     )
     assert_that(argv[argv.index("--config") + 1]).ends_with("rules/mine.yml")
+
+
+@pytest.mark.parametrize(
+    ("files", "status", "isolated"),
+    [
+        pytest.param(
+            # Ruff alone, so no Black decision turns its format check off.
+            {".lintro-config.yaml": "execution:\n  enabled_tools: [ruff]\n"},
+            "tool-discovery",
+            [True, False],
+            id="format-check-not-isolated",
+        ),
+        pytest.param(
+            {
+                ".lintro-config.yaml": (
+                    "execution:\n  enabled_tools: [ruff]\n"
+                    "tools:\n  ruff:\n    format_check: false\n"
+                ),
+            },
+            "none",
+            [True],
+            id="lint-only-isolated",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("no_version_gate")
+def test_ruff_isolation_counts_every_command(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, str],
+    status: str,
+    isolated: list[bool],
+) -> None:
+    """Ruff reads no config only when every command it runs is isolated.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        monkeypatch: Sets lintro's test mode, which isolates the lint command.
+        files: Project files besides the Python source.
+        status: Expected native config status.
+        isolated: Whether each planned command passes ``--isolated``.
+    """
+    monkeypatch.setenv("LINTRO_TEST_MODE", "1")
+    project({**PY_FILE, **files})
+
+    document = explain(cli_runner, "ruff", "--path", "src")
+
+    commands = document["command"]["commands"]
+    assert_that(["--isolated" in c["argv"] for c in commands]).is_equal_to(isolated)
+    assert_that(document["native_config"]["status"]).is_equal_to(status)

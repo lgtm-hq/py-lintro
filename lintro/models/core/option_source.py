@@ -68,13 +68,31 @@ class OptionProvenance:
         project_path: The project config file selected for the run.
         global_path: The user-level ``.lintro-config.yaml``, if loaded.
         toml_path: The ``pyproject.toml`` whose ``[tool.lintro]`` applies.
+        global_keys: Dotted YAML leaves the user-level file supplied and the
+            project file did not override, as the loader tracked them.
+        auto_install_origin: What decided the run-wide auto-install setting.
         sources: Option name to the source of its effective value.
     """
 
     project_path: str | None = None
     global_path: str | None = None
     toml_path: str | None = None
+    global_keys: frozenset[str] = frozenset()
+    auto_install_origin: str | None = None
     sources: dict[str, OptionSource] = field(default_factory=dict)
+
+    def is_global_leaf(self, tool: str, key: str) -> bool:
+        """Tell whether the user-level file supplied ``tools.<tool>.<key>``.
+
+        Args:
+            tool: Tool name, in either spelling.
+            key: Key under the tool's block.
+
+        Returns:
+            True when the loader credits the leaf to the user-level file.
+        """
+        spellings = {tool, tool.replace("-", "_"), tool.replace("_", "-")}
+        return any(f"tools.{name}.{key}" in self.global_keys for name in spellings)
 
     def record(self, key: str, source: OptionSource) -> None:
         """Record the source of a value that was just applied.
@@ -85,28 +103,45 @@ class OptionProvenance:
         """
         self.sources[key] = source
 
-    def record_yaml(self, tool: str, key: str, *, is_global: bool) -> None:
+    def record_yaml(
+        self,
+        tool: str,
+        key: str,
+        *,
+        is_global: bool | None = None,
+    ) -> None:
         """Record a value applied from a ``tools.<name>`` key.
 
         Args:
             tool: Registered tool name.
             key: Option name under ``tools.<name>``.
-            is_global: Whether the user-level file supplied it.
+            is_global: Whether the user-level file supplied it; None looks
+                the leaf up in :attr:`global_keys`.
         """
+        if is_global is None:
+            is_global = self.is_global_leaf(tool, key)
         path = self.global_path if is_global else self.project_path
         self.record(
             key,
             OptionSource(_yaml_kind(path), file=path, key=f"tools.{tool}.{key}"),
         )
 
-    def record_toml(self, tool: str, key: str, *, table: bool = True) -> None:
+    def record_toml(
+        self,
+        tool: str,
+        key: str,
+        *,
+        table: bool = True,
+        spelled: str | None = None,
+    ) -> None:
         """Record a value applied from ``[tool.lintro]``.
 
         Args:
             tool: Registered tool name.
-            key: Option name in the table.
+            key: Option name the value was applied as.
             table: Whether the per-tool table, not ``[tool.lintro]`` itself,
                 held the key.
+            spelled: The key as written in the file, when it differs.
         """
         where = f"[tool.lintro.{tool}]" if table else "[tool.lintro]"
         self.record(
@@ -114,7 +149,7 @@ class OptionProvenance:
             OptionSource(
                 OptionSourceKind.PYPROJECT,
                 file=self.toml_path,
-                key=f"{where} {key}",
+                key=f"{where} {spelled or key}",
             ),
         )
 

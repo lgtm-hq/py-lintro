@@ -4,16 +4,20 @@ Nothing here re-implements how a run configures a tool. The report is built
 by calling the run's own functions in the run's order:
 
 1. ``get_config`` loads the configuration, as ``lintro check`` does.
-2. ``get_tools_to_run`` decides whether a default run selects the tool and
-   which other tools run beside it (Ruff's formatting depends on Black).
-3. ``resolve_run_formatting`` and ``resolve_auto_install`` decide the run-wide
-   settings the executor passes on.
-4. ``configure_tool_for_execution`` builds the configured plugin copy. It is
+2. ``get_tools_to_run`` decides whether a default run selects the tool; a
+   tool it leaves out goes through the same function as ``--tools <tool>``.
+3. ``merge_private_tool_options`` filters ``--tool-options`` as a run does.
+4. ``resolve_run_formatting`` and ``auto_install_resolution`` decide the
+   run-wide settings the executor passes on.
+5. ``configure_tool_for_execution`` builds the configured plugin copy. It is
    handed an :class:`OptionProvenance`, which every layer of that function
    fills in with the source of the value it applied.
-5. ``tool_option_diagnostics`` lists the keys the run ignores, with reasons.
-6. The plugin's ``plan_check`` builds the command lines from the same code its
+6. ``tool_option_diagnostics`` lists the keys the run ignores, with reasons.
+7. The plugin's ``plan_check`` builds the command lines from the same code its
    ``check`` runs.
+
+Steps 4 to 7 run inside :func:`read_only_planning`, so explaining a tool runs
+no tool and writes no file.
 """
 
 from __future__ import annotations
@@ -22,62 +26,49 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from lintro.cli_utils.config_explain_options import (
+    ExplainedOption,
+    OverriddenOption,
+    RequestedConfig,
+    explained_options,
+    requested_config,
+)
 from lintro.config import LintroConfig, get_config
 from lintro.enums.action import Action
 from lintro.enums.explain_command_status import ExplainCommandStatus
 from lintro.enums.native_config_status import NativeConfigStatus
-from lintro.enums.option_source_kind import OptionSourceKind
 from lintro.enums.tool_name import ToolName
 from lintro.enums.validation_code import ValidationCode
-from lintro.models.core.check_plan import (
-    CheckPlan,
-    NativeConfig,
-    PlannedCommand,
-    tool_discovery,
-)
-from lintro.models.core.option_source import OptionProvenance, OptionSource
+from lintro.models.core.check_plan import CheckPlan, NativeConfig, PlannedCommand
+from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.tools import tool_manager
 from lintro.utils.config import _find_pyproject
 from lintro.utils.execution.tool_configuration import (
+    _ordered_tool_keys,
     configure_tool_for_execution,
     get_tools_to_run,
     registered_tool_name,
     resolve_run_formatting,
     tool_option_diagnostics,
 )
-from lintro.utils.run_options import CONFIG_SELECTORS
-from lintro.utils.tool_executor import resolve_auto_install
-from lintro.utils.tool_options import parse_tool_options
+from lintro.utils.planning import read_only_planning
+from lintro.utils.tool_executor import auto_install_resolution
+from lintro.utils.tool_options import merge_private_tool_options, parse_tool_options
 from lintro.utils.unified_config import UnifiedConfigManager
-from lintro.utils.url_redaction import display_url, redact_argv
+from lintro.utils.url_redaction import redact_argv, redact_text
 
 #: Bumped only when a field is removed, renamed or changes meaning. New
 #: fields may be added without a bump.
 EXPLAIN_SCHEMA_VERSION = 1
 
+#: Code of a ``--tool-options`` key ``lintro check`` drops as reserved.
+RESERVED_OPTION_CODE = "reserved_option"
+
 
 class ExplainError(Exception):
     """The tool or its configuration cannot be explained."""
-
-
-@dataclass(frozen=True)
-class ExplainedOption:
-    """One effective option of the configured tool.
-
-    Attributes:
-        name: Plugin option name.
-        value: Value in force, with URLs reduced to scheme and host.
-        kind: ``run``, ``rule`` or ``rule-without-native-home`` from the
-            plugin's classification, or None for an unclassified key.
-        source: Where the value came from.
-    """
-
-    name: str
-    value: object
-    kind: str | None
-    source: OptionSource
 
 
 @dataclass(frozen=True)
@@ -94,12 +85,14 @@ class ExplainReport:
         selected: Whether a default ``lintro check`` run selects the tool.
         selection_detail: Why not, when it does not.
         options: Effective options, sorted by name.
+        overridden: Requested values the tool does not get, and what won.
         ignored: Keys the run does not apply, as run diagnostics.
-        native_config: The native config the tool loads.
+        native_config: The native config the tool loads, as far as confirmed.
+        requested_config: The config file a selector option asks for.
         command_status: Whether ``commands`` holds the real argv.
         command_detail: Why not, when it does not.
         commands: Command lines the check runs, URLs redacted.
-        notes: Further facts from the plugin's plan.
+        notes: Further facts about the plan.
     """
 
     tool: str
@@ -110,28 +103,14 @@ class ExplainReport:
     selected: bool
     selection_detail: str | None
     options: tuple[ExplainedOption, ...]
+    overridden: tuple[OverriddenOption, ...]
     ignored: tuple[Mapping[str, str], ...]
     native_config: NativeConfig
+    requested_config: RequestedConfig | None
     command_status: ExplainCommandStatus
     command_detail: str | None
     commands: tuple[PlannedCommand, ...]
     notes: tuple[str, ...]
-
-
-def _redact(value: object) -> object:
-    """Reduce URLs in an option value to scheme and host.
-
-    Args:
-        value: Option value.
-
-    Returns:
-        The value with every URL string shortened, as the run's logs show it.
-    """
-    if isinstance(value, str):
-        return display_url(value)
-    if isinstance(value, (list, tuple)):
-        return [_redact(item) for item in value]
-    return value
 
 
 def _selection(
@@ -139,7 +118,7 @@ def _selection(
     config: LintroConfig,
     path: str,
 ) -> tuple[bool, str | None, set[str]]:
-    """Decide whether a default ``lintro check <path>`` run selects the tool.
+    """Select tools as ``lintro check <path>`` would.
 
     Args:
         name: Registered tool name.
@@ -147,111 +126,43 @@ def _selection(
         path: Scan root.
 
     Returns:
-        Whether it is selected, why not, and the tools selected beside it.
-        A tool a default run leaves out is explained as ``--tools <name>``
-        would run it.
+        Whether a default run selects the tool, why not, and the tools the
+        explained run selects: the default run's, or ``--tools <name>``'s
+        when the default run leaves the tool out.
+
+    Raises:
+        ExplainError: When ``--tools <name>`` itself is rejected.
     """
-    result = get_tools_to_run(
+    default = get_tools_to_run(
         None,
         Action.CHECK,
         lintro_config=config,
         scan_roots=[path],
     )
-    selected = set(result.to_run)
-    if name in selected:
-        return True, None, selected
-    reason = next((s.reason for s in result.skipped if s.name == name), None)
-    if reason is None and name in result.not_in_allowlist:
+    if name in default.to_run:
+        return True, None, set(default.to_run)
+    reason = next((s.reason for s in default.skipped if s.name == name), None)
+    if reason is None and name in default.not_in_allowlist:
         reason = "not listed in execution.enabled_tools"
-    detail = (
-        f"a default run leaves it out ({reason or 'not selected'}); explained "
-        f"as `lintro check --tools {name}` would run it"
-    )
-    return False, detail, selected | {name}
-
-
-def _option_source(
-    tool: BaseToolPlugin,
-    key: str,
-    value: object,
-    provenance: OptionProvenance,
-) -> OptionSource:
-    """Find the source of one effective option.
-
-    Args:
-        tool: Configured plugin.
-        key: Option name.
-        value: Value in force.
-        provenance: Sources recorded while configuring.
-
-    Returns:
-        The recorded source; the plugin default when nothing set the key.
-    """
-    recorded = provenance.sources.get(key)
-    if recorded is not None:
-        return recorded
-    defaults = tool.definition.default_options
-    if key in defaults and defaults[key] == value:
-        return OptionSource(OptionSourceKind.PLUGIN_DEFAULT)
-    return OptionSource(
-        OptionSourceKind.RUN,
-        key="set by the plugin while applying other options",
-    )
-
-
-def _options(
-    tool: BaseToolPlugin,
-    provenance: OptionProvenance,
-) -> tuple[ExplainedOption, ...]:
-    """List the configured plugin's effective options with their sources.
-
-    Args:
-        tool: Configured plugin.
-        provenance: Sources recorded while configuring.
-
-    Returns:
-        One entry per public option, sorted by name.
-    """
-    kinds = getattr(tool.definition, "option_kinds", None) or {}
-    explained = []
-    for key in sorted(tool.options):
-        if key.startswith("_"):
-            continue
-        value = tool.options[key]
-        spec = kinds.get(key)
-        explained.append(
-            ExplainedOption(
-                name=key,
-                value=_redact(value),
-                kind=str(spec.kind) if spec is not None else None,
-                source=_option_source(tool, key, value, provenance),
-            ),
+    try:
+        explicit = get_tools_to_run(
+            name,
+            Action.CHECK,
+            lintro_config=config,
+            scan_roots=[path],
         )
-    return tuple(explained)
-
-
-def _selector_native_config(tool: BaseToolPlugin) -> NativeConfig:
-    """Describe the native config for a plugin that exposes no plan.
-
-    Args:
-        tool: Configured plugin.
-
-    Returns:
-        ``selected`` when the plugin's config selector option is set to a
-        file; otherwise ``tool-discovery``. Nothing else is claimed.
-    """
-    name = tool.definition.name
-    selector = CONFIG_SELECTORS.get(name)
-    if selector is not None:
-        value = tool.options.get(selector)
-        default = tool.definition.default_options.get(selector)
-        if isinstance(value, str) and value and value != default:
-            return NativeConfig(
-                NativeConfigStatus.SELECTED,
-                path=display_url(value),
-                detail=f"Set by the {name} {selector} option.",
-            )
-    return tool_discovery(name)
+    except ValueError as exc:
+        raise ExplainError(str(exc)) from exc
+    left_out = f"a default run leaves it out ({reason or 'not selected'})"
+    if name in explicit.to_run:
+        detail = f"{left_out}; explained as `lintro check --tools {name}` runs it"
+        return False, detail, set(explicit.to_run)
+    skipped = next((s.reason for s in explicit.skipped if s.name == name), None)
+    detail = (
+        f"{left_out}, and `lintro check --tools {name}` skips it too "
+        f"({skipped or 'not selected'}); explained as configured"
+    )
+    return False, detail, {name}
 
 
 def _plan(
@@ -267,24 +178,56 @@ def _plan(
     Returns:
         The status, why there is no plan when there is none, and the plan.
     """
+    name = tool.definition.name
     try:
         plan = tool.plan_check([path])
-    except (ValueError, TypeError, FileNotFoundError) as exc:
+    except (ValueError, TypeError, OSError) as exc:
         return ExplainCommandStatus.NOT_RUN, f"the check would fail: {exc}", None
     if plan is None:
         detail = (
-            f"lintro does not expose {tool.definition.name}'s command line yet; "
-            f"`lintro check --tools {tool.definition.name} --debug` logs it"
+            f"lintro does not expose {name}'s command line yet; "
+            f"`lintro check --tools {name} --debug` logs it"
         )
         return ExplainCommandStatus.NOT_EXPOSED, detail, None
     if isinstance(plan, ToolResult):
-        reason = (plan.output or "").strip() or "the check would not run the tool"
+        reason = (
+            plan.skip_reason
+            or (plan.output or "").strip()
+            or "the check would not run the tool"
+        )
         return ExplainCommandStatus.NOT_RUN, reason, None
     return ExplainCommandStatus.RESOLVED, None, plan
 
 
+def _native_config(
+    plan: CheckPlan | None,
+    status: ExplainCommandStatus,
+) -> NativeConfig:
+    """Report the native config, confirmed only by a resolved plan.
+
+    Args:
+        plan: The plugin's plan, if any.
+        status: The command status; ``command.detail`` gives its reason.
+
+    Returns:
+        The plan's own entry, or ``unresolved`` with the reason.
+    """
+    if plan is not None:
+        return plan.native_config
+    why = "the check would not run the tool"
+    if status is ExplainCommandStatus.NOT_EXPOSED:
+        why = "the plugin does not expose its command line"
+    return NativeConfig(
+        NativeConfigStatus.UNRESOLVED,
+        detail=(
+            f"Lintro built no command line for this run ({why}), so it has "
+            "not confirmed which config the tool loads."
+        ),
+    )
+
+
 def _redacted_commands(plan: CheckPlan | None) -> tuple[PlannedCommand, ...]:
-    """Redact credentials in rule URLs before the commands are shown.
+    """Redact credentials in URLs before the commands are shown.
 
     Args:
         plan: The plugin's plan, if any.
@@ -297,7 +240,7 @@ def _redacted_commands(plan: CheckPlan | None) -> tuple[PlannedCommand, ...]:
     return tuple(
         PlannedCommand(
             argv=tuple(redact_argv(command.argv)),
-            files=command.files,
+            files=tuple(redact_argv(command.files)),
             cwd=command.cwd,
         )
         for command in plan.commands
@@ -317,7 +260,7 @@ def _configure(
         name: Registered tool name.
         config: Loaded configuration.
         path: Path the check runs on.
-        overrides: Parsed ``--tool-options``.
+        overrides: Filtered ``--tool-options``.
         selected: Tools the run selects.
 
     Returns:
@@ -327,18 +270,18 @@ def _configure(
         ExplainError: When the run would reject the configuration.
     """
     toml_path = config._toml_path or _find_pyproject()
+    auto_install, origin = auto_install_resolution(
+        False,
+        config.execution.auto_install_deps,
+    )
     provenance = OptionProvenance(
         project_path=config.config_path,
         global_path=config.global_config_path,
         toml_path=str(toml_path) if toml_path else None,
+        global_keys=frozenset(config.global_contributed_keys),
+        auto_install_origin=origin,
     )
     manager = UnifiedConfigManager()
-    run_settings: dict[str, object] = {
-        "exclude": None,
-        "include_venv": False,
-        "incremental": False,
-        "diff_base": None,
-    }
     try:
         decision = (
             resolve_run_formatting(
@@ -348,7 +291,10 @@ def _configure(
                 config_manager=manager,
                 lintro_config=config,
                 tool_option_dict=overrides,
-                **run_settings,
+                exclude=None,
+                include_venv=False,
+                incremental=False,
+                diff_base=None,
             )
             if name == ToolName.RUFF.value
             else None
@@ -363,10 +309,7 @@ def _configure(
             incremental=False,
             action=Action.CHECK,
             selected_tools=selected,
-            auto_install=resolve_auto_install(
-                False,
-                config.execution.auto_install_deps,
-            ),
+            auto_install=auto_install,
             lintro_config=config,
             paths=[path],
             formatting_decision=decision,
@@ -377,6 +320,31 @@ def _configure(
             f"{name}: the run rejects this configuration: {exc}",
         ) from exc
     return tool, provenance
+
+
+def _reserved(name: str, dropped: list[str]) -> tuple[dict[str, str], ...]:
+    """Report the ``--tool-options`` keys a run drops as reserved.
+
+    Args:
+        name: Registered tool name.
+        dropped: ``tool:option`` pairs ``merge_private_tool_options`` dropped.
+
+    Returns:
+        One diagnostic per pair for this tool.
+    """
+    aliases = set(_ordered_tool_keys(name))
+    return tuple(
+        {
+            "code": RESERVED_OPTION_CODE,
+            "location": f"--tool-options {pair}",
+            "message": (
+                "reserved for lintro's internal use; lintro check drops it and "
+                "warns 'Ignoring reserved internal tool option'"
+            ),
+        }
+        for pair in dropped
+        if pair.split(":", 1)[0].lower() in aliases
+    )
 
 
 def explain_tool(
@@ -404,15 +372,23 @@ def explain_tool(
     if not Path(path).exists():
         raise ExplainError(f"path does not exist: {path}")
     config = get_config(reload=True)
-    overrides = parse_tool_options(tool_options)
-    is_selected, selection_detail, selected = _selection(name, config, path)
-    tool, provenance = _configure(name, config, path, overrides, selected)
-    ignored = tuple(
-        finding
-        for finding in tool_option_diagnostics(config, [name], overrides, explicit=True)
-        if finding.get("code") != ValidationCode.OVERRIDDEN_OPTION
+    overrides, dropped = merge_private_tool_options(
+        parse_tool_options(tool_options),
+        None,
     )
-    status, detail, plan = _plan(tool, path)
+    is_selected, selection_detail, selected = _selection(name, config, path)
+    with read_only_planning():
+        tool, provenance = _configure(name, config, path, overrides, selected)
+        status, detail, plan = _plan(tool, path)
+    options, overridden, rejected = explained_options(tool, provenance, config)
+    diagnostics = tool_option_diagnostics(config, [name], overrides, explicit=True)
+    notes = plan.notes if plan is not None else ()
+    if plan is not None:
+        notes = (
+            *notes,
+            f"Explain runs no tool, so it has not checked that {name} is "
+            "installed and new enough; a run skips it if not.",
+        )
     return ExplainReport(
         tool=name,
         path=path,
@@ -421,13 +397,21 @@ def explain_tool(
         pyproject_file=provenance.toml_path,
         selected=is_selected,
         selection_detail=selection_detail,
-        options=_options(tool, provenance),
-        ignored=ignored,
-        native_config=(
-            plan.native_config if plan is not None else _selector_native_config(tool)
+        options=options,
+        overridden=overridden,
+        ignored=(
+            *(
+                finding
+                for finding in diagnostics
+                if finding.get("code") != ValidationCode.OVERRIDDEN_OPTION
+            ),
+            *_reserved(name, dropped),
+            *rejected,
         ),
+        native_config=_native_config(plan, status),
+        requested_config=requested_config(tool, provenance),
         command_status=status,
-        command_detail=detail,
+        command_detail=redact_text(detail) if detail else None,
         commands=_redacted_commands(plan),
-        notes=plan.notes if plan is not None else (),
+        notes=tuple(redact_text(note) for note in notes),
     )

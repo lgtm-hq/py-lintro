@@ -184,17 +184,18 @@ def test_tool_a_default_run_leaves_out_says_so(
 
 # What this repository sets for each tool: .lintro-config.yaml enables ruff
 # and prettier with no options and leaves semgrep at its defaults, sets
-# execution.auto_install_deps, and pyproject.toml has [tool.lintro]
-# line_length = 88 and an empty [tool.lintro.ruff]. Every option not listed
-# must come from the plugin default.
+# enforce.line_length = 88 (passed to Ruff as --line-length, so it wins over
+# [tool.lintro] line_length in pyproject.toml) and
+# execution.auto_install_deps. Every option not listed must come from the
+# plugin default.
 _RUN_FLAGS: dict[str, tuple[str, str | None]] = {
-    "auto_install": ("run", "--auto-install or execution.auto_install_deps"),
+    "auto_install": ("run", "execution.auto_install_deps"),
     "include_venv": ("run", "--include-venv not given"),
 }
 _REPOSITORY_SOURCES: dict[str, dict[str, tuple[str, str | None]]] = {
     "ruff": {
         **_RUN_FLAGS,
-        "line_length": ("pyproject", "[tool.lintro] line_length"),
+        "line_length": ("lintro-config", "enforce.line_length"),
         # Black is selected too, so the formatting decision sets these.
         "format": ("run", None),
         "format_check": ("run", None),

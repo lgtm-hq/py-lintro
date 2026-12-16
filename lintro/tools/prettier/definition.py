@@ -56,6 +56,7 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
 )
 from lintro.utils.path_utils import find_file_upward
+from lintro.utils.planning import planning_session
 
 # Constants for Prettier configuration
 PRETTIER_DEFAULT_TIMEOUT: int = 120
@@ -683,13 +684,18 @@ def _native_config(
     """
     args = list(config_args)
     if "--config" in args and args.index("--config") + 1 < len(args):
+        value = args[args.index("--config") + 1]
+        session = planning_session()
+        generated = session.find(value) if session is not None else None
         return NativeConfig(
             NativeConfigStatus.GENERATED,
-            path=args[args.index("--config") + 1],
+            # A plan names no file: the run writes a fresh temporary one.
+            path=None if generated is not None else value,
             detail=(
-                "lintro wrote this file from defaults.prettier because no "
-                "Prettier config was found, and passes it with --config."
+                "No Prettier config was found, so a run writes one from "
+                "defaults.prettier and passes it with --config."
             ),
+            generated=generated,
         )
     if found_config is None:
         return tool_discovery("prettier")

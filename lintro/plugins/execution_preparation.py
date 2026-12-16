@@ -25,6 +25,7 @@ from lintro.plugins.protocol import ToolDefinition
 from lintro.utils.file_cache import snapshot_fingerprints
 from lintro.utils.incremental_record import PendingCheck
 from lintro.utils.option_paths import option_safe_paths
+from lintro.utils.planning import planning_session
 from lintro.utils.tool_snapshots import (
     ALLOW_VERSION_LAG_ENV,
     snapshot_is_runnable,
@@ -371,10 +372,16 @@ def prepare_execution(
     # records the command it probed so execution runs that same binary
     # without resolving it again (#2043).
     resolved_commands: ResolvedCommands = {}
-    version_result = verify_tool_version(
-        definition,
-        cwd=cwd,
-        resolved_commands=resolved_commands,
+    # Read-only planning runs no tool: a version probe can write files, as
+    # Semgrep writes its settings and log (#3677). The plan says so instead.
+    version_result = (
+        None
+        if planning_session() is not None
+        else verify_tool_version(
+            definition,
+            cwd=cwd,
+            resolved_commands=resolved_commands,
+        )
     )
     if version_result is not None:
         return version_result

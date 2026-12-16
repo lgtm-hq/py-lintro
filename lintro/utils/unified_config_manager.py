@@ -83,6 +83,7 @@ def _record_toml_sources(
     tool_name: str,
     normalized: Mapping[str, Any],
     raw: Mapping[str, Any],
+    toml: Mapping[str, Any],
 ) -> None:
     """Record the ``[tool.lintro]`` keys that were applied.
 
@@ -91,17 +92,28 @@ def _record_toml_sources(
         tool_name: Name of the tool.
         normalized: Options taken from the TOML tier.
         raw: The tool's own ``[tool.lintro.<tool>]`` table.
+        toml: ``[tool.lintro]`` itself.
     """
     if provenance is None:
         return
     for key in normalized:
-        # A valid width in the tool's table wins; otherwise _explicit_toml_options
-        # took it from [tool.lintro] itself.
-        table = key != "line_length" or any(
-            type(raw.get(name)) is int and raw[name] > 0
-            for name in ("line_length", "line-length")
-        )
-        provenance.record_toml(tool_name, key, table=table)
+        if key != "line_length":
+            provenance.record_toml(tool_name, key)
+            continue
+        # The same search as _explicit_toml_options: the tool's table first,
+        # then [tool.lintro], each spelling in its order.
+        for table, source in ((True, raw), (False, toml)):
+            spelled = next(
+                (
+                    name
+                    for name in ("line_length", "line-length")
+                    if type(source.get(name)) is int and source[name] > 0
+                ),
+                None,
+            )
+            if spelled is not None:
+                provenance.record_toml(tool_name, key, table=table, spelled=spelled)
+                break
 
 
 def _record_line_length_source(
@@ -310,7 +322,7 @@ class UnifiedConfigManager:
         raw = _tool_table(source, tool_name)
         width_requested = "line_length" in raw or "line-length" in raw
         effective_opts.update(normalized)
-        _record_toml_sources(provenance, tool_name, normalized, raw)
+        _record_toml_sources(provenance, tool_name, normalized, raw, source)
 
         if yaml_options or global_options:
             applied = apply_run_options(

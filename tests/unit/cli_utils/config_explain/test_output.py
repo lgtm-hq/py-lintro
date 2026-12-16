@@ -21,7 +21,7 @@ PY_FILE = {"src/app.py": "VALUE = 1\n"}
 # Synthetic credentials, assembled at runtime so no literal looks like one.
 _USER = "dummy" + "user"
 _PASSWORD = "-".join(["not", "a", "real", "pass"])
-RULE_URL = f"https://{_USER}:{_PASSWORD}@rules.example.test/private/rules.yml"
+RULE_URL = f"https://{_USER}:{_PASSWORD}@rules.example.test/hidden-team-path/rules.yml"
 
 
 @pytest.mark.usefixtures("no_version_gate")
@@ -49,6 +49,7 @@ def test_json_schema_is_stable(
                 "config",
                 "selection",
                 "options",
+                "overridden",
                 "ignored",
                 "native_config",
                 "command",
@@ -66,8 +67,9 @@ def test_json_schema_is_stable(
         ["file", "key", "kind", "text"],
     )
     assert_that(sorted(document["native_config"])).is_equal_to(
-        ["detail", "path", "status"],
+        ["detail", "generated", "path", "requested", "status"],
     )
+    assert_that(document["overridden"]).is_empty()
     assert_that(sorted(document["command"])).is_equal_to(
         ["commands", "detail", "notes", "status"],
     )
@@ -236,7 +238,10 @@ def test_rule_url_credentials_are_not_shown(
 
     document = json.loads(result.stdout)
     argv = document["command"]["commands"][0]["argv"]
-    assert_that(result.stdout).does_not_contain(_PASSWORD, _USER, "/private/")
+    # One item per call: assertpy's multi-item does_not_contain does not fail
+    # on a long string that contains them.
+    for part in (_PASSWORD, _USER, "/hidden-team-path/"):
+        assert_that(result.stdout).does_not_contain(part)
     assert_that(argv[argv.index("--config") + 1]).starts_with(
         "https://rules.example.test",
     )

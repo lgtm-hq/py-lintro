@@ -102,6 +102,7 @@ __all__ = [
     "build_run_context",
     "execute_run",
     "refresh_artifact",
+    "auto_install_resolution",
     "resolve_auto_install",
     "run_lint_tools_simple",
 ]
@@ -121,13 +122,30 @@ def resolve_auto_install(auto_install: bool, configured: bool | None) -> bool:
     Returns:
         Whether tools may install their dependencies.
     """
+    return auto_install_resolution(auto_install, configured)[0]
+
+
+def auto_install_resolution(
+    auto_install: bool,
+    configured: bool | None,
+) -> tuple[bool, str]:
+    """Resolve the run-wide auto-install setting and name what decided it.
+
+    Args:
+        auto_install: Whether ``--auto-install`` was given.
+        configured: ``execution.auto_install_deps``, None when unset.
+
+    Returns:
+        Whether tools may install their dependencies, and the deciding
+        setting as ``lintro config explain`` reports it.
+    """
     from lintro.utils.environment.container_detection import is_container_environment
 
     if auto_install:
-        return True
+        return True, "--auto-install"
     if configured is not None:
-        return configured
-    return is_container_environment()
+        return configured, "execution.auto_install_deps"
+    return is_container_environment(), "container detection (no setting given)"
 
 
 def build_run_context(

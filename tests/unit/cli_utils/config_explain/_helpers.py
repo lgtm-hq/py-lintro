@@ -54,8 +54,20 @@ def explain(cli_runner: CliRunner, *args: str) -> dict[str, Any]:
     result = cli_runner.invoke(cli, ["config", "explain", *args, "--output", "json"])
     if result.exit_code != 0:
         raise AssertionError(f"explain failed: {result.output}")
-    document: dict[str, Any] = json.loads(result.stdout)
+    document: dict[str, Any] = json.loads(result.stdout, parse_constant=_not_json)
     return document
+
+
+def _not_json(token: str) -> None:
+    """Reject ``NaN`` and ``Infinity``, which strict JSON does not allow.
+
+    Args:
+        token: The constant Python's parser would accept.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError(f"explain printed non-JSON constant {token}")
 
 
 def sources(document: dict[str, Any]) -> dict[str, tuple[str, str | None]]:

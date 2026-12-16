@@ -296,16 +296,25 @@ class RuffPlugin(BaseToolPlugin):
         if isinstance(prepared, ToolResult):
             return prepared
         commands = prepared[1]
-        if "--isolated" in commands[0].argv:
+        isolated = ["--isolated" in command.argv for command in commands]
+        if all(isolated):
             native = NativeConfig(
                 NativeConfigStatus.NONE,
                 detail="--isolated: Ruff reads no config file (LINTRO_TEST_MODE).",
             )
         else:
+            # LINTRO_TEST_MODE isolates the lint command only; any command
+            # without --isolated still finds the project's config.
+            partly = (
+                " The lint command passes --isolated and reads none; the "
+                "format check does not."
+                if any(isolated)
+                else ""
+            )
             native = tool_discovery(
                 "ruff",
                 "Ruff uses the closest pyproject.toml, ruff.toml or .ruff.toml "
-                "to each file.",
+                f"to each file.{partly}",
             )
         return CheckPlan(commands=commands, native_config=native)
 

@@ -8,11 +8,15 @@ and host, which name where the data came from without granting access.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from urllib.parse import urlsplit
 
 REMOTE_MARKER: str = "/…"
 REDACTED: str = "<redacted>"
+# A URL inside free text: a scheme, then everything up to whitespace, a quote
+# or a closing bracket. Over-matching only shortens more of the text.
+_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>\]\)]+")
 
 
 def display_url(value: str) -> str:
@@ -167,3 +171,20 @@ def scrub_urls(text: str, urls: Iterable[str]) -> str:
     for part in sorted(parts, key=len, reverse=True):
         text = text.replace(part, REDACTED)
     return text
+
+
+def redact_text(text: str) -> str:
+    """Shorten every URL inside free text, such as an error or a warning.
+
+    Unlike :func:`scrub_urls` this needs no list of known URLs, so it can
+    clean messages that echo a value lintro never accepted (#3677).
+
+    Args:
+        text: Text that may contain URLs.
+
+    Returns:
+        ``text`` with each URL reduced by :func:`display_url`.
+    """
+    if "://" not in text:
+        return text
+    return _URL_IN_TEXT.sub(lambda match: display_url(match.group(0)), text)
