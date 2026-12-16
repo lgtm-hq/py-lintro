@@ -688,7 +688,7 @@ def publish(
         if mine:
             outcome = retire(api, target, owned.notices, keep=mine[-1].comment_id)
             status = {"settled": "reconciled"}.get(outcome, outcome)
-            return status, mine[-1].url if status == "reconciled" else ""
+            return status, mine[-1].url if status in {"reconciled", "unsettled"} else ""
     created, data = _post(api, target, body)
     if created != "created":
         return created, ""

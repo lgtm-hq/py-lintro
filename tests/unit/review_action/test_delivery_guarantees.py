@@ -294,3 +294,31 @@ def test_viewerless_publish_checks_the_hinted_account_first(
     assert_that(run.outputs).contains_entry({"comment-status": "superseded"})
     assert_that(_posts(api)).is_empty()
     assert_that([c["id"] for c in api.notices()]).is_equal_to([newer])
+
+
+def test_reused_notice_keeps_its_url_across_a_viewer_transition(
+    box: Sandbox,
+    api: FakeGitHub,
+) -> None:
+    """The report finds its notice via the viewer; the finalizer has no viewer."""
+    stale = api.add_comment(_notice("4000:1", "older run"))
+    box.scenario["lintro"] = "notice-then-crash"
+    box.write_scenario()
+    api.reject_deletes = 503
+    run = run_action(box, default_inputs(api))
+    assert_that(run.outputs).contains_entry({"comment-status": "unsettled"})
+    assert_that(run.outputs["comment-url"]).contains("#issuecomment-")
+    api.viewer = None
+    api.reject_deletes = None
+    outputs, code = _finalize(
+        box,
+        api,
+        "failure",
+        **{
+            "comment-status": run.outputs["comment-status"],
+            "comment-url": run.outputs["comment-url"],
+        },
+    )
+    assert_that((code, outputs["comment-status"])).is_equal_to((0, "reconciled"))
+    assert_that([c["id"] for c in api.notices()]).does_not_contain(stale)
+    assert_that(api.notices()).is_length(1)
