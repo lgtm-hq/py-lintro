@@ -76,7 +76,8 @@ class _Stub:
 
         Returns:
             Exit 0 with no output; an empty JSON array for ``ruff check`` and
-            spectral, whose reports are JSON.
+            spectral, and an empty json2 report for pylint, whose reports are
+            JSON.
         """
         cwd = kwargs.get("cwd", args[1] if len(args) > 1 else None)
         self.calls.append((list(cmd), cwd or os.getcwd()))
@@ -96,6 +97,10 @@ class _Stub:
             "spectral" in token for token in cmd
         )
         out = "[]" if json_report else ""
+        # pylint's json2 reporter prints a report on every finished run; no
+        # report at all is an incomplete run (#3699).
+        if any("pylint" in token for token in cmd):
+            out = '{"messages": [], "statistics": {}}'
         return SubprocessResult(returncode=0, stdout=out, stderr="", output=out)
 
     def received(self, paths: set[str]) -> set[str]:

@@ -97,23 +97,34 @@ Keep a separate unfiltered check for tools outside the supported selection.
 
 ## Supported tools and scope
 
-Certified **check** findings currently come from `ruff`, `black`, `semgrep`, and
-`bandit`. These producers certify native lint verdicts and complete reports. A supported
-tool can still fail inspection or parsing; those errors cannot be acknowledged. For
-`semgrep` and `bandit` a report counts as complete only when every record in it parsed:
-a report with even one record lintro had to drop is an incomplete run (execution failed,
-findings not complete) that names the dropped records, keeps the findings it could read,
-and cannot be baselined. The same holds for a Bandit report naming files it could not
-scan.
+Certified **check** findings currently come from `ruff`, `black`, `semgrep`, `bandit`,
+and `pylint`. These producers certify native lint verdicts and complete reports. A
+supported tool can still fail inspection or parsing; those errors cannot be
+acknowledged. For `semgrep`, `bandit`, and `pylint` a report counts as complete only
+when every record in it parsed: a report with even one record lintro had to drop is an
+incomplete run (execution failed, findings not complete) that names the dropped records,
+keeps the findings it could read, and cannot be baselined. The same holds for a Bandit
+report naming files it could not scan.
+
+A `pylint` run is complete only when pylint finished and analysed every file it was
+handed. Its exit status is a bit field: the finding bits (2 error, 4 warning, 8
+refactor, 16 convention) must each be explained by a message of that category in the
+report. A fatal message (`F0001` for a missing file, `F0010` for an unreadable one,
+`F0002` for a checker crash), status bit 1 (fatal, or a `fail-under`/`fail-on` gate),
+status bit 32 (usage error), a signal or other crash, a missing or unparsable report, or
+a Python traceback on stderr all make the run incomplete. A `syntax-error` (`E0001`)
+finding is never acknowledged, like Ruff's `invalid-syntax`. An incomplete pylint run
+also gives the duplicate-code gate no verdict, so its `R0801` findings stay on the
+failing pylint result.
 
 ### Unsupported producers and incomplete reports
 
 Other producers, including `shellcheck`, `hadolint`, `shfmt`, `dotenv-linter`,
-`pydoclint`, `sqlfluff`, `mypy`, and `pylint`, do not yet certify failed findings for
-baselining. Their findings stay visible and failing under `check --baseline`, even if
-the baseline contains matching entries. A successful, fully inspected result with
-coherent findings can participate without explaining a failure, but a nonzero native
-exit alone never proves completeness.
+`pydoclint`, `sqlfluff`, and `mypy`, do not yet certify failed findings for baselining.
+Their findings stay visible and failing under `check --baseline`, even if the baseline
+contains matching entries. A successful, fully inspected result with coherent findings
+can participate without explaining a failure, but a nonzero native exit alone never
+proves completeness.
 
 The shared per-file runner does not certify reports from sequence-only parsers: some
 parsers discard malformed records without counting them. Surviving findings and even a

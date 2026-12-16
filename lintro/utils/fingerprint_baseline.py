@@ -26,8 +26,11 @@ FindingT = TypeVar("FindingT", bound=BaselineFinding)
 
 #: Rule codes a certified producer uses when it could not parse a source file.
 #: Ruff reports ``invalid-syntax``; older releases used a null code or ``E999``.
+#: pylint reports ``syntax-error`` (``E0001``) and runs no other check on that
+#: module; its unloadable-file messages are fatal and fail the run instead.
 SOURCE_PARSE_CODES: dict[str, frozenset[str]] = {
     "ruff": frozenset({"", "invalid-syntax", "E999"}),
+    "pylint": frozenset({"E0001"}),
 }
 
 

@@ -14,6 +14,7 @@ collapsing it would throw away the only description of what is duplicated.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -49,15 +50,53 @@ def _parse_pylint_message(item: dict[str, Any]) -> PylintIssue | None:
     )
 
 
-def parse_pylint_output(output: str | None) -> list[PylintIssue]:
-    """Parse pylint ``json2`` output into issue objects.
+@dataclass(frozen=True)
+class PylintReport:
+    """A parsed json2 report, with what it takes to judge its completeness.
+
+    Attributes:
+        issues: One issue per message that could be parsed.
+        dropped: Entries of the ``messages`` array that could not be parsed
+            (not an object, or naming no file). Each is a finding lost.
+        fatal_count: ``statistics.messageTypeCount.fatal`` as pylint counted
+            it, or None when the report does not carry a usable count.
+    """
+
+    issues: list[PylintIssue] = field(default_factory=list)
+    dropped: int = 0
+    fatal_count: int | None = None
+
+
+def _reported_fatal_count(document: dict[str, Any]) -> int | None:
+    """Read pylint's own count of fatal messages from a json2 report.
+
+    Args:
+        document: The decoded json2 report.
+
+    Returns:
+        The non-negative count, or None when the report carries none.
+    """
+    statistics = document.get("statistics")
+    if not isinstance(statistics, dict):
+        return None
+    counts = statistics.get("messageTypeCount")
+    if not isinstance(counts, dict):
+        return None
+    fatal = counts.get("fatal")
+    if isinstance(fatal, bool) or not isinstance(fatal, int) or fatal < 0:
+        return None
+    return fatal
+
+
+def parse_pylint_report(output: str | None) -> PylintReport:
+    """Parse pylint ``json2`` output, counting the records it had to drop.
 
     Args:
         output: Raw stdout from ``pylint --output-format=json2``.
 
     Returns:
-        One :class:`PylintIssue` per reported message; empty when the run was
-        clean or produced no output.
+        The parsed report. Empty output yields an empty report; callers that
+        need a report on every run must check for empty output themselves.
 
     Raises:
         json.JSONDecodeError: If non-empty output is not valid JSON, or is
@@ -66,7 +105,7 @@ def parse_pylint_output(output: str | None) -> list[PylintIssue]:
             pass, because an unreadable report is not the same as no findings.
     """
     if not output or not output.strip():
-        return []
+        return PylintReport()
 
     document = json.loads(output)
     if not isinstance(document, dict):
@@ -96,4 +135,21 @@ def parse_pylint_output(output: str | None) -> list[PylintIssue]:
         issue = _parse_pylint_message(item)
         if issue is not None:
             issues.append(issue)
-    return issues
+    return PylintReport(
+        issues=issues,
+        dropped=len(messages) - len(issues),
+        fatal_count=_reported_fatal_count(document),
+    )
+
+
+def parse_pylint_output(output: str | None) -> list[PylintIssue]:
+    """Parse pylint ``json2`` output into issue objects.
+
+    Args:
+        output: Raw stdout from ``pylint --output-format=json2``.
+
+    Returns:
+        One :class:`PylintIssue` per reported message; empty when the run was
+        clean or produced no output.
+    """
+    return parse_pylint_report(output).issues

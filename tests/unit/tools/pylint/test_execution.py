@@ -93,12 +93,12 @@ def test_check_clean_report_succeeds(
 
 
 @pytest.mark.parametrize(
-    ("returncode", "score", "stderr"),
+    ("returncode", "score", "stderr", "hint"),
     [
-        (1, 0.0, ""),
-        (16, 10.0, "native diagnostic"),
-        (32, None, "native diagnostic"),
-        (-9, None, ""),
+        (1, 0.0, "", "fail-under"),
+        (16, 10.0, "native diagnostic", "fail-under"),
+        (32, None, "native diagnostic", "usage error"),
+        (-9, None, "", "signal 9"),
     ],
 )
 def test_check_nonzero_empty_report_is_visible_failure(
@@ -107,8 +107,12 @@ def test_check_nonzero_empty_report_is_visible_failure(
     returncode: int,
     score: float | None,
     stderr: str,
+    hint: str,
 ) -> None:
     """A failed native verdict stays visible without inventing a finding.
+
+    An empty report cannot explain a non-zero status, so the run is an
+    incomplete one (#3699) that names the status and its likely cause.
 
     Args:
         pylint_plugin: Plugin under test.
@@ -116,6 +120,7 @@ def test_check_nonzero_empty_report_is_visible_failure(
         returncode: Score-gate, convention, usage or signal failure status.
         score: Failing, passing or unavailable native score.
         stderr: Optional diagnostic accompanying the valid report.
+        hint: Cause the output names for this status.
     """
     (configured_project / "pyproject.toml").write_text(
         '[tool.pylint.main]\ndisable = ["all"]\n'
@@ -141,10 +146,9 @@ def test_check_nonzero_empty_report_is_visible_failure(
     assert_that(result.issues_count).is_zero()
     assert_that(result.issues).is_empty()
     assert_that(result.parse_failures_count).is_none()
-    assert_that(result.output).is_not_none().contains(
-        f"status {returncode}",
-        "fail-under",
-    )
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.output).is_not_none().contains(f"status {returncode}", hint)
     if stderr:
         assert_that(result.output).is_not_none().contains(stderr)
     rendered = format_tool_output(
@@ -153,7 +157,7 @@ def test_check_nonzero_empty_report_is_visible_failure(
         success=result.success,
         issues_count=result.issues_count,
     )
-    assert_that(rendered).contains(f"status {returncode}", "fail-under")
+    assert_that(rendered).contains(f"status {returncode}", hint)
     assert_that(rendered).does_not_contain("No issues found")
 
 
@@ -280,12 +284,10 @@ def test_check_usage_error_is_a_failure_not_a_pass(
 @pytest.mark.parametrize(
     ("returncode", "stdout", "stderr"),
     [
-        (0, "", ""),
         (32, f"{PYLINT_NOTHING_TO_LINT}: exiting.", ""),
         (32, "", f"{PYLINT_NOTHING_TO_LINT}: exiting."),
     ],
     ids=[
-        "empty-clean-exit",
         "nothing-left-to-lint-stdout",
         "nothing-left-to-lint-stderr",
     ],
@@ -297,7 +299,7 @@ def test_check_non_report_output_is_clean(
     stdout: str,
     stderr: str,
 ) -> None:
-    """Informational, non-JSON output is a clean pass, not a parse failure.
+    """Pylint's nothing-to-lint notice is a no-files pass, not a parse failure.
 
     pylint prints "No files to lint: exiting." — and exits 32, its usage-error
     status — when nothing is left to analyse after its own ignore filters. The
@@ -329,7 +331,7 @@ def test_check_non_report_output_is_clean(
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.output).is_none()
-    assert_that(result.no_files).is_equal_to(returncode == 32)
+    assert_that(result.no_files).is_true()
 
 
 def test_check_report_quoting_the_nothing_to_lint_phrase_is_parsed(
@@ -408,7 +410,8 @@ def test_check_unparseable_output_is_a_parse_failure(
 
     assert_that(result.success).is_false()
     assert_that(result.parse_failures_count).is_equal_to(1)
-    assert_that(result.output).is_not_none().contains("R0801")
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.output).is_not_none().contains("could not be fully parsed")
 
 
 def test_check_timeout_is_reported(

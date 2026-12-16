@@ -8,7 +8,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.enums.severity_level import SeverityLevel
-from lintro.parsers.pylint import PylintIssue, parse_pylint_output
+from lintro.parsers.pylint import PylintIssue, parse_pylint_output, parse_pylint_report
 
 EMPTY_OUTPUT = json.dumps(
     {
@@ -297,3 +297,47 @@ def test_json_array_output_raises() -> None:
     """
     with pytest.raises(json.JSONDecodeError):
         parse_pylint_output(json.dumps([{"messageId": "R0801"}]))
+
+
+def test_report_counts_every_record_it_had_to_drop() -> None:
+    """Dropped entries are counted, so a lost finding cannot pass as complete."""
+    output = json.dumps(
+        {
+            "messages": [
+                "not-a-message",
+                {"messageId": "R0801", "symbol": "duplicate-code", "line": 1},
+                {"messageId": "W0611", "path": "a.py", "type": "warning"},
+            ],
+        },
+    )
+
+    report = parse_pylint_report(output)
+
+    assert_that([issue.code for issue in report.issues]).is_equal_to(["W0611"])
+    assert_that(report.dropped).is_equal_to(2)
+
+
+@pytest.mark.parametrize(
+    ("statistics", "expected"),
+    [
+        ({"messageTypeCount": {"fatal": 2}}, 2),
+        ({"messageTypeCount": {"fatal": 0}}, 0),
+        ({"messageTypeCount": {"fatal": "1"}}, None),
+        ({"messageTypeCount": {"fatal": True}}, None),
+        ({}, None),
+        ("not-an-object", None),
+    ],
+)
+def test_report_reads_pylints_own_fatal_count(
+    statistics: object,
+    expected: int | None,
+) -> None:
+    """Pylint's fatal count is read as given and ignored when it is unusable.
+
+    Args:
+        statistics: The report's ``statistics`` value.
+        expected: Count the parser should keep.
+    """
+    output = json.dumps({"messages": [], "statistics": statistics})
+
+    assert_that(parse_pylint_report(output).fatal_count).is_equal_to(expected)
