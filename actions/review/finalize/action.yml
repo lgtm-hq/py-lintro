@@ -27,7 +27,9 @@ inputs:
     default: ''
 outputs:
   comment-status:
-    description: not-owed, superseded, posted, reconciled, failed or invalid
+    description: >-
+      not-owed, superseded, posted, reconciled, unsettled, uncleared, failed,
+      unverified or invalid
     value: ${{ steps.finalize.outputs.comment-status }}
   comment-url:
     description: URL of the notice, when one is in place
@@ -38,7 +40,7 @@ runs:
     # The posting token comes from the caller's GITHUB_TOKEN step env.
     - name: Post or reconcile the failure notice
       id: finalize
-      shell: bash
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
         INPUT_JOB_RESULT: ${{ inputs.job-result }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
@@ -47,4 +49,4 @@ runs:
         INPUT_RUN_URL: ${{ inputs.run-url }}
         INPUT_COMMENT_STATUS: ${{ inputs.comment-status }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
-      run: python3 -I "$GITHUB_ACTION_PATH/../notice.py" finalize
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/../notice.py" finalize

@@ -66,6 +66,26 @@ class CommentReporter(GitHubPRReporter):
                     found.setdefault(marker, (comment_id, body))
         return found
 
+    def graphql_request(
+        self,
+        *,
+        query: str,
+        variables: dict[str, object],
+    ) -> dict[str, object] | None:
+        """Name the posting account, which wrote every stored comment.
+
+        Args:
+            query: GraphQL query (only the viewer lookup is answered).
+            variables: Unused query variables.
+
+        Returns:
+            The viewer, as GitHub answers for an App token.
+        """
+        del variables
+        if "viewer" not in query:
+            return None
+        return {"viewer": {"__typename": "Bot", "login": "lintro-review"}}
+
     def post_issue_comment(self, body: str) -> bool:
         """Create a comment.
 

@@ -16,8 +16,10 @@ from lintro.ai.review.github_errors import format_failure_notice
 from tests.unit.review_action.harness import ACTION_DIR
 
 _SCRIPT_STEP = re.compile(
-    r'python3 -I "\$GITHUB_ACTION_PATH/(?:\.\./)?(review|notice)\.py" [a-z]+',
+    r'/usr/bin/python3 -I -S "\$GITHUB_ACTION_PATH/(?:\.\./)?(review|notice)\.py"'
+    r" [a-z]+",
 )
+_SHELL = "/bin/bash --noprofile --norc -eo pipefail {0}"
 
 
 def _spec(name: str = "action.yml") -> dict[str, Any]:
@@ -73,12 +75,16 @@ def test_inputs_and_outputs() -> None:
 
 @pytest.mark.parametrize("name", ["action.yml", "finalize/action.yml"])
 def test_no_inline_shell_and_pinned_actions(name: str) -> None:
-    """Each run step is one isolated script call; each action is SHA-pinned."""
+    """Each run step is one absolute, hook-free script call; actions are pinned.
+
+    Neither the shell nor the interpreter is looked up on ``PATH``, so a
+    workspace ``bash`` or ``python3`` can never run with the credential.
+    """
     for step in _steps(name):
         if "uses" in step:
             assert_that(step["uses"]).matches(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
             continue
-        assert_that(step["shell"]).is_equal_to("bash")
+        assert_that(step["shell"]).is_equal_to(_SHELL)
         assert_that(_SCRIPT_STEP.fullmatch(step["run"].strip())).is_not_none()
         assert_that(step["run"]).does_not_contain("${{")
     text = (ACTION_DIR / name).read_text(encoding="utf-8")

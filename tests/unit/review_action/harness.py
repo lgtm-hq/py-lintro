@@ -42,7 +42,7 @@ REPOSITORY = "octo-org/widget"
 POSTER = "lintro-review[bot]"
 STICKY = "<!-- lintro-ai-review -->"
 MARKER = "<!-- lintro-ai-review-failure-notice -->"
-BASH = shutil.which("bash") or "/bin/bash"
+SYSTEM_PYTHON = "/usr/bin/python3"
 _EXPRESSION = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 
 
@@ -89,6 +89,19 @@ class FakeGitHub:
     base_repo: str = REPOSITORY
     viewer: str | None = "lintro-review"
     reject_posts: int | None = None
+    reject_deletes: int | None = None
+    #: Pull reads answered before the head moves to ``moved_sha``.
+    move_after: int | None = None
+    moved_sha: str = ""
+    #: Overrides for the pull request reply: status, or a null head SHA.
+    pull_status: int = 200
+    null_head: bool = False
+    #: Answer pull reads with a redirect to ``/capture`` instead.
+    redirect_pulls: bool = False
+    pull_reads: int = 0
+    #: A body the posting account "writes" right after the next notice POST,
+    #: as a concurrent newer attempt would.
+    inject_after_post: str | None = None
     comments: list[dict[str, Any]] = field(default_factory=list)
     requests: list[Request] = field(default_factory=list)
     next_id: int = 1000
@@ -136,100 +149,129 @@ class FakeGitHub:
         ]
 
 
-def _handler(state: FakeGitHub) -> type[BaseHTTPRequestHandler]:
-    lock = threading.Lock()
+class _Handler(BaseHTTPRequestHandler):
+    """Loopback REST and GraphQL endpoints over one :class:`FakeGitHub`."""
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_: object) -> None:
-            return
+    state: FakeGitHub
+    lock: threading.Lock
 
-        def _reply(self, status: int, payload: Any = None) -> None:
-            data = b"" if payload is None else json.dumps(payload).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
+    def log_message(self, *_: object) -> None:
+        return
+
+    def _reply(self, status: int, payload: Any = None) -> None:
+        data = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _record(self) -> tuple[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        body = json.loads(raw) if raw else None
+        path = self.path.split("?", 1)[0]
+        auth = self.headers.get("Authorization", "")
+        with self.lock:
+            self.state.requests.append(
+                Request(self.command, path, auth.removeprefix("Bearer "), body),
+            )
+        return path, body
+
+    def _pull(self) -> None:
+        with self.lock:
+            self.state.pull_reads += 1
+            if (
+                self.state.move_after is not None
+                and self.state.pull_reads > self.state.move_after
+            ):
+                self.state.head_sha = self.state.moved_sha
+        if self.state.redirect_pulls:
+            self.send_response(302)
+            self.send_header("Location", f"{self.state.url}/capture")
+            self.send_header("Content-Length", "0")
             self.end_headers()
-            self.wfile.write(data)
+            return
+        head_repo = (
+            {"full_name": self.state.head_repo} if self.state.head_repo else None
+        )
+        sha = None if self.state.null_head else self.state.head_sha
+        self._reply(
+            self.state.pull_status,
+            {
+                "number": 7,
+                "head": {"sha": sha, "repo": head_repo},
+                "base": {"repo": {"full_name": self.state.base_repo}},
+            },
+        )
 
-        def _record(self) -> tuple[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
-            body = json.loads(raw) if raw else None
-            path = self.path.split("?", 1)[0]
-            auth = self.headers.get("Authorization", "")
-            with lock:
-                state.requests.append(
-                    Request(self.command, path, auth.removeprefix("Bearer "), body),
-                )
-            return path, body
+    def do_GET(self) -> None:
+        path, _ = self._record()
+        if path == f"/repos/{REPOSITORY}/pulls/7":
+            self._pull()
+        elif path == f"/repos/{REPOSITORY}/issues/7/comments":
+            query = parse_qs(urlsplit(self.path).query)
+            page = int(query.get("page", ["1"])[0])
+            with self.lock:
+                chunk = self.state.comments[(page - 1) * 100 : page * 100]
+            self._reply(200, chunk)
+        else:
+            self._reply(404, {"message": "Not Found"})
 
-        def do_GET(self) -> None:
-            path, _ = self._record()
-            if path == f"/repos/{REPOSITORY}/pulls/7":
-                head_repo = {"full_name": state.head_repo} if state.head_repo else None
-                self._reply(
-                    200,
-                    {
-                        "number": 7,
-                        "head": {"sha": state.head_sha, "repo": head_repo},
-                        "base": {"repo": {"full_name": state.base_repo}},
-                    },
-                )
-            elif path == f"/repos/{REPOSITORY}/issues/7/comments":
-                query = parse_qs(urlsplit(self.path).query)
-                page = int(query.get("page", ["1"])[0])
-                with lock:
-                    chunk = state.comments[(page - 1) * 100 : page * 100]
-                self._reply(200, chunk)
+    def do_POST(self) -> None:
+        path, body = self._record()
+        if path == "/graphql":
+            if self.state.viewer is None:
+                self._reply(200, {"errors": [{"message": "forbidden"}]})
             else:
-                self._reply(404, {"message": "Not Found"})
+                viewer = {"__typename": "Bot", "login": self.state.viewer}
+                self._reply(200, {"data": {"viewer": viewer}})
+        elif path == f"/repos/{REPOSITORY}/issues/7/comments":
+            if self.state.reject_posts:
+                self._reply(self.state.reject_posts, {"message": "rejected"})
+                return
+            with self.lock:
+                created = self.state.add_comment(body["body"])
+                comment = dict(self.state.comments[-1])
+                if self.state.inject_after_post is not None:
+                    self.state.add_comment(self.state.inject_after_post)
+                    self.state.inject_after_post = None
+            self._reply(201, {**comment, "id": created})
+        else:
+            self._reply(404)
 
-        def do_POST(self) -> None:
-            path, body = self._record()
-            if path == "/graphql":
-                if state.viewer is None:
-                    self._reply(200, {"errors": [{"message": "forbidden"}]})
-                else:
-                    viewer = {"__typename": "Bot", "login": state.viewer}
-                    self._reply(200, {"data": {"viewer": viewer}})
-            elif path == f"/repos/{REPOSITORY}/issues/7/comments":
-                if state.reject_posts:
-                    self._reply(state.reject_posts, {"message": "rejected"})
-                    return
-                with lock:
-                    created = state.add_comment(body["body"])
-                    comment = state.comments[-1]
-                self._reply(201, {**comment, "id": created})
-            else:
-                self._reply(404)
+    def do_PATCH(self) -> None:
+        path, body = self._record()
+        match = re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/(\d+)", path)
+        with self.lock:
+            found = [
+                c
+                for c in self.state.comments
+                if match and c["id"] == int(match.group(1))
+            ]
+            if found:
+                found[0]["body"] = body["body"]
+        self._reply(200 if found else 404, found[0] if found else None)
 
-        def do_PATCH(self) -> None:
-            path, body = self._record()
-            match = re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/(\d+)", path)
-            with lock:
-                found = [
-                    c
-                    for c in state.comments
-                    if match and c["id"] == int(match.group(1))
-                ]
-                if found:
-                    found[0]["body"] = body["body"]
-            self._reply(200 if found else 404, found[0] if found else None)
+    def do_DELETE(self) -> None:
+        path, _ = self._record()
+        if self.state.reject_deletes:
+            self._reply(self.state.reject_deletes, {"message": "rejected"})
+            return
+        match = re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/(\d+)", path)
+        with self.lock:
+            before = len(self.state.comments)
+            self.state.comments[:] = [
+                c
+                for c in self.state.comments
+                if not match or c["id"] != int(match.group(1))
+            ]
+            gone = len(self.state.comments) < before
+        self._reply(204 if gone else 404)
 
-        def do_DELETE(self) -> None:
-            path, _ = self._record()
-            match = re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/(\d+)", path)
-            with lock:
-                before = len(state.comments)
-                state.comments[:] = [
-                    c
-                    for c in state.comments
-                    if not match or c["id"] != int(match.group(1))
-                ]
-                gone = len(state.comments) < before
-            self._reply(204 if gone else 404)
 
-    return Handler
+def _handler(state: FakeGitHub) -> type[BaseHTTPRequestHandler]:
+    return type("Handler", (_Handler,), {"state": state, "lock": threading.Lock()})
 
 
 def serve(state: FakeGitHub) -> Iterator[FakeGitHub]:
@@ -261,6 +303,9 @@ FAKE_LINTRO = textwrap.dedent(
     if sys.argv[1:] == ["--version"]:
         print("lintro {version}")
         sys.exit(0)
+    if sys.argv[1:] == ["review", "--help"]:
+        print(" ".join(scenario.get("help", ["--result-file", "--expect-head-sha"])))
+        sys.exit(0)
     names = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
              "ANTHROPIC_BASE_URL", "ZAI_AUTH_TOKEN", "KIMI_API_KEY", "CODEX_AUTH_JSON",
              "OPENAI_API_KEY", "CURSOR_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
@@ -291,8 +336,11 @@ FAKE_LINTRO = textwrap.dedent(
         request = urllib.request.Request(api, data=json.dumps({{"body": body}}).encode(),
             method="POST", headers={{"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"]}})
         return json.load(urllib.request.urlopen(request))
-    write()
+    write(posting="not-attempted" if "--post" in sys.argv else "disabled")
     play = scenario["lintro"]
+    if play == "head-moved":
+        write(status="no-review", reason="pr-head-moved", exit_code=2)
+        sys.exit(2)
     if play == "hang":
         open({pidfile!r}, "w").write(str(os.getpid()))
         time.sleep(600)
@@ -309,9 +357,13 @@ FAKE_LINTRO = textwrap.dedent(
         write(status="no-review", reason="auth_failed", exit_code=2, posting="failed")
         sys.exit(2)
     status, reason, code = scenario.get("outcome", ["reviewed", "completed", 0])
+    if "--post" not in sys.argv:
+        write(status=status, reason=reason, exit_code=code, posting="disabled", head_sha=scenario.get("head"))
+        sys.exit(code)
     made = post("{sticky}\\nboard") if scenario.get("board") else {{"id": 1, "html_url": "https://github.com/x"}}
     write(status=status, reason=reason, exit_code=code, posting="confirmed",
-          comment_kind="sticky", comment_id=made["id"], comment_url=made["html_url"])
+          comment_kind="sticky", comment_id=made["id"], comment_url=made["html_url"],
+          head_sha=scenario.get("head"))
     sys.exit(code)
     ''',
 )
@@ -462,7 +514,14 @@ def make_sandbox(root: Path, api: FakeGitHub) -> Sandbox:
         "version": "0.190.0",
     }
     (root / "fake-lintro").write_text(FAKE_LINTRO.format(**fill))
-    for name, template in (("uv", FAKE_UV), ("npm", FAKE_NPM), ("gh", "#!/bin/sh\n")):
+    tools = (
+        ("uv", FAKE_UV),
+        ("npm", FAKE_NPM),
+        ("gh", "#!/bin/sh\n"),
+        ("node", "#!/bin/sh\n"),
+        ("git", "#!/bin/sh\n"),
+    )
+    for name, template in tools:
         path = root / "bin" / name
         path.write_text(template.format(**fill) if "{" in template else template)
         path.chmod(0o755)
@@ -609,8 +668,13 @@ def run_action(
             "GITHUB_STEP_SUMMARY": str(summary),
         }
         step_env[name] = merged
-        completed = subprocess.run(  # nosec B603 - action.yml run line, shell=False
-            [BASH, "-c", step["run"]],
+        script = box.root / f"step-{name}.sh"
+        # The runner's system interpreter is the test's own Python here; the
+        # path is still absolute, so nothing on PATH is consulted.
+        script.write_text(step["run"].replace(SYSTEM_PYTHON, sys.executable))
+        argv = [part.replace("{0}", str(script)) for part in step["shell"].split()]
+        completed = subprocess.run(  # nosec B603 - action.yml shell line, shell=False
+            argv,
             env=merged,
             cwd=box.workspace,
             capture_output=True,

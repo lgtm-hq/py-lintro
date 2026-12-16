@@ -33,7 +33,6 @@ from lintro.ai.review.sticky import parse_sticky_state
 
 __all__ = [
     "CommentClient",
-    "clear_failure_notice",
     "UpsertOutcome",
     "load_sticky_comment",
     "locate_comment",
@@ -184,33 +183,24 @@ def locate_comment(
 def load_sticky_comment(
     *,
     reporter: CommentClient,
-    notices: list[tuple[int, str]] | None = None,
 ) -> tuple[ExistingComment, ReviewState]:
     """Locate the sticky comment and decode any state left behind in it.
 
     Authoritative state lives in workflow artifacts since #2154, so the
     decoded state is only ever a fallback for a comment written by an older
-    lintro. A pre-v2 blob decodes as no state at all (#2305).
+    lintro. A pre-v2 blob decodes as no state at all (#2305). Failure
+    notices are not collected here: clearing them needs the posting
+    account and the attempt order (#3663), see
+    :mod:`lintro.ai.review.lifecycle.notices`.
 
     Args:
         reporter: GitHub client used to list the pull request's comments.
-        notices: Collect failure notices from the same listing.
 
     Returns:
         tuple[ExistingComment, ReviewState]: The live sticky comment and the
         state recovered from its body, both empty when there is no sticky.
     """
-    lookup = getattr(reporter, "lookup_issue_comments", None)
-    if notices is not None and callable(lookup):
-        comments = lookup(
-            markers=(STICKY_MARKER, FAILURE_NOTICE_MARKER),
-            anchored=(FAILURE_NOTICE_MARKER,),
-            strict=False,
-            all_matches=notices,
-        )
-        found = comments.get(STICKY_MARKER) if comments is not None else None
-    else:
-        found = reporter.find_issue_comment(marker=STICKY_MARKER)
+    found = reporter.find_issue_comment(marker=STICKY_MARKER)
     if found is None:
         return ExistingComment(), ReviewState()
     comment_id, body = found
@@ -474,26 +464,3 @@ def _post_with_retry(
         return created
     logger.warning("Failed to recreate the comment; retrying once")
     return _create(reporter=reporter, body=body, marker=marker)
-
-
-def clear_failure_notice(
-    *,
-    reporter: CommentClient,
-    notices: list[tuple[int, str]],
-) -> None:
-    """Remove all listed failure notices without failing the run.
-
-    Args:
-        reporter: Client used to delete the notices.
-        notices: Anchored notice matches from the posting path's listing.
-    """
-    for comment_id, _ in notices:
-        try:
-            if not reporter.delete_issue_comment(comment_id=comment_id):
-                logger.warning("Could not delete review failure notice {}", comment_id)
-        except Exception as exc:
-            logger.warning(
-                "Could not clear review failure notice {}: {}",
-                comment_id,
-                exc,
-            )

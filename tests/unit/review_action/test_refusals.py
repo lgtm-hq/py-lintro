@@ -241,8 +241,12 @@ def test_tokens_stay_separate(box: Sandbox, api: FakeGitHub) -> None:
     box.scenario["lintro"] = "crash"
     box.write_scenario()
     run_action(box, inputs)
-    pull = [r for r in api.requests if r.path.endswith("/pulls/7")]
-    assert_that([r.token for r in pull]).is_equal_to([inputs["read-token"]])
+    pull = [r.token for r in api.requests if r.path.endswith("/pulls/7")]
+    # Preflight and the review step verify with the read token; the report
+    # step verifies with the token that is about to write.
+    assert_that(pull).is_equal_to(
+        [inputs["read-token"], inputs["read-token"], inputs["post-token"]],
+    )
     assert_that({r.token for r in api.writes()}).is_equal_to({inputs["post-token"]})
 
 

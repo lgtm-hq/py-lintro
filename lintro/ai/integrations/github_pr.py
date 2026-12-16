@@ -20,6 +20,7 @@ from typing import Any
 from loguru import logger
 
 from lintro.ai.enums import ConfidenceLevel
+from lintro.ai.integrations import expected_head
 from lintro.ai.models import AIFixSuggestion, AISummary
 from lintro.ai.models.github_api_response import GitHubApiResponse
 from lintro.ai.paths import OUTSIDE_WORKSPACE_SENTINEL, to_provider_path
@@ -147,6 +148,41 @@ class GitHubPRReporter:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         return req
+
+    def head_moved(self) -> bool:
+        """Return whether a write must be refused for a moved head.
+
+        Only active under ``--expect-head-sha`` (#3663): every write re-reads
+        the pull request first, so a review of a superseded head never
+        reaches GitHub, whichever write would have been first or last. An
+        unreadable head counts as moved.
+
+        Returns:
+            True when a head is bound and the live head is not that head.
+        """
+        sha = expected_head.expected()
+        if sha is None:
+            return False
+        url = f"{self.api_base}/repos/{self.repo}/pulls/{self.pr_number}"
+        if urllib.parse.urlparse(url).scheme != "https":
+            return True
+        request = self._authorized_request(url=url, method="GET")
+        try:
+            # HTTPS-only is validated above, so no file:/custom scheme is reachable.
+            # nosemgrep: dynamic-urllib-use-detected
+            with urllib.request.urlopen(  # nosec B310
+                request,
+                timeout=30,
+            ) as resp:
+                payload = json.loads(resp.read().decode())
+        except (urllib.error.URLError, json.JSONDecodeError, OSError):
+            logger.warning("Pull request head unreadable; not writing to GitHub")
+            return True
+        head = payload.get("head") if isinstance(payload, dict) else None
+        if not isinstance(head, dict) or head.get("sha") != sha:
+            logger.warning("Pull request head moved; not writing to GitHub")
+            return True
+        return False
 
     def is_available(self) -> bool:
         """Check whether all required context is present.
@@ -592,6 +628,8 @@ class GitHubPRReporter:
         if parsed.scheme != "https":
             logger.warning("Refusing non-HTTPS GraphQL URL: {}", url)
             return None
+        if self.head_moved():
+            return None
 
         req = self._authorized_request(
             url=url,
@@ -777,6 +815,8 @@ class GitHubPRReporter:
         """
         self._comment_metadata(None)
         self.last_create_status = None
+        if self.head_moved():
+            return None
         url = f"{self.api_base}/repos/{self.repo}/issues/{self.pr_number}/comments"
         data = json.dumps({"body": body}).encode()
         req = self._authorized_request(
@@ -868,6 +908,8 @@ class GitHubPRReporter:
             ``None`` when the request was refused locally or failed in
             transit.
         """
+        if method != "GET" and self.head_moved():
+            return GitHubApiResponse(message="pull request head moved")
         data = None if payload is None else json.dumps(payload).encode()
         req = self._authorized_request(
             url=url,

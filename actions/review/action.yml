@@ -41,7 +41,9 @@ inputs:
     description: Token that reads the pull request and its diff
     required: true
   post-token:
-    description: Separate token that posts the review and the failure notice
+    description: >-
+      Separate token that posts the review and the failure notice; it also
+      reads the pull request to verify the head before every write
     default: ''
   notice-author:
     description: >-
@@ -63,8 +65,8 @@ outputs:
     value: ${{ steps.report.outputs.exit-code }}
   comment-status:
     description: >-
-      posted, reconciled, cli, not-owed, disabled, skipped or failed; pass it
-      to the finalizer
+      posted, reconciled, cli, not-owed, disabled, skipped, superseded,
+      failed, unverified, unsettled or uncleared; pass it to the finalizer
     value: ${{ steps.report.outputs.comment-status }}
   comment-url:
     description: URL of the review or notice comment, when known
@@ -77,10 +79,12 @@ runs:
   steps:
     # The provider credential is read from the caller's step env. Only the
     # preflight (names and presence) and the review step see it; every other
-    # step blanks each credential name.
+    # step blanks each credential name. Every script step runs a fixed shell
+    # and interpreter by absolute path with site and user hooks off, so
+    # nothing on PATH or in the workspace runs before the refusals.
     - name: Refuse an unsafe setup
       id: preflight
-      shell: bash
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
@@ -97,7 +101,7 @@ runs:
         INPUT_POST_TOKEN: ${{ inputs.post-token }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
-      run: python3 -I "$GITHUB_ACTION_PATH/review.py" preflight
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" preflight
 
     - name: Install uv
       if: steps.preflight.outputs.ok == 'true'
@@ -121,7 +125,7 @@ runs:
     - name: Install pinned lintro and agent CLI
       id: install
       if: steps.preflight.outputs.ok == 'true'
-      shell: bash
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         CLAUDE_CODE_OAUTH_TOKEN: ''
@@ -133,12 +137,12 @@ runs:
         CODEX_API_KEY: ''
         OPENAI_API_KEY: ''
         CURSOR_API_KEY: ''
-      run: python3 -I "$GITHUB_ACTION_PATH/review.py" install
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" install
 
     - name: Run lintro review outside the workspace
       id: run
       if: steps.install.outputs.ok == 'true'
-      shell: bash
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
@@ -156,12 +160,12 @@ runs:
         INPUT_POST_TOKEN: ${{ inputs.post-token }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
-      run: python3 -I "$GITHUB_ACTION_PATH/review.py" run
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" run
 
     - name: Post or reconcile the failure notice
       id: report
       if: always()
-      shell: bash
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
@@ -180,4 +184,4 @@ runs:
         CODEX_API_KEY: ''
         OPENAI_API_KEY: ''
         CURSOR_API_KEY: ''
-      run: python3 -I "$GITHUB_ACTION_PATH/notice.py" report
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/notice.py" report
