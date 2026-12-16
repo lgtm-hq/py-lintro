@@ -21,3 +21,7 @@ src/generated/*
 # Playwright artifacts
 playwright-report/
 test-results/
+
+# Lighthouse CI artifacts
+.lighthouseci/
+lighthouse-reports/

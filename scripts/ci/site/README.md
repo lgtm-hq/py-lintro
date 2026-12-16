@@ -24,7 +24,7 @@ path elsewhere.
 | Context                              | `ASTRO_BASE`                             |
 | ------------------------------------ | ---------------------------------------- |
 | Local `just site-dev` / `site-build` | `ASTRO_BASE_DEFAULT` from `defaults.env` |
-| `site-quality.yml` link check build  | `/` (root-relative hrefs under `dist/`)  |
+| `site-quality.yml` link + Lighthouse | `/` (root-relative hrefs under `dist/`)  |
 | `deploy-pages.yml` production deploy | `ASTRO_BASE_DEFAULT` via `build.sh`      |
 
 ## GitHub Pages (Model B: site + bundled reports)
@@ -34,8 +34,9 @@ Deploy uses **lgtm-ci**
 via [`.github/workflows/deploy-pages.yml`](../../../.github/workflows/deploy-pages.yml).
 
 1. **CI - Tests** uploads `coverage-html` on `main` (`stage-coverage-html` job).
-2. **Deploy - GitHub Pages** runs on `workflow_run` after **CI - Tests** or **Quality -
-   Documentation Site** succeeds on `main`, or via `workflow_dispatch`.
+2. **Deploy - GitHub Pages** runs on `workflow_run` after a `push` run of **CI - Tests**
+   or **Quality - Documentation Site** succeeds on `main`, or via `workflow_dispatch`.
+   Pull-request and scheduled runs never deploy.
 3. The reusable workflow builds `apps/site/dist`, merges artifacts per
    [`.github/pages-bundle-manifest.json`](../../../.github/pages-bundle-manifest.json),
    and publishes to GitHub Pages.
@@ -54,6 +55,20 @@ runtime dependencies into a separate temporary project environment, and calls th
 
 **Settings → Pages → Build and deployment → Source: GitHub Actions** (not “Deploy from a
 branch”).
+
+## Lighthouse gate
+
+The `site-quality.yml` build job runs lgtm-ci's `run-lighthouse` action on the built
+site with [`apps/site/lighthouserc.json`](../../../apps/site/lighthouserc.json): the
+home page, getting started, the tool catalog and the config builder must score at least
+95 for accessibility, best practices and SEO, and 90 for performance. LHCI serves
+`dist/` itself, so the audit makes no network calls. Reproduce locally after a `/`-base
+build:
+
+```bash
+ASTRO_BASE=/ ./scripts/ci/site/build.sh
+cd apps/site && bun x lhci autorun --config=lighthouserc.json
+```
 
 ## Product reference generation
 
