@@ -284,7 +284,7 @@ def test_lint_sample_and_history(responses: dict[str, Any]) -> None:
     assert_that(report["windows"]).is_length(1)
     assert_that(collector.markdown(report)).contains(
         "mypy (3.00 s)\n- ruff (1.00 s)",
-    ).does_not_contain("other", "bad|name")
+    ).does_not_contain("other").does_not_contain("bad|name")
 
 
 def test_resume_and_roll_history(

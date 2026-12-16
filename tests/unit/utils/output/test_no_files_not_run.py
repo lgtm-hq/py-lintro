@@ -146,7 +146,12 @@ def test_console_shows_no_files_as_not_run(
     row = _row(_console([no_files_result], action), "prettier")
 
     assert_that(row).contains("NOT RUN", NO_FILES_NOTE)
-    assert_that(row).does_not_contain("PASS", "SKIP", "FAIL")
+    (
+        assert_that(row)
+        .does_not_contain("PASS")
+        .does_not_contain("SKIP")
+        .does_not_contain("FAIL")
+    )
 
 
 @pytest.mark.parametrize("action", [Action.CHECK, Action.FIX, Action.TEST])
@@ -167,7 +172,11 @@ def test_console_keeps_pass_and_skip_for_tools_that_had_files(
     table = _console([no_files_result, clean_result, skipped_result], action)
 
     assert_that(_row(table, "ruff")).contains("PASS")
-    assert_that(_row(table, "ruff")).does_not_contain("NOT RUN", NO_FILES_NOTE)
+    (
+        assert_that(_row(table, "ruff"))
+        .does_not_contain("NOT RUN")
+        .does_not_contain(NO_FILES_NOTE)
+    )
     assert_that(_row(table, "cargo-audit")).contains("SKIP")
     assert_that(_row(table, "cargo-audit")).does_not_contain("NOT RUN")
 
@@ -350,7 +359,11 @@ def test_every_report_format_says_the_tool_did_not_run(
 
     text = path.read_text(encoding="utf-8")
     assert_that(text).contains(*expected)
-    assert_that(text).does_not_contain("No issues found", '"status": "ok"')
+    (
+        assert_that(text)
+        .does_not_contain("No issues found")
+        .does_not_contain('"status": "ok"')
+    )
 
 
 def test_json_file_summary_lists_not_run_tools(
@@ -393,7 +406,11 @@ def test_markdown_labels_the_row_and_heading_not_run(
         "### prettier (not run (no files matched))",
         f"**prettier did not run, so nothing was checked.** Reason: {NO_FILES_NOTE}",
     )
-    assert_that(report).does_not_contain("(0 issues)", "No issues found")
+    (
+        assert_that(report)
+        .does_not_contain("(0 issues)")
+        .does_not_contain("No issues found")
+    )
 
 
 def test_csv_states_it_in_the_notes_column(no_files_result: ToolResult) -> None:

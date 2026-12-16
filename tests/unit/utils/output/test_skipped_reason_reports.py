@@ -123,7 +123,11 @@ def test_markdown_says_skipped_with_the_reason(skipped_result: ToolResult) -> No
         "### cargo_audit (skipped)",
         f"**{_STATEMENT}** Reason: {_REASON}",
     )
-    assert_that(report).does_not_contain("No issues found", "(0 issues)")
+    (
+        assert_that(report)
+        .does_not_contain("No issues found")
+        .does_not_contain("(0 issues)")
+    )
 
 
 def test_csv_appends_skipped_and_skip_reason_columns(

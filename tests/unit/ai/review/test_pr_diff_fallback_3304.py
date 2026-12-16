@@ -86,16 +86,19 @@ def test_fallback_filters_preserve_rename_skips(
         exclude_globs=[excluded, "*.dat"],
     )
     try:
-        assert_that({f.path for f in context.changed_files}).does_not_contain(
-            "renamed.txt",
-            "binary.dat",
+        (
+            assert_that({f.path for f in context.changed_files})
+            .does_not_contain("renamed.txt")
+            .does_not_contain("binary.dat")
         )
         assert_that({f.path for f in context.skipped_files}).is_equal_to(
             {"renamed.txt", "binary.dat"},
         )
-        assert_that(context.unified_diff).contains("keep.py").does_not_contain(
-            "rename from",
-            "binary.dat",
+        (
+            assert_that(context.unified_diff)
+            .contains("keep.py")
+            .does_not_contain("rename from")
+            .does_not_contain("binary.dat")
         )
     finally:
         remove_pr_head(context.head_worktree)

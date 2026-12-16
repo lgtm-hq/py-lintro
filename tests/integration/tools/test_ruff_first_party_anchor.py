@@ -220,7 +220,7 @@ def test_format_reports_paths_and_fixes_against_the_directory_ruff_ran_in(
 
     assert_that(result.exit_code).is_equal_to(0)
     assert_that(result.output).contains("| ./fmt.py ", "| ./m.py ")
-    assert_that(result.output).does_not_contain("../fmt.py", "../m.py")
+    assert_that(result.output).does_not_contain("../fmt.py").does_not_contain("../m.py")
     net_resolved = re.search(r"Net Resolved \(Native\)\s*\|\s*(\d+)", result.output)
     assert_that(net_resolved).is_not_none()
     assert_that(int(net_resolved.group(1)) if net_resolved else -1).is_equal_to(7)

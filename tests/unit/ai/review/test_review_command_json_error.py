@@ -304,7 +304,11 @@ def test_no_changes_discloses_skipped_files(
     if output_format == "json":
         payload = json.loads(result.output[result.output.index("{") :])
         assert_that(payload).contains_entry(outcome="no_changes", review_ran=False)
-        assert_that(payload).does_not_contain("metadata", "findings_coverage_complete")
+        (
+            assert_that(payload)
+            .does_not_contain("metadata")
+            .does_not_contain("findings_coverage_complete")
+        )
         assert_that(payload["skipped_files"][0]["reason"]).is_equal_to(
             "config_excluded",
         )
@@ -460,10 +464,11 @@ def test_posted_context_failure_preserves_unrecoverable_board(
         if load_mode != "stored":
             assert_that(reporter.comments[1]).is_equal_to(board)
         assert_that(body).contains("cause: gh pr diff failed: HTTP 401")
-        assert_that(body).does_not_contain(
-            "provider reported",
-            "`anthropic`",
-            "resolved",
+        (
+            assert_that(body)
+            .does_not_contain("provider reported")
+            .does_not_contain("`anthropic`")
+            .does_not_contain("resolved")
         )
     assert_that(reporter.comments).is_length(
         2 if load_mode in {"empty", "raises"} else 1,

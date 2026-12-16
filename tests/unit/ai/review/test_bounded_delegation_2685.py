@@ -108,7 +108,7 @@ def test_a_base_checkout_says_disk_is_pre_change() -> None:
         embed_diff=True,
     )
     assert_that(prompt).contains(_PR_NOTE, "base ref `abc123`")
-    assert_that(prompt).does_not_contain(_WORKTREE_NOTE, _UNKNOWN_NOTE)
+    assert_that(prompt).does_not_contain(_WORKTREE_NOTE).does_not_contain(_UNKNOWN_NOTE)
 
 
 def test_a_head_checkout_says_disk_is_post_change() -> None:
@@ -118,7 +118,7 @@ def test_a_head_checkout_says_disk_is_post_change() -> None:
         embed_diff=True,
     )
     assert_that(prompt).contains(_WORKTREE_NOTE, "base of the range is `abc123`")
-    assert_that(prompt).does_not_contain(_PR_NOTE, _UNKNOWN_NOTE)
+    assert_that(prompt).does_not_contain(_PR_NOTE).does_not_contain(_UNKNOWN_NOTE)
 
 
 def test_worktree_mode_says_disk_is_post_change() -> None:
@@ -128,7 +128,7 @@ def test_worktree_mode_says_disk_is_post_change() -> None:
         embed_diff=True,
     )
     assert_that(prompt).contains(_WORKTREE_NOTE)
-    assert_that(prompt).does_not_contain(_PR_NOTE, _UNKNOWN_NOTE)
+    assert_that(prompt).does_not_contain(_PR_NOTE).does_not_contain(_UNKNOWN_NOTE)
     # The sentinel alone is enough: an older context without ``checkout``.
     _, prompt = build_git_native_review_prompt(
         inputs=_inputs(head_ref="WORKTREE"),
@@ -144,7 +144,7 @@ def test_an_undetermined_checkout_tells_the_agent_to_check() -> None:
         embed_diff=True,
     )
     assert_that(prompt).contains(_UNKNOWN_NOTE)
-    assert_that(prompt).does_not_contain(_PR_NOTE, _WORKTREE_NOTE)
+    assert_that(prompt).does_not_contain(_PR_NOTE).does_not_contain(_WORKTREE_NOTE)
 
 
 def test_only_claude_withholds_the_shell() -> None:

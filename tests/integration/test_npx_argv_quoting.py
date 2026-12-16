@@ -282,7 +282,8 @@ def test_npx_fallback_passes_glob_and_brace_names_literally(
     assert_that(result.returncode).described_as(result.output).is_zero()
     received = json.loads(result.stdout.strip().splitlines()[-1])
     assert_that(received).is_equal_to(argv)
-    assert_that(received).does_not_contain(*_DECOYS)
+    for decoy in _DECOYS:
+        assert_that(received).does_not_contain(decoy)
     if marker is not None:
         assert_that(marker.exists()).described_as("configured shell ran").is_false()
 

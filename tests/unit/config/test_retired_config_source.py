@@ -124,7 +124,11 @@ def test_legacy_key_on_tool_without_selector_suggests_none(project: Path) -> Non
     assert_that(finding["message"]).contains(
         "Remove this key. Use native config discovery where supported.",
     )
-    assert_that(finding["message"]).does_not_contain("--tool-options", "tools.ruff.")
+    (
+        assert_that(finding["message"])
+        .does_not_contain("--tool-options")
+        .does_not_contain("tools.ruff.")
+    )
 
 
 def test_legacy_key_leaves_tool_config_args_unchanged(project: Path) -> None:

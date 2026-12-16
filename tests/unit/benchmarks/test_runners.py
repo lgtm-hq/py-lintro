@@ -89,9 +89,10 @@ def test_build_runners_skips_unavailable_competitor(
 
     tools = {runner.tool for runner in built}
     assert_that(tools).contains(CompetitorTool.LINTRO, CompetitorTool.SEQUENTIAL)
-    assert_that(tools).does_not_contain(
-        CompetitorTool.PRE_COMMIT,
-        CompetitorTool.MEGALINTER,
+    (
+        assert_that(tools)
+        .does_not_contain(CompetitorTool.PRE_COMMIT)
+        .does_not_contain(CompetitorTool.MEGALINTER)
     )
 
 

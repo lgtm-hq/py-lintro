@@ -378,9 +378,10 @@ def test_load_config_both_project_wins_and_deep_merges(
         "ai.provider",
         "tools.ruff",
     )
-    assert_that(config.global_contributed_keys).does_not_contain(
-        "enforce.line_length",
-        "ai.enabled",
+    (
+        assert_that(config.global_contributed_keys)
+        .does_not_contain("enforce.line_length")
+        .does_not_contain("ai.enabled")
     )
 
 
@@ -752,12 +753,13 @@ def test_load_config_reports_only_effective_contributions(
         "review.checklist.items",
     )
     # Unknown leaves and sections load_config never applies are filtered out.
-    assert_that(config.global_contributed_keys).does_not_contain(
-        "output.typo",
-        "enforce.bogus",
-        "tools.ruff.select",
-        "review.bogus",
-        "licenses.allow",
+    (
+        assert_that(config.global_contributed_keys)
+        .does_not_contain("output.typo")
+        .does_not_contain("enforce.bogus")
+        .does_not_contain("tools.ruff.select")
+        .does_not_contain("review.bogus")
+        .does_not_contain("licenses.allow")
     )
 
 

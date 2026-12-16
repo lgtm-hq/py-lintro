@@ -134,12 +134,13 @@ async def test_refinement_json_integer_response_controls(
     )
 
     transcript = "\n".join(text for text, _ in diagnostics)
-    assert_that(transcript).does_not_contain(
-        oversized_json_integer,
-        "private-refinement-payload",
-        content,
-        "ValueError",
-        "Traceback",
+    (
+        assert_that(transcript)
+        .does_not_contain(oversized_json_integer)
+        .does_not_contain("private-refinement-payload")
+        .does_not_contain(content)
+        .does_not_contain("ValueError")
+        .does_not_contain("Traceback")
     )
     assert_that(any(noisy for _, noisy in diagnostics)).is_false()
     assert_that(sys.get_int_max_str_digits()).is_equal_to(limit)

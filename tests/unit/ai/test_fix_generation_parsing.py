@@ -110,10 +110,16 @@ async def test_single_generation_reports_oversized_json_integer_without_payload(
     )
 
     assert_that(result).is_empty()
-    assert_that("".join(messages)).contains(
-        "malformed response (Invalid JSON in AI fix response",
-        f"{source}:1",
-    ).does_not_contain(oversized_json_integer, "private-response-marker", "ValueError")
+    (
+        assert_that("".join(messages))
+        .contains(
+            "malformed response (Invalid JSON in AI fix response",
+            f"{source}:1",
+        )
+        .does_not_contain(oversized_json_integer)
+        .does_not_contain("private-response-marker")
+        .does_not_contain("ValueError")
+    )
     assert_that(source.read_text()).is_equal_to("x = 1\n")
     assert_that(sys.get_int_max_str_digits()).is_equal_to(limit)
 
@@ -161,11 +167,17 @@ async def test_batch_generation_retries_every_issue_after_oversized_json_integer
     assert_that([s.suggested_code for s in result]).is_equal_to(["x = 2", "y = 3"])
     assert_that([s.line for s in result]).is_equal_to([1, 2])
     assert_that(progress).is_equal_to([(1, 2), (2, 2)])
-    assert_that("".join(messages)).contains(
-        "malformed response (Invalid JSON in batch AI response",
-        str(source),
-        "falling back to single-issue mode",
-    ).does_not_contain(oversized_json_integer, "private-response-marker", "ValueError")
+    (
+        assert_that("".join(messages))
+        .contains(
+            "malformed response (Invalid JSON in batch AI response",
+            str(source),
+            "falling back to single-issue mode",
+        )
+        .does_not_contain(oversized_json_integer)
+        .does_not_contain("private-response-marker")
+        .does_not_contain("ValueError")
+    )
     assert_that(source.read_text()).is_equal_to("x = 1\ny = 2\n")
     assert_that(sys.get_int_max_str_digits()).is_equal_to(limit)
 
@@ -217,7 +229,7 @@ async def test_single_generation_logs_only_malformed_response_as_failure(
     transcript = "".join(messages)
     assert_that("AI fix generation failed" in transcript).is_equal_to(malformed)
     assert_that("malformed response" in transcript).is_equal_to(malformed)
-    assert_that(transcript).does_not_contain("TypeError", "Traceback")
+    assert_that(transcript).does_not_contain("TypeError").does_not_contain("Traceback")
     assert_that(source.read_bytes()).is_equal_to(original)
 
 

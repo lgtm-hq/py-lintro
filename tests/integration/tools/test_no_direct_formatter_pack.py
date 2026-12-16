@@ -211,7 +211,8 @@ def test_plugin_reports_native_commands(
     assert_that(reported).is_equal_to(
         _annotated_scripts() if expected is None else expected,
     )
-    assert_that(reported).does_not_contain(*OUT_OF_SCOPE)
+    for path in OUT_OF_SCOPE:
+        assert_that(reported).does_not_contain(path)
     assert_that({issue.check_id for issue in findings}).is_equal_to({RULE_ID})
     assert_that({issue.severity for issue in findings}).is_equal_to({"WARNING"})
     assert_that(findings[0].message).contains("lintro fmt", "uv run lintro fmt")

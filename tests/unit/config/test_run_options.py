@@ -431,9 +431,10 @@ def test_override_visibility(project: Path, cli_runner: CliRunner) -> None:
     project.with_name("clean.py").write_text("x = 1\n")
     args = ["chk", "clean.py", "--tools", "ruff"]
     human = cli_runner.invoke(cli, args)
-    assert_that(human.output).does_not_contain(
-        "Configuration warning",
-        "overrides [tool.lintro.ruff]",
+    (
+        assert_that(human.output)
+        .does_not_contain("Configuration warning")
+        .does_not_contain("overrides [tool.lintro.ruff]")
     )
     args.extend(["--output-format", "json"])
     report = json.loads(cli_runner.invoke(cli, args).stdout)
@@ -829,7 +830,11 @@ def test_grid_diagnostics_refresh_json_artifact(
     report = json.loads(artifact.read_text())
     assert_that(report["diagnostics"]).is_not_empty()
     assert_that(report["results"]).is_empty()
-    assert_that(result.stdout).does_not_contain('"diagnostics"', '"results"')
+    (
+        assert_that(result.stdout)
+        .does_not_contain('"diagnostics"')
+        .does_not_contain('"results"')
+    )
 
 
 @pytest.mark.parametrize("reverse", [False, True])

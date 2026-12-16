@@ -61,9 +61,11 @@ def test_json_integer_decode_errors_keep_context_and_cause(
         parse(content)
 
     assert_that(error.value.__cause__).is_type_of(ValueError)
-    assert_that(str(error.value)).is_equal_to(context).does_not_contain(
-        oversized_json_integer,
-        "private-response-marker",
+    (
+        assert_that(str(error.value))
+        .is_equal_to(context)
+        .does_not_contain(oversized_json_integer)
+        .does_not_contain("private-response-marker")
     )
     assert_that(sys.get_int_max_str_digits()).is_equal_to(limit)
 

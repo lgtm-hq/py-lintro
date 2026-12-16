@@ -185,7 +185,11 @@ def test_native_lint_verdicts_allow_fixes(
     assert_that(fixed.fixed_issues_count).is_equal_to(len(findings))
     assert_that(fixed.remaining_issues_count).is_not_none().is_zero()
     assert_that(fixed.output).is_none()
-    assert_that(target.read_text()).does_not_contain("return 7", "let unused")
+    (
+        assert_that(target.read_text())
+        .does_not_contain("return 7")
+        .does_not_contain("let unused")
+    )
 
 
 @pytest.mark.parametrize("with_clippy", [False, True], ids=["rustc", "mixed-lints"])

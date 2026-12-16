@@ -688,7 +688,7 @@ def test_lockfile_path_starting_with_dash_is_not_an_option(
     assert_that([a for a in cmd if a.startswith("-") and "crate" in a]).is_equal_to(
         [f"--file={lock}"],
     )
-    assert_that(cmd).does_not_contain("-", "-f")
+    assert_that(cmd).does_not_contain("-").does_not_contain("-f")
     assert_that([i.file for i in result.issues or []]).is_equal_to([str(lock)])
 
 

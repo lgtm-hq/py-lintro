@@ -107,7 +107,12 @@ def test_runtime_overrides_preserve_configured_native_options(
     assert_that(first[0]).contains("override.yaml", "--severity", "INFO", "--quiet")
     assert_that(first[1]).is_equal_to(7)
     assert_that(second[0]).contains("native.yaml", "--jobs", "2")
-    assert_that(second[0]).does_not_contain("override.yaml", "--severity", "--quiet")
+    (
+        assert_that(second[0])
+        .does_not_contain("override.yaml")
+        .does_not_contain("--severity")
+        .does_not_contain("--quiet")
+    )
     assert_that(second[1]).is_equal_to(30)
     assert_that(semgrep_plugin.options).is_equal_to(configured)
     assert_that(semgrep_plugin.exclude_patterns).is_equal_to(exclusions)

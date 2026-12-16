@@ -231,7 +231,7 @@ def test_builder_emits_each_configured_source(
     add_coverage_options(command, {"coverage_term_missing": True})
 
     assert_that(command).contains("--cov=pkg", "--cov=other")
-    assert_that(command).does_not_contain("--cov", "--cov=.")
+    assert_that(command).does_not_contain("--cov").does_not_contain("--cov=.")
 
 
 def test_builder_falls_back_to_cov_dot_without_source(

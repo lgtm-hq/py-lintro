@@ -209,7 +209,7 @@ def test_fix_no_files_is_not_run(
 
     combined = "".join(output)
     assert_that(combined).contains("NOT RUN", NO_FILES_NOTE)
-    assert_that(combined).does_not_contain("PASS", "SKIP")
+    assert_that(combined).does_not_contain("PASS").does_not_contain("SKIP")
 
 
 def test_fix_never_reads_a_remaining_count_off_prose_output(

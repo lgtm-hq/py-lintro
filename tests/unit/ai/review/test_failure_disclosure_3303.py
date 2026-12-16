@@ -98,15 +98,17 @@ def test_unrecoverable_board_is_never_edited(
     notice = reporter.find_issue_comment(marker=FAILURE_NOTICE_MARKER)
     notice_body = reporter.comments[2]
     assert_that(notice).is_equal_to((2, notice_body))
-    assert_that(notice_body).contains(
-        "latest cause",
-        "Latest review",
-        "findings board in the sticky comment was not updated",
-    ).does_not_contain(
-        "first cause",
-        "second cause",
-        "`anthropic`",
-        "provider reported",
+    (
+        assert_that(notice_body)
+        .contains(
+            "latest cause",
+            "Latest review",
+            "findings board in the sticky comment was not updated",
+        )
+        .does_not_contain("first cause")
+        .does_not_contain("second cause")
+        .does_not_contain("`anthropic`")
+        .does_not_contain("provider reported")
     )
     if result.metadata.head_ref:
         assert_that(notice_body).contains(result.metadata.head_ref)
@@ -270,9 +272,11 @@ def test_refused_notice_edit_and_legacy_duplicates_are_recoverable(
         expected = "No reviewable changes, no review ran."
     assert_that(posted).is_true()
     assert_that(reporter.comments).is_length(1)
-    assert_that(reporter.comments[1]).contains(expected).does_not_contain(
-        "cause A",
-        "legacy cause B",
+    (
+        assert_that(reporter.comments[1])
+        .contains(expected)
+        .does_not_contain("cause A")
+        .does_not_contain("legacy cause B")
     )
 
 
@@ -292,9 +296,11 @@ def test_notice_upsert_consolidates_duplicates(
     ).is_true()
     assert_that(reporter.comments).is_length(2)
     assert_that(reporter.comments[1]).is_equal_to(board)
-    assert_that(reporter.comments[2]).contains("latest cause").does_not_contain(
-        "old A",
-        "old B",
+    (
+        assert_that(reporter.comments[2])
+        .contains("latest cause")
+        .does_not_contain("old A")
+        .does_not_contain("old B")
     )
 
 
@@ -454,7 +460,7 @@ def test_inline_rejection_clears_notice_after_sticky_write(
     assert_that(reporter.comments[1]).contains(
         "## 🔎 Lintro Review",
         finding.title,
-    ).does_not_contain("old board", "previous failure")
+    ).does_not_contain("old board").does_not_contain("previous failure")
 
 
 @pytest.mark.parametrize("failure", ["refused", "raises"])

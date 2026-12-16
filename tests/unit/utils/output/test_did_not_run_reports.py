@@ -130,7 +130,7 @@ def test_report_file_says_the_scanner_did_not_run(
 
     text = path.read_text(encoding="utf-8")
     assert_that(text).contains(*expected)
-    assert_that(text).does_not_contain("No issues found", "0 issues")
+    assert_that(text).does_not_contain("No issues found").does_not_contain("0 issues")
 
 
 def test_csv_notes_say_the_scanner_did_not_run(refused: ToolResult) -> None:

@@ -184,9 +184,14 @@ def test_test_ci_matrix_collects_the_integration_suite() -> None:
         # Assert the absence of *any* ignore, not just this path spelling:
         # "--ignore=tests" or "--ignore tests/integration" would exclude the
         # suite again while still passing a substring check for the path.
-        assert_that(job["with"]["extra-args"]).described_as(
-            job_name,
-        ).does_not_contain("--ignore", "tests/integration")
+        (
+            assert_that(job["with"]["extra-args"])
+            .described_as(
+                job_name,
+            )
+            .does_not_contain("--ignore")
+            .does_not_contain("tests/integration")
+        )
 
 
 def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:

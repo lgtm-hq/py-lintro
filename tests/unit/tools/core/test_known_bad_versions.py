@@ -491,9 +491,11 @@ def test_refused_security_scanner_fails_the_run(
     assert_that(result.output).is_not_none().ends_with(
         f"(see {_ENTRY.reference}). {_INSTALL_PIN}",
     )
-    assert_that(result.output).is_not_none().does_not_contain(
-        "v2.6.0+",
-        "lintro install",
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .does_not_contain("v2.6.0+")
+        .does_not_contain("lintro install")
     )
 
 
@@ -690,7 +692,7 @@ def test_doctor_refuses_a_known_bad_release_like_the_run(
     _render_tool_line(console, result)
     rendered = console.export_text()
     assert_that(rendered).contains(f"\n         {_INSTALL_PIN}\n")
-    assert_that(rendered).does_not_contain("Upgrade:", "v2.6.0+")
+    assert_that(rendered).does_not_contain("Upgrade:").does_not_contain("v2.6.0+")
 
 
 def test_known_bad_survives_the_snapshot_cache() -> None:
