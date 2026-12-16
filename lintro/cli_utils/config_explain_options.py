@@ -87,13 +87,14 @@ def redact(value: object) -> object:
         value: Option value, possibly nested.
 
     Returns:
-        The value with mappings and sequences walked, and each string's URLs
-        shortened as the run's logs show them.
+        The value with mappings (keys included) and sequences walked, and
+        each string's URLs shortened as the run's logs show them.
     """
     if isinstance(value, str):
         return redact_text(value)
     if isinstance(value, Mapping):
-        return {str(key): redact(item) for key, item in value.items()}
+        # A key can be a URL as well, as in a TOML table keyed by rule source.
+        return {redact_text(str(key)): redact(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact(item) for item in value]
     if isinstance(value, (set, frozenset)):

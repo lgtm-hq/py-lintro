@@ -785,6 +785,9 @@ def _parse_tool_config(tool_name: str, data: dict[str, Any]) -> LintroToolConfig
     )
     config._plugin_options = _plugin_keys(data)
     config._retired_keys = {key for key in data if key in RETIRED_TOOL_KEYS}
+    config._explicit_keys = {
+        key for key in data if key in LintroToolConfig.model_fields
+    }
     return config
 
 

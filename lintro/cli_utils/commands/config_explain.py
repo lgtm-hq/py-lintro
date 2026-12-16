@@ -55,7 +55,7 @@ def _jsonable(value: object) -> Any:
     if isinstance(value, Enum):
         return str(value.value)
     if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
+        return {redact_text(str(key)): _jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     if isinstance(value, (set, frozenset)):
@@ -90,8 +90,9 @@ def report_to_json(report: ExplainReport) -> dict[str, Any]:
 
     Returns:
         The document, in the schema of :data:`EXPLAIN_SCHEMA_VERSION`, with
-        every string's URLs redacted except the generated config's content,
-        which a replay must write verbatim.
+        every string's URLs redacted. The generated config's content is
+        redacted too; ``generated.redacted`` says when that changed it, so
+        it cannot be replayed as shown.
     """
     native = report.native_config
     generated = native.generated
@@ -164,8 +165,24 @@ def report_to_json(report: ExplainReport) -> dict[str, Any]:
         },
     )
     if generated is not None:
-        document["native_config"]["generated"]["content"] = generated.content
+        content, redacted = _generated_content(generated.content)
+        document["native_config"]["generated"]["content"] = content
+        document["native_config"]["generated"]["redacted"] = redacted
     return document
+
+
+def _generated_content(content: str) -> tuple[str, bool]:
+    """Redact URLs in a generated config, and say whether any were found.
+
+    Args:
+        content: The config a run would write.
+
+    Returns:
+        The content to show, and whether redaction changed it, in which case
+        it cannot be replayed as shown.
+    """
+    shown = redact_text(content)
+    return shown, shown != content
 
 
 def _shown_argv(command: PlannedCommand) -> str:
@@ -252,7 +269,13 @@ def _native_lines(report: ExplainReport) -> list[str]:
             f"and passes its path where the command shows "
             f"{native.generated.placeholder}:",
         )
-        lines += [f"    {line}" for line in native.generated.content.splitlines()]
+        content, redacted = _generated_content(native.generated.content)
+        lines += [f"    {line}" for line in content.splitlines()]
+        if redacted:
+            lines.append(
+                f"  URLs in this content are shortened, so it cannot be replayed "
+                f"as shown; the full values are in defaults.{native.generated.tool}.",
+            )
     return lines
 
 
@@ -263,7 +286,7 @@ def _text_lines(report: ExplainReport) -> list[str]:
         report: The resolved report.
 
     Returns:
-        The lines to print, URLs redacted outside the generated config.
+        The lines to print, with URLs redacted.
     """
     lines = [
         f"{report.tool}: as `lintro check {report.path}` applies it",

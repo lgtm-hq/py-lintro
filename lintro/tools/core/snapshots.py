@@ -43,7 +43,7 @@ from lintro.tools.core.npm_package_version import (
     package_json_source,
     package_json_stamp,
 )
-from lintro.utils.planning import planning_session
+from lintro.utils.planning import ProbeRefusedError, planning_session
 from lintro.utils.tool_snapshots import (
     SnapshotProvider,
     register_snapshot_provider,
@@ -1126,6 +1126,10 @@ def probe_all_tools(
 
     Returns:
         Mapping of tool name → ToolSnapshot.
+
+    Raises:
+        ProbeRefusedError: During read-only planning, when a snapshot is not
+            cached; no probe is spawned.
     """
     global _force_fresh
 
@@ -1165,6 +1169,10 @@ def probe_all_tools(
             if (snap := lookup_snapshot(retained, name)) is not None
         }
 
+    if planning_session() is not None:
+        # Read-only planning spawns no probe: a version probe runs the tool,
+        # which can write files (#3677). The caller reports it unconfirmed.
+        raise ProbeRefusedError(missing)
     fresh, diagnostics = _probe_all_fresh(
         missing,
         search_root=search_root,

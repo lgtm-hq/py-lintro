@@ -9,7 +9,12 @@ import pytest
 from assertpy import assert_that
 from click.testing import CliRunner
 
-from tests.unit.cli_utils.config_explain._helpers import explain, sources
+from tests.unit.cli_utils.config_explain._helpers import (
+    Spawned,
+    explain,
+    run_check,
+    sources,
+)
 
 PY_FILE = {"src/app.py": "VALUE = 1\n"}
 
@@ -210,15 +215,24 @@ _REPOSITORY_SOURCES: dict[str, dict[str, tuple[str, str | None]]] = {
 def test_repository_names_the_right_source_for_each_option(
     in_repo: Path,
     cli_runner: CliRunner,
+    spawned: Spawned,
     tool: str,
 ) -> None:
     """In this repository every option of the tool names where it was set.
 
+    For Ruff a run goes first, as a user's would: it caches Black's probe,
+    so the Ruff/Black decision explain reads is confirmed.
+
     Args:
         in_repo: Repository root, the working directory.
         cli_runner: Click runner.
+        spawned: Keeps the run from executing the tools.
         tool: Tool to explain.
     """
+    if tool == "ruff":
+        run_check(cli_runner, "lintro/enums", "ruff,black")
+        assert_that(spawned.of("ruff")).is_not_empty()
+
     document = explain(cli_runner, tool, "--path", "lintro/enums")
 
     actual = sources(document)

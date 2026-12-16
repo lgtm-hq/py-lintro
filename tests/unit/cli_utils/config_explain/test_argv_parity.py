@@ -106,6 +106,9 @@ def test_repository_explained_argv_is_the_run_argv(
 ) -> None:
     """In this repository, explain shows the argv ``lintro check`` runs.
 
+    The run goes first: it caches Black's probe, which explain reads but
+    never runs, so the Ruff/Black decision is confirmed for both.
+
     Args:
         in_repo: Repository root, the working directory.
         cli_runner: Click runner.
@@ -114,16 +117,18 @@ def test_repository_explained_argv_is_the_run_argv(
         target: Scan target inside the repository.
         tools: ``--tools`` for the real run.
     """
-    document = explain(cli_runner, tool, "--path", target)
-    spawned.calls.clear()
-
     run_check(cli_runner, target, tools)
+    ran = spawned.of(tool)
+
+    document = explain(cli_runner, tool, "--path", target)
 
     assert_that(document["config"]["file"]).is_equal_to(
         str(in_repo / ".lintro-config.yaml"),
     )
-    assert_that(spawned.of(tool)).is_not_empty()
-    assert_that(explained_argv(document)).is_equal_to(spawned.of(tool))
+    assert_that(ran).is_not_empty()
+    assert_that(explained_argv(document)).is_equal_to(ran)
+    for note in document["command"]["notes"]:
+        assert_that(note).does_not_contain("unconfirmed")
 
 
 @pytest.mark.parametrize(
@@ -284,3 +289,36 @@ def test_generated_prettier_config_replays_the_run(
     assert_that(Path(written).read_text(encoding="utf-8")).is_equal_to(
         generated["content"],
     )
+    assert_that(generated["redacted"]).is_false()
+
+
+@pytest.mark.usefixtures("no_version_gate")
+def test_tool_check_skips_gets_no_command_line(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    spawned: Spawned,
+) -> None:
+    """A tool ``check --tools`` skips is not planned, as the run does not run it.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        spawned: Records spawned commands.
+    """
+    project(
+        {
+            ".lintro-config.yaml": "tools:\n  ruff:\n    enabled: false\n",
+            "src/app.py": "VALUE = 1\n",
+        },
+    )
+    document = explain(cli_runner, "ruff", "--path", "src")
+    spawned.calls.clear()
+
+    run_check(cli_runner, "src", "ruff")
+
+    command = document["command"]
+    assert_that(spawned.of("ruff")).is_empty()
+    assert_that(command["status"]).is_equal_to("not-run")
+    assert_that(command["commands"]).is_empty()
+    assert_that(command["detail"]).starts_with("`lintro check --tools ruff` skips it")
+    assert_that(document["native_config"]["status"]).is_equal_to("unresolved")

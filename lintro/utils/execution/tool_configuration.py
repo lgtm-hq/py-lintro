@@ -480,10 +480,12 @@ def configure_tool_for_execution(
         _record_run_sources(
             provenance,
             tool,
+            # Leaves the YAML wrote, not model defaults: an omitted rule_packs
+            # stays the plugin default, an explicit [] keeps its file.
             yaml_keys=frozenset(
                 key
-                for key in tool_cfg.model_fields_set
-                if getattr(tool_cfg, key) is not None
+                for key in tool_cfg.explicit_keys
+                if key == "rule_packs" or getattr(tool_cfg, key) is not None
             ),
             user_cli=user_cli,
             decision=formatting_decision if tool_name == ToolName.RUFF.value else None,

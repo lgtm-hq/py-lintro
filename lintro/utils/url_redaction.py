@@ -14,9 +14,11 @@ from urllib.parse import urlsplit
 
 REMOTE_MARKER: str = "/…"
 REDACTED: str = "<redacted>"
-# A URL inside free text: a scheme, then everything up to whitespace, a quote
-# or a closing bracket. Over-matching only shortens more of the text.
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>\]\)]+")
+# A URL inside free text: a scheme, then everything up to whitespace, a quote,
+# an angle bracket or a backtick. Brackets and parentheses stay in the token,
+# since an IPv6 host and a path can hold them (#3677); a closing one that only
+# punctuates the text is swallowed too, and over-matching only shortens more.
+_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>`]+")
 
 
 def display_url(value: str) -> str:
@@ -39,6 +41,9 @@ def display_url(value: str) -> str:
         return "<url>"
     if not parts.scheme or not host:
         return "<url>"
+    if ":" in host:
+        # An IPv6 literal keeps the brackets that make it a host.
+        host = f"[{host}]"
     shown = f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
     return shown + REMOTE_MARKER if shown != value.rstrip("/") else shown
 

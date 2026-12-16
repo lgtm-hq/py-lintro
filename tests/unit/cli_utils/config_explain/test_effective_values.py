@@ -252,3 +252,37 @@ def test_non_finite_values_stay_strict_json(
 
     value = _option(document, "custom_setting")["value"]
     assert_that(json.dumps(value, allow_nan=False)).is_equal_to('"inf"')
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        pytest.param("jobs: 2", ("plugin-default", None), id="omitted-stays-default"),
+        pytest.param(
+            "rule_packs: []",
+            ("lintro-config", "tools.semgrep.rule_packs"),
+            id="explicit-empty-keeps-its-file",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("no_version_gate")
+def test_rule_packs_source_follows_the_written_key(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    block: str,
+    expected: tuple[str, str | None],
+) -> None:
+    """``rule_packs`` is credited to the file only when the file writes it.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        block: The project's ``tools.semgrep`` block.
+        expected: Source kind and key of ``rule_packs``.
+    """
+    project({**PY_FILE, ".lintro-config.yaml": f"tools:\n  semgrep:\n    {block}\n"})
+
+    document = explain(cli_runner, "semgrep")
+
+    assert_that(_option(document, "rule_packs")["value"]).is_equal_to([])
+    assert_that(sources(document)["rule_packs"]).is_equal_to(expected)

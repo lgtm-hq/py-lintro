@@ -6,7 +6,8 @@ skips its side effects:
 
 - the version gate does not probe the tool (a probe can write, as Semgrep
   writes its settings and log under ``$HOME``);
-- the tool-snapshot cache is not written;
+- a tool snapshot missing from the cache raises :class:`ProbeRefusedError`
+  before any probe is spawned, and the cache is not written;
 - a config lintro would generate from ``defaults.<tool>`` is rendered but not
   written. Its argv holds a placeholder, and the content is kept on the
   session so the report can show it.
@@ -20,6 +21,25 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from lintro.models.core.check_plan import GeneratedConfig
+
+
+class ProbeRefusedError(RuntimeError):
+    """A snapshot is not cached, and read-only planning will not probe it.
+
+    Attributes:
+        tools: The tools whose snapshot would need a probe.
+    """
+
+    tools: list[str]
+
+    def __init__(self, tools: list[str]) -> None:
+        """Name the tools that were not probed.
+
+        Args:
+            tools: Tools missing from the snapshot cache.
+        """
+        super().__init__(f"not probed during read-only planning: {', '.join(tools)}")
+        self.tools = list(tools)
 
 
 @dataclass

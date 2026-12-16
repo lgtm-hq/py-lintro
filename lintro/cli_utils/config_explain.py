@@ -41,6 +41,7 @@ from lintro.enums.tool_name import ToolName
 from lintro.enums.validation_code import ValidationCode
 from lintro.models.core.check_plan import CheckPlan, NativeConfig, PlannedCommand
 from lintro.models.core.option_source import OptionProvenance
+from lintro.models.core.python_formatting_decision import PythonFormattingDecision
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.tools import tool_manager
@@ -53,7 +54,7 @@ from lintro.utils.execution.tool_configuration import (
     resolve_run_formatting,
     tool_option_diagnostics,
 )
-from lintro.utils.planning import read_only_planning
+from lintro.utils.planning import ProbeRefusedError, read_only_planning
 from lintro.utils.tool_executor import auto_install_resolution
 from lintro.utils.tool_options import merge_private_tool_options, parse_tool_options
 from lintro.utils.unified_config import UnifiedConfigManager
@@ -117,7 +118,7 @@ def _selection(
     name: str,
     config: LintroConfig,
     path: str,
-) -> tuple[bool, str | None, set[str]]:
+) -> tuple[bool, str | None, set[str], str | None]:
     """Select tools as ``lintro check <path>`` would.
 
     Args:
@@ -126,9 +127,10 @@ def _selection(
         path: Scan root.
 
     Returns:
-        Whether a default run selects the tool, why not, and the tools the
-        explained run selects: the default run's, or ``--tools <name>``'s
-        when the default run leaves the tool out.
+        Whether a default run selects the tool, why not, the tools the
+        explained run selects (the default run's, or ``--tools <name>``'s
+        when the default run leaves the tool out), and why
+        ``--tools <name>`` skips it too, when it does.
 
     Raises:
         ExplainError: When ``--tools <name>`` itself is rejected.
@@ -140,7 +142,7 @@ def _selection(
         scan_roots=[path],
     )
     if name in default.to_run:
-        return True, None, set(default.to_run)
+        return True, None, set(default.to_run), None
     reason = next((s.reason for s in default.skipped if s.name == name), None)
     if reason is None and name in default.not_in_allowlist:
         reason = "not listed in execution.enabled_tools"
@@ -156,13 +158,11 @@ def _selection(
     left_out = f"a default run leaves it out ({reason or 'not selected'})"
     if name in explicit.to_run:
         detail = f"{left_out}; explained as `lintro check --tools {name}` runs it"
-        return False, detail, set(explicit.to_run)
+        return False, detail, set(explicit.to_run), None
     skipped = next((s.reason for s in explicit.skipped if s.name == name), None)
-    detail = (
-        f"{left_out}, and `lintro check --tools {name}` skips it too "
-        f"({skipped or 'not selected'}); explained as configured"
-    )
-    return False, detail, {name}
+    skip = f"`lintro check --tools {name}` skips it: {skipped or 'not selected'}"
+    detail = f"{left_out}, and {skip}"
+    return False, detail, {name}, skip
 
 
 def _plan(
@@ -253,7 +253,7 @@ def _configure(
     path: str,
     overrides: dict[str, dict[str, object]],
     selected: set[str],
-) -> tuple[BaseToolPlugin, OptionProvenance]:
+) -> tuple[BaseToolPlugin, OptionProvenance, tuple[str, ...]]:
     """Configure the tool exactly as the executor does, recording sources.
 
     Args:
@@ -264,7 +264,8 @@ def _configure(
         selected: Tools the run selects.
 
     Returns:
-        The configured plugin copy and the sources recorded for it.
+        The configured plugin copy, the sources recorded for it, and notes
+        on anything planning could not confirm.
 
     Raises:
         ExplainError: When the run would reject the configuration.
@@ -282,22 +283,16 @@ def _configure(
         auto_install_origin=origin,
     )
     manager = UnifiedConfigManager()
+    notes: list[str] = []
     try:
-        decision = (
-            resolve_run_formatting(
-                selected,
-                action=Action.CHECK,
-                paths=[path],
-                config_manager=manager,
-                lintro_config=config,
-                tool_option_dict=overrides,
-                exclude=None,
-                include_venv=False,
-                incremental=False,
-                diff_base=None,
-            )
-            if name == ToolName.RUFF.value
-            else None
+        decision, selected = _formatting_decision(
+            name,
+            selected,
+            path=path,
+            manager=manager,
+            config=config,
+            overrides=overrides,
+            notes=notes,
         )
         tool = configure_tool_for_execution(
             tool=tool_manager.get_tool(name),
@@ -319,7 +314,60 @@ def _configure(
         raise ExplainError(
             f"{name}: the run rejects this configuration: {exc}",
         ) from exc
-    return tool, provenance
+    return tool, provenance, tuple(notes)
+
+
+def _formatting_decision(
+    name: str,
+    selected: set[str],
+    *,
+    path: str,
+    manager: UnifiedConfigManager,
+    config: LintroConfig,
+    overrides: dict[str, dict[str, object]],
+    notes: list[str],
+) -> tuple[PythonFormattingDecision | None, set[str]]:
+    """Resolve the Ruff/Black decision from cached probes only.
+
+    Args:
+        name: Registered tool name.
+        selected: Tools the run selects.
+        path: Path the check runs on.
+        manager: Configuration manager.
+        config: Loaded configuration.
+        overrides: Filtered ``--tool-options``.
+        notes: Receives a note when the decision cannot be confirmed.
+
+    Returns:
+        The decision, and the selection to configure with. When a probe the
+        decision needs is not cached, Black is left out of that selection so
+        configuring Ruff does not probe it either, and the note says so.
+    """
+    if name != ToolName.RUFF.value:
+        return None, selected
+    try:
+        decision = resolve_run_formatting(
+            selected,
+            action=Action.CHECK,
+            paths=[path],
+            config_manager=manager,
+            lintro_config=config,
+            tool_option_dict=overrides,
+            exclude=None,
+            include_venv=False,
+            incremental=False,
+            diff_base=None,
+        )
+    except ProbeRefusedError as exc:
+        notes.append(
+            "The Ruff/Black formatting decision is unconfirmed: lintro has no "
+            f"cached probe of {', '.join(exc.tools)} and explain runs no tool. "
+            "Ruff's format and format_check are shown as configured; a run "
+            "where Black passes its probe turns them off. Run `lintro check` "
+            "once to cache the probe.",
+        )
+        return None, selected - {"black"}
+    return decision, selected
 
 
 def _reserved(name: str, dropped: list[str]) -> tuple[dict[str, str], ...]:
@@ -376,16 +424,21 @@ def explain_tool(
         parse_tool_options(tool_options),
         None,
     )
-    is_selected, selection_detail, selected = _selection(name, config, path)
+    is_selected, selection_detail, selected, skip = _selection(name, config, path)
     with read_only_planning():
-        tool, provenance = _configure(name, config, path, overrides, selected)
-        status, detail, plan = _plan(tool, path)
+        tool, provenance, notes = _configure(name, config, path, overrides, selected)
+        # A tool --tools <name> skips gets no command line, as in the run.
+        status, detail, plan = (
+            (ExplainCommandStatus.NOT_RUN, skip, None)
+            if skip is not None
+            else _plan(tool, path)
+        )
     options, overridden, rejected = explained_options(tool, provenance, config)
     diagnostics = tool_option_diagnostics(config, [name], overrides, explicit=True)
-    notes = plan.notes if plan is not None else ()
     if plan is not None:
         notes = (
             *notes,
+            *plan.notes,
             f"Explain runs no tool, so it has not checked that {name} is "
             "installed and new enough; a run skips it if not.",
         )
