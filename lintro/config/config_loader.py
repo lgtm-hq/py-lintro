@@ -1487,6 +1487,9 @@ def load_config(
                 if isinstance(project, dict):
                     block._global_options = _plugin_keys(global_tools.get(name))
                     block._plugin_options = _plugin_keys(project)
+        generated = project_data.get("generated")
+        if isinstance(generated, dict):
+            config._generated = generated
         config.global_config_path = global_config_path
         config.global_contributed_keys = sorted(
             [

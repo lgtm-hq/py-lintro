@@ -46,6 +46,7 @@ dependencies = [
   "pyyaml>=6.0",
   "rich>=14.2.0",
   "tabulate>=0.9.0",
+  "tomlkit>=0.13.3",
   "httpx>=0.28.1",
   "defusedxml>=0.7.1",
   "identify>=2.6.19",
@@ -140,7 +141,6 @@ dev = [
   "types-PyYAML>=6.0.12.20250915",
   "types-tabulate>=0.9.0.20241207",
   "types-defusedxml>=0.7.0.20250822",
-  "tomlkit>=0.13.3",
   "click-man>=0.5.1",
   # Kept in the default dev group (not just the optional `mcp` extra) so the
   # MCP server tests really execute in CI, which syncs `--extra full` plus the

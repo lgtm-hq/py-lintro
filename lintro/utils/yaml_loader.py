@@ -60,6 +60,11 @@ class _SafeLoader(yaml.SafeLoader):
             node.value = [*merged, *node.value]
 
 
+def safe_compose(text: str) -> Node | None:
+    """Return the document's syntax tree with source marks for surgical edits."""
+    return yaml.compose(text, Loader=_SafeLoader)
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """Load a single YAML document with safe constructors.
 
