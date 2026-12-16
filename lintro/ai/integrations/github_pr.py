@@ -63,6 +63,55 @@ mutation($threadId: ID!) {
 _SHA_RE = re.compile(r"[0-9a-fA-F]{4,40}")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Turn every redirect into an error instead of following it."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        """Refuse the redirect.
+
+        Args:
+            req: The request that was redirected.
+            fp: The response body stream.
+            code: The redirect status.
+            msg: The status message.
+            headers: The response headers.
+            newurl: Where the server redirected to.
+
+        Returns:
+            None, which makes urllib raise the redirect as an ``HTTPError``.
+        """
+        del req, fp, code, msg, headers, newurl
+        return None
+
+
+def open_without_redirects(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+) -> Any:
+    """Open an HTTPS request whose redirects are errors (#3663).
+
+    Args:
+        request: Prepared request; the caller validated its https scheme.
+        timeout: Socket timeout in seconds.
+
+    Returns:
+        The response, usable as a context manager.
+    """
+    opener = urllib.request.build_opener(_NoRedirect())
+    # The caller validated the https scheme; redirects are refused.
+    # nosemgrep: dynamic-urllib-use-detected
+    return opener.open(request, timeout=timeout)  # nosec B310
+
+
 class GitHubPRReporter:
     """Post AI findings as GitHub PR review comments.
 
@@ -168,12 +217,9 @@ class GitHubPRReporter:
             return True
         request = self._authorized_request(url=url, method="GET")
         try:
-            # HTTPS-only is validated above, so no file:/custom scheme is reachable.
-            # nosemgrep: dynamic-urllib-use-detected
-            with urllib.request.urlopen(  # nosec B310
-                request,
-                timeout=30,
-            ) as resp:
+            # A redirected answer is refused, not followed: it could come
+            # from another origin and must never authorize a write.
+            with open_without_redirects(request, timeout=30) as resp:
                 payload = json.loads(resp.read().decode())
         except (urllib.error.URLError, json.JSONDecodeError, OSError):
             logger.warning("Pull request head unreadable; not writing to GitHub")

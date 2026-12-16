@@ -141,6 +141,8 @@ def test_finalizer_interface() -> None:
             "run-url",
             "comment-status",
             "notice-author",
+            "comment",
+            "comment-url",
         },
     )
     assert_that(_steps("finalize/action.yml")[0]["run"]).contains(

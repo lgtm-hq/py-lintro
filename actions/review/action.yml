@@ -86,6 +86,9 @@ runs:
       id: preflight
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
         INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
@@ -127,6 +130,9 @@ runs:
       if: steps.preflight.outputs.ok == 'true'
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         CLAUDE_CODE_OAUTH_TOKEN: ''
         ANTHROPIC_AUTH_TOKEN: ''
@@ -144,6 +150,9 @@ runs:
       if: steps.install.outputs.ok == 'true'
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
@@ -167,6 +176,9 @@ runs:
       if: always()
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
         PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}

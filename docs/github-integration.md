@@ -305,7 +305,8 @@ With the flag, a failure leaves the board intact and posts a separate notice. A 
 must use the same GitHub account. Resolve GraphQL `viewer.login`, adding `[bot]` for a
 `Bot`. If GitHub refuses that query, use the `LINTRO_NOTICE_AUTHOR` environment variable
 (there is no flag). Set it to the exact REST `user.login`, for example
-`lintro-review[bot]` or `github-actions[bot]`.
+`lintro-review[bot]` or `github-actions[bot]`. It only names an edit candidate: deleting
+a notice needs the viewer login, or the REST author of a write this invocation made.
 
 With a known login, edit only that author's newest comment matching both opening lines
 below, substituting the current attempt ID. Create if no match exists or the edit
@@ -319,7 +320,10 @@ cleanup if the response lacks a login.
 ```
 
 Attempts are ordered by `(GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)`, never by comment ID,
-because comment IDs order writes, not reviews:
+because comment IDs order writes, not reviews. The current attempt comes from the result
+file's record, or from those two variables without one, so ordering does not depend on
+`--result-file`. Outside Actions the attempt cannot be ordered, and its cleanup leaves
+every ordered notice alone.
 
 - An attempt does not post while the same author already has a notice for a newer
   attempt. After its own write it lists again and withdraws its notice if a newer one
@@ -330,16 +334,21 @@ because comment IDs order writes, not reviews:
   whose cleanup retires this one.
 - A delivered round (board, skip banner or recovered error page) clears only the posting
   account's notices up to its own attempt. Another account's marked comment and a newer
-  attempt's notice are never deleted. Without a known login nothing is cleared.
+  attempt's notice are never deleted. Without a verified login nothing is cleared.
+- With `--result-file` inside Actions, a delivered board or skip banner ends with
+  `<!-- lintro-ai-review-delivered: RUN:ATTEMPT -->`. No notice is posted while the
+  posting account's board names a newer attempt.
 
 #### Binding a review to one head
 
 `lintro review --pr 7 --expect-head-sha <sha>` reviews pull request 7 only while its
 head is `<sha>`. The value must be a full lowercase commit SHA, and the flag needs
 `--pr`. A different head at collection ends the review with the context error
-`pr-head-moved` (exit 2) and posts nothing. With `--post`, every GitHub write first
-re-reads the pull request, and a moved or unreadable head skips the write, so a review
-of a superseded head never reaches the pull request. The public review action passes the
+`pr-head-moved` (exit 2) and posts nothing. With `--repo`, the diff is then fetched by
+commit (`base...head` through the compare API) rather than by the mutable pull request
+number. With `--post`, every GitHub write first re-reads the pull request without
+following redirects, and a moved or unreadable head skips the write, so a review of a
+superseded head never reaches the pull request. The public review action passes the
 flag.
 
 #### Requesting a review from a pull-request comment

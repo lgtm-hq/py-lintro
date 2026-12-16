@@ -25,6 +25,7 @@ from tests.unit.cli.review_attempt_github import fake_github
 
 _EXPECTED = "e" * 40
 _LIVE = "f" * 40
+_REPORTER = "lintro.ai.integrations.github_pr"
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,10 @@ def test_reporter_writes_only_while_the_head_matches(live: str, written: bool) -
     )
     with (
         patch("urllib.request.urlopen", respond),
+        patch(
+            f"{_REPORTER}.open_without_redirects",
+            lambda request, **_: respond(request),
+        ),
         expected_head.bound(_EXPECTED),
     ):
         created = reporter.create_issue_comment(body="hello")

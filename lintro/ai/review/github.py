@@ -23,7 +23,6 @@ from typing import Protocol
 from loguru import logger
 
 from lintro.ai.integrations.github_pr import GitHubPRReporter
-from lintro.ai.review.attempt import current_attempt
 from lintro.ai.review.enums.comment_kind import CommentKind
 from lintro.ai.review.finding_matcher import match_findings
 from lintro.ai.review.github_constants import (
@@ -58,7 +57,12 @@ from lintro.ai.review.lifecycle.comments import (
     upsert_comment,
 )
 from lintro.ai.review.lifecycle.decision import ExistingComment
-from lintro.ai.review.lifecycle.notices import clear_owned_notices, notice_author
+from lintro.ai.review.lifecycle.notices import (
+    clear_owned_notices,
+    current_attempt_id,
+    stamp_delivery,
+    verified_author,
+)
 from lintro.ai.review.lifecycle.round import regression_notes, run_thread_lifecycle
 from lintro.ai.review.lifecycle.state import resolve_prior_state
 from lintro.ai.review.models.finding_match_result import FindingMatchResult
@@ -216,7 +220,7 @@ def post_review_to_github(
             ),
         )
         render.archive = archive  # type: ignore[attr-defined]
-        return primary
+        return stamp_delivery(primary)
 
     render.archive = None  # type: ignore[attr-defined]
 
@@ -342,11 +346,10 @@ def post_review_to_github(
         settings.captured_comment_ids.update(comment_ids)
     if outcome.ok:
         # Only this account's notices, and never a newer attempt's (#3663).
-        attempt = current_attempt.get()
         clear_owned_notices(
             reporter=gh_reporter,
-            author=notice_author(reporter=gh_reporter)[0] or poster,
-            attempt_id=attempt.attempt_id if attempt else None,
+            author=verified_author(reporter=gh_reporter, written=poster),
+            attempt_id=current_attempt_id(),
         )
     return success
 

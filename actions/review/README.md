@@ -13,14 +13,16 @@ makes sure the pull request learns when no review was produced.
 ## Usage
 
 ```yaml
+# One whole workflow run per pull request at a time, so a finalizer always
+# finishes before the next run's review starts.
+concurrency:
+  group: lintro-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   review:
     runs-on: ubuntu-26.04
     timeout-minutes: 55
-    # One review and one finalizer per pull request at a time.
-    concurrency:
-      group: lintro-review-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
     # Same-repository pull requests only.
     if: github.event.pull_request.head.repo.full_name == github.repository
     outputs:
@@ -38,7 +40,6 @@ jobs:
           lane: anthropic
           read-token: ${{ github.token }}
           post-token: ${{ steps.app.outputs.token }}
-          notice-author: lintro-review[bot]
           timeout-minutes: '40'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -47,9 +48,6 @@ jobs:
     needs: review
     if: always()
     runs-on: ubuntu-26.04
-    concurrency:
-      group: lintro-review-finalize-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
     steps:
       # Mint the posting token in a step with id `app`; no checkout.
       - uses: lgtm-hq/py-lintro/actions/review/finalize@<sha> # actions-v2.x.y
@@ -62,19 +60,30 @@ jobs:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{
             github.run_id }}
           comment-status: ${{ needs.review.outputs.comment-status }}
-          notice-author: lintro-review[bot]
+          comment-url: ${{ needs.review.outputs.comment-url }}
+          comment: 'true'
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
 ```
+
+The review job must also export `comment-url: ${{ steps.review.outputs.comment-url }}`.
 
 Provider credentials come only from the step's `env`, under the lane's
 `credential_secret` name from
 [`scripts/ci/ai_review_lanes.json`](../../scripts/ci/ai_review_lanes.json). There is no
 credential input. The read token reads the pull request and its diff. The separate post
 token writes the review and the notice, and needs pull request read access too: every
-write is preceded by a read of the pull request's head. Pass `notice-author` when the
-post token is an installation token, which cannot name itself through GraphQL; otherwise
-the action cannot clear its own notices and reports `uncleared`.
+write is preceded by a read of the pull request's head.
+
+Deleting a notice needs a verified posting account: the GraphQL viewer, the author of a
+comment this run confirmed writing (the review's result, or the finalizer's
+`comment-url` input), or the author of the notice the step has just created.
+`notice-author` is only a hint for lintro's edit lookup; it never authorizes a deletion.
+An installation token that GraphQL cannot name, with nothing confirmed, reports
+`uncleared` rather than guess.
+
+Pass the review's `comment` setting to the finalizer too: with `comment: false` the
+finalizer writes nothing, even when the review job never reported.
 
 Keep `timeout-minutes` below the job's timeout with room for setup (a few minutes) and
 the final notice step (about one minute). The job timeout itself is the finalizer's
@@ -95,12 +104,15 @@ controls. The caller's job must:
   has verified the pull request);
 - run no step that executes pull request code before the credential enters the job, and
   check out nothing but `github.workflow_sha`, if anything;
-- serialise the review and finalizer jobs per pull request, as in the example.
+- serialise the whole workflow per pull request with a workflow-level concurrency group,
+  as in the example, so an older run's finalizer cannot run after a newer run's review.
 
 ## Trust model
 
-Every script step runs `/usr/bin/python3 -I -S` from `/bin/bash --noprofile --norc`, so
-no interpreter, shell or startup hook is looked up on `PATH` or in the workspace.
+Every script step runs `/usr/bin/python3 -I -S` from `/bin/bash --noprofile --norc`,
+with `BASH_ENV` and `ENV` set to `/dev/null`, so no interpreter, shell or startup hook
+is looked up on `PATH` or in the workspace. The step logs a fixed label for each command
+it starts, never the argument vector.
 
 Before any refusal can post a notice, the action verifies the pull request with the read
 token: the number must be a pull request (not an issue) of this repository, and its head
@@ -178,8 +190,19 @@ fetched into the isolated directory.
 
 Rules every writer follows, the CLI included:
 
-- Nothing is written before the pull request and its head are verified. A moved head is
-  `superseded`; unreadable metadata writes nothing and is `unverified`.
+- The pull request and its head are verified before anything is decided, and again
+  immediately before every POST and DELETE. A moved head is `superseded`; unreadable
+  metadata writes nothing and is `unverified`. The review step's second read also
+  repeats the fork check. A completed result that names no head is refused
+  (`result_unverified`).
+- A delivered review (board or skip banner) is never turned into a failure notice: if
+  the report step cannot re-verify the target, it reports `uncleared`, and the finalizer
+  only retries the cleanup. A deadline that fires after lintro finished does not
+  override the finished result.
+- A delivered board ends with a hidden
+  `<!-- lintro-ai-review-delivered: RUN:ATTEMPT -->` stamp. A finalizer that finds a
+  newer attempt's stamp is `superseded`; one that finds its own attempt's stamp only
+  clears.
 - A notice opens with `<!-- lintro-ai-review-failure-notice -->` and
   `<!-- attempt_id: RUN_ID:RUN_ATTEMPT -->`, uses the CLI's heading and closing line,
   and is matched by marker and author together. Another account's marked comment is

@@ -1022,9 +1022,13 @@ def spawn(
     env: dict[str, str],
     stdout: IO[bytes] | None = None,
     session: bool = False,
-    quiet: bool = False,
+    label: str = "",
 ) -> subprocess.Popen[bytes]:
     """Start one child; the only process launch in this file.
+
+    The argument vector is never logged: it is built from inputs, and a log
+    line is no place to decide which of them is safe to print. Callers pass
+    a fixed label instead.
 
     Args:
         argv: Program, resolved by the caller, and arguments.
@@ -1032,13 +1036,13 @@ def spawn(
         env: Allowlisted environment.
         stdout: Where standard output goes; inherited when None.
         session: Start a new session, so the deadline can stop its tree.
-        quiet: Do not echo the command line.
+        label: Fixed description to log; nothing is logged when empty.
 
     Returns:
         The running process.
     """
-    if not quiet:
-        print(f"$ {' '.join(argv)}", flush=True)
+    if label:
+        print(f"Running {label}.", flush=True)
     return subprocess.Popen(  # nosec B603 - fixed argv built here, shell=False
         argv,
         cwd=cwd,
@@ -1051,21 +1055,28 @@ def spawn(
 def _run_checked(
     command: list[str],
     *,
+    label: str,
     cwd: Path,
     env: dict[str, str],
     output: Path | None = None,
 ) -> None:
     try:
         if output is None:
-            returncode = spawn(command, cwd=cwd, env=env).wait()
+            returncode = spawn(command, cwd=cwd, env=env, label=label).wait()
         else:
             with output.open("wb") as handle:
-                returncode = spawn(command, cwd=cwd, env=env, stdout=handle).wait()
+                returncode = spawn(
+                    command,
+                    cwd=cwd,
+                    env=env,
+                    stdout=handle,
+                    label=label,
+                ).wait()
     except OSError as error:
-        msg = f"{Path(command[0]).name} could not start ({type(error).__name__})."
+        msg = f"{label} could not start ({type(error).__name__})."
         raise RefusalError("install_failed", msg) from error
     if returncode != 0:
-        msg = f"{Path(command[0]).name} exited {returncode}."
+        msg = f"{label} exited {returncode}."
         raise RefusalError("install_failed", msg)
 
 
@@ -1108,6 +1119,7 @@ def _install_tools(
             ">=3.11",
             f"lintro[ai]=={state.pins['lintro']}",
         ],
+        label="uv",
         cwd=installer_cwd,
         env=child,
     )
@@ -1123,15 +1135,25 @@ def _install_tools(
             "--no-package-lock",
             f"{package}@{state.pins[pin_key]}",
         ],
+        label="npm",
         cwd=installer_cwd,
         env=child,
     )
     lintro = directory / "bin" / "lintro"
-    for executable in (lintro, cli_binary(directory, binary)):
-        _run_checked([str(executable), "--version"], cwd=installer_cwd, env=child)
+    for executable, label in (
+        (lintro, "lintro --version"),
+        (cli_binary(directory, binary), "agent CLI --version"),
+    ):
+        _run_checked(
+            [str(executable), "--version"],
+            label=label,
+            cwd=installer_cwd,
+            env=child,
+        )
     help_text = directory / "review-help.txt"
     _run_checked(
         [str(lintro), "review", "--help"],
+        label="lintro review --help",
         cwd=installer_cwd,
         env=child,
         output=help_text,
@@ -1336,7 +1358,6 @@ def _process_table(directory: Path) -> dict[int, tuple[int, int]]:
                 cwd=directory,
                 env={"PATH": "/usr/bin:/bin"},
                 stdout=handle,
-                quiet=True,
             ).wait()
         rows = listing.read_text(encoding="ascii", errors="replace").splitlines()
     except OSError:
@@ -1554,7 +1575,14 @@ def _launch(
     print(f"Running lintro review from {cwd} (deadline {inputs.timeout_minutes} min).")
     with (directory / "review.json").open("wb") as stdout:
         try:
-            process = spawn(argv, cwd=cwd, env=child, stdout=stdout, session=True)
+            process = spawn(
+                argv,
+                cwd=cwd,
+                env=child,
+                stdout=stdout,
+                session=True,
+                label="lintro review",
+            )
         except OSError as error:
             state.outcome = "spawn-failed"
             state.message = f"lintro could not start ({type(error).__name__})."
@@ -1595,6 +1623,9 @@ def run(env: Mapping[str, str]) -> int:
             print("The pull request head moved; the newer run owns the review.")
             state.outcome = "superseded"
             return 0
+        # The second read decides as the first did: a head repository that
+        # is now missing or foreign is a fork, and the credential stays out.
+        check_fork()
         home = _fresh(directory / f"review-home-{secrets.token_hex(8)}")
         child = review_env(env, inputs, state.row, directory, home)
         _launch(state, directory, inputs, child, _workspace(env))

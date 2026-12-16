@@ -7,6 +7,18 @@ edited or deleted, and among those, attempts are ordered by
 order writes, so a delayed older attempt would otherwise delete the newer
 attempt's notice, and an older successful round would clear it.
 
+- The current attempt comes from the result file's record when there is
+  one, and otherwise from ``GITHUB_RUN_ID`` and ``GITHUB_RUN_ATTEMPT``, so
+  ordering never depends on ``--result-file``.
+- When the current attempt cannot be ordered (a local run), notices that
+  can be ordered are kept; only orderless ones are retired.
+- Deletion needs a verified login: the GraphQL viewer, or the REST author
+  of a write this invocation just made. ``LINTRO_NOTICE_AUTHOR`` alone is a
+  hint for finding an edit candidate, never authority to delete.
+- A delivered board or skip banner carries a hidden delivery stamp naming
+  its attempt, so a late finalizer can tell that a newer attempt delivered
+  even when no failure notice is left to compare with.
+
 The same rules are implemented, standard library only, in
 ``actions/review/notice.py`` for the review action's fallback step and
 finalizer.
@@ -21,20 +33,32 @@ from typing import Final
 from loguru import logger
 
 from lintro.ai.integrations.github_pr import GitHubPRReporter
-from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER
+from lintro.ai.review.attempt import current_attempt
+from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER, STICKY_MARKER
 
 __all__ = [
+    "DELIVERY_STAMP_PREFIX",
     "attempt_key",
     "clear_owned_notices",
+    "current_attempt_id",
+    "delivered_key",
     "is_newer",
     "notice_attempt",
+    "newer_delivery",
     "notice_author",
     "owned_notices",
     "retire_notices",
+    "stamp_delivery",
+    "verified_author",
 ]
 
+#: Hidden line a delivered sticky ends with, naming the delivering attempt.
+DELIVERY_STAMP_PREFIX: Final[str] = "<!-- lintro-ai-review-delivered: "
 _ATTEMPT_RE: Final = re.compile(r"([0-9]{1,20}):([0-9]{1,6})")
 _ATTEMPT_LINE_RE: Final = re.compile(r"<!-- attempt_id: ([^ ]{1,64}) -->")
+_STAMP_RE: Final = re.compile(
+    r"<!-- lintro-ai-review-delivered: ([0-9]{1,20}:[0-9]{1,6}) -->\s*\Z",
+)
 
 
 def attempt_key(attempt_id: str | None) -> tuple[int, int] | None:
@@ -48,6 +72,21 @@ def attempt_key(attempt_id: str | None) -> tuple[int, int] | None:
     """
     match = _ATTEMPT_RE.fullmatch(attempt_id or "")
     return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def current_attempt_id() -> str | None:
+    """Return this invocation's attempt ID, with or without a result file.
+
+    Returns:
+        The result record's ID, else ``GITHUB_RUN_ID:GITHUB_RUN_ATTEMPT``,
+        else None outside Actions.
+    """
+    attempt = current_attempt.get()
+    if attempt is not None:
+        return attempt.attempt_id
+    run = os.getenv("GITHUB_RUN_ID", "")
+    number = os.getenv("GITHUB_RUN_ATTEMPT", "")
+    return f"{run}:{number}" if run.isdecimal() and number.isdecimal() else None
 
 
 def notice_attempt(body: str) -> tuple[int, int] | None:
@@ -78,14 +117,76 @@ def is_newer(body: str, current: tuple[int, int] | None) -> bool:
     return current is not None and key is not None and key > current
 
 
+def stamp_delivery(body: str) -> str:
+    """End a delivered sticky with this attempt's hidden delivery stamp.
+
+    Only a result-file run is stamped: that is the record the review action
+    reads, and it keeps the stamp out of every other rendering.
+
+    Args:
+        body: Board or skip-banner body.
+
+    Returns:
+        The body, stamped when this invocation records an Actions attempt.
+    """
+    attempt = current_attempt.get()
+    key = attempt_key(attempt.attempt_id) if attempt is not None else None
+    if key is None:
+        return body
+    return f"{body}\n\n{DELIVERY_STAMP_PREFIX}{key[0]}:{key[1]} -->"
+
+
+def delivered_key(body: str) -> tuple[int, int] | None:
+    """Return the attempt a sticky's trailing delivery stamp names.
+
+    Args:
+        body: Sticky body.
+
+    Returns:
+        The key, or None when the sticky carries no stamp.
+    """
+    match = _STAMP_RE.search(body)
+    return attempt_key(match.group(1)) if match else None
+
+
+def newer_delivery(
+    *,
+    reporter: GitHubPRReporter,
+    author: str | None,
+    current: tuple[int, int] | None,
+) -> bool:
+    """Return whether this account's sticky was delivered by a newer attempt.
+
+    Args:
+        reporter: GitHub client.
+        author: Login of the posting account; without one nothing is known.
+        current: This attempt's key.
+
+    Returns:
+        True when the account's board names a later attempt than *current*.
+    """
+    if not author or current is None:
+        return False
+    found = reporter.lookup_issue_comments(
+        markers=(STICKY_MARKER,),
+        anchored=(STICKY_MARKER,),
+        author=author,
+        strict=False,
+    )
+    sticky = (found or {}).get(STICKY_MARKER)
+    key = delivered_key(sticky[1]) if sticky else None
+    return key is not None and key > current
+
+
 def notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
-    """Resolve the REST login of the posting token.
+    """Resolve the REST login of the posting token for lookups.
 
     Args:
         reporter: GitHub client for the posting token.
 
     Returns:
         Login and lookup method (``viewer``, ``environment`` or ``marker``).
+        Only ``viewer`` is verified.
     """
     query = getattr(reporter, "graphql_request", None)
     data = (
@@ -103,6 +204,23 @@ def notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
     if configured := os.getenv("LINTRO_NOTICE_AUTHOR"):
         return configured, "environment"
     return None, "marker"
+
+
+def verified_author(*, reporter: GitHubPRReporter, written: object) -> str | None:
+    """Return a login that may authorize deleting notices.
+
+    Args:
+        reporter: GitHub client for the posting token.
+        written: REST author of a write this invocation just made, if any.
+
+    Returns:
+        The GraphQL viewer, else the author of our own write, else None. A
+        configured ``LINTRO_NOTICE_AUTHOR`` never qualifies on its own.
+    """
+    login, method = notice_author(reporter=reporter)
+    if method == "viewer":
+        return login
+    return written if isinstance(written, str) and written else None
 
 
 def owned_notices(
@@ -134,6 +252,24 @@ def owned_notices(
     return sorted(notices) if comments is not None else None
 
 
+def _retires(
+    body: str,
+    comment_id: int,
+    current: tuple[int, int] | None,
+    keep: int | None,
+) -> bool:
+    key = notice_attempt(body)
+    if comment_id == keep:
+        return False
+    if current is None:
+        # Without our own position, only orderless notices are ours to drop.
+        return key is None
+    if key is None or key < current:
+        return True
+    # Same attempt: only duplicates written before the live one.
+    return key == current and (keep is None or comment_id < keep)
+
+
 def retire_notices(
     *,
     reporter: GitHubPRReporter,
@@ -147,11 +283,12 @@ def retire_notices(
     ordered, or when it is this attempt's own notice written before *keep*.
     A newer attempt's notice, and a same-attempt notice written after
     *keep* (a concurrent writer's, which retires this one), always stay.
+    When *current* is unknown, every notice that can be ordered stays.
 
     Args:
         reporter: GitHub client.
         notices: The posting account's notices.
-        current: This attempt's key; None retires every orderless notice.
+        current: This attempt's key, or None when it cannot be ordered.
         keep: This attempt's live notice, which stays.
 
     Returns:
@@ -159,10 +296,7 @@ def retire_notices(
     """
     settled = True
     for comment_id, body in notices:
-        if comment_id == keep or is_newer(body, current):
-            continue
-        same = current is not None and notice_attempt(body) == current
-        if same and keep is not None and comment_id > keep:
+        if not _retires(body, comment_id, current, keep):
             continue
         try:
             deleted = reporter.delete_issue_comment(comment_id=comment_id)
@@ -185,15 +319,15 @@ def clear_owned_notices(
 
     Args:
         reporter: GitHub client.
-        author: REST login of the posting token; without one nothing is
-            deleted, since another account's marked comment is not ours.
+        author: Verified REST login of the posting token (see
+            :func:`verified_author`); without one nothing is deleted.
         attempt_id: The delivered attempt; newer attempts' notices stay.
 
     Returns:
         Whether the pull request carries no notice this attempt owns.
     """
     if not isinstance(author, str) or not author:
-        logger.warning("Posting account unknown; leaving failure notices in place")
+        logger.warning("Posting account unverified; leaving failure notices in place")
         return False
     notices = owned_notices(reporter=reporter, author=author, strict=False)
     if notices is None:

@@ -468,6 +468,15 @@ def _collect_pr_context(
                 f" expected {bound_head[:12]}; a newer run reviews the new head.",
                 code=ReviewContextErrorCode.PR_HEAD_MOVED,
             )
+    if bound_head is not None and repo is not None:
+        # Bound to the verified commits, not the mutable PR number (#3663):
+        # the same three-dot range ``gh pr diff`` renders.
+        diff_args = [
+            "api",
+            "-H",
+            "Accept: application/vnd.github.diff",
+            f"repos/{repo}/compare/{base_ref}...{head_ref}",
+        ]
 
     with known_review_head(head_ref):
         try:

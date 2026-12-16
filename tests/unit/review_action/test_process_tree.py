@@ -54,7 +54,6 @@ def _start(tmp_path: Path) -> tuple[Any, list[int]]:
         cwd=tmp_path,
         env={"PATH": os.environ.get("PATH", "")},
         session=True,
-        quiet=True,
     )
     deadline = time.monotonic() + 20
     while not pids_file.exists() or len(pids_file.read_text().split()) < 3:

@@ -33,7 +33,14 @@ Rules shared by both, and by ``lintro review`` itself
   notice if a newer one appeared meanwhile.
 - A cleanup that GitHub refused is reported (``unsettled`` or ``uncleared``)
   and retried by the finalizer, which never posts a failure notice for a
-  delivered review.
+  delivered review, even when the report could not re-verify the target.
+- The head is re-verified immediately before every POST and DELETE.
+- A delivered board carries a hidden delivery stamp. A finalizer that finds
+  a newer attempt's stamp posts nothing; one that finds its own attempt's
+  stamp only clears.
+- Deletion needs a verified login: the GraphQL viewer, the author of a
+  comment this attempt confirmed writing, or the author of the notice it
+  just created. ``notice-author`` alone authorizes nothing.
 """
 
 from __future__ import annotations
@@ -59,6 +66,7 @@ __all__ = ["main"]
 
 MARKER: Final[str] = "<!-- lintro-ai-review-failure-notice -->"
 HEADING: Final[str] = "## Latest review attempt did not complete"
+STICKY: Final[str] = "<!-- lintro-ai-review -->"
 BOARD_NOT_UPDATED: Final[str] = (
     "The findings board in the sticky comment was not updated."
 )
@@ -73,6 +81,7 @@ RED_REASONS: Final[frozenset[str]] = frozenset(
         "partial",
         "nothing_reviewed",
         "budget",
+        "result_unverified",
     },
 )
 
@@ -106,6 +115,9 @@ _LOGIN_RE: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
 _URL_RE: Final = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'*+,;=%-]{1,500}")
 _ATTEMPT_RE: Final = re.compile(r"([0-9]{1,20}):([0-9]{1,6})")
 _ATTEMPT_LINE_RE: Final = re.compile(r"<!-- attempt_id: ([^ ]{1,64}) -->")
+_STAMP_RE: Final = re.compile(
+    r"<!-- lintro-ai-review-delivered: ([0-9]{1,20}:[0-9]{1,6}) -->\s*\Z",
+)
 _PAGE_SIZE: Final = 100
 _MAX_PAGES: Final = 50
 _TIMEOUT_SECONDS: Final = 30
@@ -156,12 +168,29 @@ class Verdict:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect, so the token never follows one."""
 
-    def redirect_request(self, *_: Any, **__: Any) -> None:
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
         """Answer every redirect with "do not follow".
+
+        Args:
+            req: The request that was redirected.
+            fp: The response body stream.
+            code: The redirect status.
+            msg: The status message.
+            headers: The response headers.
+            newurl: Where the server redirected to.
 
         Returns:
             None, which makes urllib raise the 3xx as an HTTPError.
         """
+        del req, fp, code, msg, headers, newurl
         return None
 
 
@@ -371,20 +400,44 @@ def render(*, target: Target, detail: str, guidance: str) -> str:
     )
 
 
-def list_notices(api: GitHub, target: Target, author: str) -> list[Comment] | None:
-    """List one account's anchored notices on the pull request.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Owned:
+    """What the posting account has on the pull request."""
 
-    Comments by anyone else are skipped before their body is read.
+    notices: list[Comment]
+    delivered: tuple[int, int] | None = None
+
+
+def delivered_key(body: str) -> tuple[int, int] | None:
+    """Return the attempt a sticky's trailing delivery stamp names.
+
+    Args:
+        body: Sticky body.
+
+    Returns:
+        The key, or None when the sticky carries no stamp.
+    """
+    match = _STAMP_RE.search(body)
+    return attempt_key(match.group(1)) if match else None
+
+
+def list_owned(api: GitHub, target: Target, author: str) -> Owned | None:
+    """List one account's notices and its latest delivery, in one pass.
+
+    Comments by anyone else are skipped before their body is read. Of this
+    account's sticky board only the trailing delivery stamp is read.
 
     Args:
         api: Client.
         target: Pull request.
-        author: REST login whose notices are wanted.
+        author: Verified REST login whose comments are wanted.
 
     Returns:
-        Notices oldest comment first, or None when the listing failed.
+        Notices oldest first and the newest delivered attempt, or None when
+        the listing failed.
     """
     found: list[Comment] = []
+    delivered: tuple[int, int] | None = None
     base = f"{api.api}/repos/{target.repository}/issues/{target.pr_number}/comments"
     for page in range(1, _MAX_PAGES + 1):
         status, data = api.call("GET", f"{base}?per_page={_PAGE_SIZE}&page={page}")
@@ -396,11 +449,10 @@ def list_notices(api: GitHub, target: Target, author: str) -> list[Comment] | No
                 continue
             body = item.get("body")
             comment_id = item.get("id")
-            if (
-                isinstance(body, str)
-                and isinstance(comment_id, int)
-                and body.split("\n", 1)[0] == MARKER
-            ):
+            if not isinstance(body, str) or not isinstance(comment_id, int):
+                continue
+            first = body.split("\n", 1)[0]
+            if first == MARKER:
                 url = item.get("html_url")
                 found.append(
                     Comment(
@@ -409,17 +461,69 @@ def list_notices(api: GitHub, target: Target, author: str) -> list[Comment] | No
                         url=url if isinstance(url, str) else "",
                     ),
                 )
+            elif body.startswith(STICKY):
+                stamp = delivered_key(body)
+                if stamp is not None and (delivered is None or stamp > delivered):
+                    delivered = stamp
         if len(data) < _PAGE_SIZE:
-            return sorted(found, key=lambda comment: comment.comment_id)
+            notices = sorted(found, key=lambda comment: comment.comment_id)
+            return Owned(notices=notices, delivered=delivered)
     return None
 
 
-def _delete(api: GitHub, target: Target, comment_id: int) -> bool:
+def _guard(api: GitHub, target: Target) -> str | None:
+    """Re-verify the target immediately before a write.
+
+    Args:
+        api: Client.
+        target: Pull request and expected head.
+
+    Returns:
+        None when the write may go ahead, else ``superseded`` or
+        ``unverified``.
+    """
+    check = verify_pull(api, target)
+    if check.state == "match":
+        return None
+    return "superseded" if check.state == "moved" else "unverified"
+
+
+def _delete(api: GitHub, target: Target, comment_id: int) -> str:
+    """Delete one comment after re-verifying the target.
+
+    Args:
+        api: Client.
+        target: Pull request and expected head.
+        comment_id: Comment to delete.
+
+    Returns:
+        ``deleted``, ``failed``, ``superseded`` or ``unverified``.
+    """
+    stop = _guard(api, target)
+    if stop is not None:
+        return stop
     url = f"{api.api}/repos/{target.repository}/issues/comments/{comment_id}"
     status, _ = api.call("DELETE", url)
-    if not _ok(status):
-        print(f"::warning::Could not delete notice {comment_id} (HTTP {status}).")
-    return _ok(status)
+    if _ok(status):
+        return "deleted"
+    print(f"::warning::Could not delete notice {comment_id} (HTTP {status}).")
+    return "failed"
+
+
+def _retires(
+    notice: Comment,
+    current: tuple[int, int] | None,
+    keep: int | None,
+) -> bool:
+    key = notice_key(notice.body)
+    if notice.comment_id == keep:
+        return False
+    if current is None:
+        return key is None
+    if key is None or key < current:
+        return True
+    # Same attempt: only duplicates written before the live one.
+    return key == current and (keep is None or notice.comment_id < keep)
 
 
 def retire(
@@ -427,12 +531,13 @@ def retire(
     target: Target,
     notices: list[Comment],
     keep: int | None,
-) -> bool:
+) -> str:
     """Delete the posting account's notices this attempt supersedes.
 
     A notice goes when its attempt is older or cannot be ordered, or when it
     is this attempt's own notice written before *keep*. A newer attempt's
-    notice and a later same-attempt notice always stay.
+    notice and a later same-attempt notice always stay. Each deletion is
+    preceded by a fresh check of the target.
 
     Args:
         api: Client.
@@ -441,34 +546,102 @@ def retire(
         keep: This attempt's live notice, which stays.
 
     Returns:
-        Whether every deletion succeeded.
+        ``settled``, ``unsettled``, ``superseded`` or ``unverified``.
     """
     current = attempt_key(target.attempt_id)
-    settled = True
+    outcome = "settled"
     for notice in notices:
-        if notice.comment_id == keep or is_newer(notice.body, current):
+        if not _retires(notice, current, keep):
             continue
-        same = current is not None and notice_key(notice.body) == current
-        if same and keep is not None and notice.comment_id > keep:
-            # A concurrent writer of this attempt; its cleanup retires ours.
-            continue
-        settled = _delete(api, target, notice.comment_id) and settled
-    return settled
+        result = _delete(api, target, notice.comment_id)
+        if result in {"superseded", "unverified"}:
+            return result
+        if result == "failed":
+            outcome = "unsettled"
+    return outcome
 
 
-def _withdraw_if_overtaken(
+def _overtaken(owned: Owned, current: tuple[int, int] | None) -> bool:
+    newer_notice = any(is_newer(n.body, current) for n in owned.notices)
+    newer_board = (
+        current is not None
+        and owned.delivered is not None
+        and owned.delivered > current
+    )
+    return newer_notice or newer_board
+
+
+def _delivered_here(owned: Owned, current: tuple[int, int] | None) -> bool:
+    return current is not None and owned.delivered == current
+
+
+def clear(api: GitHub, target: Target, author: str | None) -> str:
+    """Delete this account's notices up to this attempt after delivery.
+
+    A newer attempt's notice always stays.
+
+    Args:
+        api: Client.
+        target: Pull request and attempt, already verified.
+        author: Verified REST login; without one nothing can be cleared.
+
+    Returns:
+        ``not-owed``, ``uncleared``, ``superseded`` or ``uncleared`` when the
+        head could not be re-verified.
+    """
+    if not author:
+        print("::warning::The posting account could not be verified.")
+        return "uncleared"
+    owned = list_owned(api, target, author)
+    if owned is None:
+        return "uncleared"
+    outcome = retire(api, target, owned.notices, keep=None)
+    return {"settled": "not-owed", "superseded": "superseded"}.get(outcome, "uncleared")
+
+
+def _post(api: GitHub, target: Target, body: str) -> tuple[str, dict[str, Any]]:
+    stop = _guard(api, target)
+    if stop is not None:
+        return stop, {}
+    url = f"{api.api}/repos/{target.repository}/issues/{target.pr_number}/comments"
+    status, data = api.call("POST", url, {"body": body})
+    created = data.get("id") if isinstance(data, dict) else None
+    if not _ok(status) or not isinstance(created, int) or not isinstance(data, dict):
+        print(f"::error::GitHub did not accept the notice (HTTP {status}).")
+        return "failed", {}
+    return "created", data
+
+
+def _after_create(
     api: GitHub,
     target: Target,
-    author: str,
-    live: int,
+    login: str,
+    created: int,
 ) -> str:
-    latest = list_notices(api, target, author)
+    """Withdraw the new notice if overtaken, else retire what it replaces.
+
+    Args:
+        api: Client.
+        target: Pull request and attempt.
+        login: REST author of the create, verified by the write itself.
+        created: The new notice.
+
+    Returns:
+        ``posted``, ``superseded``, ``not-owed`` or an unsettled status.
+    """
+    current = attempt_key(target.attempt_id)
+    latest = list_owned(api, target, login)
     if latest is None:
         return "unsettled"
-    if any(is_newer(n.body, attempt_key(target.attempt_id)) for n in latest):
-        # A newer attempt reported while this one was writing: it wins.
-        return "superseded" if _delete(api, target, live) else "unsettled"
-    return "settled" if retire(api, target, latest, keep=live) else "unsettled"
+    if _overtaken(latest, current) or _delivered_here(latest, current):
+        withdrawn = _delete(api, target, created)
+        if withdrawn != "deleted":
+            return "unsettled" if withdrawn == "failed" else withdrawn
+        if _delivered_here(latest, current):
+            return clear(api, target, login)
+        return "superseded"
+    outcome = retire(api, target, latest.notices, keep=created)
+    return {"settled": "posted"}.get(outcome, outcome)
 
 
 def publish(
@@ -479,11 +652,14 @@ def publish(
 ) -> tuple[str, str]:
     """Make this attempt's notice the only current one.
 
+    Nothing is posted over a newer attempt's notice or board, and a board
+    delivered by this very attempt turns the notice into a cleanup.
+
     Args:
         api: Client.
         target: Pull request and attempt, already verified.
         body: Rendered notice.
-        author: Known REST login of the token, if any.
+        author: Verified REST login of the token, if known.
 
     Returns:
         ``comment-status`` and the notice URL.
@@ -491,96 +667,97 @@ def publish(
     current = attempt_key(target.attempt_id)
     opening = prefix(target.attempt_id).splitlines()
     if author:
-        notices = list_notices(api, target, author)
-        if notices is None:
+        owned = list_owned(api, target, author)
+        if owned is None:
             return "failed", ""
-        if any(is_newer(n.body, current) for n in notices):
+        if _overtaken(owned, current):
             return "superseded", ""
-        mine = [n for n in notices if n.body.splitlines()[:2] == opening]
+        if _delivered_here(owned, current):
+            return clear(api, target, author), ""
+        mine = [n for n in owned.notices if n.body.splitlines()[:2] == opening]
         if mine:
-            settled = retire(api, target, notices, keep=mine[-1].comment_id)
-            return ("reconciled" if settled else "unsettled"), mine[-1].url
-    url = f"{api.api}/repos/{target.repository}/issues/{target.pr_number}/comments"
-    status, data = api.call("POST", url, {"body": body})
-    created = data.get("id") if isinstance(data, dict) else None
-    if not _ok(status) or not isinstance(created, int):
-        print(f"::error::GitHub did not accept the notice (HTTP {status}).")
-        return "failed", ""
-    user = data.get("user") if isinstance(data, dict) else None
+            outcome = retire(api, target, owned.notices, keep=mine[-1].comment_id)
+            status = {"settled": "reconciled"}.get(outcome, outcome)
+            return status, mine[-1].url if status == "reconciled" else ""
+    created, data = _post(api, target, body)
+    if created != "created":
+        return created, ""
+    user = data.get("user")
     login = user.get("login") if isinstance(user, dict) else None
     link = str(data.get("html_url") or "")
-    if not isinstance(login, str) or login != (author or login):
+    if not isinstance(login, str) or not login or login != (author or login):
         return "unsettled", link
-    outcome = _withdraw_if_overtaken(api, target, login, created)
-    if outcome == "superseded":
-        return "superseded", ""
-    return ("posted" if outcome == "settled" else "unsettled"), link
+    outcome = _after_create(api, target, login, int(data["id"]))
+    return outcome, link if outcome == "posted" else ""
 
 
 def settle(api: GitHub, target: Target, author: str | None) -> str:
     """Finish the cleanup around this attempt's existing notice.
 
+    A newer attempt's notice or board is recognised first, so a notice that
+    a newer attempt already retired is ``superseded``, not unsettled.
+
     Args:
         api: Client.
         target: Pull request and attempt, already verified.
-        author: Known REST login of the token.
+        author: Verified REST login of the token.
 
     Returns:
-        ``reconciled``, ``superseded`` or ``unsettled``.
+        ``reconciled``, ``superseded``, ``not-owed`` or an unsettled status.
     """
     if not author:
         return "unsettled"
-    notices = list_notices(api, target, author)
-    if notices is None:
+    owned = list_owned(api, target, author)
+    if owned is None:
         return "unsettled"
+    current = attempt_key(target.attempt_id)
+    if _overtaken(owned, current):
+        outcome = retire(api, target, owned.notices, keep=None)
+        return "superseded" if outcome in {"settled", "superseded"} else outcome
     opening = prefix(target.attempt_id).splitlines()
-    mine = [n for n in notices if n.body.splitlines()[:2] == opening]
+    mine = [n for n in owned.notices if n.body.splitlines()[:2] == opening]
     if not mine:
         return "unsettled"
-    outcome = _withdraw_if_overtaken(api, target, author, mine[-1].comment_id)
+    outcome = retire(api, target, owned.notices, keep=mine[-1].comment_id)
     return {"settled": "reconciled"}.get(outcome, outcome)
 
 
-def clear(api: GitHub, target: Target, author: str | None) -> bool:
-    """Delete this account's notices up to this attempt after delivery.
-
-    A newer attempt's notice always stays.
-
-    Args:
-        api: Client.
-        target: Pull request and attempt, already verified.
-        author: Known REST login; without one nothing can be cleared.
-
-    Returns:
-        Whether nothing this attempt owns is left.
-    """
-    if not author:
-        print("::warning::The posting account is unknown; set notice-author.")
-        return False
-    notices = list_notices(api, target, author)
-    if notices is None:
-        return False
-    return retire(api, target, notices, keep=None)
+def _comment_id(url: str) -> int | None:
+    match = re.search(r"#issuecomment-([0-9]{1,20})\Z", url)
+    return int(match.group(1)) if match else None
 
 
-def resolve_author(
+def verified_author(
     api: GitHub,
-    hint: str,
-    result: Mapping[str, Any] | None = None,
+    target: Target,
+    comment_id: int | None,
 ) -> str | None:
-    """Resolve the posting account as ``lintro review`` does.
+    """Return a login that may authorize deleting notices.
 
     Args:
-        api: Client.
-        hint: ``notice-author`` input, the fallback for installation tokens.
-        result: The CLI's result file, which names the login it learned.
+        api: Client for the posting token.
+        target: Pull request.
+        comment_id: A comment this attempt's own steps confirmed writing
+            with this token (the result file's, or the ``comment-url``
+            output the review job exported).
 
     Returns:
-        The login, or None to create first and learn it from the reply.
+        The GraphQL viewer, else the author of that confirmed comment, else
+        None. A configured ``notice-author`` is never authority on its own.
     """
-    for candidate in (api.viewer(), hint, (result or {}).get("notice_author")):
-        if isinstance(candidate, str) and _LOGIN_RE.fullmatch(candidate):
-            return candidate
+    viewer = api.viewer()
+    if viewer is not None:
+        return viewer
+    if comment_id is None:
+        return None
+    url = f"{api.api}/repos/{target.repository}/issues/comments/{comment_id}"
+    status, data = api.call("GET", url)
+    user = data.get("user") if isinstance(data, dict) else None
+    body = data.get("body") if isinstance(data, dict) else None
+    login = user.get("login") if isinstance(user, dict) else None
+    ours = isinstance(body, str) and body.startswith((MARKER, STICKY))
+    if _ok(status) and ours and isinstance(login, str) and _LOGIN_RE.fullmatch(login):
+        return login
     return None
 
 
@@ -744,7 +921,7 @@ def _refusal_verdict(state: Mapping[str, Any]) -> Verdict:
     )
 
 
-def read_result(path: Path, target: Target) -> tuple[dict[str, Any] | None, bool]:
+def read_result(path: Path, target: Target) -> tuple[dict[str, Any] | None, str]:
     """Load the CLI's result file for this attempt, target and head only.
 
     Args:
@@ -752,13 +929,14 @@ def read_result(path: Path, target: Target) -> tuple[dict[str, Any] | None, bool
         target: Expected pull request, head and attempt.
 
     Returns:
-        The record (None when missing or foreign), and whether it was
-        rejected for reviewing another head.
+        The record (None when missing or foreign), and ``ok``, ``moved``
+        (it reviewed another head) or ``headless`` (a completed review that
+        names no head, which cannot be bound to the target).
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None, False
+        return None, "ok"
     if (
         not isinstance(data, dict)
         or data.get("schema") != 1
@@ -766,11 +944,24 @@ def read_result(path: Path, target: Target) -> tuple[dict[str, Any] | None, bool
         or str(data.get("repository") or "").lower() != target.repository.lower()
         or data.get("pull_request") != target.pr_number
     ):
-        return None, False
+        return None, "ok"
     head = data.get("head_sha")
     if head is not None and head != target.head_sha:
-        return None, True
-    return data, False
+        return None, "moved"
+    completed = data.get("exit_code") is not None and data.get("status") == "reviewed"
+    if head is None and completed:
+        return None, "headless"
+    return data, "ok"
+
+
+#: A completed review that cannot be tied to the expected head.
+HEADLESS: Final[Verdict] = Verdict(
+    status="no-review",
+    reason="result_unverified",
+    detail="lintro recorded a completed review without naming the reviewed commit.",
+    guidance="",
+    red=True,
+)
 
 
 def _result_verdict(result: Mapping[str, Any], blocking: bool) -> Verdict:
@@ -841,9 +1032,10 @@ def decide(
         "cancelled": "cli_cancelled",
         "spawn-failed": "cli_unavailable",
     }
-    if outcome in stopped:
+    finished = result is not None and result.get("exit_code") is not None
+    if outcome in stopped and not finished:
         return _action_verdict(state, stopped[outcome], blocking)
-    if phase != "run":
+    if phase != "run" and not finished:
         return _action_verdict(state, "action_failed", blocking)
     if result is None or result.get("exit_code") is None:
         code = state.get("returncode")
@@ -873,6 +1065,10 @@ def _write(
 ) -> tuple[str, str]:
     """Do the one write the verdict calls for, after verifying the target.
 
+    Confirmed delivery is never lost: when the board or skip banner was
+    delivered and the target cannot be re-verified, the status is
+    ``uncleared``, so the finalizer retries the cleanup and never posts.
+
     Args:
         env: Step environment.
         target: Pull request and attempt.
@@ -884,8 +1080,9 @@ def _write(
     """
     record = result or {}
     confirmed = record.get("posting") == "confirmed"
-    cli_notice = confirmed and record.get("comment_kind") == "failure_notice"
-    delivered = confirmed and verdict.status == "reviewed"
+    kind = record.get("comment_kind")
+    cli_notice = confirmed and kind == "failure_notice"
+    delivered = confirmed and kind == "sticky"
     link = str(record.get("comment_url") or "") if confirmed else ""
     if not (verdict.owed or cli_notice or delivered):
         return "not-owed", link
@@ -895,18 +1092,25 @@ def _write(
         return "superseded", ""
     if check.state != "match":
         print(f"::error::Pull request #{target.pr_number} could not be verified.")
-        return "unverified", ""
-    author = resolve_author(api, env.get("INPUT_NOTICE_AUTHOR", "").strip(), result)
-    if verdict.owed:
-        guidance = " ".join(
-            part for part in (verdict.guidance, _retry(run_link(env))) if part
-        )
-        body = render(target=target, detail=verdict.detail, guidance=guidance)
-        return publish(api, target, body, author)
+        if delivered:
+            return "uncleared", link
+        return ("unsettled", link) if cli_notice else ("unverified", "")
+    comment_id = record.get("comment_id") if confirmed else None
+    author = verified_author(
+        api,
+        target,
+        comment_id if isinstance(comment_id, int) else None,
+    )
+    if delivered:
+        return clear(api, target, author), link
     if cli_notice:
         status = settle(api, target, author)
         return ("cli" if status == "reconciled" else status), link
-    return ("not-owed" if clear(api, target, author) else "uncleared"), link
+    guidance = " ".join(
+        part for part in (verdict.guidance, _retry(run_link(env))) if part
+    )
+    body = render(target=target, detail=verdict.detail, guidance=guidance)
+    return publish(api, target, body, author)
 
 
 def report(env: Mapping[str, str]) -> int:
@@ -923,10 +1127,14 @@ def report(env: Mapping[str, str]) -> int:
     target = read_target(env)
     blocking = env.get("INPUT_BLOCKING", "").strip().lower() == "true"
     comment = env.get("INPUT_COMMENT", "").strip().lower() == "true"
-    result, moved = (
-        read_result(directory / "result.json", target) if target else (None, False)
+    result, shape = (
+        read_result(directory / "result.json", target) if target else (None, "ok")
     )
-    verdict = SUPERSEDED if moved else decide(state, result, blocking)
+    verdict = {"moved": SUPERSEDED, "headless": HEADLESS}.get(shape) or decide(
+        state,
+        result,
+        blocking,
+    )
     may_post = target is not None and (
         bool(state.get("notify")) if state is not None else comment
     )
@@ -977,14 +1185,18 @@ def _finalize_write(
     env: Mapping[str, str],
     target: Target,
     in_job: str,
-) -> str:
+) -> tuple[str, str]:
     job_result = env.get("INPUT_JOB_RESULT", "").strip()
-    author = resolve_author(api, env.get("INPUT_NOTICE_AUTHOR", "").strip())
+    author = verified_author(
+        api,
+        target,
+        _comment_id(env.get("INPUT_COMMENT_URL", "").strip()),
+    )
     if in_job == "uncleared":
         # The review was delivered: retry the clear, never post a notice.
-        return "not-owed" if clear(api, target, author) else "uncleared"
+        return clear(api, target, author), ""
     if in_job == "unsettled":
-        return settle(api, target, author)
+        return settle(api, target, author), ""
     detail = (
         f"The review job ended with `{job_result}` before lintro could report"
         " an outcome."
@@ -994,7 +1206,13 @@ def _finalize_write(
         f" step started. {_retry(run_link(env))}"
     )
     body = render(target=target, detail=detail, guidance=guidance)
-    return publish(api, target, body, author)[0]
+    return publish(api, target, body, author)
+
+
+def _finalize_inputs(env: Mapping[str, str]) -> tuple[str, Target | None, str, str]:
+    job_result = env.get("INPUT_JOB_RESULT", "").strip()
+    comment = env.get("INPUT_COMMENT", "true").strip().lower()
+    return job_result, read_target(env), env.get("GITHUB_TOKEN", ""), comment
 
 
 def finalize(env: Mapping[str, str]) -> int:
@@ -1007,17 +1225,20 @@ def finalize(env: Mapping[str, str]) -> int:
         0 when nothing is owed or the pull request is settled, 1 when it is
         not, 2 for invalid inputs.
     """
-    job_result = env.get("INPUT_JOB_RESULT", "").strip()
-    target = read_target(env)
-    token = env.get("GITHUB_TOKEN", "")
-    if job_result not in JOB_RESULTS or target is None or not token:
+    job_result, target, token, comment = _finalize_inputs(env)
+    valid = job_result in JOB_RESULTS and comment in {"true", "false"}
+    if not valid or target is None or not token:
         print(
             "::error title=lintro review finalizer::job-result, repository,"
-            " pr-number, expected-head-sha and GITHUB_TOKEN are required, and"
-            " repository must be this workflow's repository.",
+            " pr-number, expected-head-sha, comment and GITHUB_TOKEN are"
+            " required, and repository must be this workflow's repository.",
         )
         write_outputs(env, {"comment-status": "invalid", "comment-url": ""})
         return 2
+    if comment == "false":
+        print("Comments are disabled for this review; the finalizer writes nothing.")
+        write_outputs(env, {"comment-status": "disabled", "comment-url": ""})
+        return 0
     in_job = env.get("INPUT_COMMENT_STATUS", "").strip()
     retry = in_job in {"uncleared", "unsettled"}
     if in_job in SETTLED or (job_result in {"success", "skipped"} and not retry):
@@ -1029,16 +1250,18 @@ def finalize(env: Mapping[str, str]) -> int:
         return 0
     api = GitHub(env=env, token=token)
     check = verify_pull(api, target)
+    url = ""
     if check.state == "moved":
         print("The pull request head moved; the newer run owns the notice.")
         status = "superseded"
     elif check.state != "match":
         print(f"::error::Pull request #{target.pr_number} could not be verified.")
-        status = "unverified"
+        status = in_job if retry else "unverified"
     else:
-        status = _finalize_write(api, env, target, in_job)
-    write_outputs(env, {"comment-status": status, "comment-url": ""})
-    write_summary(env, {"Review job": job_result, "Notice": status})
+        status, url = _finalize_write(api, env, target, in_job)
+    url = url if _URL_RE.fullmatch(url) else ""
+    write_outputs(env, {"comment-status": status, "comment-url": url})
+    write_summary(env, {"Review job": job_result, "Notice": status, "Comment": url})
     return 1 if status in UNSETTLED else 0
 
 

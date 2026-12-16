@@ -99,6 +99,10 @@ class FakeGitHub:
     #: Answer pull reads with a redirect to ``/capture`` instead.
     redirect_pulls: bool = False
     pull_reads: int = 0
+    #: Pull reads answered before the head repository disappears.
+    fork_after: int | None = None
+    #: Pull reads answered before every further read fails with 502.
+    fail_after: int | None = None
     #: A body the posting account "writes" right after the next notice POST,
     #: as a concurrent newer attempt would.
     inject_after_post: str | None = None
@@ -186,6 +190,13 @@ class _Handler(BaseHTTPRequestHandler):
                 and self.state.pull_reads > self.state.move_after
             ):
                 self.state.head_sha = self.state.moved_sha
+            reads = self.state.pull_reads
+            if self.state.fork_after is not None and reads > self.state.fork_after:
+                self.state.head_repo = None
+        failing = self.state.fail_after is not None
+        if failing and reads > (self.state.fail_after or 0):
+            self._reply(502, {"message": "unavailable"})
+            return
         if self.state.redirect_pulls:
             self.send_response(302)
             self.send_header("Location", f"{self.state.url}/capture")
@@ -209,6 +220,11 @@ class _Handler(BaseHTTPRequestHandler):
         path, _ = self._record()
         if path == f"/repos/{REPOSITORY}/pulls/7":
             self._pull()
+        elif re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/\d+", path):
+            wanted = int(path.rsplit("/", 1)[1])
+            with self.lock:
+                found = [c for c in self.state.comments if c["id"] == wanted]
+            self._reply(200 if found else 404, found[0] if found else None)
         elif path == f"/repos/{REPOSITORY}/issues/7/comments":
             query = parse_qs(urlsplit(self.path).query)
             page = int(query.get("page", ["1"])[0])
@@ -336,6 +352,8 @@ FAKE_LINTRO = textwrap.dedent(
         request = urllib.request.Request(api, data=json.dumps({{"body": body}}).encode(),
             method="POST", headers={{"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"]}})
         return json.load(urllib.request.urlopen(request))
+    bound = sys.argv[sys.argv.index("--expect-head-sha") + 1] if "--expect-head-sha" in sys.argv else None
+    reviewed_head = scenario.get("head", bound)
     write(posting="not-attempted" if "--post" in sys.argv else "disabled")
     play = scenario["lintro"]
     if play == "head-moved":
@@ -358,12 +376,12 @@ FAKE_LINTRO = textwrap.dedent(
         sys.exit(2)
     status, reason, code = scenario.get("outcome", ["reviewed", "completed", 0])
     if "--post" not in sys.argv:
-        write(status=status, reason=reason, exit_code=code, posting="disabled", head_sha=scenario.get("head"))
+        write(status=status, reason=reason, exit_code=code, posting="disabled", head_sha=reviewed_head)
         sys.exit(code)
     made = post("{sticky}\\nboard") if scenario.get("board") else {{"id": 1, "html_url": "https://github.com/x"}}
     write(status=status, reason=reason, exit_code=code, posting="confirmed",
           comment_kind="sticky", comment_id=made["id"], comment_url=made["html_url"],
-          head_sha=scenario.get("head"))
+          head_sha=reviewed_head)
     sys.exit(code)
     ''',
 )

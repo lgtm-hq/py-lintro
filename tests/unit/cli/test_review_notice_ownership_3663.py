@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
-from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER
+from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER, STICKY_MARKER
 from tests.unit.cli.review_attempt_github import BOT_LOGIN
 from tests.unit.cli.test_review_attempt import _invoke
 
@@ -84,3 +84,21 @@ def test_failure_retires_only_own_older_notices(tmp_path: Path) -> None:
     assert_that(texts[0]).is_equal_to("foreign copy")
     assert_that(texts).is_length(2)
     assert_that(texts).does_not_contain("own older")
+
+
+@pytest.mark.parametrize(("record", "stamped"), [(True, True), (False, False)])
+def test_delivered_board_carries_its_attempt(
+    tmp_path: Path,
+    record: bool,
+    stamped: bool,
+) -> None:
+    """A result-file run ends its board with the delivering attempt (#3663)."""
+    _invoke(tmp_path, case="success", record=record)
+    boards = [
+        item["body"]
+        for item in json.loads((tmp_path / "comments").read_text())
+        if item["body"].startswith(STICKY_MARKER)
+    ]
+    stamp = "<!-- lintro-ai-review-delivered: 314:2 -->"
+    assert_that(boards).is_length(1)
+    assert_that(boards[0].rstrip().endswith(stamp)).is_equal_to(stamped)

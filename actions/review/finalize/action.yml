@@ -23,13 +23,23 @@ inputs:
     description: The review action's comment-status output, when the job got that far
     default: ''
   notice-author:
-    description: REST login of the posting token when GraphQL cannot name it
+    description: Deprecated hint; it never authorizes deleting a notice
+    default: ''
+  comment:
+    description: >-
+      The review action's comment input; false means the finalizer writes
+      nothing, even when the review job never reported
+    default: 'true'
+  comment-url:
+    description: >-
+      The review action's comment-url output; the finalizer reads that
+      comment's author to verify the posting account
     default: ''
 outputs:
   comment-status:
     description: >-
-      not-owed, superseded, posted, reconciled, unsettled, uncleared, failed,
-      unverified or invalid
+      not-owed, disabled, superseded, posted, reconciled, unsettled,
+      uncleared, failed, unverified or invalid
     value: ${{ steps.finalize.outputs.comment-status }}
   comment-url:
     description: URL of the notice, when one is in place
@@ -42,6 +52,9 @@ runs:
       id: finalize
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
         INPUT_JOB_RESULT: ${{ inputs.job-result }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
@@ -49,4 +62,6 @@ runs:
         INPUT_RUN_URL: ${{ inputs.run-url }}
         INPUT_COMMENT_STATUS: ${{ inputs.comment-status }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_URL: ${{ inputs.comment-url }}
       run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/../notice.py" finalize
