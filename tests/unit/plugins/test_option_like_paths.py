@@ -511,8 +511,10 @@ def test_pytest_ignore_paths_are_literal(
     plugin.exclude_patterns = ["@skip/", "-skip", "*.tmp"]
     plugin.check(["test_a.py"], {})
     tokens = [token for argv, _ in commands for token in argv]
-    assert_that(tokens).contains("./@skip", "./-skip").does_not_contain(
-        "@skip",
-        "-skip",
-        "*.tmp",
+    (
+        assert_that(tokens)
+        .contains("./@skip", "./-skip")
+        .does_not_contain("@skip")
+        .does_not_contain("-skip")
+        .does_not_contain("*.tmp")
     )

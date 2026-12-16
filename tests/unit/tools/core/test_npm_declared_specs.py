@@ -415,7 +415,7 @@ def test_opaque_spec_gets_a_hint_naming_its_form(
         f"manages prettier via {form} (`{spec}`)",
         "lintro will not override it",
     )
-    assert_that(hint).does_not_contain("recommends", "npm install -D")
+    assert_that(hint).does_not_contain("recommends").does_not_contain("npm install -D")
 
 
 def test_differing_exact_pin_is_still_a_conflict(tmp_path: Path) -> None:
@@ -539,7 +539,7 @@ def test_plan_for_an_excluding_range_runs_nothing(tmp_path: Path) -> None:
 
     assert_that(project_installs).is_empty()
     assert_that(output).contains("Manual installation required", "range `2.x`")
-    assert_that(output).does_not_contain("To install", "whole project")
+    assert_that(output).does_not_contain("To install").does_not_contain("whole project")
 
 
 def test_plan_does_not_announce_a_single_package_add(tmp_path: Path) -> None:
@@ -678,7 +678,12 @@ def test_yarn_classic_refuses_global_under_a_field_it_rejects(
         "does not name an exact Yarn 1 version",
         "`yarn@1.22.22`",
     )
-    assert_that(hint).does_not_contain("yarn add", "yarn global", "Yarn Berry")
+    (
+        assert_that(hint)
+        .does_not_contain("yarn add")
+        .does_not_contain("yarn global")
+        .does_not_contain("Yarn Berry")
+    )
 
 
 @pytest.mark.parametrize(

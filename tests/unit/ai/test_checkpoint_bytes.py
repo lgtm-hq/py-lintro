@@ -287,7 +287,12 @@ def test_diff_compares_raw_bytes_and_only_literal_selected_paths(
 
     assert_that(diff.count("-ORIGINAL\r\n")).is_equal_to(len(names))
     assert_that(diff.count("+CHANGED\r\n")).is_equal_to(len(names))
-    assert_that(diff).does_not_contain("CLEANED", "PRIVATE_NEIGHBOR", "PRIVATE_EDIT")
+    (
+        assert_that(diff)
+        .does_not_contain("CLEANED")
+        .does_not_contain("PRIVATE_NEIGHBOR")
+        .does_not_contain("PRIVATE_EDIT")
+    )
     assert_that(diff_checkpoint(checkpoint, ["user.txt"])).is_empty()
     subset = diff_checkpoint(checkpoint, ["tab\t[1].txt"])
     assert_that(subset.count("diff --git")).is_equal_to(1)
@@ -383,9 +388,10 @@ def test_unreadable_capture_is_fail_soft_and_cleans_index(
             )
             assert_that(result.exception).described_as(result.output).is_none()
             assert_that(result.exit_code).is_equal_to(0)
-            assert_that(result.output).does_not_contain(
-                "Captured fmt checkpoint",
-                "Traceback",
+            (
+                assert_that(result.output)
+                .does_not_contain("Captured fmt checkpoint")
+                .does_not_contain("Traceback")
             )
         else:
             assert_that(

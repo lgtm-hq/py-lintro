@@ -124,7 +124,8 @@ def test_review_cli_reports_an_invalid_ai_value_on_one_line(
     error_lines = [line for line in result.output.splitlines() if "Error:" in line]
     assert_that(error_lines).is_length(1)
     assert_that(error_lines[0]).contains("invalid AI configuration", field_path)
-    assert_that(result.output).does_not_contain(*_PYDANTIC_DUMP, rejected)
+    for fragment in (*_PYDANTIC_DUMP, rejected):
+        assert_that(result.output).does_not_contain(fragment)
 
 
 @pytest.mark.parametrize("case", sorted(_INVALID))
@@ -147,7 +148,9 @@ def test_mcp_review_reports_an_invalid_ai_value_as_invalid_input(
     assert_that(error["message"]).starts_with("invalid AI configuration: ")
     assert_that(error["message"]).contains(field_path)
     assert_that(error["message"]).does_not_contain("\n")
-    assert_that(json.dumps(payload)).does_not_contain(*_PYDANTIC_DUMP, rejected)
+    serialized = json.dumps(payload)
+    for fragment in (*_PYDANTIC_DUMP, rejected):
+        assert_that(serialized).does_not_contain(fragment)
 
 
 @pytest.mark.parametrize(

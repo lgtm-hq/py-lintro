@@ -843,10 +843,8 @@ def test_build_stage_reaches_pypi_upload_only_through_the_gate() -> None:
     assert_that(gate_upstream).contains(*_BUILD_STAGE_JOBS)
     for job_id in (*_BUILD_STAGE_JOBS, "classify-tag"):
         ancestors = _job_ancestors(publish, job_id=job_id)
-        assert_that(ancestors).described_as(job_id).does_not_contain(
-            "release-gate",
-            *_PUBLISH_JOBS,
-        )
+        for job in ("release-gate", *_PUBLISH_JOBS):
+            assert_that(ancestors).described_as(job_id).does_not_contain(job)
     # The build calls run for prereleases too (artifacts only); the publish
     # calls stay stable-only.
     build_if = _normalize_github_expr(str(publish["jobs"]["build-binaries"]["if"]))

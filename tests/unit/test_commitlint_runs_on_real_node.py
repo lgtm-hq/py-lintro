@@ -65,9 +65,10 @@ def test_installer_defines_no_commitlint_launcher() -> None:
     """The launcher and its Bun probe are retired with Bun-as-node (#3619)."""
     defined = _FUNCTION_DEF.findall(_INSTALL_TOOLS.read_text(encoding="utf-8"))
 
-    assert_that(defined).does_not_contain(
-        "install_commitlint_offline_launcher",
-        "node_is_bun",
+    (
+        assert_that(defined)
+        .does_not_contain("install_commitlint_offline_launcher")
+        .does_not_contain("node_is_bun")
     )
 
 
@@ -81,11 +82,12 @@ def test_commitlint_install_writes_nothing_in_front_of_the_global_cli() -> None:
     block = _commitlint_block()
 
     assert_that(block).contains('bun add -g "@commitlint/cli@${COMMITLINT_VERSION}"')
-    assert_that(block).does_not_contain(
-        "launcher",
-        "BIN_DIR",
-        "BUN_OPTIONS",
-        "--no-install",
+    (
+        assert_that(block)
+        .does_not_contain("launcher")
+        .does_not_contain("BIN_DIR")
+        .does_not_contain("BUN_OPTIONS")
+        .does_not_contain("--no-install")
     )
 
 

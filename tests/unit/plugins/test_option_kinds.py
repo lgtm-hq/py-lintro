@@ -102,9 +102,10 @@ def test_yaml_run_options_follow_the_classification() -> None:
         "exclude_rule",
         "severity",
     )
-    assert_that(_builtin_tools()["ruff"].definition.run_options).does_not_contain(
-        "select",
-        "line_length",
+    (
+        assert_that(_builtin_tools()["ruff"].definition.run_options)
+        .does_not_contain("select")
+        .does_not_contain("line_length")
     )
 
 

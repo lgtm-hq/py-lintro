@@ -225,5 +225,9 @@ def test_fixture_tree_covers_every_case(fixture_tree: Path) -> None:
         "spaced module.py",
         "模块.py",
     )
-    assert_that(files_with_findings).does_not_contain("clean.py", "also clean.py")
+    (
+        assert_that(files_with_findings)
+        .does_not_contain("clean.py")
+        .does_not_contain("also clean.py")
+    )
     assert_that(codes).contains("DOC002", "DOC201")

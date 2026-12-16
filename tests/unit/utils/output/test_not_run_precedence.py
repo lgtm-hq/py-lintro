@@ -116,7 +116,7 @@ def test_incomplete_evidence_wins_over_no_files_in_every_report(
 
     assert_that(not_run_reason(result)).is_none()
     assert_that(markdown).contains(_INCOMPLETE)
-    assert_that(markdown).does_not_contain("did not run", "not run (")
+    assert_that(markdown).does_not_contain("did not run").does_not_contain("not run (")
     assert_that(rows[0]["notes"]).starts_with(_INCOMPLETE)
     assert_that(notification["level"]).is_equal_to("warning")
     assert_that(notification["message"]["text"]).starts_with(_INCOMPLETE)
@@ -151,7 +151,7 @@ def test_console_shows_a_decline_as_not_run_with_its_reason(
     )
 
     assert_that(row).contains("NOT RUN", _DECLINE)
-    assert_that(row).does_not_contain("PASS", "no files matched")
+    assert_that(row).does_not_contain("PASS").does_not_contain("no files matched")
 
 
 def test_totals_leave_declines_out_of_passed(declined_result: ToolResult) -> None:
@@ -246,7 +246,11 @@ def test_every_report_names_the_decline(
 
     text = path.read_text(encoding="utf-8")
     assert_that(text).contains("No import-linter configuration found")
-    assert_that(text).does_not_contain("No issues found", '"status": "ok"')
+    (
+        assert_that(text)
+        .does_not_contain("No issues found")
+        .does_not_contain('"status": "ok"')
+    )
 
 
 def test_markdown_labels_a_decline_not_run(declined_result: ToolResult) -> None:

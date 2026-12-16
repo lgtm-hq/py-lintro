@@ -258,7 +258,9 @@ def _check(
         for cmd in piped:
             assert_that(cmd[-1]).is_equal_to("--stdin")
         for cmd in [*piped, *(argv for argv, _ in batches)]:
-            assert_that(" ".join(cmd)).does_not_contain(*(str(p) for p in paths))
+            command_text = " ".join(cmd)
+            for path in paths:
+                assert_that(command_text).does_not_contain(str(path))
     return result
 
 

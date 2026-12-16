@@ -381,7 +381,11 @@ def test_relaxed_runs_the_relaxed_preset(
 
     result = yamllint_plugin.check([relaxed_only_file], per_run)
 
-    assert_that(result.output or "").does_not_contain("usage:", "unrecognized")
+    (
+        assert_that(result.output or "")
+        .does_not_contain("usage:")
+        .does_not_contain("unrecognized")
+    )
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(1)
 

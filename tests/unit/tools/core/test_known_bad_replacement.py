@@ -309,11 +309,15 @@ def test_homebrew_pip_tool_gets_a_pinned_manual_step(
 
     assert_that(plan.to_upgrade).is_empty()
     hint = plan.manual[0][1]
-    assert_that(hint).contains(
-        "brew uninstall faketool",
-        f"python3 -m pip install --force-reinstall '{_PACKAGE}=={_PIN}'",
+    assert_that(hint.split("`")[1::2]).is_equal_to(
+        [
+            "brew uninstall faketool",
+            f"python3 -m pip install --force-reinstall '{_PACKAGE}=={_PIN}'",
+        ],
     )
-    assert_that(hint).does_not_contain("brew install", "brew upgrade", ">=")
+    # "Homebrew installs" in the explanation is not a brew command.
+    assert_that(hint).does_not_match(r"\bbrew\s+(?:install|upgrade)\b")
+    assert_that(hint).does_not_contain(">=")
 
 
 def test_npm_without_a_node_manager_names_the_pinned_global_install() -> None:

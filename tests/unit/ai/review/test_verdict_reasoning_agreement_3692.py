@@ -169,7 +169,7 @@ def test_a_ready_round_without_reasoning_renders_no_reasoning_section(
     body = _body(request=StickyRequest(result=result))
 
     assert_that(body).contains("## 🔎 Lintro Review — ✅ Ready")
-    assert_that(body).does_not_contain("### Why ", _MISSING_NOTICE)
+    assert_that(body).does_not_contain("### Why ").does_not_contain(_MISSING_NOTICE)
 
 
 def test_reasoning_that_names_a_failure_renders_without_a_notice(
@@ -188,7 +188,11 @@ def test_reasoning_that_names_a_failure_renders_without_a_notice(
     block = _reasoning_block(body=_body(request=StickyRequest(result=result)))
 
     assert_that(block).starts_with("### Why it's blocked\n\nThe toggle leaves")
-    assert_that(block).does_not_contain(_MISSING_NOTICE, _CONFLICT_NOTICE)
+    (
+        assert_that(block)
+        .does_not_contain(_MISSING_NOTICE)
+        .does_not_contain(_CONFLICT_NOTICE)
+    )
 
 
 def _round_one(*, base: ReviewResult) -> ReviewState:
@@ -281,7 +285,11 @@ def test_1914_a_removed_line_the_round_reread_resolves_and_reads_ready(
     assert_that(body).contains(f"~~{_NAV_TITLE}~~")
     block = _reasoning_block(body=body)
     assert_that(block).starts_with("### Why it's ready\n\nNothing in the supplied")
-    assert_that(block).does_not_contain(_MISSING_NOTICE, _CONFLICT_NOTICE)
+    (
+        assert_that(block)
+        .does_not_contain(_MISSING_NOTICE)
+        .does_not_contain(_CONFLICT_NOTICE)
+    )
 
 
 def test_1914_a_carried_record_under_nothing_blocks_reasoning_is_flagged(

@@ -94,8 +94,12 @@ def test_bandit_selected_config_drops_discovered_rules(project: Path) -> None:
     tool = _bandit_project(project, "custom.yaml")
     argv = tool._build_check_command(["a.py"])
     assert_that(argv[argv.index("-c") + 1]).ends_with("custom.yaml")
-    assert_that(argv).does_not_contain("-s", "B101")
-    assert_that(tool.exclude_patterns).does_not_contain("legacy/*", "legacy/**/*")
+    assert_that(argv).does_not_contain("-s").does_not_contain("B101")
+    (
+        assert_that(tool.exclude_patterns)
+        .does_not_contain("legacy/*")
+        .does_not_contain("legacy/**/*")
+    )
 
 
 def test_bandit_selecting_the_discovered_file_keeps_its_rules(project: Path) -> None:

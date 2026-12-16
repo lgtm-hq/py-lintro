@@ -200,7 +200,8 @@ def test_guard_round_trips_every_option_like_name() -> None:
     """Guarding then stripping returns the name the user sees."""
     names = ["-", "--", "-n", "--config=x.py", "-e.sh", "-.toml", "@b.ts", "#x", "!x"]
     guarded = option_safe_paths(names)
-    assert_that(guarded).does_not_contain(*names)
+    for name in names:
+        assert_that(guarded).does_not_contain(name)
     assert_that([strip_option_guard(path) for path in guarded]).is_equal_to(names)
 
 

@@ -96,7 +96,11 @@ def test_inactive_producers_preserve_legacy_console_rendering(
             "no files matched",
         )
     else:
-        assert_that(text).does_not_contain("No files processed", "no files matched")
+        (
+            assert_that(text)
+            .does_not_contain("No files processed")
+            .does_not_contain("no files matched")
+        )
         assert_that(text).contains(
             "missing configuration" if isinstance(execution, Skipped) else "FAIL",
         )

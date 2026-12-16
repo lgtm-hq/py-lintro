@@ -164,7 +164,8 @@ def _assert_refused(hint: str, field: str) -> None:
         "does not name an exact Yarn 1 version",
         "exact version such as `yarn@1.22.22`",
     )
-    assert_that(hint).does_not_contain(*_YARN_COMMANDS)
+    for command in _YARN_COMMANDS:
+        assert_that(hint).does_not_contain(command)
 
 
 def _assert_command(hint: str, command: str) -> None:
@@ -304,7 +305,8 @@ def test_companion_repair(
     repair = cast("CompanionRepair", repair)
     if refused:
         _assert_refused(repair.command, field)
-        assert_that(repair.notes).does_not_contain(*_YARN_COMMANDS)
+        for command in _YARN_COMMANDS:
+            assert_that(repair.notes).does_not_contain(command)
     elif declared_companion:
         _assert_command(repair.command, "yarn install")
     else:
@@ -365,7 +367,8 @@ def test_known_bad_release_the_declaration_allows(
 
     if refused:
         _assert_refused(hint, field)
-        assert_that(pin.note).does_not_contain(*_YARN_COMMANDS)
+        for command in _YARN_COMMANDS:
+            assert_that(pin.note).does_not_contain(command)
     else:
         assert_that(hint).contains(f"yarn add --dev {_PACKAGE}@{_PIN}")
         assert_that(pin.note).contains("yarn add --dev")
@@ -429,10 +432,10 @@ def test_known_bad_replacement_plan(
         assert_that(plan.manual).is_length(1)
         hint = plan.manual[0][1]
         assert_that(hint).contains(f"`packageManager` field (`{field}`)")
-        assert_that(hint).does_not_contain(*_YARN_COMMANDS)
-        assert_that(plan.project_pin_notes.get("faketool", "")).does_not_contain(
-            *_YARN_COMMANDS,
-        )
+        pin_note = plan.project_pin_notes.get("faketool", "")
+        for command in _YARN_COMMANDS:
+            assert_that(hint).does_not_contain(command)
+            assert_that(pin_note).does_not_contain(command)
     elif declared is not None:
         # The declaration allows the refused release: a manual step that
         # still names lintro's adopt command under an accepted field.
@@ -753,7 +756,8 @@ def test_known_bad_manual_step_keeps_the_warning_and_the_declaration(
         f"package.json declares {declared}",
         wording if wording != "restoring" else "the version to restore",
     )
-    assert_that(hint).does_not_contain(*_YARN_COMMANDS)
+    for command in _YARN_COMMANDS:
+        assert_that(hint).does_not_contain(command)
 
 
 def test_project_that_does_not_use_yarn_never_walks_its_ancestors(

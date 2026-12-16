@@ -392,9 +392,11 @@ def test_a_file_under_an_ignore_file_is_held_back(tmp_path: Path) -> None:
         ".htmlvalidateignore",
         "not inspected",
     )
-    assert_that(result.output).is_not_none().does_not_contain(
-        "transform",
-        "cannot be read",
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .does_not_contain("transform")
+        .does_not_contain("cannot be read")
     )
 
 

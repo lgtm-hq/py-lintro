@@ -75,7 +75,12 @@ def test_an_already_prefixed_validator_message_is_kept_as_written() -> None:
     line = describe_config_error(exc)
 
     assert_that(line).starts_with("ai.api_key_env must be the NAME")
-    assert_that(line).does_not_contain("ai.api_key_env: ", "Value error", _PASTED_KEY)
+    (
+        assert_that(line)
+        .does_not_contain("ai.api_key_env: ")
+        .does_not_contain("Value error")
+        .does_not_contain(_PASTED_KEY)
+    )
 
 
 def test_a_model_level_provider_block_error_keeps_its_own_path() -> None:
@@ -91,7 +96,11 @@ def test_a_model_level_provider_block_error_keeps_its_own_path() -> None:
     line = describe_config_error(exc)
 
     assert_that(line).starts_with("ai.providers.anthropic.cli_bare: ")
-    assert_that(line).does_not_contain("Value error", "sometimes-maybe")
+    (
+        assert_that(line)
+        .does_not_contain("Value error")
+        .does_not_contain("sometimes-maybe")
+    )
 
 
 def test_a_model_level_error_without_a_path_gets_no_empty_prefix() -> None:
@@ -128,7 +137,7 @@ def test_the_shared_usage_error_prefixes_the_described_line() -> None:
         "environment variable (letters, digits and underscores, not starting "
         "with a digit), never the key itself",
     )
-    assert_that(message).does_not_contain(_PASTED_KEY, "\n")
+    assert_that(message).does_not_contain(_PASTED_KEY).does_not_contain("\n")
 
 
 def _without_path(text: str, project: Path) -> str:

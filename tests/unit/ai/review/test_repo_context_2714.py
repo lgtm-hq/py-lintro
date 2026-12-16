@@ -141,7 +141,11 @@ def test_a_large_python_file_is_cut_to_the_definitions_around_the_hunk() -> None
     (item,) = section.files
     assert_that(item.windowed).is_true()
     assert_that(item.text).contains("def target(self):", "y = 2")
-    assert_that(item.text).does_not_contain("def unrelated", "def other")
+    (
+        assert_that(item.text)
+        .does_not_contain("def unrelated")
+        .does_not_contain("def other")
+    )
 
 
 def test_a_large_non_python_file_keeps_a_line_window() -> None:
@@ -165,7 +169,7 @@ def test_a_large_non_python_file_keeps_a_line_window() -> None:
     (item,) = section.files
     assert_that(item.windowed).is_true()
     assert_that(item.text).contains("| line 50", "| line 20", "| line 81")
-    assert_that(item.text).does_not_contain("| line 5\n", "| line 150")
+    assert_that(item.text).does_not_contain("| line 5\n").does_not_contain("| line 150")
 
 
 def test_sibling_tests_and_one_hop_importers_among_changed_files_follow() -> None:
@@ -536,7 +540,11 @@ def test_the_innermost_definition_is_kept_for_a_nested_hunk() -> None:
     (item,) = section.files
     assert_that(item.windowed).is_true()
     assert_that(item.text).contains("def inner():")
-    assert_that(item.text).does_not_contain("def other():", "def f5():")
+    (
+        assert_that(item.text)
+        .does_not_contain("def other():")
+        .does_not_contain("def f5():")
+    )
 
 
 def test_the_context_budget_is_clamped_to_the_window_remainder() -> None:

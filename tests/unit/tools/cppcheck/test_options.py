@@ -33,7 +33,11 @@ def test_definition_metadata(cppcheck_plugin: CppcheckPlugin) -> None:
     # Headers are deliberately absent: cppcheck analyses a header handed to it
     # directly as a standalone translation unit and misfires without the source
     # that includes it, so headers are covered through those sources instead.
-    assert_that(definition.file_patterns).does_not_contain("*.h", "*.hpp")
+    (
+        assert_that(definition.file_patterns)
+        .does_not_contain("*.h")
+        .does_not_contain("*.hpp")
+    )
     assert_that(definition.version_command).is_equal_to(["cppcheck", "--version"])
 
 
@@ -191,7 +195,7 @@ def test_header_only_tree_is_not_detected_as_c_or_cpp(tmp_path: Path) -> None:
 
     languages = detect_project_languages(root=tmp_path)
 
-    assert_that(languages).does_not_contain("c", "cpp")
+    assert_that(languages).does_not_contain("c").does_not_contain("cpp")
 
 
 @pytest.mark.parametrize(
@@ -286,6 +290,10 @@ def test_default_options_reach_the_built_command(
         f"--enable={defaults['enable']}",
     )
     # Defaults that are False/None must contribute no flag at all.
-    assert_that(cmd).does_not_contain("--inconclusive", "--inline-suppr")
+    (
+        assert_that(cmd)
+        .does_not_contain("--inconclusive")
+        .does_not_contain("--inline-suppr")
+    )
     assert_that([arg for arg in cmd if arg.startswith("--std=")]).is_empty()
     assert_that([arg for arg in cmd if arg.startswith("--suppress=")]).is_empty()

@@ -495,7 +495,8 @@ def test_non_object_finding_diagnostics_keep_provider_content_private(
     diagnostic = messages[0]
     assert_that(str(diagnostic)).contains(expected)
     transcript = str(caught.value) + str(diagnostic) + repr(diagnostic.record["extra"])
-    assert_that(transcript).does_not_contain(content, *private_parts)
+    for fragment in (content, *private_parts):
+        assert_that(transcript).does_not_contain(fragment)
     # Null/boolean cases rely on the sentinels; JSON type labels are public.
     if json_type in {"string", "number"}:
         assert_that(transcript).does_not_contain(str(invalid_value))

@@ -186,7 +186,7 @@ def test_scan_errors_are_named_in_console_and_json(tmp_path: Path) -> None:
     payload = serialize_tool_result(result, action=Action.CHECK)
 
     assert_that(text).contains("B101", f"b.py: {SYNTAX_ERROR}")
-    assert_that(text).does_not_contain('"generated_at"', '"errors"')
+    assert_that(text).does_not_contain('"generated_at"').does_not_contain('"errors"')
     assert_that(payload["execution_failed"]).is_true()
     assert_that(payload["output"]).is_equal_to(
         f"Bandit could not scan 1 file(s): b.py: {SYNTAX_ERROR}",

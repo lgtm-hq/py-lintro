@@ -301,7 +301,11 @@ def test_frozen_public_reference_covers_factories_and_real_visibility(
         "--no-log",
         "--stream / --no-stream",
     )
-    assert_that(commands["check"]["help"]).does_not_contain("--no-log", "--no-stream")
+    (
+        assert_that(commands["check"]["help"])
+        .does_not_contain("--no-log")
+        .does_not_contain("--no-stream")
+    )
     output = next(
         p for p in commands["check"]["options"] if "--output-format" in p["flags"]
     )

@@ -246,10 +246,11 @@ def test_build_command_strict_without_ignore_keeps_full_strict(
     cmd = mypy_plugin._build_command(files=["a.py"])
 
     assert_that(cmd).contains("--strict")
-    assert_that(cmd).does_not_contain(
-        "--allow-subclassing-any",
-        "--allow-untyped-decorators",
-        "--ignore-missing-imports",
+    (
+        assert_that(cmd)
+        .does_not_contain("--allow-subclassing-any")
+        .does_not_contain("--allow-untyped-decorators")
+        .does_not_contain("--ignore-missing-imports")
     )
 
 
@@ -265,10 +266,11 @@ def test_build_command_non_strict_omits_allow_any_flags(
 
     cmd = mypy_plugin._build_command(files=["a.py"])
 
-    assert_that(cmd).does_not_contain(
-        "--strict",
-        "--allow-subclassing-any",
-        "--allow-untyped-decorators",
+    (
+        assert_that(cmd)
+        .does_not_contain("--strict")
+        .does_not_contain("--allow-subclassing-any")
+        .does_not_contain("--allow-untyped-decorators")
     )
     assert_that(cmd).contains("--ignore-missing-imports")
 

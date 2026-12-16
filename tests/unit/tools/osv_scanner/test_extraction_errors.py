@@ -843,7 +843,7 @@ def test_note_quotes_five_manifests_and_counts_the_rest(
     assert_that(_note(result)).contains(
         "[5] m4/requirements.txt",
         "; and 3 more",
-    ).does_not_contain("m5/requirements.txt", "[6]")
+    ).does_not_contain("m5/requirements.txt").does_not_contain("[6]")
 
 
 @pytest.mark.parametrize(

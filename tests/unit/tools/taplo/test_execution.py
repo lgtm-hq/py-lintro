@@ -434,7 +434,7 @@ def test_check_finds_unformatted_file_when_taplo_drops_its_log_line(
     assert_that(result.output).is_not_none().contains(
         "found files total=1",
         "taplo fmt --check: 1 issue(s)",
-    ).does_not_contain("x = 1", "@@")
+    ).does_not_contain("x = 1").does_not_contain("@@")
 
 
 def test_check_failure_without_findings_is_an_explained_execution_failure(
@@ -605,7 +605,12 @@ def test_check_finds_an_unformatted_file_whose_name_holds_a_newline(
         [(str(target), "format")],
     )
     assert_that(result.execution_failed).is_false()
-    assert_that(result.output).is_not_none().does_not_contain("x = 1", "@@")
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .does_not_contain("x = 1")
+        .does_not_contain("@@")
+    )
 
 
 def test_check_unexplained_fmt_failure_never_quotes_the_patch(
@@ -631,10 +636,17 @@ def test_check_unexplained_fmt_failure_never_quotes_the_patch(
 
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues).is_empty()
-    assert_that(result.output).is_not_none().contains(
-        "taplo fmt --check exited 1 without reporting a finding.",
-        "found files total=1",
-    ).does_not_contain("SECRET_VALUE", "x = 1", "elsewhere.toml")
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .contains(
+            "taplo fmt --check exited 1 without reporting a finding.",
+            "found files total=1",
+        )
+        .does_not_contain("SECRET_VALUE")
+        .does_not_contain("x = 1")
+        .does_not_contain("elsewhere.toml")
+    )
 
 
 def test_check_keeps_two_huge_unexplained_failures_within_one_budget(

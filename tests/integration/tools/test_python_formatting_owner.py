@@ -342,9 +342,10 @@ def test_unconfirmed_decision_is_not_replaced_by_a_later_success(
         "owner could not be confirmed",
         "black not run after probe error",
     )
-    assert_that(result.output).does_not_contain(
-        "format_check not run",
-        "format not run",
+    (
+        assert_that(result.output)
+        .does_not_contain("format_check not run")
+        .does_not_contain("format not run")
     )
     assert_that(black_probes).is_equal_to(1)
     assert_that(target.read_text()).is_equal_to(

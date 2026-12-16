@@ -627,7 +627,7 @@ def test_node_modules_node_would_search_is_refused_with_its_path(
         f": {planted};",
         "Remove or rename that directory",
         "; lintro did not run the tool",
-    ).does_not_contain("reinstalls", "Lintro", "Npx")
+    ).does_not_contain("reinstalls").does_not_contain("Lintro").does_not_contain("Npx")
 
 
 @posix_only
@@ -674,7 +674,7 @@ def test_node_modules_appearing_during_the_run_is_reported_as_run(
 
     assert_that(str(refusal.value)).contains(
         "; npx ran the tool, but its findings cannot be trusted",
-    ).does_not_contain("did not run", "Npx")
+    ).does_not_contain("did not run").does_not_contain("Npx")
 
 
 @posix_only

@@ -606,7 +606,12 @@ def test_fix_initial_supplement_failure_reports_unapplied_changes(
     assert_that(result.output).is_not_none().contains(
         f"would reformat {py_file}\nE501 supplement failed",
     )
-    assert_that(result.output).is_not_none().does_not_contain("Reformatted", "\n\nE501")
+    (
+        assert_that(result.output)
+        .is_not_none()
+        .does_not_contain("Reformatted")
+        .does_not_contain("\n\nE501")
+    )
     assert_that(result.issues).is_length(1)
     assert_that(result.issues[0].message).is_equal_to("Would reformat file")
     assert_that(py_file.read_text()).is_equal_to("x=1\n")

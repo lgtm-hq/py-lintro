@@ -498,9 +498,10 @@ def test_incomplete_fix_preserves_findings_summary_and_verbose_output(
     summary, separator, raw_output = (result.output or "").partition(
         f"{verbose_label}:\n",
     )
-    assert_that(summary).does_not_contain(
-        "Fixed 1 issue(s)",
-        "All issues were successfully auto-fixed",
+    (
+        assert_that(summary)
+        .does_not_contain("Fixed 1 issue(s)")
+        .does_not_contain("All issues were successfully auto-fixed")
     )
     assert_that(separator).is_equal_to(f"{verbose_label}:\n")
     assert_that(raw_output).is_equal_to(raw_fix)

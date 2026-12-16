@@ -214,9 +214,11 @@ def test_missing_scanner_keeps_the_missing_tool_result(
     result = _refusal(tmp_path)
 
     assert_that(result.unavailable_reason).is_not_none().contains("not found")
-    assert_that(result.unavailable_reason).is_not_none().does_not_contain(
-        "security scanner did not run",
-        "Could not read a version",
+    (
+        assert_that(result.unavailable_reason)
+        .is_not_none()
+        .does_not_contain("security scanner did not run")
+        .does_not_contain("Could not read a version")
     )
 
 

@@ -93,7 +93,7 @@ def test_relaxed_true_passes_config_data_not_a_flag(
     argv = argv_log[0]
     assert_that(argv).does_not_contain("--relaxed")
     assert_that(_flag_value(argv, "-d")).is_equal_to("relaxed")
-    assert_that(argv).does_not_contain("--config-file", "-c")
+    assert_that(argv).does_not_contain("--config-file").does_not_contain("-c")
 
 
 def test_relaxed_false_adds_no_config_data(
@@ -111,7 +111,12 @@ def test_relaxed_false_adds_no_config_data(
     yamllint_plugin.set_options(relaxed=False)
     yamllint_plugin.check([yaml_file], {})
 
-    assert_that(argv_log[0]).does_not_contain("--relaxed", "-d", "--config-data")
+    (
+        assert_that(argv_log[0])
+        .does_not_contain("--relaxed")
+        .does_not_contain("-d")
+        .does_not_contain("--config-data")
+    )
 
 
 def test_relaxed_keeps_strict_and_no_warnings(
@@ -387,7 +392,12 @@ def test_per_run_options_take_effect_for_that_run_only(
     assert_that(per_run).contains("--strict", "--no-warnings")
     assert_that(_flag_value(per_run, "-d")).is_equal_to("relaxed")
     assert_that(_flag_value(per_run, "--format")).is_equal_to("github")
-    assert_that(plain).does_not_contain("--strict", "--no-warnings", "-d")
+    (
+        assert_that(plain)
+        .does_not_contain("--strict")
+        .does_not_contain("--no-warnings")
+        .does_not_contain("-d")
+    )
     assert_that(_flag_value(plain, "--format")).is_equal_to("parsable")
 
 

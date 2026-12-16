@@ -180,4 +180,4 @@ def test_url_part_matching_a_report_key_keeps_findings(tmp_path: Path) -> None:
     assert_that(result.parse_failures_count or 0).is_zero()
     assert_that([issue.file for issue in result.issues]).is_equal_to(["a.py"])
     for rendered in ("\n".join(logs), shown):
-        assert_that(rendered).does_not_contain(USER, f":{key}@")
+        assert_that(rendered).does_not_contain(USER).does_not_contain(f":{key}@")

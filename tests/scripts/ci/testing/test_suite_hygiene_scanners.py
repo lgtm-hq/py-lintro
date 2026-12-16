@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # For license details, see the repository root LICENSE file.
-"""Ratchets and positive controls for the two hygiene scanners (#2315).
+"""Ratchets and positive controls for test hygiene (#2315, #3770).
 
-Both scanners were written to burn down a backlog: 16 groups of copy-pasted
+The original scanners were written to burn down a backlog: 16 groups of copy-pasted
 test bodies left behind by earlier file splits, and 257 tests whose only
 assertions read mock call bookkeeping. Once cleared, the ratchets keep the live
 counts at zero so the same debt cannot creep back in.
@@ -16,6 +16,7 @@ neither picks them up until a test copies them into ``tmp_path`` (#2375).
 
 from __future__ import annotations
 
+import ast
 import shutil
 from pathlib import Path
 from types import ModuleType
@@ -59,9 +60,45 @@ def _plant_canary(*, stem: str, tmp_path: Path) -> Path:
     return planted
 
 
+def _unsafe_does_not_contain_calls(root: Path) -> list[str]:
+    """Find multiple or unpacked probes, including in test helpers.
+
+    Args:
+        root: Directory containing Python test sources.
+
+    Returns:
+        Relative paths and line numbers of unsafe calls.
+    """
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        source = path.read_bytes()
+        if b"does_not_contain" not in source:
+            continue
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "does_not_contain"
+                and (
+                    len(node.args) > 1
+                    or any(isinstance(arg, ast.Starred) for arg in node.args)
+                )
+            ):
+                offenders.append(f"{path.relative_to(root)}:{node.func.end_lineno}")
+    return offenders
+
+
 # =============================================================================
 # Live-tree ratchets
 # =============================================================================
+
+
+def test_does_not_contain_checks_one_item_at_a_time() -> None:
+    """Reject multiple probes even when the target type is unknown."""
+    assert_that(_unsafe_does_not_contain_calls(ROOT / "tests")).described_as(
+        "#3770: assertpy 2.36.1 _index(values, probes) can miss substrings "
+        "in long strings. Use one does_not_contain(item) per item.",
+    ).is_empty()
 
 
 def test_no_test_function_bodies_are_duplicated(
@@ -95,6 +132,22 @@ def test_no_test_asserts_only_on_mock_bookkeeping(
 # =============================================================================
 # Positive controls: a scanner that always returned nothing must fail these
 # =============================================================================
+
+
+def test_does_not_contain_scanner_flags_multiple_and_unpacked_probes(
+    tmp_path: Path,
+) -> None:
+    """Single probes are safe, including when chained on the same target.
+
+    Args:
+        tmp_path: Temporary directory for the canary module.
+    """
+    root = _plant_canary(stem="canary_does_not_contain", tmp_path=tmp_path)
+    assert_that(_unsafe_does_not_contain_calls(root)).contains_only(
+        "canary_does_not_contain.py:5",
+        "canary_does_not_contain.py:6",
+        "canary_does_not_contain.py:10",
+    )
 
 
 def test_duplicate_scanner_reports_a_planted_duplicate_pair(

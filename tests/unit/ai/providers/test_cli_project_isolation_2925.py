@@ -221,7 +221,11 @@ async def test_claude_disables_project_config_only_on_a_head_worktree(
     # The OAuth path (#1838) is untouched: isolation never forces --bare.
     assert_that(head).does_not_contain("--bare")
     # A branch or uncommitted review keeps its project configuration.
-    assert_that(own).does_not_contain("--setting-sources", "--strict-mcp-config")
+    (
+        assert_that(own)
+        .does_not_contain("--setting-sources")
+        .does_not_contain("--strict-mcp-config")
+    )
     # Apart from the isolation flags the two calls are the same.
     assert_that([a for a in head if a not in _CLAUDE_ISOLATION]).is_equal_to(own)
 
@@ -272,7 +276,11 @@ async def test_claude_version_floor_admits_the_pinned_cli_and_spares_own_checkou
     assert_that(_contains_run(pinned, _CLAUDE_ISOLATION)).is_true()
     # The floor binds isolated calls only: an older claude is not refused for
     # a branch review, and sends no isolation flags there.
-    assert_that(own).does_not_contain("--setting-sources", "--strict-mcp-config")
+    (
+        assert_that(own)
+        .does_not_contain("--setting-sources")
+        .does_not_contain("--strict-mcp-config")
+    )
 
 
 def test_a_head_only_api_key_helper_does_not_switch_bare_on(tmp_path: Path) -> None:
@@ -308,9 +316,10 @@ async def test_codex_skips_agents_md_and_project_config_only_on_a_head_worktree(
     # The prompt stays the trailing stdin sentinel.
     assert_that(head[-1]).is_equal_to("-")
     # A branch or uncommitted review keeps the user's codex configuration.
-    assert_that(own).does_not_contain(
-        "--ignore-user-config",
-        "project_doc_max_bytes=0",
+    (
+        assert_that(own)
+        .does_not_contain("--ignore-user-config")
+        .does_not_contain("project_doc_max_bytes=0")
     )
     assert_that([a for a in head if a not in _CODEX_ISOLATION]).is_equal_to(own)
 

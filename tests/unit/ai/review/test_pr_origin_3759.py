@@ -326,17 +326,26 @@ def test_config_change_notices_match_the_tree_and_the_review(tmp_path: Path) -> 
         (".cursor/hooks.json", "pkg/AGENTS.md"),
     )
     assert_that(_text(masked)).contains("does not contain it", "reviewed as diff text")
-    assert_that(_text(masked)).does_not_contain(
-        "CLAUDE.md",
-        "src/app.py",
-        "Not reviewed",
+    (
+        assert_that(_text(masked))
+        .does_not_contain("CLAUDE.md")
+        .does_not_contain("src/app.py")
+        .does_not_contain("Not reviewed")
     )
     assert_that(_text(full)).contains("IS in the agent's workspace")
-    assert_that(_text(full)).does_not_contain("does not contain it", "path(s) masked")
+    (
+        assert_that(_text(full))
+        .does_not_contain("does not contain it")
+        .does_not_contain("path(s) masked")
+    )
     assert_that(filtered.unreviewed_changes).is_equal_to(("pkg/AGENTS.md",))
     assert_that(_text(filtered)).contains("Not reviewed", "pkg/AGENTS.md")
     assert_that(no_tree.isolation).is_none()
-    assert_that(_text(no_tree)).does_not_contain("does not contain it", "IS in the")
+    (
+        assert_that(_text(no_tree))
+        .does_not_contain("does not contain it")
+        .does_not_contain("IS in the")
+    )
 
 
 def test_an_unmasked_claude_run_is_cli_enforced_but_warns(tmp_path: Path) -> None:

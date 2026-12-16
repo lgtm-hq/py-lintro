@@ -89,7 +89,11 @@ async def test_question_ids_are_skipped_without_renumbering_visible_findings() -
     )
 
     assert_that(prompt).contains("reported: F1 ", "reported: F4 ")
-    assert_that(prompt).does_not_contain("reported: F2 ", "reported: F3 ")
+    (
+        assert_that(prompt)
+        .does_not_contain("reported: F2 ")
+        .does_not_contain("reported: F3 ")
+    )
     assert_that(kept[1:]).is_equal_to((question, other))
     assert_that([item.title for item in kept[0].merged_duplicates]).is_equal_to(
         ["Last"],
@@ -133,7 +137,11 @@ async def test_digest_without_ids_cannot_merge_findings(budget: int) -> None:
         budget=budget,
     )
 
-    assert_that(prompt).does_not_contain("reported: F1 ", "reported: F2 ")
+    (
+        assert_that(prompt)
+        .does_not_contain("reported: F1 ")
+        .does_not_contain("reported: F2 ")
+    )
     assert_that(kept).is_equal_to(findings)
 
 
