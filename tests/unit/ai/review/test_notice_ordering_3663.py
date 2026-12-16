@@ -17,12 +17,14 @@ from assertpy import assert_that
 
 from lintro.ai.integrations import expected_head
 from lintro.ai.integrations.github_pr import open_without_redirects
+from lintro.ai.review import pr_head
 from lintro.ai.review.context import collect_review_context
 from lintro.ai.review.github import post_review_to_github
 from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER, STICKY_MARKER
 from lintro.ai.review.github_status import post_review_error_to_github
 from lintro.ai.review.lifecycle.notices import retire_notices, verified_author
 from lintro.ai.review.models.review_result import ReviewResult
+from lintro.ai.review.pr_head import remove_pr_head
 from tests.unit.ai.review.comment_reporter import CommentReporter
 
 
@@ -205,8 +207,14 @@ def test_bound_diff_comes_from_the_verified_commits(
     monkeypatch.chdir(tmp_path)
     with expected_head.bound("e" * 40):
         context = collect_review_context(pr_number=42, repo="owner/name")
-    assert_that(context.unified_diff).contains("pinned.py")
-    assert_that(context.unified_diff).does_not_contain("moving.py")
+    # The caller owns the no-tree workspace collection hands back, exactly as
+    # production callers remove it; leaving it registered poisons later tests.
+    try:
+        assert_that(context.unified_diff).contains("pinned.py")
+        assert_that(context.unified_diff).does_not_contain("moving.py")
+    finally:
+        remove_pr_head(context.head_worktree)
+    assert_that(pr_head._LIVE).is_empty()
 
 
 def test_actions_error_without_result_file_replaces_own_notices(
