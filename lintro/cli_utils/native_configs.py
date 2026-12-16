@@ -31,7 +31,7 @@ from lintro.tools.core.line_length_resolution import RUFF_STANDALONE_CONFIGS
 from lintro.tools.html_validate.stdin_route import flat_config
 from lintro.utils.path_utils import find_file_upward
 from lintro.utils.planning import read_only_planning
-from lintro.utils.yaml_loader import safe_load
+from lintro.utils.yaml_loader import has_anchors_or_tags, safe_load
 
 
 @dataclass(frozen=True)
@@ -120,6 +120,16 @@ def _review(
     return False
 
 
+def _matches_render(path: Path, rendered: str) -> bool:
+    """Compare exact bytes without decoding or buffering arbitrary existing files."""
+    expected = rendered.encode()
+    try:
+        with path.open("rb") as stream:
+            return stream.read(len(expected) + 1) == expected
+    except OSError:
+        return False
+
+
 def _plan_file(
     recipe: Recipe,
     previous: dict[str, Any],
@@ -133,12 +143,20 @@ def _plan_file(
         return None
     if not path.exists():
         return _Change(path, None, add_native(recipe.name, "", recipe.settings))
+    if not previous and path.is_file():
+        rendered = add_native(recipe.name, "", recipe.settings)
+        if _matches_render(path, rendered):
+            click.echo(f"Tracking {path} (matches recipe)")
+            return _Change(path, rendered, rendered)
     if not update:
         click.echo(f"Skipped {path} (already exists)")
         return None
     if not path.is_file():
         raise click.ClickException(f"{path} is not a regular file")
     before = path.read_bytes().decode()
+    if recipe.tool == "yamllint" and has_anchors_or_tags(before):
+        click.echo(f"Skipped {path} (cannot safely edit YAML anchors or tags)")
+        return None
     after = add_native(recipe.name, before, recipe.settings)
     if not _review(recipe, before, after, previous):
         return None
@@ -174,6 +192,29 @@ def _plan(
     return changes, records
 
 
+def _prior_records(text: str) -> dict[str, Any]:
+    """Retain known project records independently of the replacement profile."""
+    project = safe_load(text)
+    records = project.get("generated") if isinstance(project, dict) else None
+    if not isinstance(records, dict):
+        return {}
+    return {name: records[name] for name in NATIVE_FILES.values() if name in records}
+
+
+def _apply_changes(changes: list[_Change]) -> list[str]:
+    """Report completed writes if a later file prevents recording provenance."""
+    written: list[str] = []
+    try:
+        for change in changes:
+            change.apply()
+            written.append(str(change.path))
+    except (OSError, click.ClickException):
+        if written:
+            click.echo("Already written: " + ", ".join(written), err=True)
+        raise
+    return written
+
+
 def initialize_native(
     path: Path,
     template: str,
@@ -197,6 +238,8 @@ def initialize_native(
         else:
             content = template
             config = build_config_from_dict(safe_load(content))
+            if before is not None:
+                config._generated = _prior_records(before)
             selected = set(names)
         changes, records = _plan(
             config,
@@ -204,11 +247,11 @@ def initialize_native(
             width,
             update=update,
         )
+        if force:
+            records = {**config._generated, **records}
         after = record_generated(content, records)
         if before != after:
             changes.append(_Change(path, before, after))
-        for change in changes:
-            change.apply()
+        return _apply_changes(changes)
     except (*CONFIG_ERRORS, ExplainError) as exc:
         raise click.ClickException(f"Native configuration failed: {exc}") from exc
-    return [str(change.path) for change in changes]

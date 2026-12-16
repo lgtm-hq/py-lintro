@@ -116,6 +116,68 @@ def test_native_recipes_and_provenance() -> None:
         assert_that(path.read_bytes()).is_equal_to(content)
 
 
+@pytest.mark.parametrize("flag", ["--with-native-configs", "--update-native-configs"])
+def test_retry_adopts_only_exact_recipes(
+    flag: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recover a failed provenance write without claiming a customized file."""
+    CONFIG.write_text("execution: {enabled_tools: [markdownlint, prettier]}\n")
+    custom = Path(FILES[0])
+    custom.write_text('{"printWidth": 88, "proseWrap": "always"}\n')
+    markdown = Path(FILES[2])
+
+    def fail_write(_path: Path, _data: bytes) -> None:
+        raise OSError("project write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("lintro.cli_utils.native_configs.atomic_write_bytes", fail_write)
+        failed = CliRunner().invoke(init_command, [flag])
+    assert_that(failed.exit_code).is_equal_to(1)
+    assert_that(CONFIG.read_text()).does_not_contain("generated:")
+    snapshot = {p: (p.read_bytes(), p.stat().st_ino) for p in (markdown, custom)}
+    _init(flag)
+    records = _records()
+    assert_that(list(records)).is_equal_to([markdown.name])
+    digest = hashlib.sha256(snapshot[markdown][0]).hexdigest()
+    assert_that(records[markdown.name]["content"]).is_equal_to("sha256:" + digest)
+    for path, original in snapshot.items():
+        assert_that((path.read_bytes(), path.stat().st_ino)).is_equal_to(original)
+    assert_that(failed.output).contains(
+        f"Already written: {markdown}",
+        "project write failed",
+    )
+
+
+def test_force_retains_provenance_across_profile_changes() -> None:
+    """Regenerating the project must preserve seeds and pending drift warnings."""
+    _init(*FULL, "--line-length", "102")
+    data = yaml.safe_load(CONFIG.read_text())
+    records = data["generated"]
+    records[FILES[0]]["recipe"] = "sha256:" + "0" * 64
+    data["generated"]["../other"] = {}
+    CONFIG.write_text(yaml.safe_dump(data))
+    path = Path(FILES[0])
+    edited = path.read_text().replace("102", "120")
+    path.write_text(edited)
+    _init("--static", "--minimal", "--force", "--with-native-configs")
+    assert_that(_records()).is_equal_to({name: records[name] for name in FILES})
+    assert_that(path.read_text()).is_equal_to(edited)
+    assert_that(_doctor()).contains(path.name, "user-edited")
+
+
+def test_anchored_yaml_skipped_without_blocking_other_files() -> None:
+    """An unsafe insertion point must leave the YAML intact and allow siblings."""
+    path = Path(FILES[1])
+    original = "rules: &rules\n  comments: disable\n"
+    path.write_text(original)
+    result = _init("--profile", "full", "--update-native-configs")
+    assert_that(result.output).contains("Skipped .yamllint", "anchor")
+    assert_that(path.read_text()).is_equal_to(original)
+    assert_that(_records()).does_not_contain(path.name)
+    assert_that(Path(FILES[0]).exists()).is_true()
+
+
 @pytest.mark.parametrize(
     ("name", "original", "addition"),
     [
