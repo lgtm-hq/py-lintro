@@ -15,6 +15,7 @@ const routes = [
   'docs/guides/configuration/',
   'docs/tools/',
   'docs/tools/pip-audit/',
+  'docs/guides/configuration/tools/bandit/',
   'docs/reference/cli/',
   'ai/',
   'mcp/',
@@ -213,3 +214,61 @@ for (const { route, fragment, destination } of [
     expect(errors).toEqual([]);
   });
 }
+
+test('404 page answers 404 and offers accessible recovery links', async ({ page }) => {
+  const response = await page.goto('this-page-does-not-exist/');
+  expect(response?.status()).toBe(404);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  const recovery = page.getByRole('navigation', { name: 'Recovery links' });
+  for (const name of ['Documentation', 'Getting started', 'Tools', 'Home']) {
+    await expect(recovery.getByRole('link', { name, exact: true })).toBeVisible();
+  }
+  const site = new SitePage(page);
+  await site.assertAccessible();
+});
+
+test.describe('forced colors (Windows High Contrast)', () => {
+  test.use({ colorScheme: 'dark' });
+
+  for (const route of [
+    '',
+    'docs/start/getting-started/',
+    'docs/guides/configuration/tools/bandit/',
+    'docs/tools/',
+  ]) {
+    test(`${route || 'homepage'} keeps structure, focus and active state without author colors`, async ({
+      page,
+    }, testInfo) => {
+      await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+      const site = new SitePage(page);
+      await site.open(route);
+      expect(await page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
+      // The OS palette owns every color pair here, so contrast is not the site's to fail.
+      await site.assertAccessible({ disableRules: ['color-contrast'] });
+
+      await site.themeTrigger.focus();
+      const focus = await site.themeTrigger.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { width: parseFloat(style.outlineWidth), style: style.outlineStyle };
+      });
+      expect(focus.width).toBeGreaterThanOrEqual(2);
+      expect(focus.style).not.toBe('none');
+
+      if (route === '') {
+        const tab = page
+          .getByRole('tablist', { name: 'Commands' })
+          .getByRole('tab', { selected: true });
+        expect(await tab.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe(
+          'none'
+        );
+      }
+      if (route.startsWith('docs/') && testInfo.project.name === 'desktop') {
+        const current = page.locator('.header-nav .nav-link[aria-current="page"]');
+        await expect(current).toHaveCount(1);
+        expect(
+          await current.evaluate((element) => getComputedStyle(element).textDecorationLine)
+        ).toContain('underline');
+      }
+    });
+  }
+});

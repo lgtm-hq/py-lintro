@@ -87,7 +87,7 @@ const rows = [
         <th scope="col">Lintro</th>
         {alternatives.map((alternative) => (
           <th scope="col">
-            <a href={alternative.href}>{alternative.name} ↗</a>
+            <a href={alternative.href}>{alternative.name} <span aria-hidden="true">↗</span></a>
           </th>
         ))}
       </tr>

@@ -504,4 +504,25 @@ button.btn-primary:hover,
   .tool {
     border: 1px solid CanvasText;
   }
+
+  /* Forced colors drop box-shadow and author backgrounds, which carry the active
+     state everywhere else. Give the current route an underline and selected or
+     pressed controls a system-color outline so the state never depends on them. */
+  .nav-link[aria-current='page'],
+  .mobile-menu nav a[aria-current='page'],
+  .docs-sidebar a[aria-current='page'],
+  .docs-sidebar-link.active,
+  .docs-section-tab.active,
+  .docs-section-tab[aria-current='true'] {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.25em;
+  }
+
+  [role='tab'][aria-selected='true'],
+  [role='option'][aria-selected='true'],
+  button[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

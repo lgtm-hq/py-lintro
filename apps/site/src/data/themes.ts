@@ -16,6 +16,13 @@ export const turboThemeIds = validThemeIds;
 export const themeAppearances: Record<string, 'light' | 'dark'> = Object.fromEntries(
   flavors.map((theme) => [theme.id, theme.appearance])
 );
+/**
+ * First-paint page colors per flavor, `[background, text]`. BaseLayout inlines these so
+ * the page paints in the saved theme's colors before the flavor stylesheet arrives.
+ */
+export const themeCriticalColors: Record<string, [string, string]> = Object.fromEntries(
+  flavors.map((theme) => [theme.id, [theme.tokens.background.base, theme.tokens.text.primary]])
+);
 
 export interface ThemeMenuItem {
   id: string;

@@ -33,6 +33,44 @@ test.describe('Workbench site polish contracts (#3591)', () => {
     expect(requestedCss).toHaveLength(2);
   });
 
+  test('saved dark theme paints its own canvas before the flavor stylesheet arrives', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('turbo-theme', 'catppuccin-mocha');
+    });
+    // Hold the flavor stylesheet so the page can only use what the head script inlined.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/assets/css/themes/catppuccin-mocha.css', async (route) => {
+      await held;
+      await route.continue();
+    });
+
+    await page.goto('', { waitUntil: 'commit' });
+    // Interval polling: requestAnimationFrame does not fire while rendering is blocked.
+    await page.waitForFunction(
+      () => document.getElementById('turbo-critical-colors') !== null,
+      undefined,
+      { polling: 50 }
+    );
+    const early = await page.evaluate(() => ({
+      background: getComputedStyle(document.documentElement).backgroundColor,
+      scheme: getComputedStyle(document.documentElement).colorScheme,
+      blocking: document.getElementById('turbo-theme-css')?.getAttribute('blocking'),
+    }));
+    // catppuccin-mocha background.base is #1e1e2e.
+    expect(early.background).toBe('rgb(30, 30, 46)');
+    expect(early.scheme).toBe('dark');
+    expect(early.blocking).toBe('render');
+
+    release();
+    await expect(page.locator('#turbo-critical-colors')).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'catppuccin-mocha');
+  });
+
   test('desktop header has 6 links, aria-current, untruncated dark theme label, and search chrome', async ({
     page,
   }, testInfo) => {
