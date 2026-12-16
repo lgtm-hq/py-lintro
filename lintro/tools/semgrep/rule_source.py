@@ -326,12 +326,25 @@ def semgrep_native_config(source: RuleSource, cwd: str | None) -> NativeConfig:
     """
     packs = f" Rule packs: {', '.join(source.packs)}." if source.packs else ""
     if not source.configs:
-        if source.origin is RuleOrigin.SEMGREP_RULES:
+        env_files = [
+            rule
+            for rule in source.rules
+            if rule not in registry_entries(source.rules, cwd)
+        ]
+        if source.origin is RuleOrigin.SEMGREP_RULES and env_files:
             # No --config: Semgrep reads the variable itself.
             return NativeConfig(
                 NativeConfigStatus.SELECTED,
-                path=", ".join(display_url(rule) for rule in source.rules),
+                path=", ".join(display_url(rule) for rule in env_files),
                 detail=f"No --config is passed; Semgrep reads {SEMGREP_RULES_ENV}.",
+            )
+        if source.origin is RuleOrigin.SEMGREP_RULES:
+            shown = ", ".join(source.rules)
+            return NativeConfig(
+                NativeConfigStatus.NONE,
+                detail=f"No --config is passed; Semgrep reads {SEMGREP_RULES_ENV}, "
+                f"which names only registry rulesets ({shown}), so no config file "
+                "is loaded.",
             )
         return NativeConfig(
             NativeConfigStatus.NONE,

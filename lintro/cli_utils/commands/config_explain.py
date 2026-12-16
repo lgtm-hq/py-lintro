@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import shlex
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from enum import Enum
 from pathlib import PurePath
@@ -30,7 +30,7 @@ from lintro.cli_utils.config_explain import (
 from lintro.exceptions.errors import ConfigurationError
 from lintro.models.core.check_plan import PlannedCommand
 from lintro.models.core.option_source import OptionSource
-from lintro.utils.url_redaction import redact_text
+from lintro.utils.url_redaction import display_url, is_url, redact_text
 
 #: Above this many file operands the text output collapses them to a count.
 _FILES_SHOWN = 5
@@ -51,7 +51,9 @@ def _jsonable(value: object) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return redact_text(value)
+        # A value that is one URL is shortened whole, whatever it contains.
+        whole = is_url(value) and not any(char.isspace() for char in value)
+        return display_url(value) if whole else redact_text(value)
     if isinstance(value, Enum):
         return str(value.value)
     if isinstance(value, Mapping):
@@ -299,8 +301,8 @@ def _text_lines(report: ExplainReport) -> list[str]:
     if not report.selected:
         lines.append(f"Selection: {report.selection_detail}")
     lines += _option_lines(report)
-    lines = [redact_text(line) for line in lines]
     lines += _native_lines(report)
+    lines = [redact_text(line) for line in lines]
     tail = ["", f"Command line: {report.command_status}"]
     if report.command_detail:
         tail.append(f"  {report.command_detail}")
@@ -320,18 +322,45 @@ def _scrub_record(record: Any) -> None:
     record["message"] = redact_text(record["message"])
 
 
+def _set_patcher(patcher: Callable[[Any], None] | None) -> None:
+    """Install a Loguru patcher, or remove it when None.
+
+    ``logger.configure(patcher=None)`` leaves the current patcher in place,
+    so removal sets it on the core directly, under the core's lock.
+
+    Args:
+        patcher: The patcher to install.
+    """
+    if patcher is not None:
+        logger.configure(patcher=patcher)
+        return
+    core = logger._core  # type: ignore[attr-defined]
+    with core.lock:
+        core.patcher = None
+
+
 @contextmanager
 def _redacted_logs() -> Iterator[None]:
     """Redact URLs in every log line written while explaining.
 
+    Any patcher already installed keeps running first, and is restored
+    afterwards, on success and on error alike.
+
     Yields:
         None: Control, with the redacting patcher installed.
     """
-    logger.configure(patcher=_scrub_record)
+    original = getattr(logger._core, "patcher", None)  # type: ignore[attr-defined]
+
+    def _patch(record: Any) -> None:
+        if original is not None:
+            original(record)
+        _scrub_record(record)
+
+    _set_patcher(_patch)
     try:
         yield
     finally:
-        logger.configure(patcher=lambda _record: None)
+        _set_patcher(original)
 
 
 @click.command("explain")

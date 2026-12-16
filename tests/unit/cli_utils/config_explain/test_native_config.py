@@ -323,3 +323,41 @@ def test_ruff_isolation_counts_every_command(
     commands = document["command"]["commands"]
     assert_that(["--isolated" in c["argv"] for c in commands]).is_equal_to(isolated)
     assert_that(document["native_config"]["status"]).is_equal_to(status)
+
+
+@pytest.mark.parametrize(
+    ("rules", "status"),
+    [
+        pytest.param("auto", "none", id="registry-auto"),
+        pytest.param("p/python", "none", id="registry-ruleset"),
+        pytest.param("rules.yml", "selected", id="rule-file"),
+    ],
+)
+@pytest.mark.usefixtures("no_version_gate")
+def test_semgrep_rules_variable_is_classified_like_the_option(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+    status: str,
+) -> None:
+    """``SEMGREP_RULES`` registry selectors are not config files.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        monkeypatch: Sets ``SEMGREP_RULES``.
+        rules: The variable's value.
+        status: Expected native config status.
+    """
+    project(PY_FILE)
+    monkeypatch.setenv("SEMGREP_RULES", rules)
+
+    native = explain(cli_runner, "semgrep", "--path", "src")["native_config"]
+
+    assert_that(native["status"]).is_equal_to(status)
+    assert_that(native["detail"]).contains("SEMGREP_RULES")
+    if status == "none":
+        assert_that(native["path"]).is_none()
+    else:
+        assert_that(native["path"]).is_equal_to(rules)

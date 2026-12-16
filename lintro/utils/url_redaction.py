@@ -14,11 +14,12 @@ from urllib.parse import urlsplit
 
 REMOTE_MARKER: str = "/…"
 REDACTED: str = "<redacted>"
-# A URL inside free text: a scheme, then everything up to whitespace, a quote,
-# an angle bracket or a backtick. Brackets and parentheses stay in the token,
-# since an IPv6 host and a path can hold them (#3677); a closing one that only
-# punctuates the text is swallowed too, and over-matching only shortens more.
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>`]+")
+# A URL inside free text: a scheme, then everything up to whitespace, a double
+# quote, an angle bracket or a backtick. Brackets, parentheses and apostrophes
+# stay in the token, since an IPv6 host and a path can hold them (#3677); one
+# that only punctuates the text is swallowed too, and over-matching only
+# shortens more.
+_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"<>`]+")
 
 
 def display_url(value: str) -> str:

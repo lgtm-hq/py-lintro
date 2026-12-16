@@ -184,6 +184,9 @@ def _timeout(
         or not math.isfinite(raw)
         or raw <= 0
     )
+    if raw is None:
+        # No timeout means the plugin default, as a run resolves it.
+        return effective, OptionSource(OptionSourceKind.PLUGIN_DEFAULT), None
     if not rejected:
         return raw, source, None
     finding = {

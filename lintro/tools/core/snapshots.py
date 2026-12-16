@@ -912,8 +912,10 @@ def _load_disk_cache(
         return {}
     except ValueError as exc:
         logger.debug("Corrupt tool snapshot cache {}; re-probing: {}", cache_file, exc)
-        with contextlib.suppress(OSError):
-            cache_file.unlink(missing_ok=True)
+        # Read-only planning treats it as a miss and leaves the file (#3677).
+        if planning_session() is None:
+            with contextlib.suppress(OSError):
+                cache_file.unlink(missing_ok=True)
         return {}
 
     if not isinstance(raw, dict) or raw.get("lintro_version") != __version__:

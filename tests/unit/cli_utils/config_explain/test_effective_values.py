@@ -286,3 +286,26 @@ def test_rule_packs_source_follows_the_written_key(
 
     assert_that(_option(document, "rule_packs")["value"]).is_equal_to([])
     assert_that(sources(document)["rule_packs"]).is_equal_to(expected)
+
+
+@pytest.mark.usefixtures("no_version_gate")
+def test_null_timeout_reports_the_default_a_run_uses(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+) -> None:
+    """``timeout=null`` means the plugin default, as ``lintro check`` uses it.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+    """
+    project(PY_FILE)
+
+    document = explain(cli_runner, "ruff", "--tool-options", "ruff:timeout=null")
+
+    timeout = _option(document, "timeout")
+    assert_that(timeout["value"]).is_equal_to(30)
+    assert_that(timeout["source"]["kind"]).is_equal_to("plugin-default")
+    assert_that(
+        [item for item in document["ignored"] if "timeout" in item["location"]],
+    ).is_empty()

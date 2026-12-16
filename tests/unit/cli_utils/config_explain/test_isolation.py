@@ -26,6 +26,7 @@ _PATH = "/hidden-team-path/rules.yml"
 SECRET_URL = f"https://{_USER}:{_PASSWORD}@rules.example.test{_PATH}?{_SIGNATURE}"
 IPV6_URL = f"https://[2001:db8::1]{_PATH}?{_SIGNATURE}"
 PAREN_URL = f"https://rules.example.test/foo(bar){_PATH}?{_SIGNATURE}"
+APOSTROPHE_URL = f"https://rules.example.test/o'neil{_PATH}?{_SIGNATURE}"
 SECRET_PARTS = (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path")
 _SPAWNED = "SPAWNED "
 
@@ -33,7 +34,10 @@ _SPAWNED = "SPAWNED "
 _CHILD = """
 import json, sys
 spawned = []
-EVENTS = {"subprocess.Popen", "os.posix_spawn", "os.system", "os.exec", "os.spawn"}
+EVENTS = {
+    "subprocess.Popen", "os.posix_spawn", "os.system", "os.exec", "os.spawn",
+    "os.remove", "os.rename",
+}
 sys.addaudithook(lambda e, a: spawned.append([e, repr(a[:2])]) if e in EVENTS else None)
 from lintro.cli import cli
 code = 0
@@ -267,14 +271,23 @@ def test_credentials_never_reach_any_output(
 
 
 @pytest.mark.parametrize("output", ["text", "json"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(SECRET_URL, id="userinfo"),
+        pytest.param(APOSTROPHE_URL, id="apostrophe-in-path"),
+    ],
+)
 def test_generated_config_with_a_url_is_redacted_and_flagged(
     tmp_path: Path,
+    url: str,
     output: str,
 ) -> None:
     """A URL in generated content is shortened, and the report says so.
 
     Args:
         tmp_path: Isolated root.
+        url: The URL in ``defaults.prettier``.
         output: Output format.
     """
     child = _explain(
@@ -286,7 +299,7 @@ def test_generated_config_with_a_url_is_redacted_and_flagged(
         output,
         files={
             ".lintro-config.yaml": (
-                f"defaults:\n  prettier:\n    plugins: ['{SECRET_URL}']\n"
+                f'defaults:\n  prettier:\n    plugins: ["{url}"]\n'
             ),
             "guide.md": "# Guide\n",
         },
@@ -301,3 +314,32 @@ def test_generated_config_with_a_url_is_redacted_and_flagged(
         assert_that(generated["content"]).contains("https://rules.example.test/…")
     else:
         assert_that(child.stdout).contains("cannot be replayed as shown")
+
+
+def test_planning_keeps_a_corrupt_snapshot_cache(tmp_path: Path) -> None:
+    """A malformed cache is a miss for planning; the file is left as it was.
+
+    Args:
+        tmp_path: Isolated root.
+    """
+    corrupt = "{bad"
+    files = {
+        ".lintro-config.yaml": "execution:\n  enabled_tools: [ruff, black]\n",
+        ".lintro-cache/tool-snapshots.json": corrupt,
+        "app.py": "VALUE = 1\n",
+    }
+
+    child = _explain(
+        tmp_path,
+        "ruff",
+        "--path",
+        "app.py",
+        "--output",
+        "json",
+        files=files,
+    )
+
+    cache = tmp_path / "project" / ".lintro-cache" / "tool-snapshots.json"
+    assert_that(child.returncode).is_equal_to(0)
+    assert_that(child.spawned).is_empty()
+    assert_that(cache.read_text(encoding="utf-8")).is_equal_to(corrupt)
