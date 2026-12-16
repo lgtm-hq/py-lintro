@@ -798,6 +798,9 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
       - name: Checkout release pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -806,7 +809,7 @@ jobs:
         env:
           FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
           AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
-        run: python3 -m scripts.ci.update_action_runtime
+        run: bash scripts/ci/generate-action-runtime.sh
       - name: Checkout signed commit tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
