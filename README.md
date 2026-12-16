@@ -4,7 +4,7 @@
 <p align="center"><img src="https://raw.githubusercontent.com/lgtm-hq/py-lintro/main/assets/images/lintro.png" alt="Lintro: Making Linters Play Nice… Mostly." width="320"></p>
 
 <p align="center">
-<a href="https://github.com/lgtm-hq/py-lintro/actions/workflows/docker-ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/lgtm-hq/py-lintro/docker-ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&color=1a7f37" alt="CI status on main"></a>
+<a href="https://github.com/lgtm-hq/py-lintro/actions/workflows/docker-ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/lgtm-hq/py-lintro/docker-ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&labelColor=24292f" alt="CI status on main"></a>
 <a href="https://codecov.io/gh/lgtm-hq/py-lintro"><img src="https://img.shields.io/codecov/c/github/lgtm-hq/py-lintro/main?label=coverage&color=1a7f37" alt="Test coverage on main"></a>
 <a href="https://pypi.org/project/lintro/"><img src="https://img.shields.io/pypi/v/lintro?label=PyPI&color=0969da" alt="Latest version on PyPI"></a>
 <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-0969da" alt="Requires Python 3.11 or newer"></a>
@@ -21,21 +21,21 @@ code review (`lintro review`) and an MCP server (`lintro mcp`).
 
 ```bash
 uv pip install lintro              # or: pip install lintro
-lintro init                        # write a starter .lintro-config.yaml
-lintro doctor                      # see which tools are installed
 lintro check .                     # find issues (alias: chk)
 lintro format .                    # fix what can be fixed (alias: fmt)
-lintro check --diff main           # only files changed against main
-lintro watch .                     # re-check files as they change
 ```
+
+Optional next steps: `lintro init` writes a starter `.lintro-config.yaml`,
+`lintro doctor` shows which tools are installed, `lintro check --diff main` checks only
+changed files, and `lintro watch .` keeps re-checking files as they change.
 
 Lintro skips tools that are not installed; `lintro install --profile recommended`
 installs the common set. Adopting Lintro in an older project? A
 [baseline](docs/guides/baseline.md) records existing findings so only new ones fail.
 
-**Using an AI agent?** Point it at
-[`llms.txt`](https://lgtm-hq.github.io/py-lintro/llms.txt) for a map of these docs, or
-connect it to Lintro directly with [`lintro mcp`](docs/mcp.md).
+**Using an AI agent?** Point it at the
+[documentation site](https://lgtm-hq.github.io/py-lintro/), or connect it to Lintro
+directly with [`lintro mcp`](docs/mcp.md).
 
 ## Why Lintro?
 
