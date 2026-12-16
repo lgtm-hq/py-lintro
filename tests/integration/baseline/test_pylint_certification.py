@@ -91,3 +91,98 @@ def test_real_unreadable_file_leaves_findings_incomplete(pylint_project: Path) -
     assert_that(baseline_incomplete_reason(result)).is_equal_to(
         "tool execution failed",
     )
+
+
+def _native_project(workspace: Path, config: str, source: str) -> Path:
+    """Write a pylint configuration and one module into the workspace.
+
+    Args:
+        workspace: Invocation root, with automatic installs disabled.
+        config: Body of ``[tool.pylint.main]``.
+        source: Contents of ``app.py``.
+
+    Returns:
+        The workspace.
+    """
+    (workspace / "pyproject.toml").write_text(
+        f"[tool.pylint.main]\n{config}",
+        encoding="utf-8",
+    )
+    (workspace / "app.py").write_text(source, encoding="utf-8")
+    clear_config_cache()
+    return workspace
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a file the current user cannot read",
+)
+def test_real_unreadable_file_with_fatal_messages_disabled_is_incomplete(
+    workspace: Path,
+) -> None:
+    """``disable = ["F"]`` hides ``F0010``; lintro still sees the unread file."""
+    project = _native_project(
+        workspace,
+        'disable = ["F"]\n',
+        '"""Doc."""\nimport os\n',
+    )
+    locked = project / "locked.py"
+    locked.write_text('"""Doc."""\nX = 2\n', encoding="utf-8")
+    locked.chmod(0)
+    try:
+        result = PylintPlugin().check([str(project)], {})
+    finally:
+        locked.chmod(0o644)
+
+    assert_that([issue.get_code() for issue in result.issues]).contains("W0611")
+    assert_that([issue.get_code() for issue in result.issues]).does_not_contain(
+        "F0010",
+    )
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.output).is_not_none().contains("locked.py")
+    assert_that(baseline_incomplete_reason(result)).is_equal_to(
+        "tool execution failed",
+    )
+
+
+def test_real_fail_on_gate_is_a_complete_lint_failure(workspace: Path) -> None:
+    """``fail-on = locally-disabled`` exits 1 with I0011: detailed exit 1, not 3."""
+    project = _native_project(
+        workspace,
+        'fail-on = ["locally-disabled"]\n',
+        '"""Doc."""\n# pylint: disable=unused-import\nimport sys\n',
+    )
+
+    result = PylintPlugin().check([str(project)], {})
+    checked = CliRunner().invoke(
+        cli,
+        ["chk", ".", "--tools", "pylint", "--exit-code-detail", "--yes"],
+    )
+
+    assert_that([issue.get_code() for issue in result.issues]).is_equal_to(["I0011"])
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.findings_complete).is_true()
+    assert_that(checked.exit_code).described_as(checked.output).is_equal_to(1)
+
+
+def test_real_fail_under_gate_stays_a_failure_without_findings(
+    workspace: Path,
+) -> None:
+    """A score of 5 under ``fail-under = 8`` fails, but is no crash or fatal."""
+    project = _native_project(
+        workspace,
+        'evaluation = "5"\nfail-under = 8\n',
+        '"""Doc."""\nX = 1\n',
+    )
+
+    result = PylintPlugin().check([str(project)], {})
+
+    assert_that(result.issues).is_empty()
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.findings_complete).is_true()
+    assert_that(result.output).is_not_none().contains("fail-under", "score 5.0")
+    assert_that(baseline_incomplete_reason(result)).is_equal_to(
+        "failed verdict is not explained by findings",
+    )

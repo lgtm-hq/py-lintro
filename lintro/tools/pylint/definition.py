@@ -28,8 +28,8 @@ from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.parsers.pylint.pylint_parser import parse_pylint_report
-from lintro.plugins.base import BaseToolPlugin
+from lintro.parsers.pylint.pylint_parser import PylintReport, parse_pylint_report
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import (
@@ -37,7 +37,7 @@ from lintro.tools.core.incomplete_run import (
     malformed_report_reason,
     tool_message_excerpt,
 )
-from lintro.tools.pylint.completeness import incomplete_reason
+from lintro.tools.pylint.completeness import incomplete_reason, unreadable_paths
 from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
@@ -505,11 +505,48 @@ class PylintPlugin(BaseToolPlugin):
                 cwd=ctx.cwd,
             )
 
-        issues = report.issues
-        reason = incomplete_reason(
+        return self._result_from_report(
+            ctx=ctx,
+            files=files,
             returncode=result.returncode,
             report=report,
             stderr=stderr,
+        )
+
+    def _result_from_report(
+        self,
+        *,
+        ctx: PreparedExecution,
+        files: list[str],
+        returncode: int,
+        report: PylintReport,
+        stderr: str,
+    ) -> ToolResult:
+        """Turn a parsed json2 report into a complete or incomplete result.
+
+        Args:
+            ctx: Prepared execution inputs.
+            files: Relative paths pylint was handed.
+            returncode: pylint's exit status.
+            report: The parsed json2 report.
+            stderr: What pylint printed to standard error.
+
+        Returns:
+            A complete result only when pylint finished and analysed every
+            handed file; otherwise an incomplete run keeping the findings.
+        """
+        handed_names = set(files)
+        handed = [
+            (path, rel)
+            for path, rel in zip(ctx.files, ctx.rel_files, strict=True)
+            if rel in handed_names
+        ]
+        issues = report.issues
+        reason = incomplete_reason(
+            returncode=returncode,
+            report=report,
+            stderr=stderr,
+            unreadable=unreadable_paths(handed),
         )
         if reason is not None:
             # Keep what pylint did report, but certify nothing: no clean files,
@@ -524,24 +561,31 @@ class PylintPlugin(BaseToolPlugin):
                 cwd=ctx.cwd,
             )
 
-        handed = set(files)
         # pylint finished over the files left after ``include`` (#3578).
-        self._record_checked(
-            path
-            for path, rel in zip(ctx.files, ctx.rel_files, strict=True)
-            if rel in handed
-        )
+        self._record_checked(path for path, _rel in handed)
         # pylint finished, analysed every handed file, and every finding bit
-        # in its status is explained by a parsed message. A zero status with
-        # findings is pylint's own pass (exit-zero, or a met fail-under); the
-        # findings still fail the check, as in most tools.
+        # in its status is explained by a parsed message or a native gate. A
+        # zero status with findings is pylint's own pass (exit-zero, or a met
+        # fail-under); the findings still fail the check, as in most tools. A
+        # non-zero status is never turned green: a fail-under gate with no
+        # findings stays a failure, with nothing to acknowledge.
+        output = None
+        if returncode != 0 and not issues:
+            output = (
+                f"pylint exited with status {returncode}: its score "
+                f"{report.score} failed the native fail-under gate. There are "
+                "no findings to acknowledge."
+            )
         return ToolResult.from_outcome(
             ToolOutcome(
-                execution=Checked(success=not issues, inspected_files=True),
+                execution=Checked(
+                    success=returncode == 0 and not issues,
+                    inspected_files=True,
+                ),
                 issues_count=len(issues),
             ),
             name=self.definition.name,
-            output=None,
+            output=output,
             issues=issues,
             findings_complete=True,
             metadata={PYLINT_ANALYSED_METADATA_KEY: True},

@@ -95,7 +95,7 @@ def test_check_clean_report_succeeds(
 @pytest.mark.parametrize(
     ("returncode", "score", "stderr", "hint"),
     [
-        (1, 0.0, "", "fail-under"),
+        (1, None, "", "fail-under"),
         (16, 10.0, "native diagnostic", "fail-under"),
         (32, None, "native diagnostic", "usage error"),
         (-9, None, "", "signal 9"),

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import subprocess  # nosec B404 - only TimeoutExpired is used, no process is spawned
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -24,10 +25,22 @@ from lintro.tools.pylint.definition import (
     PYLINT_ANALYSED_METADATA_KEY,
     PylintPlugin,
 )
+from lintro.utils.execution.exit_codes import has_no_verdict
 from lintro.utils.fingerprint_baseline import baseline_incomplete_reason
 from tests.unit.tools.pylint.conftest import make_result
 
 _VERSION_PATCH = "lintro.plugins.execution_preparation.verify_tool_version"
+
+
+#: pylint's message categories, in ``messageTypeCount`` order.
+_CATEGORIES: tuple[str, ...] = (
+    "fatal",
+    "error",
+    "warning",
+    "refactor",
+    "convention",
+    "info",
+)
 
 
 def _message(
@@ -65,21 +78,30 @@ def _message(
     }
 
 
-def _report(*messages: dict[str, Any], fatal: int | None = None) -> str:
+def _report(
+    *messages: dict[str, Any],
+    counts: dict[str, int] | None = None,
+    score: float | None = 5.0,
+) -> str:
     """Render a json2 report.
 
     Args:
         *messages: Messages the report carries.
-        fatal: pylint's own fatal count, when it should differ from the
-            messages.
+        counts: pylint's own per-category counts, when they should differ
+            from the messages.
+        score: pylint's score, or None for a report without one.
 
     Returns:
         Raw pylint stdout.
     """
-    counted = sum(1 for message in messages if message.get("type") == "fatal")
-    statistics = {
-        "messageTypeCount": {"fatal": counted if fatal is None else fatal},
-        "score": 5.0,
+    carried = Counter(str(message.get("type")) for message in messages)
+    statistics: dict[str, Any] = {
+        "messageTypeCount": (
+            {category: carried[category] for category in _CATEGORIES}
+            if counts is None
+            else counts
+        ),
+        "score": score,
     }
     return json.dumps({"messages": list(messages), "statistics": statistics})
 
@@ -209,7 +231,7 @@ def test_findings_that_explain_the_status_are_complete(
         (5, _report(_UNREADABLE, _UNUSED_IMPORT), "", "F0010"),
         (9, _report(_CRASHED, _DUPLICATE), "", "F0002"),
         (0, _report(_MISSING, _UNUSED_IMPORT), "", "F0001"),
-        (0, _report(fatal=1), "", "counted 1 fatal"),
+        (0, _report(counts={"fatal": 1}), "", "counted 1 fatal"),
         (17, _report(_DOCSTRING), "", "status 17"),
         (32, _report(_UNUSED_IMPORT), "", "usage error"),
         (6, _report(_UNUSED_IMPORT), "", "error message(s) the report"),
@@ -373,3 +395,182 @@ def test_timeout_is_incomplete_control(
     assert_that(result.timed_out).is_true()
     assert_that(result.findings_complete).is_false()
     assert_that(baseline_incomplete_reason(result)).is_equal_to("execution timed out")
+
+
+_LOCALLY_DISABLED = _message("I0011", "locally-disabled")
+
+
+@pytest.mark.parametrize(
+    ("returncode", "messages", "counts"),
+    [
+        (0, [], {"warning": 1}),
+        (4, [_UNUSED_IMPORT], {"warning": 2}),
+        (8, [_DUPLICATE], {"refactor": 1, "info": 1}),
+    ],
+    ids=["count-without-message", "count-above-messages", "info-count-short"],
+)
+def test_report_short_of_its_own_counts_is_incomplete(
+    pylint_plugin: PylintPlugin,
+    configured_project: Path,
+    returncode: int,
+    messages: list[dict[str, Any]],
+    counts: dict[str, int],
+) -> None:
+    """A report carrying fewer messages than pylint counted has lost findings.
+
+    This holds even at exit 0, and even when a carried message explains the
+    exit bit.
+
+    Args:
+        pylint_plugin: Plugin under test.
+        configured_project: Project root carrying pylint configuration.
+        returncode: pylint's exit status.
+        messages: Messages the report carries.
+        counts: pylint's own per-category counts.
+    """
+    result = _check(
+        pylint_plugin,
+        configured_project,
+        returncode=returncode,
+        stdout=_report(*messages, counts=counts),
+    )
+
+    assert_that(result.issues_count).is_equal_to(len(messages))
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.output).is_not_none().contains("pylint counted")
+    assert_that(result.metadata).does_not_contain_key(PYLINT_ANALYSED_METADATA_KEY)
+    assert_that(pylint_plugin.incremental_checked).is_empty()
+
+
+def test_native_fail_on_gate_with_reported_info_message_is_complete(
+    pylint_plugin: PylintPlugin,
+    configured_project: Path,
+) -> None:
+    """``fail-on=locally-disabled`` exits 1 beside a full report: a lint failure.
+
+    Args:
+        pylint_plugin: Plugin under test.
+        configured_project: Project root carrying pylint configuration.
+    """
+    result = _check(
+        pylint_plugin,
+        configured_project,
+        returncode=1,
+        stdout=_report(_LOCALLY_DISABLED, score=10.0),
+    )
+
+    assert_that([issue.get_code() for issue in result.issues]).is_equal_to(["I0011"])
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.findings_complete).is_true()
+    assert_that(has_no_verdict(result)).is_false()
+    assert_that(baseline_incomplete_reason(result)).is_none()
+
+
+def test_score_only_fail_under_gate_stays_a_failure_not_a_crash(
+    pylint_plugin: PylintPlugin,
+    configured_project: Path,
+) -> None:
+    """A score below ``fail-under`` with no messages fails, with nothing to baseline.
+
+    Args:
+        pylint_plugin: Plugin under test.
+        configured_project: Project root carrying pylint configuration.
+    """
+    result = _check(
+        pylint_plugin,
+        configured_project,
+        returncode=1,
+        stdout=_report(score=5.0),
+    )
+
+    assert_that(result.success).is_false()
+    assert_that(result.issues).is_empty()
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.findings_complete).is_true()
+    assert_that(result.output).is_not_none().contains("fail-under", "score 5.0")
+    assert_that(result.output).does_not_contain("fatal")
+    assert_that(baseline_incomplete_reason(result)).is_equal_to(
+        "failed verdict is not explained by findings",
+    )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "messages", "score"),
+    [
+        (1, [], None),
+        (1, [_LOCALLY_DISABLED, _UNUSED_IMPORT], 9.0),
+        (5, [_UNUSED_IMPORT], 9.0),
+    ],
+    ids=["no-score", "gate-status-beside-a-status-message", "fatal-bit-with-warning"],
+)
+def test_unexplained_status_one_stays_incomplete_control(
+    pylint_plugin: PylintPlugin,
+    configured_project: Path,
+    returncode: int,
+    messages: list[dict[str, Any]],
+    score: float | None,
+) -> None:
+    """Control: status 1 is a gate only when no message sets a status bit.
+
+    Args:
+        pylint_plugin: Plugin under test.
+        configured_project: Project root carrying pylint configuration.
+        returncode: pylint's exit status.
+        messages: Messages the report carries.
+        score: pylint's score.
+    """
+    result = _check(
+        pylint_plugin,
+        configured_project,
+        returncode=returncode,
+        stdout=_report(*messages, score=score),
+    )
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.issues_count).is_equal_to(len(messages))
+
+
+def test_handed_file_that_vanished_is_incomplete(
+    pylint_plugin: PylintPlugin,
+    configured_project: Path,
+) -> None:
+    """A handed file that cannot be opened is not analysed, whatever pylint says.
+
+    Native configuration can disable the fatal message that would report it,
+    so the plugin checks the files itself.
+
+    Args:
+        pylint_plugin: Plugin under test.
+        configured_project: Project root carrying pylint configuration.
+    """
+    module = configured_project / "pkg" / "module.py"
+
+    def vanish(**kwargs: object) -> object:
+        """Remove one handed file while pylint "runs", then report a finding.
+
+        Args:
+            **kwargs: The subprocess call's arguments, unused.
+
+        Returns:
+            A finished run that names no fatal message.
+        """
+        del kwargs
+        module.unlink()
+        return make_result(returncode=4, stdout=_report(_UNUSED_IMPORT))
+
+    with (
+        patch(_VERSION_PATCH, return_value=None),
+        patch.object(pylint_plugin, "_run_subprocess_result", side_effect=vanish),
+    ):
+        result = pylint_plugin.check([str(configured_project)], {})
+
+    assert_that([issue.get_code() for issue in result.issues]).is_equal_to(["W0611"])
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.output).is_not_none().contains("module.py", "cannot be read")
+    assert_that(result.metadata).does_not_contain_key(PYLINT_ANALYSED_METADATA_KEY)
+    assert_that(pylint_plugin.incremental_checked).is_empty()

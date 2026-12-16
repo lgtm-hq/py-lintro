@@ -320,24 +320,62 @@ def test_report_counts_every_record_it_had_to_drop() -> None:
 @pytest.mark.parametrize(
     ("statistics", "expected"),
     [
-        ({"messageTypeCount": {"fatal": 2}}, 2),
-        ({"messageTypeCount": {"fatal": 0}}, 0),
-        ({"messageTypeCount": {"fatal": "1"}}, None),
-        ({"messageTypeCount": {"fatal": True}}, None),
-        ({}, None),
-        ("not-an-object", None),
+        (
+            {
+                "messageTypeCount": {
+                    "fatal": 2,
+                    "error": 0,
+                    "warning": 1,
+                    "refactor": 3,
+                    "convention": 4,
+                    "info": 5,
+                },
+            },
+            {
+                "fatal": 2,
+                "error": 0,
+                "warning": 1,
+                "refactor": 3,
+                "convention": 4,
+                "info": 5,
+            },
+        ),
+        ({"messageTypeCount": {"warning": "1", "error": True, "info": -1}}, {}),
+        ({"messageTypeCount": []}, {}),
+        ({}, {}),
+        ("not-an-object", {}),
     ],
+    ids=["every-category", "unusable-values", "not-a-mapping", "absent", "no-stats"],
 )
-def test_report_reads_pylints_own_fatal_count(
+def test_report_reads_pylints_own_count_for_every_category(
     statistics: object,
-    expected: int | None,
+    expected: dict[str, int],
 ) -> None:
-    """Pylint's fatal count is read as given and ignored when it is unusable.
+    """Every usable per-category count is kept; unusable ones are dropped.
 
     Args:
         statistics: The report's ``statistics`` value.
-        expected: Count the parser should keep.
+        expected: Counts the parser should keep.
     """
     output = json.dumps({"messages": [], "statistics": statistics})
 
-    assert_that(parse_pylint_report(output).fatal_count).is_equal_to(expected)
+    assert_that(parse_pylint_report(output).type_counts).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(
+    ("score", "expected"),
+    [(5, 5.0), (9.5, 9.5), (None, None), ("10", None), (True, None)],
+)
+def test_report_reads_a_numeric_score_only(
+    score: object,
+    expected: float | None,
+) -> None:
+    """The score is kept only when pylint reported a number.
+
+    Args:
+        score: The report's ``statistics.score`` value.
+        expected: Score the parser should keep.
+    """
+    output = json.dumps({"messages": [], "statistics": {"score": score}})
+
+    assert_that(parse_pylint_report(output).score).is_equal_to(expected)

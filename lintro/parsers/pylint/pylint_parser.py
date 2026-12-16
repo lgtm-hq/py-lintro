@@ -58,34 +58,65 @@ class PylintReport:
         issues: One issue per message that could be parsed.
         dropped: Entries of the ``messages`` array that could not be parsed
             (not an object, or naming no file). Each is a finding lost.
-        fatal_count: ``statistics.messageTypeCount.fatal`` as pylint counted
-            it, or None when the report does not carry a usable count.
+        type_counts: ``statistics.messageTypeCount`` as pylint counted it,
+            by category (``fatal``, ``error``, ``warning``, ``refactor``,
+            ``convention``, ``info``). Only usable non-negative integer counts
+            are kept; a category pylint did not count is absent.
+        score: ``statistics.score``, or None when the report carries no
+            numeric score.
     """
 
     issues: list[PylintIssue] = field(default_factory=list)
     dropped: int = 0
-    fatal_count: int | None = None
+    type_counts: dict[str, int] = field(default_factory=dict)
+    score: float | None = None
 
 
-def _reported_fatal_count(document: dict[str, Any]) -> int | None:
-    """Read pylint's own count of fatal messages from a json2 report.
+def _statistics(document: dict[str, Any]) -> dict[str, Any]:
+    """Return a json2 report's ``statistics`` object.
 
     Args:
         document: The decoded json2 report.
 
     Returns:
-        The non-negative count, or None when the report carries none.
+        The statistics, or an empty mapping when the report carries none.
     """
     statistics = document.get("statistics")
-    if not isinstance(statistics, dict):
-        return None
+    return statistics if isinstance(statistics, dict) else {}
+
+
+def _reported_type_counts(statistics: dict[str, Any]) -> dict[str, int]:
+    """Read pylint's own count of messages per category.
+
+    Args:
+        statistics: The report's ``statistics`` object.
+
+    Returns:
+        Each category with a usable non-negative integer count.
+    """
     counts = statistics.get("messageTypeCount")
     if not isinstance(counts, dict):
+        return {}
+    return {
+        str(category).lower(): count
+        for category, count in counts.items()
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    }
+
+
+def _reported_score(statistics: dict[str, Any]) -> float | None:
+    """Read pylint's score from a json2 report.
+
+    Args:
+        statistics: The report's ``statistics`` object.
+
+    Returns:
+        The score, or None when it is missing or not a number.
+    """
+    score = statistics.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
         return None
-    fatal = counts.get("fatal")
-    if isinstance(fatal, bool) or not isinstance(fatal, int) or fatal < 0:
-        return None
-    return fatal
+    return float(score)
 
 
 def parse_pylint_report(output: str | None) -> PylintReport:
@@ -135,10 +166,12 @@ def parse_pylint_report(output: str | None) -> PylintReport:
         issue = _parse_pylint_message(item)
         if issue is not None:
             issues.append(issue)
+    statistics = _statistics(document)
     return PylintReport(
         issues=issues,
         dropped=len(messages) - len(issues),
-        fatal_count=_reported_fatal_count(document),
+        type_counts=_reported_type_counts(statistics),
+        score=_reported_score(statistics),
     )
 
 

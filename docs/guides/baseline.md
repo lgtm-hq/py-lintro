@@ -109,13 +109,21 @@ report naming files it could not scan.
 A `pylint` run is complete only when pylint finished and analysed every file it was
 handed. Its exit status is a bit field: the finding bits (2 error, 4 warning, 8
 refactor, 16 convention) must each be explained by a message of that category in the
-report. A fatal message (`F0001` for a missing file, `F0010` for an unreadable one,
-`F0002` for a checker crash), status bit 1 (fatal, or a `fail-under`/`fail-on` gate),
-status bit 32 (usage error), a signal or other crash, a missing or unparsable report, or
-a Python traceback on stderr all make the run incomplete. A `syntax-error` (`E0001`)
-finding is never acknowledged, like Ruff's `invalid-syntax`. An incomplete pylint run
-also gives the duplicate-code gate no verdict, so its `R0801` findings stay on the
-failing pylint result.
+report, and the report must carry at least as many messages of each category as its own
+`statistics.messageTypeCount` says. Every handed file must still be readable after the
+run, because native configuration can disable the fatal message that would report it. A
+fatal message (`F0001` for a missing file, `F0010` for an unreadable one, `F0002` for a
+checker crash), an unexplained status bit 1, status bit 32 (usage error), a signal or
+other crash, a missing or unparsable report, or a Python traceback on stderr all make
+the run incomplete.
+
+Status 1 is also how pylint reports a failed native gate. A `fail-on` gate whose only
+messages are `info` messages (such as `locally-disabled`) is a complete lint failure,
+and its findings can be baselined. A `fail-under` gate with no messages stays a failed
+run, but it has no findings to acknowledge, so `lintro baseline` refuses it. A
+`syntax-error` (`E0001`) finding is never acknowledged, like Ruff's `invalid-syntax`. An
+incomplete pylint run also gives the duplicate-code gate no verdict, so its `R0801`
+findings stay on the failing pylint result.
 
 ### Unsupported producers and incomplete reports
 
