@@ -73,16 +73,37 @@ __all__ = [
     "count_redactions",
     "is_config_path",
     "redact_secrets",
+    "redact_secrets_with_position",
     "redacted_line_indices",
     "scan_for_secrets",
 ]
 
-_PEM_PATTERN = re.compile(
-    r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"
-    r"[\s\S]*?"
-    r"-----END (?:RSA |EC )?PRIVATE KEY-----",
-)
+_PEM_BEGIN_PATTERN = re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----")
+_PEM_END_PATTERN = re.compile(r"-----END (?:RSA |EC )?PRIVATE KEY-----")
 _PEM_LABEL = "private key block"
+
+
+def _pem_spans(text: str) -> list[tuple[int, int]]:
+    """Return non-overlapping PEM private-key ``(start, end)`` spans in linear time.
+
+    Args:
+        text: Text to scan.
+
+    Returns:
+        List of ``(start, end)`` character offsets for each complete PEM block.
+    """
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    while True:
+        begin = _PEM_BEGIN_PATTERN.search(text, cursor)
+        if begin is None:
+            return spans
+        end = _PEM_END_PATTERN.search(text, begin.end())
+        if end is None:
+            return spans
+        spans.append((begin.start(), end.end()))
+        cursor = end.end()
+
 
 _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ghp_ GitHub personal access token", re.compile(r"ghp_[A-Za-z0-9]{36}")),
@@ -101,7 +122,8 @@ def _redact(
     *,
     config: bool,
     keep_lines: bool = False,
-) -> tuple[str, dict[str, int]]:
+    position: int = 0,
+) -> tuple[str, dict[str, int], int]:
     """Run the three passes, counting replacements per pattern label.
 
     Args:
@@ -111,28 +133,61 @@ def _redact(
             as many newlines as the block spanned, so line ``i`` of the
             result is line ``i`` of the input. The keyed and token passes
             never add or remove a line.
+        position: Offset to carry through each pass.
 
     Returns:
-        The scrubbed text and the replacements made per pattern label.
+        The scrubbed text, replacements per pattern label and mapped offset.
     """
+    # Match offsets refer to the input of each pass. Accumulate changes to
+    # the output offset separately until the next pass starts.
+    mapped = position
+
+    def track(start: int, end: int) -> None:
+        nonlocal mapped
+        if end <= position:
+            mapped += len(REDACTED_MARKER) - (end - start)
+        elif start < position:
+            mapped -= position - start
+
+    def marker(match: re.Match[str]) -> str:
+        track(*match.span())
+        return REDACTED_MARKER
+
     counts: dict[str, int] = {}
-    pem_replacement: str | Callable[[re.Match[str]], str] = REDACTED_MARKER
-    if keep_lines:
-        pem_replacement = _padded_marker
-    text, pem = _PEM_PATTERN.subn(pem_replacement, text)
+    replacement: str | Callable[[re.Match[str]], str] = (
+        marker if position else REDACTED_MARKER
+    )
+    pem_parts: list[str] = []
+    pem_cursor = 0
+    pem = 0
+    for start, end in _pem_spans(text):
+        pem_parts.append(text[pem_cursor:start])
+        padding = "\n" * text.count("\n", start, end) if keep_lines else ""
+        if position:
+            if end <= position:
+                mapped += len(REDACTED_MARKER) + len(padding) - (end - start)
+            elif start < position:
+                mapped -= position - start
+        pem_parts.append(REDACTED_MARKER + padding)
+        pem_cursor = end
+        pem += 1
     if pem:
+        pem_parts.append(text[pem_cursor:])
+        text = "".join(pem_parts)
         counts[_PEM_LABEL] = pem
-    text, keyed = redact_keyed(text, config=config)
+    position = mapped
+    text, keyed = redact_keyed(
+        text,
+        config=config,
+        on_redact=track if position else None,
+    )
     counts.update(keyed)
     for label, pattern in _TOKEN_PATTERNS:
-        text, replaced = pattern.subn(REDACTED_MARKER, text)
+        position = mapped
+        text, replaced = pattern.subn(replacement, text)
         if replaced:
             counts[label] = counts.get(label, 0) + replaced
-    return text, counts
-
-
-def _padded_marker(match: re.Match[str]) -> str:
-    return REDACTED_MARKER + "\n" * match.group().count("\n")
+    return text, counts, mapped
 
 
 def scan_for_secrets(text: str, *, config: bool = False) -> list[str]:
@@ -152,7 +207,7 @@ def scan_for_secrets(text: str, *, config: bool = False) -> list[str]:
     Returns:
         List of description strings for each detected secret pattern.
     """
-    _redacted, counts = _redact(text, config=config)
+    _redacted, counts, _ = _redact(text, config=config)
     return [f"Potential secret detected: {label}" for label in counts]
 
 
@@ -168,7 +223,7 @@ def count_redactions(text: str, *, config: bool = False) -> tuple[str, int]:
         The redacted text (as :func:`redact_secrets` returns it) and the
         number of values or tokens replaced.
     """
-    redacted, counts = _redact(text, config=config)
+    redacted, counts, _ = _redact(text, config=config)
     return redacted, sum(counts.values())
 
 
@@ -190,6 +245,21 @@ def redact_secrets(text: str, *, config: bool = False) -> str:
         Text with all detected secrets replaced by ``[REDACTED]``.
     """
     return _redact(text, config=config)[0]
+
+
+def redact_secrets_with_position(text: str, position: int) -> tuple[str, int]:
+    """Redact complete credentials and map a diagnostic offset into the result.
+
+    Args:
+        text: Full diagnostic text.
+        position: Character offset in the original text.
+
+    Returns:
+        Redacted text and the corresponding offset. An offset inside a
+        credential points to the start of its replacement.
+    """
+    redacted, _, mapped = _redact(text, config=False, position=position)
+    return redacted, mapped
 
 
 def redacted_line_indices(
@@ -220,8 +290,8 @@ def redacted_line_indices(
         for index, (old, new) in enumerate(zip(lines, redacted, strict=True))
         if old != new
     }
-    for match in _PEM_PATTERN.finditer(joined):
-        first = joined.count("\n", 0, match.start())
-        last = first + match.group().count("\n")
+    for start, end in _pem_spans(joined):
+        first = joined.count("\n", 0, start)
+        last = first + joined.count("\n", start, end)
         hit.update(range(first, last + 1))
     return frozenset(hit)

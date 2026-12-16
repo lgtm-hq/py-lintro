@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -256,8 +257,8 @@ def _context(text: str, match: re.Match[str]) -> _Context:
     return _Context(query=query, line_start=True, indented=indented, upper=upper)
 
 
-def _span(start: int, end: int, keep: str = "") -> tuple[int, int, str]:
-    return start, end, keep + REDACTED_MARKER
+def _span(start: int, end: int) -> tuple[int, int, str]:
+    return start, end, REDACTED_MARKER
 
 
 def _quoted(text: str, start: int, family: _Family) -> tuple[int, int, str] | None:
@@ -282,7 +283,7 @@ def _quoted(text: str, start: int, family: _Family) -> tuple[int, int, str] | No
     close = min(index, end)
     if text[inner:close] == REDACTED_MARKER:
         return None
-    return _span(start, close, text[start:inner])
+    return _span(inner, close)
 
 
 def _code(text: str, start: int, family: _Family) -> tuple[int, int, str] | None:
@@ -466,12 +467,18 @@ def _is_call_argument(value: str) -> bool:
     return not rest.strip(",)") and ("." in name.group() or "," in rest)
 
 
-def redact_keyed(text: str, *, config: bool = False) -> tuple[str, dict[str, int]]:
+def redact_keyed(
+    text: str,
+    *,
+    config: bool = False,
+    on_redact: Callable[[int, int], None] | None = None,
+) -> tuple[str, dict[str, int]]:
     """Scrub every keyed value, scanning inside the code it keeps.
 
     Args:
         text: Text to scrub.
         config: Whether text outside any diff file section is a config file.
+        on_redact: Receives the start and exclusive end of each replaced value.
 
     Returns:
         The scrubbed text and the replacements made per family label.
@@ -488,6 +495,8 @@ def redact_keyed(text: str, *, config: bool = False) -> tuple[str, dict[str, int
             continue
         label = _family(match.group("key")).label
         for start, end, replacement in spans:
+            if on_redact is not None:
+                on_redact(start, end)
             pieces.append(text[position:start])
             pieces.append(replacement)
             position = end
