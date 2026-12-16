@@ -64,7 +64,7 @@ Residual ambiguous cases:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 
 from lintro.ai.secret_spans import REDACTED_MARKER, is_config_path, redact_keyed
 
@@ -83,24 +83,25 @@ _PEM_END_PATTERN = re.compile(r"-----END (?:RSA |EC )?PRIVATE KEY-----")
 _PEM_LABEL = "private key block"
 
 
-def _iter_pem_spans(text: str) -> Iterator[tuple[int, int]]:
-    """Yield non-overlapping PEM private-key ``(start, end)`` spans in linear time.
+def _pem_spans(text: str) -> list[tuple[int, int]]:
+    """Return non-overlapping PEM private-key ``(start, end)`` spans in linear time.
 
     Args:
         text: Text to scan.
 
-    Yields:
-        tuple[int, int]: Character offsets ``(start, end)`` for each complete PEM block.
+    Returns:
+        List of ``(start, end)`` character offsets for each complete PEM block.
     """
+    spans: list[tuple[int, int]] = []
     cursor = 0
     while True:
         begin = _PEM_BEGIN_PATTERN.search(text, cursor)
         if begin is None:
-            return
+            return spans
         end = _PEM_END_PATTERN.search(text, begin.end())
         if end is None:
-            return
-        yield begin.start(), end.end()
+            return spans
+        spans.append((begin.start(), end.end()))
         cursor = end.end()
 
 
@@ -159,7 +160,7 @@ def _redact(
     pem_parts: list[str] = []
     pem_cursor = 0
     pem = 0
-    for start, end in _iter_pem_spans(text):
+    for start, end in _pem_spans(text):
         pem_parts.append(text[pem_cursor:start])
         padding = "\n" * text.count("\n", start, end) if keep_lines else ""
         if position:
@@ -289,7 +290,7 @@ def redacted_line_indices(
         for index, (old, new) in enumerate(zip(lines, redacted, strict=True))
         if old != new
     }
-    for start, end in _iter_pem_spans(joined):
+    for start, end in _pem_spans(joined):
         first = joined.count("\n", 0, start)
         last = first + joined.count("\n", start, end)
         hit.update(range(first, last + 1))
