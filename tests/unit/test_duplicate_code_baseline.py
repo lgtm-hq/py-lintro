@@ -34,6 +34,7 @@ from typing import Any, cast
 import pytest
 from assertpy import assert_that
 
+from lintro.tools.pylint.definition import PylintPlugin
 from lintro.utils.duplicate_code import (
     DUPLICATE_CODE_BASELINE_KEY,
     DUPLICATE_CODE_MESSAGE_ID,
@@ -250,6 +251,23 @@ def test_baseline_is_an_integer_within_its_ceiling() -> None:
     assert_that(baseline).is_not_none()
     assert_that(baseline).is_less_than_or_equal_to(
         MAX_ALLOWED_DUPLICATE_CODE_BASELINE,
+    )
+
+
+def test_duplicate_code_gate_pins_one_worker() -> None:
+    """Direct pylint and the Lintro gate both run R0801 serially (#2368)."""
+    main = _load_pyproject()["tool"]["pylint"]["main"]
+    assert_that(main["enable"]).contains("duplicate-code")
+    assert_that(main["jobs"]).is_equal_to(1)
+
+    plugin = PylintPlugin()
+    plugin.set_options(**_lintro_pylint_config(), jobs=4)
+    command = plugin._build_check_command(
+        files=["example.py"],
+        config_path=REPO_ROOT / "pyproject.toml",
+    )
+    assert_that([arg for arg in command if arg.startswith("--jobs")]).is_equal_to(
+        ["--jobs=1"],
     )
 
 

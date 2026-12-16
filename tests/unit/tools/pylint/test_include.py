@@ -119,16 +119,19 @@ def test_include_matching_nothing_is_a_clean_pass(
     )
 
 
-def test_gate_owned_options_are_accepted(pylint_plugin: PylintPlugin) -> None:
-    """``duplicate_code_baseline`` reaches the plugin without breaking it.
-
-    The key lives in ``[tool.lintro.pylint]`` alongside ``include``, so the
-    config manager passes it to ``set_options``; it configures the gate, not
-    the pylint command.
+def test_only_a_valid_baseline_selects_serial_execution(
+    pylint_plugin: PylintPlugin,
+) -> None:
+    """Leave native parallelism alone until the project opts into the gate.
 
     Args:
         pylint_plugin: Plugin under test.
     """
-    pylint_plugin.set_options(duplicate_code_baseline=34)
+    pylint_plugin.set_options(duplicate_code_baseline=-1)
+    ordinary = pylint_plugin._build_check_command(files=["a.py"], config_path=None)
+    assert_that(ordinary).does_not_contain("--jobs=1")
 
+    pylint_plugin.set_options(duplicate_code_baseline=34)
+    gated = pylint_plugin._build_check_command(files=["a.py"], config_path=None)
     assert_that(pylint_plugin.options["duplicate_code_baseline"]).is_equal_to(34)
+    assert_that(gated).contains("--jobs=1")

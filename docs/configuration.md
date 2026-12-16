@@ -3580,6 +3580,9 @@ ignore-imports = true
 - Project-scoped: every discovered file is passed to a **single** `pylint` invocation.
   Cross-module checkers only see clones that appear in one run, so per-file execution
   would silently miss every `R0801`.
+- Setting a nonnegative `duplicate_code_baseline` in `[tool.lintro.pylint]` opts into
+  the duplicate-code gate. Lintro passes `--jobs=1` for that run so worker assignment
+  cannot affect the clone count. Otherwise pylint uses its own worker setting.
 - Configuration is discovered by walking upward from the given paths and is passed as
   `--rcfile`. With no pylint configuration anywhere above the paths, pylint's built-in
   defaults apply — which overlap heavily with ruff, so configure it explicitly.
