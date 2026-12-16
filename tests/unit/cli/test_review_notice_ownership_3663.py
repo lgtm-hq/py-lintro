@@ -122,3 +122,24 @@ def test_failure_never_sits_beside_a_newer_delivery(tmp_path: Path, case: str) -
     _seed(store, _board("314:1"), _board("314:3"))
     _invoke(tmp_path, case=case)
     assert_that(_texts(store)).is_empty()
+
+
+def test_installation_token_in_any_actions_job_keeps_one_notice(tmp_path: Path) -> None:
+    """No result file, no viewer, no hint: the failure still lands, ours retires.
+
+    Without a board the failure is the sticky's error page, as before #3663;
+    the write's REST author then retires this account's older notice and
+    leaves the foreign copy.
+    """
+    store = tmp_path / "comments"
+    _seed(
+        store,
+        _notice("314:1", "person", "foreign copy"),
+        _notice("314:1", BOT_LOGIN, "own older"),
+    )
+    _invoke(tmp_path, case="auth-refused", record=False)
+    comments = json.loads(store.read_text())
+    stickies = [c for c in comments if c["body"].startswith(STICKY_MARKER)]
+    assert_that(stickies).is_length(1)
+    assert_that(stickies[0]["user"]["login"]).is_equal_to(BOT_LOGIN)
+    assert_that(_texts(store)).is_equal_to(["foreign copy"])

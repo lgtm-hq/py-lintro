@@ -207,3 +207,26 @@ def test_bound_diff_comes_from_the_verified_commits(
         context = collect_review_context(pr_number=42, repo="owner/name")
     assert_that(context.unified_diff).contains("pinned.py")
     assert_that(context.unified_diff).does_not_contain("moving.py")
+
+
+def test_actions_error_without_result_file_replaces_own_notices(
+    actions_attempt: None,
+) -> None:
+    """In any Actions job the error notice is attempt-ordered and replaces ours.
+
+    The board without recoverable state stays byte for byte; this account's
+    legacy and older notices are retired; the new notice names 42:1.
+    """
+    board = STICKY_MARKER + "\nBoard without recoverable state"
+    reporter = CommentReporter(
+        (board, FAILURE_NOTICE_MARKER + "\nlegacy", _notice("41:1", "older run")),
+    )
+    assert_that(
+        post_review_error_to_github(error=RuntimeError("cause"), reporter=reporter),
+    ).is_true()
+    bodies = list(reporter.comments.values())
+    assert_that(bodies[0]).is_equal_to(board)
+    assert_that(bodies).is_length(2)
+    assert_that(bodies[1].splitlines()[:2]).is_equal_to(
+        [FAILURE_NOTICE_MARKER, "<!-- attempt_id: 42:1 -->"],
+    )

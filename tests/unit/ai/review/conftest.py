@@ -142,6 +142,22 @@ def queue_diff_snapshot(
 
 
 @pytest.fixture(autouse=True)
+def _outside_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every review test outside GitHub Actions unless it opts in.
+
+    Since #3663 the notice paths take their attempt from ``GITHUB_RUN_ID``
+    and ``GITHUB_RUN_ATTEMPT`` even without ``--result-file``. CI sets both,
+    so a test that models a local run must clear them; tests that cover the
+    Actions attempt path set them explicitly.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _rubric_only_review(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
