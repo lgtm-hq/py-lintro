@@ -12,7 +12,7 @@ export class SitePage {
   constructor(readonly page: Page) {
     this.root = page.locator('html');
     this.themeTrigger = page.getByRole('button', { name: /Select theme/ });
-    this.searchTrigger = page.getByRole('button', { name: /Search.*K/ });
+    this.searchTrigger = page.getByRole('button', { name: 'Search', exact: true });
     this.searchDialog = page.getByRole('dialog');
     this.searchInput = this.searchDialog.getByRole('textbox', { name: 'Search', exact: true });
   }
@@ -30,9 +30,15 @@ export class SitePage {
     await expect(this.themeTrigger).toBeFocused();
   }
 
-  async assertAccessible(): Promise<void> {
+  /**
+   * Run axe WCAG 2.2 AA plus best-practice rules and check for horizontal overflow.
+   * `disableRules` exists for forced-colors runs only, where the OS palette, not the
+   * site, sets every color pair, so axe's color-contrast rule does not apply.
+   */
+  async assertAccessible({ disableRules = [] }: { disableRules?: string[] } = {}): Promise<void> {
     const result = await new AxeBuilder({ page: this.page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
+      .disableRules(disableRules)
       .analyze();
     expect(result.violations).toEqual([]);
     const overflow = await this.page.evaluate(

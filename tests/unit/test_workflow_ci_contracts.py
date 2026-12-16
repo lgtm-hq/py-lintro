@@ -932,24 +932,46 @@ def test_test_jobs_allow_setup_uv_github_release_fallback(job_id: str) -> None:
 def test_deploy_pages_pins_bundler_with_github_token() -> None:
     """Pages deploy must use lgtm-ci tooling that exports GH_TOKEN to gh.
 
-    reusable-deploy-site-with-reports checks out tooling-ref for
-    bundle-workflow-artifacts. v0.32.3 omitted GH_TOKEN; v0.32.4+ (lgtm-ci#300)
-    sets ``GH_TOKEN: ${{ github.token }}``. Stay on the repo-standard v0.52.4 pin.
+    reusable-deploy-site-with-reports checks out its own pin
+    (``job.workflow_sha``) for bundle-workflow-artifacts. v0.32.3 omitted
+    GH_TOKEN; v0.32.4+ (lgtm-ci#300) sets ``GH_TOKEN: ${{ github.token }}``.
+    Stay on the repo-standard pin, and pass no ``tooling-ref``: lgtm-ci#995
+    deprecated it, and a stale value would check out other tooling than the
+    pinned workflow runs (#3591).
     """
     canonical = _canonical_lgtm_ci_pin()
     workflow = _load_workflow(name="deploy-pages.yml")
     deploy = workflow["jobs"]["deploy"]
     uses = deploy["uses"]
-    tooling_ref = deploy["with"]["tooling-ref"]
 
     assert_that(uses).contains(canonical)
     assert_that(uses).contains("reusable-deploy-site-with-reports.yml")
-    assert_that(tooling_ref).contains(canonical)
+    assert_that(deploy["with"]).does_not_contain_key("tooling-ref")
     # v0.52.4 build job requests actions: write (lgtm-ci#415 rerun
     # self-heal); a lower caller grant is a parse-time startup_failure.
     assert_that(deploy["permissions"]).contains_entry({"actions": "write"})
     assert_that(deploy["permissions"]).contains_entry({"pages": "write"})
     assert_that(deploy["permissions"]).contains_entry({"id-token": "write"})
+
+
+def test_deploy_pages_publishes_only_after_push_runs_on_main() -> None:
+    """A workflow_run from a pull_request or scheduled run must not deploy (#3591).
+
+    ``head_branch == 'main'`` alone also matches a pull request opened from a
+    fork's ``main`` branch and any non-push run on main, so the guard pins the
+    triggering event to ``push``.
+    """
+    workflow = _load_workflow(name="deploy-pages.yml")
+    condition = " ".join(str(workflow["jobs"]["deploy"]["if"]).split())
+
+    assert_that(condition).contains("github.event.workflow_run.event == 'push'")
+    assert_that(condition).contains(
+        "github.event.workflow_run.conclusion == 'success'",
+    )
+    allowed = str(
+        workflow["jobs"]["deploy"]["with"]["allowed-endpoints-build"],
+    ).split()
+    assert_that([host for host in allowed if "azureedge.net" in host]).is_empty()
 
 
 def test_ghcr_cleanup_sweeps_ephemeral_ci_tags() -> None:

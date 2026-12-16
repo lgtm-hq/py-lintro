@@ -78,15 +78,15 @@ const clientConfig = JSON.stringify(
 ---
 
 {showHeader && (
-<header class="section-header">
-  <span class="eyebrow">MCP server</span>
-  <h2>Your coding agent gets the same {MCP_TOOLS.length} tools, with structured results.</h2>
-  <p class="lede">
-    <code>lintro mcp</code> speaks MCP over stdio. Install with
-    <code>uv pip install 'lintro[mcp]'</code>. Every declared path must stay inside
-    <code>--workspace</code>. See the <a href={docHref(base, docs.mcp)}>MCP server guide</a>.
-  </p>
-</header>
+  <header class="section-header">
+    <span class="eyebrow">MCP server</span>
+    <h2>Your coding agent gets the same {MCP_TOOLS.length} tools, with structured results.</h2>
+    <p class="lede">
+      <code>lintro mcp</code> speaks MCP over stdio. Install with
+      <code>uv pip install 'lintro[mcp]'</code>. Every declared path must stay inside
+      <code>--workspace</code>. See the <a href={docHref(base, docs.mcp)}>MCP server guide</a>.
+    </p>
+  </header>
 )}
 
 <div class="split" id="mcp-console" data-version={LINTRO_VERSION}>
@@ -308,7 +308,7 @@ const clientConfig = JSON.stringify(
     background: var(--wb-terminal);
     border: 1px solid var(--wb-chrome-hair);
     border-radius: var(--wb-radius);
-    color: var(--turbo-syntax-fg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
   }
 
   .term pre {
@@ -322,16 +322,16 @@ const clientConfig = JSON.stringify(
   }
 
   .term :global(.ok) {
-    color: var(--turbo-syntax-inserted);
+    color: var(--site-syntax-inserted, var(--turbo-syntax-inserted));
   }
   .term :global(.er) {
-    color: var(--turbo-syntax-deleted);
+    color: var(--site-syntax-deleted, var(--turbo-syntax-deleted));
   }
   .term :global(.hi) {
-    color: var(--turbo-syntax-string);
+    color: var(--site-syntax-string, var(--turbo-syntax-string));
   }
   .term :global(.key) {
-    color: var(--turbo-syntax-function);
+    color: var(--site-syntax-function, var(--turbo-syntax-function));
   }
 
   .term .cap {
@@ -340,26 +340,35 @@ const clientConfig = JSON.stringify(
     font-size: 0.75rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--turbo-syntax-comment);
+    color: var(--site-syntax-comment, var(--turbo-syntax-comment));
   }
 
   .codebox {
     padding: 16px 18px;
-    background: var(--wb-surface);
-    border: 1px solid var(--wb-hair);
+    background: var(--turbo-syntax-bg);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
+    border: 1px solid var(--turbo-panel-border);
     border-radius: var(--wb-radius);
   }
 
   .codebox pre {
     background: transparent;
-    color: var(--wb-ink);
+    color: var(--site-syntax-fg, var(--turbo-syntax-fg));
     margin: 0;
     overflow-x: auto;
     font-family: var(--wb-font-mono);
     font-size: 0.82rem;
     line-height: 1.55;
-    white-space: pre;
-    color: var(--wb-ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .codebox :global(.key) {
+    color: var(--site-syntax-keyword, var(--turbo-syntax-keyword));
+  }
+
+  .codebox :global(.hi) {
+    color: var(--site-syntax-string, var(--turbo-syntax-string));
   }
 
   .codebox pre code {
@@ -374,7 +383,7 @@ const clientConfig = JSON.stringify(
     font-size: 0.75rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--wb-muted);
+    color: var(--site-syntax-comment, var(--turbo-syntax-comment));
   }
 
   @media (max-width: 860px) {

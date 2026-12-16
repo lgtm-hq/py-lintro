@@ -6,15 +6,17 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   type="button"
   id="search-open"
   class="search-trigger js-only"
-  aria-label="Search ⌘ K"
   aria-description="Search documentation"
+  aria-keyshortcuts="Control+K Meta+K"
   aria-haspopup="dialog"
   aria-expanded="false"
   aria-controls="site-search"
 >
   <span aria-hidden="true">⌕</span>
   <span class="search-word">Search</span>
-  <kbd id="search-shortcut">⌘ K</kbd>
+  <!-- The name comes from the visible "Search" word, identical on every platform. The
+       hint is aria-hidden: it differs by platform, and aria-keyshortcuts carries it. -->
+  <kbd id="search-shortcut" aria-hidden="true">⌘ K</kbd>
 </button>
 <dialog id="site-search" class="search-dialog" aria-label="Find your next step" data-base={base}>
   <div class="search-heading">
@@ -339,25 +341,6 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     border-radius: 8px;
     margin-block: 0.5rem;
   }
-  .search-open {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 9px;
-    min-height: 40px;
-    background: var(--wb-surface);
-    color: var(--wb-muted);
-    border: 1px solid var(--wb-hair);
-    border-radius: 8px;
-    padding: 7px 11px;
-    font-size: 0.78rem;
-  }
-  .search-open kbd {
-    font-size: 0.75rem;
-    border: 1px solid var(--wb-hair);
-    border-radius: 4px;
-    padding: 2px 4px;
-  }
   dialog {
     position: fixed;
     inset: 0;
@@ -404,14 +387,6 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     padding-top: 18px;
   }
   @media (max-width: 600px) {
-    .search-open span,
-    .search-open kbd {
-      display: none;
-    }
-    .search-open {
-      width: 40px;
-      padding: 0;
-    }
     .search-heading h2 {
       font-size: 1rem;
     }

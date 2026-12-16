@@ -54,6 +54,21 @@ const currentDetail = allDocs.find(
 
   {groups.map((group) => {
     const isActiveGroup = group.docs.some((doc) => doc.id === currentSlug);
+    if (group.docs.length === 1) {
+      const only = group.docs[0]!;
+      return (
+        <div class="docs-sidebar-group docs-sidebar-group--flat">
+          <p class="docs-sidebar-group-heading">{group.label}</p>
+          <a
+            href={docRoute(base, only.id)}
+            class:list={['docs-sidebar-link', { active: only.id === currentSlug }]}
+            aria-current={only.id === currentSlug ? 'page' : undefined}
+          >
+            {sidebarLabel(only)}
+          </a>
+        </div>
+      );
+    }
     return (
       <details class="docs-sidebar-group" open={isActiveGroup}>
         <summary>
@@ -89,27 +104,38 @@ const currentDetail = allDocs.find(
   <label class="docs-mobile-nav-label" for="docs-page-jump">
     {sectionLabel}
   </label>
-  <select id="docs-page-jump" class="docs-mobile-nav-select">
-    {currentDetail && (
-      <option value={docRoute(base, currentDetail.id)} selected>
-        {currentDetail.data.title}
-      </option>
-    )}
-    {overviewHref && (
-      <option value={overviewHref} selected={overviewActive}>
-        Overview
-      </option>
-    )}
-    {groups.map((group) => (
-      <optgroup label={group.label}>
-        {group.docs.map((doc) => (
-          <option value={docRoute(base, doc.id)} selected={doc.id === currentSlug}>
-            {sidebarLabel(doc)}
-          </option>
-        ))}
-      </optgroup>
-    ))}
-  </select>
+  <div class="docs-mobile-nav-select-wrap">
+    <select id="docs-page-jump" class="docs-mobile-nav-select">
+      {currentDetail && (
+        <option value={docRoute(base, currentDetail.id)} selected>
+          {currentDetail.data.title}
+        </option>
+      )}
+      {overviewHref && (
+        <option value={overviewHref} selected={overviewActive}>
+          Overview
+        </option>
+      )}
+      {groups.map((group) => (
+        <optgroup label={group.label}>
+          {group.docs.map((doc) => (
+            <option value={docRoute(base, doc.id)} selected={doc.id === currentSlug}>
+              {sidebarLabel(doc)}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+    <svg class="docs-mobile-nav-chevron" viewBox="0 0 12 12" aria-hidden="true">
+      <path
+        d="M2.5 4.5 6 8l3.5-3.5"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+      />
+    </svg>
+  </div>
 </div>
 
 <script>

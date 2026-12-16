@@ -23,6 +23,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
@@ -35,7 +36,11 @@ jobs:
       actions: write
     # v0.32.4+ passes github.token as GH_TOKEN into bundle-workflow-artifacts
     # (lgtm-ci#300). v0.32.3 left gh unauthenticated and blocked Pages deploy
-    # after #974 (see #1227). Pin with the repo-standard lgtm-ci tooling ref.
+    # after #974 (see #1227). Pin with the repo-standard lgtm-ci ref. No
+    # tooling-ref input: the reusable checks out its own pin (job.workflow_sha)
+    # and warns that a set tooling-ref is deprecated (lgtm-ci#995).
+    # Deploy only after push runs on main: a workflow_run fired by a
+    # pull_request or schedule run whose head branch is main must not publish.
     # yamllint disable-line rule:line-length
     uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-deploy-site-with-reports.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
     with:
@@ -48,7 +53,6 @@ jobs:
       bundle-manifest: .github/pages-bundle-manifest.json
       commit-sha: ${{ github.event.workflow_run.head_sha || github.sha }}
       fallback-ref: main
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
       # Since lgtm-ci v0.50.0 the enforcing harden-runner step runs before
       # preset resolution, and harden-runner splits allowed-endpoints on
       # spaces, so the reusable's newline-separated per-job defaults collapse
@@ -56,7 +60,9 @@ jobs:
       # (#1299, class of #1287 / lgtm-hq/lgtm-ci#512). Pass the complete
       # lists explicitly as space-separated folded scalars; contents mirror
       # the playwright (build) and github-pages (deploy) presets that
-      # governed these jobs when they last passed (v0.48.0).
+      # governed these jobs when they last passed (v0.48.0). Playwright moved
+      # browser downloads to cdn.playwright.dev, so the old
+      # playwright*.azureedge.net hosts are gone.
       allowed-endpoints-build: >-
         github.com:443
         api.github.com:443
@@ -70,8 +76,6 @@ jobs:
         registry.npmjs.org:443
         bun.sh:443
         cdn.playwright.dev:443
-        playwright.azureedge.net:443
-        playwright-akamai.azureedge.net:443
         archive.ubuntu.com:80
         security.ubuntu.com:80
       allowed-endpoints-deploy: >-

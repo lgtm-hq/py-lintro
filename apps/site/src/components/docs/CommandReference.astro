@@ -9,7 +9,7 @@ const route = (name: string) => `${base}docs/reference/cli/${name.replaceAll(' '
   <p>{command.summary.split('\n')[0]}</p>
   <p class="command-usage"><code>{command.usage}</code></p>
   {command.aliases.length > 0 && <p>Aliases: {command.aliases.map(alias => <code>{alias} </code>)}</p>}
-  <a href={`https://github.com/lgtm-hq/py-lintro/blob/${snapshot.ref}/${command.source}#L${command.line}`}>Command definition ↗</a>
+  <a href={`https://github.com/lgtm-hq/py-lintro/blob/${snapshot.ref}/${command.source}#L${command.line}`}>Command definition <span aria-hidden="true">↗</span></a>
   {command.children.length > 0 && <nav class="reference-jump" aria-label="Subcommands">{command.children.map(name => <a href={route(name)}>lintro {name} →</a>)}</nav>}
   <div class="table-scroll" tabindex="0" role="region" aria-label={`${command.name || 'Root'} parameters`}>
     <table><thead><tr><th scope="col">Parameter</th><th scope="col">Purpose and choices</th><th scope="col">Declared default</th></tr></thead>

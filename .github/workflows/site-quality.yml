@@ -49,18 +49,26 @@ jobs:
         # yamllint disable-line rule:line-length
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+          # Block (#3591): lgtm-ci#1207's audit window is closed. GitHub
+          # (checkout, actions, release assets), Bun + npm registry for the
+          # site, PyPI for `uv run`, and Astral for setup-uv and its Python.
+          # Lighthouse audits the built site on a local server, offline.
+          egress-policy: block
           allowed-endpoints: >
             github.com:443
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
             raw.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
             registry.npmjs.org:443
             bun.sh:443
             pypi.org:443
             files.pythonhosted.org:443
+            astral.sh:443
+            releases.astral.sh:443
 
       - name: Checkout
         # yamllint disable-line rule:line-length
@@ -91,6 +99,25 @@ jobs:
         env:
           ASTRO_BASE: /
         run: ./scripts/ci/site/build.sh
+
+      # Accessibility, best practices and SEO >= 95, performance >= 90 on four
+      # canonical routes (#3591). lighthouserc.json asserts every route; the
+      # action's thresholds score the first. @lhci/cli is a site devDependency
+      # that build.sh already installed.
+      - name: Run Lighthouse
+        # yamllint disable-line rule:line-length
+        uses: lgtm-hq/lgtm-ci/.github/actions/run-lighthouse@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        with:
+          url: http://localhost/
+          package-manager: bun
+          node-version: '26'
+          install-dependencies: 'false'
+          working-directory: apps/site
+          config-path: lighthouserc.json
+          threshold-performance: '90'
+          threshold-accessibility: '95'
+          threshold-best-practices: '95'
+          threshold-seo: '95'
 
       - name: Checkout lgtm-ci tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,18 +173,36 @@ jobs:
         # yamllint disable-line rule:line-length
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+          # Block (#3591): the build-and-link list, plus Playwright's
+          # Chromium download (cdn.playwright.dev, storage.googleapis.com) and
+          # the Ubuntu mirrors `playwright install --with-deps` reaches; the
+          # browser hosts mirror lgtm-ci's `playwright` egress preset.
+          # playwright.download.prss.microsoft.com: Playwright 1.65's FFmpeg
+          # download redirects there (and it is the first fallback host).
+          egress-policy: block
           allowed-endpoints: >
             github.com:443
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
             release-assets.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
             raw.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
             registry.npmjs.org:443
             bun.sh:443
             pypi.org:443
             files.pythonhosted.org:443
+            astral.sh:443
+            releases.astral.sh:443
+            cdn.playwright.dev:443
+            playwright.download.prss.microsoft.com:443
+            storage.googleapis.com:443
+            archive.ubuntu.com:80
+            archive.ubuntu.com:443
+            azure.archive.ubuntu.com:80
+            security.ubuntu.com:80
+            security.ubuntu.com:443
 
       - name: Checkout
         # yamllint disable-line rule:line-length

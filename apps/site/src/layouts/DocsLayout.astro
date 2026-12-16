@@ -65,13 +65,12 @@ const onOverview = isSectionOverview(slug, category);
               <span>Lintro v{snapshot.version}</span>
               {sourceHref && (
                 <a href={sourceHref}>
-                  {slug === 'project/roadmap'
-                    ? 'Historical roadmap source ↗'
-                    : 'Product baseline source ↗'}
+                  {slug === 'project/roadmap' ? 'Historical roadmap source' : 'Product baseline source'}{' '}
+                  <span aria-hidden="true">↗</span>
                 </a>
               )}
               {slug === 'project/roadmap' && (
-                <a href="https://github.com/lgtm-hq/py-lintro/issues/2288">Roadmap priorities ↗</a>
+                <a href="https://github.com/lgtm-hq/py-lintro/issues/2288">Roadmap priorities <span aria-hidden="true">↗</span></a>
               )}
               <a href={`${import.meta.env.BASE_URL}docs/reference/cli/`}>CLI reference</a>
             </div>
