@@ -116,7 +116,7 @@ brew tap lgtm-hq/tap && brew install lintro   # or lintro-full
 docker run --rm -v "$(pwd):/code" ghcr.io/lgtm-hq/py-lintro:latest check
 ```
 
-npm and Homebrew binaries have platform limits (no Intel Mac on npm, a glibc floor on
+npm and Homebrew binaries have platform limits (no Intel Mac on npm, glibc 2.28+ on
 Linux); see [Getting Started](docs/getting-started.md) and [Docker](docs/docker.md).
 
 ## Documentation
