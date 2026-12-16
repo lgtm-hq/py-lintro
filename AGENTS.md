@@ -162,10 +162,14 @@ removes duplication, never raise it, and never raise `min-similarity-lines`. #23
 factored the definition template out and the count reached 0, so the gate is
 zero-tolerance; `tests/unit/test_duplicate_code_baseline.py` fails if the baseline grows
 above the ceiling recorded there, or if a live pylint run reports **more** findings than
-the baseline. That live check is `<=`, not `==`: the `R0801` count depends on the
-resolved pylint/astroid build as well as on the code (the same tree reported 34 on one
-CI interpreter and 33 on another, #2365), and a count below the baseline is the prompt
-to lower the baseline, not a failure.
+the baseline.
+
+Keep `[tool.pylint.main] jobs = 1` for direct runs. The pylint plugin also passes
+`--jobs=1` when a valid `duplicate_code_baseline` is set, including zero (#2368). This
+keeps worker assignment out of the comparison even after the Python 3.15 parallelism fix
+(#3625). Other projects retain their native pylint worker setting. The live check keeps
+`<=` because different interpreters can resolve different versions of pylint and its
+dependencies (#2365). At zero this requires exactly zero findings.
 
 ## Docs site (optional secondary product)
 
