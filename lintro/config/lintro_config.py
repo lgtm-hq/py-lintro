@@ -95,6 +95,8 @@ class LintroConfig(BaseModel):
     watch: WatchConfig = Field(default_factory=WatchConfig)
     deps: DepsConfig = Field(default_factory=DepsConfig)
     baseline: StrictStr | None = Field(default=None, min_length=1)
+    # Project-only provenance. Never inherit this from global config.
+    _generated: dict[str, Any] = PrivateAttr(default_factory=dict)
     _toml_options: dict[str, Any] | None = PrivateAttr(default=None)
     _discovered_toml_options: dict[str, Any] | None = PrivateAttr(default=None)
     _tool_sources: dict[str, list[str]] = PrivateAttr(default_factory=dict)

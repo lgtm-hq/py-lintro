@@ -247,7 +247,7 @@ def _redacted_commands(plan: CheckPlan | None) -> tuple[PlannedCommand, ...]:
     )
 
 
-def _configure(
+def configure_for_planning(
     name: str,
     config: LintroConfig,
     path: str,
@@ -426,7 +426,13 @@ def explain_tool(
     )
     is_selected, selection_detail, selected, skip = _selection(name, config, path)
     with read_only_planning():
-        tool, provenance, notes = _configure(name, config, path, overrides, selected)
+        tool, provenance, notes = configure_for_planning(
+            name,
+            config,
+            path,
+            overrides,
+            selected,
+        )
         # A tool --tools <name> skips gets no command line, as in the run.
         status, detail, plan = (
             (ExplainCommandStatus.NOT_RUN, skip, None)

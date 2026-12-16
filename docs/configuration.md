@@ -1585,6 +1585,59 @@ clobbering user-managed sections. Use `--force` to replace the file entirely.
 After init, run `lintro install --profile recommended` and `lintro doctor` to install
 and verify tools.
 
+#### Generate native rule files
+
+Upgrading Lintro leaves existing checks alone. To give your editor, hooks and CLI the
+same rules, run the following in the project root and review the new files together.
+
+```bash
+lintro init --with-native-configs
+lintro init --with-native-configs --profile full --line-length 100
+lintro init --update-native-configs
+```
+
+For a new project the profile selects the tools. Without any detected languages, the
+default profile also keeps the Markdown template. For an existing `.lintro-config.yaml`,
+native generation keeps the existing tool selection. It uses `execution.enabled_tools`,
+then the tools listed under `tools`, then the profile if neither lists tools. Disabled
+tools are skipped. A selector such as `tools.yamllint.config_file` or an alternative
+config such as `ruff.toml` takes precedence. Lintro reports those sources and leaves
+them alone. It never evaluates or edits JavaScript configs.
+
+| Tool          | File                       | Generated settings                                                                 |
+| ------------- | -------------------------- | ---------------------------------------------------------------------------------- |
+| Prettier      | `.prettierrc.json`         | `printWidth` and `proseWrap: always`                                               |
+| markdownlint  | `.markdownlint-cli2.jsonc` | `config.MD013.line_length`, excluding code blocks and tables                       |
+| yamllint      | `.yamllint`                | Default rules, `line-length.max` and one space before inline comments for Prettier |
+| Ruff          | `pyproject.toml`           | `line-length` under `[tool.ruff]`                                                  |
+| html-validate | `.htmlvalidate.json`       | The recommended preset followed by `html-validate:prettier`                        |
+
+`--line-length` seeds new values once and defaults to 88. Native generation adds no
+runtime `enforce` settings. An existing `enforce.line_length` continues to override Ruff
+and Black at runtime. Check the winning value with `lintro config explain ruff`. Semgrep
+keeps its existing source selection. Explicit `config` wins, followed by
+`SEMGREP_RULES`, then local `.semgrep.yml`, `.semgrep.yaml` and `.semgrep/`, then
+registry `auto`. Rule packs supplement selected sources and run alone when no source was
+selected. Init writes no Semgrep rules.
+
+`--with-native-configs` skips existing native files, even with `--force`. To add a
+missing table or key, use `--update-native-configs`. Review the diff and confirm each
+file. Existing values, comments and formatting stay in place. If you prefer your own
+values, you can acknowledge a new recipe without editing the file. Change existing
+values directly in the native file.
+
+Commit the `generated` mapping in `.lintro-config.yaml` alongside the native files. Each
+file records the generating Lintro version, the inputs used, and SHA-256 hashes of the
+inputs, rendered recipe and actual content. Only the Ruff table is tracked in the shared
+TOML file. The mapping is historical data. Editing it does not set rules.
+
+`lintro doctor` compares the current recipe at the recorded inputs with the saved
+hashes. It stays silent while the recipe is unchanged, including after local edits. When
+the recipe changes, an untouched file gets an update notice. A user-edited file gets a
+warning and a diff limited to recipe keys. Missing or unreadable files get a separate
+notice. These advisories appear in `doctor --json` under `native_configs`. They never
+change the exit status or rewrite files, even with `doctor --fix`.
+
 ### Doctor: Config-Aware Health Checks
 
 `lintro doctor` and `lintro config` treat `execution.enabled_tools` as the effective

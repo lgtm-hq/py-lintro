@@ -55,6 +55,7 @@ from lintro.utils.yaml_loader import safe_load
 # loader and warned about valid ``output:``/``plugins:`` sections.
 KNOWN_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
     (set(LintroConfig.model_fields) - {"config_path"})
+    | {"generated"}  # Project YAML provenance, never a run option.
     | set(EXTERNALLY_HANDLED_SECTIONS)
     | set(STRUCTURAL_SECTIONS),
 )
