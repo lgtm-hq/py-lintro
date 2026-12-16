@@ -118,7 +118,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
         // The flavor sheet is appended after this block and redefines the same tokens.
         function mountCriticalColors(themeId) {
           var colors = themeCriticalColors[themeId];
-          if (!colors) return null;
+          if (!colors) return;
           var style = document.createElement('style');
           style.id = 'turbo-critical-colors';
           style.textContent =
@@ -134,7 +134,12 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
             colors[1] +
             '}';
           document.head.appendChild(style);
-          return style;
+        }
+
+        // Once any flavor stylesheet is in force its own tokens own the page.
+        function clearCriticalColors() {
+          var style = document.getElementById('turbo-critical-colors');
+          if (style) style.remove();
         }
 
         // First-paint blocking injection: load the resolved flavor directly so dark or
@@ -146,18 +151,21 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
           var href = baseUrl + '/assets/css/themes/' + themeId + '.css';
           var existing = document.getElementById('turbo-theme-css');
           if (!existing) {
-            var critical = mountCriticalColors(themeId);
+            mountCriticalColors(themeId);
             var link = document.createElement('link');
             link.id = 'turbo-theme-css';
             link.rel = 'stylesheet';
             // Render-blocking where supported; the inline colors cover the rest.
             link.setAttribute('blocking', 'render');
             link.href = href;
-            if (critical) {
-              link.onload = function () {
-                critical.remove();
-              };
-            }
+            link.onload = clearCriticalColors;
+            // A failed flavor leaves no stylesheet behind: drop the link so choosing the
+            // same theme again requests it afresh instead of matching the dead href. The
+            // inline colors stay, so the page remains readable until a flavor loads.
+            link.onerror = function () {
+              link.remove();
+              document.dispatchEvent(new CustomEvent('turbo-theme-failed'));
+            };
             document.head.appendChild(link);
           } else if (existing.getAttribute('href') !== href) {
             existing.setAttribute('href', href);
@@ -187,6 +195,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
             candidate.media = 'all';
             if (current) current.remove();
             candidate.id = 'turbo-theme-css';
+            clearCriticalColors();
             commitAttributes(themeId, preference);
           };
           candidate.onerror = function () {

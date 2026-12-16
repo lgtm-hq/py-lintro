@@ -21,7 +21,7 @@ const mobileLinks: readonly [string, string][] = [
   ['Plugins', 'docs/contribute/plugins/'],
 ];
 
-function isCurrentRoute(path: string): boolean {
+function matchesRoute(path: string): boolean {
   if (path.startsWith('#')) return false;
   const target = `${normalizedBase}/${path}`.replace(/\/$/, '');
   if (path === 'docs/') {
@@ -29,6 +29,20 @@ function isCurrentRoute(path: string): boolean {
   }
   return currentPath === target;
 }
+
+/**
+ * The one link in a nav that marks the current page: the longest matching path, so a
+ * nav that lists both Docs and a page under docs/ marks only the more specific link.
+ */
+function currentRouteIn(links: readonly [string, string][]): string | undefined {
+  return links
+    .map(([, path]) => path)
+    .filter(matchesRoute)
+    .sort((a, b) => b.length - a.length)[0];
+}
+
+const desktopCurrent = currentRouteIn(desktopLinks);
+const mobileCurrent = currentRouteIn(mobileLinks);
 ---
 
 <header class="site-header" data-pagefind-ignore>
@@ -41,7 +55,7 @@ function isCurrentRoute(path: string): boolean {
         <a
           class="nav-link"
           href={`${base}${path}`}
-          aria-current={isCurrentRoute(path) ? 'page' : undefined}
+          aria-current={path === desktopCurrent ? 'page' : undefined}
         >
           {label}
         </a>
@@ -66,7 +80,7 @@ function isCurrentRoute(path: string): boolean {
         </summary>
         <nav aria-label="Mobile navigation">
           {mobileLinks.map(([label, path]) => (
-            <a href={`${base}${path}`} aria-current={isCurrentRoute(path) ? 'page' : undefined}>
+            <a href={`${base}${path}`} aria-current={path === mobileCurrent ? 'page' : undefined}>
               {label}
             </a>
           ))}

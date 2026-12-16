@@ -26,7 +26,8 @@ function syncDocumentCodeView() {
  * @param {HTMLButtonElement} button
  */
 export function bindGlobalCodeViewToggle(button) {
-  currentView = savedCodeView();
+  // currentView was read from storage once, at module load. Rebinding must not reread
+  // it: when storage writes fail, the in-memory choice is the only record of it.
   syncDocumentCodeView();
   if (button.dataset.codeViewBound === 'true') return;
   button.dataset.codeViewBound = 'true';

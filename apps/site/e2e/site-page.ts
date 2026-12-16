@@ -12,7 +12,7 @@ export class SitePage {
   constructor(readonly page: Page) {
     this.root = page.locator('html');
     this.themeTrigger = page.getByRole('button', { name: /Select theme/ });
-    this.searchTrigger = page.getByRole('button', { name: /Search.*K/ });
+    this.searchTrigger = page.getByRole('button', { name: 'Search', exact: true });
     this.searchDialog = page.getByRole('dialog');
     this.searchInput = this.searchDialog.getByRole('textbox', { name: 'Search', exact: true });
   }

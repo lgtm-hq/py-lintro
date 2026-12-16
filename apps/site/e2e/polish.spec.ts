@@ -71,6 +71,80 @@ test.describe('Workbench site polish contracts (#3591)', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'catppuccin-mocha');
   });
 
+  test('a failed saved flavor can be retried and a replacement clears the inline colors', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('turbo-theme', 'catppuccin-mocha');
+    });
+    let mochaRequests = 0;
+    await page.route('**/assets/css/themes/catppuccin-mocha.css', async (route) => {
+      mochaRequests += 1;
+      if (mochaRequests === 1) await route.abort();
+      else await route.continue();
+    });
+
+    const site = new SitePage(page);
+    await site.open();
+    // The dead link is gone; the inline colors keep the page readable meanwhile.
+    await expect(page.locator('#turbo-theme-css')).toHaveCount(0);
+    await expect(page.locator('#turbo-critical-colors')).toHaveCount(1);
+
+    // Choosing the same theme again requests it afresh.
+    await site.selectTheme('Catppuccin Mocha', 'catppuccin-mocha');
+    expect(mochaRequests).toBe(2);
+    await expect(page.locator('#turbo-theme-css')).toHaveAttribute(
+      'href',
+      /catppuccin-mocha\.css$/
+    );
+    await expect(page.locator('#turbo-critical-colors')).toHaveCount(0);
+  });
+
+  test('switching away from a failed saved flavor drops its inline colors', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('turbo-theme', 'catppuccin-mocha');
+    });
+    await page.route('**/assets/css/themes/catppuccin-mocha.css', (route) => route.abort());
+
+    const site = new SitePage(page);
+    await site.open();
+    await expect(page.locator('#turbo-critical-colors')).toHaveCount(1);
+    await site.selectTheme('GitHub Light', 'github-light');
+    await expect(page.locator('#turbo-critical-colors')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)
+    ).not.toBe('rgb(30, 30, 46)');
+  });
+
+  test('each nav marks one current route: Docs on desktop, Plugins in the mobile menu', async ({
+    page,
+  }, testInfo) => {
+    const site = new SitePage(page);
+    await site.open('docs/contribute/plugins/');
+    if (testInfo.project.name === 'desktop') {
+      const current = page.locator('.header-nav [aria-current="page"]');
+      await expect(current).toHaveCount(1);
+      await expect(current).toHaveText('Docs');
+      return;
+    }
+    await page.getByLabel('Navigation menu').click();
+    const mobile = page.getByRole('navigation', { name: 'Mobile navigation' });
+    const current = mobile.locator('[aria-current="page"]');
+    await expect(current).toHaveCount(1);
+    await expect(current).toHaveText('Plugins');
+  });
+
+  test('theme trigger is a disclosure for its panel', async ({ page }) => {
+    const site = new SitePage(page);
+    await site.open();
+    await expect(site.themeTrigger).not.toHaveAttribute('aria-haspopup', /.*/);
+    await expect(site.themeTrigger).toHaveAttribute('aria-controls', 'theme-picker-panel');
+    await expect(site.themeTrigger).toHaveAttribute('aria-expanded', 'false');
+    await site.themeTrigger.click();
+    await expect(site.themeTrigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('listbox', { name: 'Themes' })).toBeVisible();
+  });
+
   test('desktop header has 6 links, aria-current, untruncated dark theme label, and search chrome', async ({
     page,
   }, testInfo) => {

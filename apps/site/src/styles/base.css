@@ -506,8 +506,9 @@ button.btn-primary:hover,
   }
 
   /* Forced colors drop box-shadow and author backgrounds, which carry the active
-     state everywhere else. Give the current route an underline and selected or
-     pressed controls a system-color outline so the state never depends on them. */
+     state everywhere else. Mark the current route and selected or pressed controls
+     with an underline. Never an outline: the outline is the focus ring, and a
+     selected control must still change visibly when focus lands on it (2.4.7). */
   .nav-link[aria-current='page'],
   .mobile-menu nav a[aria-current='page'],
   .docs-sidebar a[aria-current='page'],
@@ -522,7 +523,8 @@ button.btn-primary:hover,
   [role='tab'][aria-selected='true'],
   [role='option'][aria-selected='true'],
   button[aria-pressed='true'] {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
+    text-decoration: underline;
+    text-decoration-thickness: 3px;
+    text-underline-offset: 0.3em;
   }
 }

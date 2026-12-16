@@ -1074,11 +1074,19 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .docs-sidebar {
+  /* The page selector needs JS. Without it, keep the sidebar as a stacked page
+     list above the article so no-JS readers can still move between pages. */
+  .js .docs-sidebar {
     display: none;
   }
 
-  .docs-mobile-nav,
+  html:not(.js) .docs-sidebar {
+    position: static;
+    max-height: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--wb-hair);
+  }
+
   .js .docs-mobile-nav.js-only {
     display: flex !important;
   }

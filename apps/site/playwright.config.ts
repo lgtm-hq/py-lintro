@@ -10,7 +10,10 @@ if (!base) throw new Error('Missing production site base');
 
 export default defineConfig({
   testDir: './e2e',
-  snapshotPathTemplate: '{testDir}/__screenshots__/{projectName}/{arg}{ext}',
+  // Per platform: font rasterisation differs between macOS and Linux by more than the
+  // visual spec's 1% budget, so one shared baseline cannot pass on both (#3591).
+  // linux/ is the CI baseline (ubuntu-26.04 runner renders), darwin/ is for local runs.
+  snapshotPathTemplate: '{testDir}/__screenshots__/{platform}/{projectName}/{arg}{ext}',
   fullyParallel: true,
   timeout: 60_000,
   forbidOnly: Boolean(process.env.CI),

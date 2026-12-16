@@ -177,6 +177,8 @@ jobs:
           # Chromium download (cdn.playwright.dev, storage.googleapis.com) and
           # the Ubuntu mirrors `playwright install --with-deps` reaches; the
           # browser hosts mirror lgtm-ci's `playwright` egress preset.
+          # playwright.download.prss.microsoft.com: Playwright 1.65's FFmpeg
+          # download redirects there (and it is the first fallback host).
           egress-policy: block
           allowed-endpoints: >
             github.com:443
@@ -194,6 +196,7 @@ jobs:
             astral.sh:443
             releases.astral.sh:443
             cdn.playwright.dev:443
+            playwright.download.prss.microsoft.com:443
             storage.googleapis.com:443
             archive.ubuntu.com:80
             archive.ubuntu.com:443

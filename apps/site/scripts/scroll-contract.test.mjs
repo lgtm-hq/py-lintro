@@ -88,6 +88,8 @@ describe('pinned chrome', () => {
         '.docs-toc top: var(--docs-rail-top)',
         'html .site-header top: auto',
         'html .site-header top: var(--header-stick)',
+        // No-JS narrow docs: the sidebar is the page list above the article, unpinned.
+        'html:not(.js) .docs-sidebar max-height: none',
       ].sort()
     );
   });

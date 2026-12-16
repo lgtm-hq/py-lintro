@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { flavors } from '@lgtm-hq/turbo-themes/tokens';
 import { SitePage } from './site-page';
 import { readFileSync } from 'node:fs';
@@ -258,9 +258,9 @@ test.describe('forced colors (Windows High Contrast)', () => {
         const tab = page
           .getByRole('tablist', { name: 'Commands' })
           .getByRole('tab', { selected: true });
-        expect(await tab.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe(
-          'none'
-        );
+        expect(
+          await tab.evaluate((element) => getComputedStyle(element).textDecorationLine)
+        ).toContain('underline');
       }
       if (route.startsWith('docs/') && testInfo.project.name === 'desktop') {
         const current = page.locator('.header-nav .nav-link[aria-current="page"]');
@@ -271,4 +271,121 @@ test.describe('forced colors (Windows High Contrast)', () => {
       }
     });
   }
+});
+
+/** The pixels of a control plus room for an outer focus ring. */
+async function ringArea(page: Page, control: Locator): Promise<Buffer> {
+  const box = (await control.boundingBox())!;
+  const pad = 10;
+  return page.screenshot({
+    clip: {
+      x: Math.max(0, box.x - pad),
+      y: Math.max(0, box.y - pad),
+      width: box.width + pad * 2,
+      height: box.height + pad * 2,
+    },
+    animations: 'disabled',
+  });
+}
+
+/**
+ * Focus must change what a selected control looks like (WCAG 2.4.7): its forced-colors
+ * selection marker must not be the same outline the focus ring draws.
+ */
+async function expectFocusVisibleOnSelected(page: Page, control: Locator): Promise<void> {
+  const unfocused = await ringArea(page, control);
+  const idle = await control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { outline: style.outlineStyle, decoration: style.textDecorationLine };
+  });
+  expect(idle.outline, 'selection is not drawn as an outline').toBe('none');
+  expect(idle.decoration, 'selection stays visible without focus').toContain('underline');
+
+  await control.focus();
+  expect(await control.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+  const ring = await control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
+  });
+  expect(ring.style).not.toBe('none');
+  expect(ring.width).toBeGreaterThanOrEqual(2);
+  expect((await ringArea(page, control)).equals(unfocused), 'focus changes the pixels').toBe(false);
+}
+
+test.describe('forced colors: focus stays visible on selected controls', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+  });
+
+  test('pressed install button and selected Workbench tab', async ({ page }) => {
+    const site = new SitePage(page);
+    await site.open();
+    const pressed = page
+      .getByRole('group', { name: 'Install method' })
+      .getByRole('button', { pressed: true });
+    await pressed.scrollIntoViewIfNeeded();
+    await expectFocusVisibleOnSelected(page, pressed);
+    // Focus moving off leaves the selection marker and drops the ring.
+    await page.keyboard.press('Tab');
+    await expect(pressed).not.toBeFocused();
+    expect(await pressed.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
+      'none'
+    );
+
+    const tab = page
+      .getByRole('tablist', { name: 'Commands' })
+      .getByRole('tab', { selected: true });
+    await tab.scrollIntoViewIfNeeded();
+    await expectFocusVisibleOnSelected(page, tab);
+  });
+
+  test('selected theme option in the listbox', async ({ page }) => {
+    const site = new SitePage(page);
+    await site.open();
+    await site.themeTrigger.focus();
+    await site.themeTrigger.press('Enter');
+    const listbox = page.getByRole('listbox', { name: 'Themes' });
+    const selected = listbox.getByRole('option', { selected: true });
+    await expect(selected).toHaveCount(1);
+    await page.keyboard.press('ArrowDown');
+    await expect(selected).not.toBeFocused();
+    await expectFocusVisibleOnSelected(page, selected);
+    await page.keyboard.press('ArrowDown');
+    await expect(selected).not.toBeFocused();
+    expect(await selected.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
+      'none'
+    );
+  });
+});
+
+test('search names itself the same on every platform', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'The shortcut hint only shows on desktop');
+  // macOS runs take the Linux path too: the hint reads Ctrl K there.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Linux x86_64' });
+  });
+  const site = new SitePage(page);
+  await site.open();
+  await expect(page.locator('#search-shortcut')).toHaveText('Ctrl K');
+  await expect(site.searchTrigger).toHaveAccessibleName('Search');
+  await expect(site.searchTrigger).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+  await expect(page.locator('#search-shortcut')).toHaveAttribute('aria-hidden', 'true');
+  await site.assertAccessible();
+});
+
+test('without JavaScript, narrow docs pages keep the page list instead of the selector', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    viewport: { width: 390, height: 844 },
+    baseURL: test.info().project.use.baseURL,
+  });
+  const page = await context.newPage();
+  await page.goto('docs/start/getting-started/installation/');
+  await expect(page.locator('.docs-mobile-nav')).toBeHidden();
+  const sidebar = page.locator('.docs-sidebar');
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar.getByRole('link').first()).toBeVisible();
+  await context.close();
 });
