@@ -419,6 +419,22 @@ def test_fragment_drops_the_tail_when_a_coloured_prefix_also_matches() -> None:
     assert_that(fragment).contains(REDACTED_MARKER)
 
 
+def test_fragment_scans_unmatched_pem_headers_in_linear_time() -> None:
+    """Repeated unmatched PEM BEGIN headers do not cause quadratic redaction."""
+    import time
+
+    header = "-----BEGIN " + "PRIVATE KEY-----\n"
+    raw = header * 8000 + "trailing-error-marker"
+
+    started = time.monotonic()
+    fragment = _bounded_fragment(raw, position=len(raw))
+    elapsed = time.monotonic() - started
+
+    assert_that(elapsed).is_less_than(1.0)
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment).ends_with("trailing-error-marker")
+
+
 def test_the_error_is_a_provider_error_for_the_classifier() -> None:
     """The classification kind downstream must not change."""
     with pytest.raises(AIProviderError):

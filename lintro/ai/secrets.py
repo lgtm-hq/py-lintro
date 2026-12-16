@@ -64,7 +64,7 @@ Residual ambiguous cases:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 from lintro.ai.secret_spans import REDACTED_MARKER, is_config_path, redact_keyed
 
@@ -78,12 +78,31 @@ __all__ = [
     "scan_for_secrets",
 ]
 
-_PEM_PATTERN = re.compile(
-    r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"
-    r"[\s\S]*?"
-    r"-----END (?:RSA |EC )?PRIVATE KEY-----",
-)
+_PEM_BEGIN_PATTERN = re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----")
+_PEM_END_PATTERN = re.compile(r"-----END (?:RSA |EC )?PRIVATE KEY-----")
 _PEM_LABEL = "private key block"
+
+
+def _iter_pem_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Yield non-overlapping PEM private-key ``(start, end)`` spans in linear time.
+
+    Args:
+        text: Text to scan.
+
+    Yields:
+        tuple[int, int]: Character offsets ``(start, end)`` for each complete PEM block.
+    """
+    cursor = 0
+    while True:
+        begin = _PEM_BEGIN_PATTERN.search(text, cursor)
+        if begin is None:
+            return
+        end = _PEM_END_PATTERN.search(text, begin.end())
+        if end is None:
+            return
+        yield begin.start(), end.end()
+        cursor = end.end()
+
 
 _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ghp_ GitHub personal access token", re.compile(r"ghp_[A-Za-z0-9]{36}")),
@@ -133,20 +152,27 @@ def _redact(
         track(*match.span())
         return REDACTED_MARKER
 
-    def padded_marker(match: re.Match[str]) -> str:
-        nonlocal mapped
-        padding = "\n" * match.group().count("\n")
-        if match.end() <= position:
-            mapped += len(padding)
-        return marker(match) + padding
-
     counts: dict[str, int] = {}
     replacement: str | Callable[[re.Match[str]], str] = (
         marker if position else REDACTED_MARKER
     )
-    pem_replacement = padded_marker if keep_lines else replacement
-    text, pem = _PEM_PATTERN.subn(pem_replacement, text)
+    pem_parts: list[str] = []
+    pem_cursor = 0
+    pem = 0
+    for start, end in _iter_pem_spans(text):
+        pem_parts.append(text[pem_cursor:start])
+        padding = "\n" * text.count("\n", start, end) if keep_lines else ""
+        if position:
+            if end <= position:
+                mapped += len(REDACTED_MARKER) + len(padding) - (end - start)
+            elif start < position:
+                mapped -= position - start
+        pem_parts.append(REDACTED_MARKER + padding)
+        pem_cursor = end
+        pem += 1
     if pem:
+        pem_parts.append(text[pem_cursor:])
+        text = "".join(pem_parts)
         counts[_PEM_LABEL] = pem
     position = mapped
     text, keyed = redact_keyed(
@@ -263,8 +289,8 @@ def redacted_line_indices(
         for index, (old, new) in enumerate(zip(lines, redacted, strict=True))
         if old != new
     }
-    for match in _PEM_PATTERN.finditer(joined):
-        first = joined.count("\n", 0, match.start())
-        last = first + match.group().count("\n")
+    for start, end in _iter_pem_spans(joined):
+        first = joined.count("\n", 0, start)
+        last = first + joined.count("\n", start, end)
         hit.update(range(first, last + 1))
     return frozenset(hit)
