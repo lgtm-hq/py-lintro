@@ -14,6 +14,7 @@ collapsing it would throw away the only description of what is duplicated.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -49,15 +50,84 @@ def _parse_pylint_message(item: dict[str, Any]) -> PylintIssue | None:
     )
 
 
-def parse_pylint_output(output: str | None) -> list[PylintIssue]:
-    """Parse pylint ``json2`` output into issue objects.
+@dataclass(frozen=True)
+class PylintReport:
+    """A parsed json2 report, with what it takes to judge its completeness.
+
+    Attributes:
+        issues: One issue per message that could be parsed.
+        dropped: Entries of the ``messages`` array that could not be parsed
+            (not an object, or naming no file). Each is a finding lost.
+        type_counts: ``statistics.messageTypeCount`` as pylint counted it,
+            by category (``fatal``, ``error``, ``warning``, ``refactor``,
+            ``convention``, ``info``). Only usable non-negative integer counts
+            are kept; a category pylint did not count is absent.
+        score: ``statistics.score``, or None when the report carries no
+            numeric score.
+    """
+
+    issues: list[PylintIssue] = field(default_factory=list)
+    dropped: int = 0
+    type_counts: dict[str, int] = field(default_factory=dict)
+    score: float | None = None
+
+
+def _statistics(document: dict[str, Any]) -> dict[str, Any]:
+    """Return a json2 report's ``statistics`` object.
+
+    Args:
+        document: The decoded json2 report.
+
+    Returns:
+        The statistics, or an empty mapping when the report carries none.
+    """
+    statistics = document.get("statistics")
+    return statistics if isinstance(statistics, dict) else {}
+
+
+def _reported_type_counts(statistics: dict[str, Any]) -> dict[str, int]:
+    """Read pylint's own count of messages per category.
+
+    Args:
+        statistics: The report's ``statistics`` object.
+
+    Returns:
+        Each category with a usable non-negative integer count.
+    """
+    counts = statistics.get("messageTypeCount")
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        str(category).lower(): count
+        for category, count in counts.items()
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    }
+
+
+def _reported_score(statistics: dict[str, Any]) -> float | None:
+    """Read pylint's score from a json2 report.
+
+    Args:
+        statistics: The report's ``statistics`` object.
+
+    Returns:
+        The score, or None when it is missing or not a number.
+    """
+    score = statistics.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    return float(score)
+
+
+def parse_pylint_report(output: str | None) -> PylintReport:
+    """Parse pylint ``json2`` output, counting the records it had to drop.
 
     Args:
         output: Raw stdout from ``pylint --output-format=json2``.
 
     Returns:
-        One :class:`PylintIssue` per reported message; empty when the run was
-        clean or produced no output.
+        The parsed report. Empty output yields an empty report; callers that
+        need a report on every run must check for empty output themselves.
 
     Raises:
         json.JSONDecodeError: If non-empty output is not valid JSON, or is
@@ -66,7 +136,7 @@ def parse_pylint_output(output: str | None) -> list[PylintIssue]:
             pass, because an unreadable report is not the same as no findings.
     """
     if not output or not output.strip():
-        return []
+        return PylintReport()
 
     document = json.loads(output)
     if not isinstance(document, dict):
@@ -96,4 +166,23 @@ def parse_pylint_output(output: str | None) -> list[PylintIssue]:
         issue = _parse_pylint_message(item)
         if issue is not None:
             issues.append(issue)
-    return issues
+    statistics = _statistics(document)
+    return PylintReport(
+        issues=issues,
+        dropped=len(messages) - len(issues),
+        type_counts=_reported_type_counts(statistics),
+        score=_reported_score(statistics),
+    )
+
+
+def parse_pylint_output(output: str | None) -> list[PylintIssue]:
+    """Parse pylint ``json2`` output into issue objects.
+
+    Args:
+        output: Raw stdout from ``pylint --output-format=json2``.
+
+    Returns:
+        One :class:`PylintIssue` per reported message; empty when the run was
+        clean or produced no output.
+    """
+    return parse_pylint_report(output).issues
