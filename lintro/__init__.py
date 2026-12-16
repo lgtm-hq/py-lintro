@@ -1,3 +1,3 @@
-"""Lintro - A unified CLI core for code formatting, linting, and quality assurance."""
+"""Lintro - unified lint and format CLI, with optional AI review and an MCP server."""
 
 __version__ = "0.189.0"

@@ -552,8 +552,8 @@ class LintroGroup(click.Group):
 
         # Description
         console.print(
-            "[white]Unified CLI for code formatting, linting, "
-            "and quality assurance.[/white]",
+            "[white]Unified CLI for linting, formatting and code-quality "
+            "tools, with optional AI code review and an MCP server.[/white]",
         )
         console.print()
 
@@ -579,6 +579,12 @@ class LintroGroup(click.Group):
         console.print()
         console.print("  [dim]# Format and then check[/dim]")
         console.print("  lintro fmt . , chk .")
+        console.print()
+        console.print("  [dim]# AI review of your branch (optional ai extra)[/dim]")
+        console.print("  lintro review")
+        console.print()
+        console.print("  [dim]# Serve lintro to MCP agents (optional mcp extra)[/dim]")
+        console.print("  lintro mcp")
         console.print()
         console.print("  [dim]# Show tool versions[/dim]")
         console.print("  lintro versions")
@@ -684,7 +690,7 @@ class LintroGroup(click.Group):
 )
 @click.version_option(__version__, "-v", "--version")
 def cli() -> None:
-    """Lintro: Unified CLI for code formatting, linting, and quality assurance."""
+    """Lintro: unified linting and formatting, optional AI review and MCP server."""
     pass
 
 

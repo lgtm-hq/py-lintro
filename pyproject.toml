@@ -9,7 +9,7 @@ backend-path = ["."]
 [project]
 name = "lintro"
 version = "0.189.0"
-description = "A unified CLI tool for code formatting, linting, and quality assurance"
+description = "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server"
 keywords = [
   "linting",
   "formatting",
@@ -19,6 +19,11 @@ keywords = [
   "javascript",
   "yaml",
   "docker",
+  "ai",
+  "code-review",
+  "ai-code-review",
+  "mcp",
+  "llm",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -95,7 +100,7 @@ lintro = "lintro.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lgtm-hq/py-lintro"
-Documentation = "https://github.com/lgtm-hq/py-lintro/docs"
+Documentation = "https://lgtm-hq.github.io/py-lintro/"
 Source = "https://github.com/lgtm-hq/py-lintro"
 
 [project.entry-points."lintro.plugins"]

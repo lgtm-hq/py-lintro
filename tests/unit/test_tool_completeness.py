@@ -10,7 +10,7 @@ agreement:
 - install hints in ``lintro/tools/core/version_checking.py``
 - ``docs/tool-analysis/<tool>-analysis.md`` and a ``docs/configuration.md``
   section
-- a README supported-tools table row
+- a README supported-tools summary entry
 - unit coverage under ``tests/unit/tools/<tool>/`` and an integration test
   under ``tests/integration/tools/``
 - fixtures under ``test_samples/tools/<lang>/<tool>/``
@@ -227,11 +227,9 @@ CONFIGURATION_EXEMPT: dict[str, str] = {
     "pytest": "only appears in the tool-ordering table, no dedicated section (#1490)",
 }
 
-# No README supported-tools table row.
-README_EXEMPT: dict[str, str] = {
-    "idiom-review": "missing from README supported-tools table — TODO(#1496)",
-    "pytest": "test runner is not listed in the supported-tools table (#1490)",
-}
+# No README supported-tools summary entry. Empty since #2182: the summary is
+# generated from the registry by scripts/generate-readme-tool-summary.py.
+README_EXEMPT: dict[str, str] = {}
 
 # No tests/unit/tools/<tool>/ directory.
 UNIT_TESTS_EXEMPT: dict[str, str] = {
@@ -425,7 +423,7 @@ def test_configuration_section_exists(tool: str) -> None:
 
 @pytest.mark.parametrize("tool", TOOL_NAMES)
 def test_readme_table_row_exists(tool: str) -> None:
-    """The README supported-tools table mentions the tool.
+    """The README supported-tools summary mentions the tool.
 
     Args:
         tool: Registry tool name (parametrized).
