@@ -36,6 +36,14 @@ jobs:
     with:
       # Docker build, validation and same-run recovery can exceed one hour.
       timeout-minutes: 180
+      # The release tag lands on the merged main commit, so the tag-push
+      # publisher shares this SHA and its protected `pypi` / `npm` jobs can
+      # sit in `waiting` for a human for hours (#3787, #3112). Not gated
+      # here: those are release approvals, not checks of the commit.
+      # jq `test()` regex (unanchored, so anchored here) over workflow-run,
+      # check-run and status names; an ignored run drops its check runs.
+      # yamllint disable-line rule:line-length
+      ignore-checks: '^(Publish - PyPI Production|Upload to PyPI|Publish to npm / Publish npm package set / Publish npm package set)$'
     permissions:
       actions: read
       checks: read

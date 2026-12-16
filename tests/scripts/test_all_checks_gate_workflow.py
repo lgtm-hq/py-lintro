@@ -75,8 +75,11 @@ def test_gate_uses_repaired_released_graph_without_bypasses() -> None:
         "contents": "read",
         "statuses": "read",
     }
-    # No ignore-checks, allow-empty, audit override, or shortened quiet period.
-    assert job["with"] == {"timeout-minutes": 180}
+    # No allow-empty, audit override, or shortened quiet period. The only
+    # ignore-checks entry is the tag publisher (#3787), pinned in
+    # test_all_checks_gate_ignore_checks.py.
+    assert set(job["with"]) == {"timeout-minutes", "ignore-checks"}
+    assert job["with"]["timeout-minutes"] == 180
     assert "if" not in job
     assert "secrets" not in job
     assert "continue-on-error" not in job
