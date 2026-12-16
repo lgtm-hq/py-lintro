@@ -1,7 +1,7 @@
 {
   "name": "@lgtm-hq/lintro",
   "version": "0.0.0-dev",
-  "description": "A unified CLI for code formatting, linting, and quality assurance. Ships self-contained platform binaries — no Python required.",
+  "description": "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server. Ships self-contained platform binaries — no Python required.",
   "keywords": [
     "lint",
     "linter",
@@ -10,7 +10,12 @@
     "black",
     "mypy",
     "prettier",
-    "cli"
+    "cli",
+    "ai",
+    "code-review",
+    "ai-code-review",
+    "mcp",
+    "llm"
   ],
   "homepage": "https://github.com/lgtm-hq/py-lintro#readme",
   "bugs": {
