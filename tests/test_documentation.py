@@ -235,6 +235,7 @@ def test_internal_doc_links() -> None:
     """Test that internal documentation links are valid."""
     doc_files = [
         "README.md",
+        "docs/README.md",
         "docs/getting-started.md",
         "docs/contributing.md",
         "docs/docker.md",

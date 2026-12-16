@@ -38,6 +38,7 @@ from lintro.tools.core.incomplete_run import (
     tool_message_excerpt,
 )
 from lintro.tools.pylint.completeness import incomplete_reason, unreadable_paths
+from lintro.utils.duplicate_code import resolve_duplicate_code_baseline
 from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
@@ -337,10 +338,8 @@ class PylintPlugin(BaseToolPlugin):
             include: Path prefixes the run is scoped to. Only discovered files
                 under one of them are analysed; everything else is dropped
                 before pylint is invoked. Unset means every discovered file.
-            **kwargs: Other tool options (e.g. ``timeout``). Keys owned by the
-                duplicate-code gate (``duplicate_code_baseline``) are accepted
-                and ignored here: they configure
-                ``lintro/utils/duplicate_code.py``, not the pylint command.
+            **kwargs: Other options, including ``timeout`` and the optional
+                ``duplicate_code_baseline`` that selects serial execution.
         """
         options: dict[str, Any] = {
             "disable": disable,
@@ -394,6 +393,12 @@ class PylintPlugin(BaseToolPlugin):
         enable = _format_message_list(self.options.get("enable"))
         if enable:
             cmd.append(f"--enable={enable}")
+
+        # The gate judges this report without rerunning pylint. Keep its
+        # cross-file comparison independent of worker assignment (#2368).
+        # Put the flag last so it wins over earlier flags and the rcfile.
+        if resolve_duplicate_code_baseline(config=self.options) is not None:
+            cmd.append("--jobs=1")
 
         cmd.extend(files)
         return cmd

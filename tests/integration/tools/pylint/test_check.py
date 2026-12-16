@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from assertpy import assert_that
 
@@ -48,6 +49,39 @@ def test_check_reports_exactly_one_duplicate_code_issue(
     assert_that(issue.message).starts_with("Similar lines in 2 files")
     assert_that(issue.message).contains("==first:", "==second:")
     assert_that(issue.message).contains("for index, entry in enumerate(records):")
+
+
+def test_gate_reports_the_same_clone_despite_jobs_overrides(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    duplicate_code_project: str,
+) -> None:
+    """The gate's final jobs flag wins even over an invalid worker count.
+
+    Args:
+        get_plugin: Fixture factory for fresh plugins.
+        duplicate_code_project: Staged sample with one known clone set.
+    """
+    plugin = get_plugin("pylint")
+    plugin.set_options(duplicate_code_baseline=0)
+    prefix = plugin._get_executable_command("pylint")
+    reports = []
+    # A parallel run can find the same clone by chance. Pylint rejects -1
+    # outright if the gate ever stops overriding the earlier CLI flag.
+    for jobs in (-1, 2):
+        with patch.object(
+            plugin,
+            "_get_executable_command",
+            return_value=[*prefix, f"--jobs={jobs}"],
+        ):
+            result = plugin.check([duplicate_code_project], {})
+        assert_that(result.findings_complete).described_as(str(result.output)).is_true()
+        clones = {
+            issue.message for issue in result.issues if issue.get_code() == "R0801"
+        }
+        assert_that(clones).is_length(1)
+        reports.append(clones)
+
+    assert_that(reports[0]).is_equal_to(reports[1])
 
 
 def test_check_passes_on_a_project_without_clones(

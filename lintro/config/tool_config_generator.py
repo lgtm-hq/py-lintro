@@ -277,11 +277,16 @@ def has_native_config(tool_name: str) -> bool:
     Returns:
         bool: True if a native config file exists.
     """
+    return find_native_config(tool_name) is not None
+
+
+def find_native_config(tool_name: str) -> Path | None:
+    """Return the native file that precludes fallback generation."""
     tool_lower = tool_name.lower()
     patterns = NATIVE_CONFIG_PATTERNS.get(tool_lower, [])
 
     if not patterns:
-        return False
+        return None
 
     # Search from current directory upward
     current = Path.cwd().resolve()
@@ -306,7 +311,7 @@ def has_native_config(tool_name: str) -> bool:
                 logger.debug(
                     f"Found native config for {tool_name}: {config_path}",
                 )
-                return True
+                return config_path
 
         # Move up one directory
         parent = current.parent
@@ -315,7 +320,7 @@ def has_native_config(tool_name: str) -> bool:
             break
         current = parent
 
-    return False
+    return None
 
 
 def generate_defaults_config(

@@ -5,6 +5,7 @@ from typing import IO, Any
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, Node, SequenceNode
+from yaml.tokens import AnchorToken, TagToken
 
 
 class _SafeLoader(yaml.SafeLoader):
@@ -58,6 +59,19 @@ class _SafeLoader(yaml.SafeLoader):
 
         if merged:
             node.value = [*merged, *node.value]
+
+
+def has_anchors_or_tags(text: str) -> bool:
+    """Detect YAML properties that can move insertion points or share edits."""
+    return any(
+        isinstance(token, (AnchorToken, TagToken))
+        for token in yaml.scan(text, Loader=_SafeLoader)
+    )
+
+
+def safe_compose(text: str) -> Node | None:
+    """Return the document's syntax tree with source marks for surgical edits."""
+    return yaml.compose(text, Loader=_SafeLoader)
 
 
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:

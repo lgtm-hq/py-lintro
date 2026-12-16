@@ -1,6 +1,6 @@
 {
   "name": "py-lintro",
-  "description": "A comprehensive CLI tool that unifies various code formatting, linting, and quality assurance tools under a single command-line interface.",
+  "description": "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server.",
   "keywords": [],
   "homepage": "https://github.com/lgtm-hq/py-lintro#readme",
   "bugs": {

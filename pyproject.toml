@@ -8,8 +8,8 @@ backend-path = ["."]
 
 [project]
 name = "lintro"
-version = "0.189.0"
-description = "A unified CLI tool for code formatting, linting, and quality assurance"
+version = "0.190.0"
+description = "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server"
 keywords = [
   "linting",
   "formatting",
@@ -19,6 +19,11 @@ keywords = [
   "javascript",
   "yaml",
   "docker",
+  "ai",
+  "code-review",
+  "ai-code-review",
+  "mcp",
+  "llm",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -46,6 +51,7 @@ dependencies = [
   "pyyaml>=6.0",
   "rich>=14.2.0",
   "tabulate>=0.9.0",
+  "tomlkit>=0.13.3",
   "httpx>=0.28.1",
   "defusedxml>=0.7.1",
   "identify>=2.6.19",
@@ -94,7 +100,7 @@ lintro = "lintro.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lgtm-hq/py-lintro"
-Documentation = "https://github.com/lgtm-hq/py-lintro/docs"
+Documentation = "https://lgtm-hq.github.io/py-lintro/"
 Source = "https://github.com/lgtm-hq/py-lintro"
 
 [project.entry-points."lintro.plugins"]
@@ -140,7 +146,6 @@ dev = [
   "types-PyYAML>=6.0.12.20250915",
   "types-tabulate>=0.9.0.20241207",
   "types-defusedxml>=0.7.0.20250822",
-  "tomlkit>=0.13.3",
   "click-man>=0.5.1",
   # Kept in the default dev group (not just the optional `mcp` extra) so the
   # MCP server tests really execute in CI, which syncs `--extra full` plus the
@@ -451,9 +456,7 @@ ignore_vulns = [
 # asserts this value is `<=` the ceiling recorded there, so leaving the ceiling
 # behind would silently allow the baseline to climb back. #2311 drove the count
 # to 0, so the gate is now zero-tolerance: any new clone set in the per-tool
-# packages fails the run. The live guard stays `<=` so a pylint/astroid build
-# that reports a phantom finding is the only way this can move, and the fix is
-# to delete the duplication. See lintro/utils/duplicate_code.py.
+# packages fails the run. See lintro/utils/duplicate_code.py.
 [tool.lintro.pylint]
 include = [
   "lintro/tools/actionlint",
@@ -1097,16 +1100,10 @@ ignore_imports = [
   "lintro.models.core.tool_result -> lintro.parsers.base_issue",    # owned by #2332
 ]
 
-# pylint (#2292). Only the duplicate-code (R0801) checker is enabled: every
-# other pylint check either duplicates ruff/mypy or contradicts this repo's
-# style, so `disable = ["all"]` keeps the tool to the one job lintro has no
-# other checker for. `jobs = 1` runs serially: pylint's parallel mode pickles
-# its state with dill, and dill 0.4.1 reads `code.co_lnotab`, which Python 3.15
-# removed, so `jobs = 0` crashes the run there. Move back to `jobs = 0` (all
-# cores; the similarity checker implements pylint's map/reduce protocol) once
-# dill supports 3.15. pylint is not enabled in
-# `.lintro-config.yaml` yet — that lands with the baseline in #2293, where
-# the intended paths are `lintro` and `tests`.
+# Run only duplicate-code (R0801) on the packages listed in [tool.lintro.pylint].
+# Keep one worker even after dill supports Python 3.15 (#3625). The clone sets
+# must be independent of how a runner partitions files across workers (#2368).
+# This setting covers direct pylint runs. Lintro also pins the gate invocation.
 [tool.pylint.main]
 disable = ["all"]
 enable = ["duplicate-code"]
