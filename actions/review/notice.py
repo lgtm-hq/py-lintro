@@ -649,6 +649,7 @@ def publish(
     target: Target,
     body: str,
     author: str | None,
+    hint: str = "",
 ) -> tuple[str, str]:
     """Make this attempt's notice the only current one.
 
@@ -660,12 +661,21 @@ def publish(
         target: Pull request and attempt, already verified.
         body: Rendered notice.
         author: Verified REST login of the token, if known.
+        hint: ``notice-author``. Without a verified login it is checked for
+            a newer notice or delivery before posting: evidence that stops a
+            post, never authority to delete.
 
     Returns:
         ``comment-status`` and the notice URL.
     """
     current = attempt_key(target.attempt_id)
     opening = prefix(target.attempt_id).splitlines()
+    if not author and _LOGIN_RE.fullmatch(hint):
+        hinted = list_owned(api, target, hint)
+        if hinted is None:
+            return "failed", ""
+        if _overtaken(hinted, current):
+            return "superseded", ""
     if author:
         owned = list_owned(api, target, author)
         if owned is None:
@@ -688,14 +698,17 @@ def publish(
     if not isinstance(login, str) or not login or login != (author or login):
         return "unsettled", link
     outcome = _after_create(api, target, login, int(data["id"]))
-    return outcome, link if outcome == "posted" else ""
+    # An unsettled cleanup keeps the live notice's URL: it is the evidence a
+    # later finalizer needs to verify the posting account.
+    return outcome, link if outcome in {"posted", "unsettled"} else ""
 
 
 def settle(api: GitHub, target: Target, author: str | None) -> str:
     """Finish the cleanup around this attempt's existing notice.
 
     A newer attempt's notice or board is recognised first, so a notice that
-    a newer attempt already retired is ``superseded``, not unsettled.
+    a newer attempt already retired is ``superseded``, not unsettled. A
+    board this attempt delivered turns the retry into a full clear.
 
     Args:
         api: Client.
@@ -714,6 +727,10 @@ def settle(api: GitHub, target: Target, author: str | None) -> str:
     if _overtaken(owned, current):
         outcome = retire(api, target, owned.notices, keep=None)
         return "superseded" if outcome in {"settled", "superseded"} else outcome
+    if _delivered_here(owned, current):
+        # This attempt delivered its board after all: no failure notice of
+        # this attempt or an older one may stay beside it.
+        return clear(api, target, author)
     opening = prefix(target.attempt_id).splitlines()
     mine = [n for n in owned.notices if n.body.splitlines()[:2] == opening]
     if not mine:
@@ -1110,7 +1127,8 @@ def _write(
         part for part in (verdict.guidance, _retry(run_link(env))) if part
     )
     body = render(target=target, detail=verdict.detail, guidance=guidance)
-    return publish(api, target, body, author)
+    hint = env.get("INPUT_NOTICE_AUTHOR", "").strip()
+    return publish(api, target, body, author, hint)
 
 
 def report(env: Mapping[str, str]) -> int:
@@ -1206,7 +1224,8 @@ def _finalize_write(
         f" step started. {_retry(run_link(env))}"
     )
     body = render(target=target, detail=detail, guidance=guidance)
-    return publish(api, target, body, author)
+    hint = env.get("INPUT_NOTICE_AUTHOR", "").strip()
+    return publish(api, target, body, author, hint)
 
 
 def _finalize_inputs(env: Mapping[str, str]) -> tuple[str, Target | None, str, str]:

@@ -236,3 +236,61 @@ def test_spawn_never_logs_its_arguments(
     assert_that(printed).contains("Running echo.")
     assert_that(printed).does_not_contain(secret)
     assert_that(json.dumps(printed)).does_not_contain(secret)
+
+
+def test_settle_after_own_delivery_clears_the_notice(
+    box: Sandbox,
+    api: FakeGitHub,
+) -> None:
+    """A retried cleanup never keeps a failure beside this attempt's own board."""
+    api.add_comment(_board("4242:1"))
+    api.add_comment(_notice("4242:1", "this attempt"))
+    api.add_comment(_notice("4000:1", "older run"))
+    outputs, code = _finalize(box, api, "failure", **{"comment-status": "unsettled"})
+    assert_that((code, outputs["comment-status"])).is_equal_to((0, "not-owed"))
+    assert_that(api.notices()).is_empty()
+
+
+def test_unsettled_publish_keeps_the_author_evidence(
+    box: Sandbox,
+    api: FakeGitHub,
+) -> None:
+    """The live notice's URL survives a refused cleanup and verifies the author."""
+    readme = (box.action_repo / "actions" / "review" / "README.md").read_text()
+    assert_that(readme).contains("comment-url: ${{ steps.review.outputs.comment-url }}")
+    api.viewer = None
+    stale = api.add_comment(_notice("4000:1", "older run"))
+    box.scenario["lintro"] = "crash"
+    box.write_scenario()
+    api.reject_deletes = 503
+    run = run_action(box, default_inputs(api))
+    assert_that(run.outputs).contains_entry({"comment-status": "unsettled"})
+    assert_that(run.outputs["comment-url"]).contains("#issuecomment-")
+    api.reject_deletes = None
+    outputs, code = _finalize(
+        box,
+        api,
+        "failure",
+        **{
+            "comment-status": run.outputs["comment-status"],
+            "comment-url": run.outputs["comment-url"],
+        },
+    )
+    assert_that((code, outputs["comment-status"])).is_equal_to((0, "reconciled"))
+    assert_that([c["id"] for c in api.notices()]).does_not_contain(stale)
+    assert_that(api.notices()).is_length(1)
+
+
+def test_viewerless_publish_checks_the_hinted_account_first(
+    box: Sandbox,
+    api: FakeGitHub,
+) -> None:
+    """Without a verified login, a newer notice seen via the hint stops the POST."""
+    api.viewer = None
+    newer = api.add_comment(_notice("4242:2", "newer attempt"))
+    box.scenario["lintro"] = "crash"
+    box.write_scenario()
+    run = run_action(box, {**default_inputs(api), "notice-author": POSTER})
+    assert_that(run.outputs).contains_entry({"comment-status": "superseded"})
+    assert_that(_posts(api)).is_empty()
+    assert_that([c["id"] for c in api.notices()]).is_equal_to([newer])

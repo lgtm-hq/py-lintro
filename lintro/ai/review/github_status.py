@@ -269,8 +269,14 @@ def post_attempt_notice(
         attempt.notice_author = login
     if login and reporter.last_comment_author == login:
         latest = owned_notices(reporter=reporter, author=login) or []
-        if any(is_newer(text, current) for _, text in latest):
-            # A newer attempt reported while this one was writing: it wins.
+        overtaken = any(is_newer(text, current) for _, text in latest)
+        if overtaken or newer_delivery(
+            reporter=reporter,
+            author=login,
+            current=current,
+        ):
+            # A newer attempt reported or delivered while this one was
+            # writing, possibly unseen before the write: it wins.
             reporter.delete_issue_comment(comment_id=outcome.comment_id)
             return False
         retire_notices(

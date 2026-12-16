@@ -163,19 +163,21 @@ def newer_delivery(
         current: This attempt's key.
 
     Returns:
-        True when the account's board names a later attempt than *current*.
+        True when the newest stamp on any of the account's boards names a
+        later attempt than *current*.
     """
     if not author or current is None:
         return False
-    found = reporter.lookup_issue_comments(
+    boards: list[tuple[int, str]] = []
+    reporter.lookup_issue_comments(
         markers=(STICKY_MARKER,),
         anchored=(STICKY_MARKER,),
         author=author,
         strict=False,
+        all_matches=boards,
     )
-    sticky = (found or {}).get(STICKY_MARKER)
-    key = delivered_key(sticky[1]) if sticky else None
-    return key is not None and key > current
+    stamps = [key for _, body in boards if (key := delivered_key(body)) is not None]
+    return bool(stamps) and max(stamps) > current
 
 
 def notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:

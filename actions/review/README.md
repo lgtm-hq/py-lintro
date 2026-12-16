@@ -27,6 +27,7 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     outputs:
       comment-status: ${{ steps.review.outputs.comment-status }}
+      comment-url: ${{ steps.review.outputs.comment-url }}
     steps:
       # Mint the posting token in a step with id `app`. No checkout, or a
       # checkout of github.workflow_sha only. No step before this one runs
@@ -65,8 +66,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
 ```
-
-The review job must also export `comment-url: ${{ steps.review.outputs.comment-url }}`.
 
 Provider credentials come only from the step's `env`, under the lane's
 `credential_secret` name from

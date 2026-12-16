@@ -102,3 +102,23 @@ def test_delivered_board_carries_its_attempt(
     stamp = "<!-- lintro-ai-review-delivered: 314:2 -->"
     assert_that(boards).is_length(1)
     assert_that(boards[0].rstrip().endswith(stamp)).is_equal_to(stamped)
+
+
+def _board(attempt: str) -> dict[str, object]:
+    return {
+        "body": f"{STICKY_MARKER}\nboard\n\n<!-- lintro-ai-review-delivered: {attempt} -->",
+        "user": {"login": BOT_LOGIN},
+    }
+
+
+@pytest.mark.parametrize("case", ["auth", "auth-refused"])
+def test_failure_never_sits_beside_a_newer_delivery(tmp_path: Path, case: str) -> None:
+    """The newest stamp of every owned board counts, before and after the write.
+
+    ``auth`` lists an older board first; ``auth-refused`` has no viewer and no
+    hint, so only the author returned by the write can find the newer board.
+    """
+    store = tmp_path / "comments"
+    _seed(store, _board("314:1"), _board("314:3"))
+    _invoke(tmp_path, case=case)
+    assert_that(_texts(store)).is_empty()
