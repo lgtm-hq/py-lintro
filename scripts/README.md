@@ -229,6 +229,45 @@ Scripts for GitHub Actions workflows and continuous integration.
 | `pinned-digest-needs-tag.py`                   | Exit 0 when a GHCR digest still lacks a `pinned-*` tag; `latest` is not durable                                                                                                | `DIGEST=sha256:<hex> python3 scripts/ci/pinned-digest-needs-tag.py`                                                        |
 | `maintenance/sweep-tools-candidate-tags.py`    | Delete closed-unmerged or 14-day-old unreferenced tools candidate versions                                                                                                     | `python3 scripts/ci/maintenance/sweep-tools-candidate-tags.py`                                                             |
 
+#### CI efficiency metrics (`ci/metrics/`)
+
+`collect_ci_metrics.py` runs daily at 03:37 UTC. It reports the previous complete UTC
+day by run creation time. The `ci-metrics` artifact contains `metrics.json`,
+`metrics.md` (also the job summary) and `history.csv`. Each upload lasts 90 days. The
+CSV carries a rolling year plus the 4–5 September 2026 baseline. Repeating a window
+replaces its rows. Dates use an exclusive end.
+
+Dispatch **Reporting - CI Efficiency** on the default branch to backfill. The first
+dispatch starts the two-day baseline. At 500 calls or ten remaining API requests, the
+collector saves selected run and job fields and signature counts in
+`baseline_checkpoint` in the JSON report. Subsequent runs resume without downloading
+completed pages or logs again. Only the complete baseline enters the CSV.
+
+The daily report takes priority. After the baseline, the collector refreshes
+`unfinished_days` until queued and in-progress runs finish, then fills gaps from
+`next_backfill` within the rolling year. The same request budget applies between days.
+To refresh a later rerun of an already completed workflow, dispatch with `days` (1–365)
+covering the original run creation date.
+
+- `actions_api.py` pages Actions data through `gh api`, splitting busy windows at the
+  search limit. It restores the default branch's last successful report and samples the
+  newest available `lint-timings` artifact for a run in the daily window. If that
+  optional request fails, publication continues without the sample.
+- `workflow_stats.py` computes medians, nearest-rank p90s and the fraction of runs with
+  more than one attempt. The CSV and JSON group runs by workflow ID. Duration covers the
+  final attempt only. Queue time runs from creation to start, including earlier attempts
+  on reruns. These run metrics do not measure PR open-to-merge time or first-attempt
+  gate success.
+- Only failed or timed-out runs incur job lookups. Each unsuccessful job counts once per
+  matching signature. Timeouts take precedence over shutdowns. Dogfood lint failures at
+  11–20 minutes are estimated kills, and finishes within ten seconds of the 30, 45 or 55
+  minute ceilings are estimated hangs. Expired logs appear under `missing_logs`. Counts
+  that depend on log text are lower bounds.
+
+To run locally with an authenticated GitHub CLI, set `GITHUB_REPOSITORY` to
+`owner/repo`, set `DEFAULT_BRANCH` and run
+`uv run python -m scripts.ci.metrics.collect_ci_metrics --days 1`.
+
 #### Documentation Site Scripts (`ci/site/`)
 
 Scripts for building, testing, and deploying the Astro documentation site at
