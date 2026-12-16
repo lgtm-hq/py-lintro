@@ -65,7 +65,7 @@ reference as well.
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"],
       "matchStrings": [
-        "uses: +lgtm-hq/py-lintro/actions/(?<depName>commit-message|review|check)@(?<currentDigest>[a-f0-9]{40}) +# +(?<currentValue>actions-v2\\.[0-9]+\\.[0-9]+)(?:\\s|$)"
+        "uses: +lgtm-hq/py-lintro/actions/(?<depName>commit-message|review|review/finalize|check)@(?<currentDigest>[a-f0-9]{40}) +# +(?<currentValue>actions-v2\\.[0-9]+\\.[0-9]+)(?:\\s|$)"
       ],
       "packageNameTemplate": "lgtm-hq/py-lintro",
       "datasourceTemplate": "github-tags",
@@ -77,14 +77,14 @@ reference as well.
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["lgtm-hq/py-lintro"],
       "matchJsonata": [
-        "$substringBefore(replaceString, '@') in ['lgtm-hq/py-lintro/actions/commit-message', 'lgtm-hq/py-lintro/actions/review', 'lgtm-hq/py-lintro/actions/check']"
+        "$substringBefore(replaceString, '@') in ['lgtm-hq/py-lintro/actions/commit-message', 'lgtm-hq/py-lintro/actions/review', 'lgtm-hq/py-lintro/actions/review/finalize', 'lgtm-hq/py-lintro/actions/check']"
       ],
       "enabled": false
     },
     {
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["lgtm-hq/py-lintro"],
-      "matchDepNames": ["commit-message", "review", "check"],
+      "matchDepNames": ["commit-message", "review", "review/finalize", "check"],
       "groupName": "Lintro actions"
     }
   ]

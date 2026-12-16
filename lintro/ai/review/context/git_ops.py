@@ -199,12 +199,26 @@ def _run_gh(*, args: list[str]) -> subprocess.CompletedProcess[str]:
             f"gh {' '.join(args)} failed: {stderr}",
             code=(
                 ReviewContextErrorCode.GH_DIFF_SIZE_REFUSED
-                if args[:2] == ["pr", "diff"] and _is_diff_size_refusal(stderr)
+                if _renders_diff(args) and _is_diff_size_refusal(stderr)
                 else ReviewContextErrorCode.GH_COMMAND_FAILED
             ),
         )
 
     return result
+
+
+def _renders_diff(args: list[str]) -> bool:
+    """Return whether a ``gh`` call renders a pull request diff.
+
+    Args:
+        args: ``gh`` command arguments.
+
+    Returns:
+        True for ``gh pr diff`` and for the commit-bound compare call.
+    """
+    return args[:2] == ["pr", "diff"] or (
+        args[:1] == ["api"] and "/compare/" in (args[-1] if args else "")
+    )
 
 
 def _is_diff_size_refusal(message: str) -> bool:

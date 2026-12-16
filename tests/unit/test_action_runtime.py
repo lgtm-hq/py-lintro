@@ -183,10 +183,10 @@ def test_action_flags(monkeypatch: pytest.MonkeyPatch, pins: dict[str, str]) -> 
 
 @pytest.fixture
 def consumer() -> str:
-    """A consumer workflow with all three pins at the same release."""
+    """A consumer workflow with every action pinned at the same release."""
     return "\n".join(
         f"  - uses: lgtm-hq/py-lintro/actions/{name}@{'a' * 40} # actions-v2.0.0"
-        for name in ("commit-message", "review", "check")
+        for name in ("commit-message", "review", "review/finalize", "check")
     )
 
 
@@ -197,7 +197,7 @@ def test_renovate_consumer(consumer: str) -> None:
     manager = config["customManagers"][0]
     native, rule = config["packageRules"]
     assert_that(native["matchJsonata"][0]).contains("$substringBefore(replaceString")
-    for action in ("commit-message", "review", "check"):
+    for action in ("commit-message", "review", "review/finalize", "check"):
         assert_that(native["matchJsonata"][0]).contains(
             f"'{manager['packageNameTemplate']}/actions/{action}'",
         )
@@ -220,4 +220,4 @@ def test_renovate_consumer(consumer: str) -> None:
         .replace(m["currentValue"], eligible[0]),
         consumer,
     )
-    assert_that(updated.count("b" * 40 + " # actions-v2.0.1")).is_equal_to(3)
+    assert_that(updated.count("b" * 40 + " # actions-v2.0.1")).is_equal_to(4)

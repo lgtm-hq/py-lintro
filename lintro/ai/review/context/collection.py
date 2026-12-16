@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
+from lintro.ai.integrations import expected_head
 from lintro.ai.review.agent_config_paths import agent_config_changes
 from lintro.ai.review.context.diff_parse import (
     parse_changed_files,
@@ -458,6 +459,24 @@ def _collect_pr_context(
                 f"Failed to load pull request metadata for #{pr_number}: {exc}",
                 code=exc.code,
             ) from exc
+
+    bound_head = expected_head.expected()
+    if bound_head is not None and head_ref != bound_head:
+        with known_review_head(head_ref):
+            raise ReviewContextError(
+                f"Pull request #{pr_number} head is {head_ref[:12]}, not the"
+                f" expected {bound_head[:12]}; a newer run reviews the new head.",
+                code=ReviewContextErrorCode.PR_HEAD_MOVED,
+            )
+    if bound_head is not None and repo is not None:
+        # Bound to the verified commits, not the mutable PR number (#3663):
+        # the same three-dot range ``gh pr diff`` renders.
+        diff_args = [
+            "api",
+            "-H",
+            "Accept: application/vnd.github.diff",
+            f"repos/{repo}/compare/{base_ref}...{head_ref}",
+        ]
 
     with known_review_head(head_ref):
         try:

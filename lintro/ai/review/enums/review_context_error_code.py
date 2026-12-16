@@ -31,3 +31,4 @@ class ReviewContextErrorCode(StrEnum):
     PR_HEAD_UNMASKED = "pr-head-unmasked"
     PR_HEAD_UNISOLATED = "pr-head-unisolated"
     PR_WORKSPACE_UNSAFE = "pr-workspace-unsafe"
+    PR_HEAD_MOVED = "pr-head-moved"

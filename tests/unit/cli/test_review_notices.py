@@ -18,7 +18,7 @@ from assertpy import assert_that
 from lintro.ai.integrations.github_pr import GitHubPRReporter
 from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER
 from lintro.ai.review.github_status import post_attempt_notice
-from lintro.ai.review.lifecycle.comments import clear_failure_notice
+from lintro.ai.review.lifecycle.notices import retire_notices
 from tests.unit.cli.review_attempt_github import BOT_LOGIN, fake_github
 from tests.unit.cli.test_review_attempt import _invoke
 
@@ -106,7 +106,7 @@ def test_interleaved_creates_keep_newest(tmp_path: Path) -> None:
             with (
                 patch("urllib.request.urlopen", second),
                 patch(
-                    "lintro.ai.review.github_status.clear_failure_notice",
+                    "lintro.ai.review.github_status.retire_notices",
                     side_effect=lambda **args: pending.append(args),
                 ),
             ):
@@ -116,7 +116,7 @@ def test_interleaved_creates_keep_newest(tmp_path: Path) -> None:
     with patch("urllib.request.urlopen", interleave):
         assert_that(_fallback()).is_true()
         for cleanup in pending:
-            clear_failure_notice(**cleanup)
+            retire_notices(**cleanup)
     assert_that([item["id"] for item in json.loads(path.read_text())]).is_equal_to([99])
 
 

@@ -45,11 +45,13 @@ from lintro.ai.providers.cli_contracts import CliContract, flag_named_in
 from lintro.ai.transcript import cli_transcript
 
 __all__ = [
+    "GITHUB_TOKEN_VARIABLES",
     "PROBE_TIMEOUT",
     "UNKNOWN_OPTION_PATTERNS",
     "CliTransport",
     "OptionalArg",
     "flag_named_in",
+    "provider_env",
 ]
 
 
@@ -86,6 +88,34 @@ def _decode(raw: bytes | None) -> str:
     if not raw:
         return ""
     return raw.decode("utf-8", errors="replace")
+
+
+#: GitHub credentials lintro holds for ``gh`` and ``--post``. The agent CLI
+#: reads the pull request as data and never needs them (#3663).
+GITHUB_TOKEN_VARIABLES: tuple[str, ...] = (
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
+
+
+def provider_env(extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Build the agent CLI's environment without any GitHub token.
+
+    Args:
+        extra_env: Variables set on the child only, over a copy of this
+            process's environment (#2549).
+
+    Returns:
+        The child environment.
+    """
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    for name in GITHUB_TOKEN_VARIABLES:
+        env.pop(name, None)
+    return env
 
 
 class CliTransport(ABC):
@@ -360,9 +390,7 @@ class CliTransport(ABC):
         # Windows runs a batch argv0 through cmd.exe even without a shell, so
         # this is refused before anything is spawned (#3494).
         refuse_unsafe_batch_argv(cmd, binary_name=self._binary_name)
-        env = os.environ.copy()
-        if extra_env:
-            env.update(extra_env)
+        env = provider_env(extra_env)
 
         logger.debug(
             f"{self._binary_name} CLI: cmd={' '.join(cmd[:4])}..., "

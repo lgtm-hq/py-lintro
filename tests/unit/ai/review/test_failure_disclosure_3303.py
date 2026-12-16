@@ -370,7 +370,11 @@ def test_posting_reuses_one_paginated_listing(
     sample_review_result: ReviewResult,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """451 comments cost five listing requests, including notice cleanup."""
+    """The board lookup stops at its page; the owned-notice listing reads all five.
+
+    Notice cleanup lists only the posting account's comments (#3663), so it
+    is a listing of its own after the one-page board lookup.
+    """
     import json
     from io import BytesIO
 
@@ -391,9 +395,9 @@ def test_posting_reuses_one_paginated_listing(
         requests.append(str(req.full_url))
         if listing == "late-failure" and len(requests) == 2:
             raise URLError("cleanup listing unavailable")
-        start = (len(requests) - 1) * 100
+        start = 0 if len(requests) == 1 else (len(requests) - 2) * 100
         page: list[dict[str, object]] = [
-            {"id": key, "body": body}
+            {"id": key, "body": body, "user": {"login": "lintro-review[bot]"}}
             for key, body in list(reporter.comments.items())[start : start + 100]
         ]
         if listing == "malformed":
@@ -417,7 +421,7 @@ def test_posting_reuses_one_paginated_listing(
             prior_state=advance_review_state(request=request),
         )
     assert_that(posted).is_true()
-    assert_that(requests).is_length(2 if listing == "late-failure" else 5)
+    assert_that(requests).is_length(2 if listing == "late-failure" else 6)
     assert_that(reporter.comments).is_length(
         450 if notice and listing != "late-failure" else 451,
     )

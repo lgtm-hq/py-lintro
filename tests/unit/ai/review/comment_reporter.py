@@ -66,6 +66,26 @@ class CommentReporter(GitHubPRReporter):
                     found.setdefault(marker, (comment_id, body))
         return found
 
+    def graphql_request(
+        self,
+        *,
+        query: str,
+        variables: dict[str, object],
+    ) -> dict[str, object] | None:
+        """Name the posting account, which wrote every stored comment.
+
+        Args:
+            query: GraphQL query (only the viewer lookup is answered).
+            variables: Unused query variables.
+
+        Returns:
+            The viewer, as GitHub answers for an App token.
+        """
+        del variables
+        if "viewer" not in query:
+            return None
+        return {"viewer": {"__typename": "Bot", "login": "lintro-review"}}
+
     def post_issue_comment(self, body: str) -> bool:
         """Create a comment.
 
@@ -77,6 +97,21 @@ class CommentReporter(GitHubPRReporter):
         """
         self.comments[max(self.comments, default=0) + 1] = body
         return True
+
+    def create_issue_comment(self, *, body: str) -> int | None:
+        """Create a comment and answer with its id and author, as GitHub does.
+
+        Args:
+            body: Comment body.
+
+        Returns:
+            The new comment id.
+        """
+        key = max(self.comments, default=0) + 1
+        self.comments[key] = body
+        self.last_create_status = 201
+        self.last_comment_author = "lintro-review[bot]"
+        return key
 
     def update_issue_comment_status(self, *, comment_id: int, body: str) -> int | None:
         """Replace an existing comment.

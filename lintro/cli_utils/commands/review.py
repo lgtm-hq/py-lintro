@@ -42,6 +42,7 @@ from lintro.ai.exceptions import (
     AIError,
     AIProviderRequiredError,
 )
+from lintro.ai.integrations import expected_head
 from lintro.ai.paths import resolve_workspace_root
 from lintro.ai.provider_blocks import format_invalid_ai_config
 from lintro.ai.provider_enum import (
@@ -157,6 +158,7 @@ class ReviewCommandOptions:
         uncommitted: Whether ``--uncommitted`` was passed.
         pr: ``--pr`` value, or None.
         repo: ``--repo`` value, or None.
+        expect_head_sha: ``--expect-head-sha`` value, or None (#3663).
         allow_unisolated_cli: Whether ``--allow-unisolated-cli`` was passed
             (#3759). Deliberately not a config key: a pull request can change
             the config, never the command line.
@@ -192,6 +194,7 @@ class ReviewCommandOptions:
     uncommitted: bool = False
     pr: int | None = None
     repo: str | None = None
+    expect_head_sha: str | None = None
     allow_unisolated_cli: bool = False
     depth: int | None = None
     strictness: str | None = None
@@ -338,7 +341,13 @@ def _fail_review_command(
     attempt = current_attempt.get()
     if attempt:
         attempt.failure(error=exc, provider=provider_label)
-    if post and resolved_pr is not None and effective_repo:
+    # A moved head belongs to a newer run, which owns the pull request's
+    # comments (#3663): nothing is written for this one.
+    head_moved = (
+        isinstance(exc, ReviewContextError)
+        and exc.code == ReviewContextErrorCode.PR_HEAD_MOVED
+    )
+    if post and resolved_pr is not None and effective_repo and not head_moved:
         from lintro.ai.review.github import post_review_error_to_github
 
         try:
@@ -546,6 +555,16 @@ def _advisory_provider_error(
     "--repo",
     default=None,
     help="GitHub repository (owner/name) when using --pr.",
+)
+@click.option(
+    "--expect-head-sha",
+    default=None,
+    metavar="SHA",
+    help=(
+        "With --pr: review only while the pull request head is this commit. "
+        "A different head at collection, or before any GitHub write, ends "
+        "the review without posting (pr-head-moved)."
+    ),
 )
 @click.option(
     "--allow-unisolated-cli",
@@ -767,12 +786,22 @@ def review_command(**click_options: Any) -> None:
             command has one typed argument instead of twenty-five positional
             ones (#2313 pattern); the decorators above remain the single
             source of truth for names and defaults.
+
+    Raises:
+        click.UsageError: When ``--expect-head-sha`` lacks ``--pr`` or is not
+            a full commit SHA.
     """
     options = ReviewCommandOptions(**click_options)
-    if options.result_file is None:
-        _review(options=options)
-        return
-    _record_review(options=options, path=options.result_file)
+    head = options.expect_head_sha
+    if head is not None and (options.pr is None or not expected_head.is_valid(head)):
+        raise click.UsageError(
+            "--expect-head-sha needs --pr and a full lowercase commit SHA.",
+        )
+    with expected_head.bound(head):
+        if options.result_file is None:
+            _review(options=options)
+            return
+        _record_review(options=options, path=options.result_file)
 
 
 def _record_review(*, options: ReviewCommandOptions, path: Path) -> None:

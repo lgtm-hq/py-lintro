@@ -10,7 +10,6 @@ comment from another actor is handled identically whichever one runs.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 
 from loguru import logger
@@ -27,11 +26,23 @@ from lintro.ai.review.github_errors import (
 )
 from lintro.ai.review.github_notes import format_convergence_banner
 from lintro.ai.review.lifecycle.comments import (
-    clear_failure_notice,
     load_sticky_comment,
     upsert_comment,
 )
 from lintro.ai.review.lifecycle.decision import ExistingComment
+from lintro.ai.review.lifecycle.notices import (
+    attempt_key,
+    clear_owned_notices,
+    current_attempt_id,
+    is_newer,
+    newer_delivery,
+    notice_attempt,
+    notice_author,
+    owned_notices,
+    retire_notices,
+    stamp_delivery,
+    verified_author,
+)
 from lintro.ai.review.lifecycle.state import resolve_prior_state
 from lintro.ai.review.models.convergence_decision import ConvergenceDecision
 from lintro.ai.review.models.review_metadata import ReviewMetadata
@@ -93,19 +104,13 @@ def post_review_error_to_github(
                 metadata=metadata,
             ),
         )
-    notices: list[tuple[int, str]] = []
-    comments = gh_reporter.lookup_issue_comments(
-        markers=(STICKY_MARKER, FAILURE_NOTICE_MARKER),
-        anchored=(FAILURE_NOTICE_MARKER,),
-        all_matches=notices,
-    )
+    comments = gh_reporter.lookup_issue_comments(markers=(STICKY_MARKER,))
     if comments is None:
         logger.warning(
             "Could not list review comments — leaving the pull request untouched",
         )
         return False
     existing = _comment_from_lookup(comments=comments, marker=STICKY_MARKER)
-    notice = _comment_from_lookup(comments=comments, marker=FAILURE_NOTICE_MARKER)
     state = resolve_prior_state(
         prior_state=prior_state,
         sticky_state=parse_sticky_state(body=existing.body),
@@ -119,17 +124,14 @@ def post_review_error_to_github(
         # A previous recoverable failure may have left an older banner in the
         # board. We cannot safely remove it without state: the separate notice
         # names the latest attempt and head while the board remains untouched.
-        clear_failure_notice(reporter=gh_reporter, notices=notices[1:])
-        return upsert_comment(
+        return _upsert_owned_notice(
             reporter=gh_reporter,
-            kind=CommentKind.FAILURE_NOTICE,
-            existing=notice,
             body=format_failure_notice(
                 error=error,
                 provider=provider,
                 metadata=metadata,
             ),
-        ).ok
+        )
     body = format_error_comment(
         error=error,
         provider=provider,
@@ -145,7 +147,62 @@ def post_review_error_to_github(
         body=body,
     )
     if outcome.ok:
-        clear_failure_notice(reporter=gh_reporter, notices=notices)
+        clear_owned_notices(
+            reporter=gh_reporter,
+            author=verified_author(
+                reporter=gh_reporter,
+                written=getattr(gh_reporter, "last_comment_author", None),
+            ),
+            attempt_id=current_attempt_id(),
+        )
+    return outcome.ok
+
+
+def _upsert_owned_notice(*, reporter: GitHubPRReporter, body: str) -> bool:
+    """Write the one notice of a run without a result-file record.
+
+    Inside Actions the attempt still comes from ``GITHUB_RUN_ID`` and
+    ``GITHUB_RUN_ATTEMPT``, so the notice is ordered exactly as an attempt
+    record's would be (#3663). Only a run outside Actions writes an
+    orderless notice, and its cleanup leaves every ordered notice alone.
+    Only the posting account's notices are edited or retired, and deletion
+    needs a verified login.
+
+    Args:
+        reporter: GitHub client.
+        body: Failure notice starting with the marker.
+
+    Returns:
+        Whether GitHub accepted the write.
+    """
+    attempt_id = current_attempt_id()
+    if attempt_id is not None:
+        return post_attempt_notice(
+            reporter=reporter,
+            attempt_id=attempt_id,
+            body=body,
+        )
+    author = notice_author(reporter=reporter)[0]
+    owned = owned_notices(reporter=reporter, author=author) if author else []
+    if owned is None:
+        return False
+    candidates = [item for item in owned if notice_attempt(item[1]) is None]
+    outcome = upsert_comment(
+        reporter=reporter,
+        kind=CommentKind.FAILURE_NOTICE,
+        existing=ExistingComment(comment_id=candidates[0][0] if candidates else None),
+        body=body,
+    )
+    login = verified_author(
+        reporter=reporter,
+        written=getattr(reporter, "last_comment_author", None),
+    )
+    if outcome.ok and login:
+        latest = owned_notices(reporter=reporter, author=login) or []
+        keep = outcome.comment_id or (candidates[0][0] if candidates else None)
+        if keep is None and latest:
+            keep = latest[-1][0]
+        retire_notices(reporter=reporter, notices=latest, current=None, keep=keep)
     return outcome.ok
 
 
@@ -165,15 +222,24 @@ def post_attempt_notice(
     Returns:
         Whether GitHub accepted this write.
     """
-    author, method = _notice_author(reporter=reporter)
+    author, method = notice_author(reporter=reporter)
     attempt = current_attempt.get()
     if attempt:
         attempt.notice_lookup = method
         attempt.notice_author = author
     prefix = f"{FAILURE_NOTICE_MARKER}\n<!-- attempt_id: {attempt_id} -->"
+    current = attempt_key(attempt_id)
     # Attempt IDs are public. Without a trusted login, always create first.
-    notices = _list_notices(reporter=reporter, author=author) if author else []
+    notices = owned_notices(reporter=reporter, author=author) if author else []
     if notices is None:
+        return False
+    if any(is_newer(text, current) for _, text in notices) or newer_delivery(
+        reporter=reporter,
+        author=author,
+        current=current,
+    ):
+        # A newer attempt owns the pull request's notice or board (#3663).
+        logger.warning("A newer review attempt already reported; not posting")
         return False
     candidate = max(
         (key for key, text in notices if text.splitlines()[:2] == prefix.splitlines()),
@@ -202,65 +268,24 @@ def post_attempt_notice(
     if attempt:
         attempt.notice_author = login
     if login and reporter.last_comment_author == login:
-        if created:
-            notices = _list_notices(reporter=reporter, author=login) or []
-        live_id = outcome.comment_id
-        clear_failure_notice(
+        latest = owned_notices(reporter=reporter, author=login) or []
+        overtaken = any(is_newer(text, current) for _, text in latest)
+        if overtaken or newer_delivery(
             reporter=reporter,
-            notices=[
-                item for item in notices if item[0] < live_id and item[0] != candidate
-            ],
+            author=login,
+            current=current,
+        ):
+            # A newer attempt reported or delivered while this one was
+            # writing, possibly unseen before the write: it wins.
+            reporter.delete_issue_comment(comment_id=outcome.comment_id)
+            return False
+        retire_notices(
+            reporter=reporter,
+            notices=latest,
+            current=current,
+            keep=outcome.comment_id,
         )
     return True
-
-
-def _notice_author(*, reporter: GitHubPRReporter) -> tuple[str | None, str]:
-    """Resolve the REST login for notice lookups.
-
-    Args:
-        reporter: GitHub client for the posting token.
-
-    Returns:
-        Login and lookup method, including the installation-token fallback.
-    """
-    data = reporter.graphql_request(
-        query="query { viewer { __typename login } }",
-        variables={},
-    )
-    viewer = data.get("viewer") if data else None
-    if isinstance(viewer, dict):
-        login = viewer.get("login")
-        if isinstance(login, str) and login:
-            if viewer.get("__typename") == "Bot" and not login.endswith("[bot]"):
-                login += "[bot]"
-            return login, "viewer"
-    if configured := os.getenv("LINTRO_NOTICE_AUTHOR"):
-        return configured, "environment"
-    return None, "marker"
-
-
-def _list_notices(
-    *,
-    reporter: GitHubPRReporter,
-    author: str,
-) -> list[tuple[int, str]] | None:
-    """Collect anchored notices for one REST login.
-
-    Args:
-        reporter: GitHub client.
-        author: Required REST login.
-
-    Returns:
-        Matched notices, or None if the listing failed.
-    """
-    notices: list[tuple[int, str]] = []
-    comments = reporter.lookup_issue_comments(
-        markers=(FAILURE_NOTICE_MARKER,),
-        anchored=(FAILURE_NOTICE_MARKER,),
-        author=author,
-        all_matches=notices,
-    )
-    return notices if comments is not None else None
 
 
 def _comment_from_lookup(
@@ -376,8 +401,7 @@ def _post_skipped_review(
     if not gh_reporter.is_available():
         logger.warning("GitHub PR context not available — skipping review skip stamp")
         return False
-    notices: list[tuple[int, str]] = []
-    existing, sticky_state = load_sticky_comment(reporter=gh_reporter, notices=notices)
+    existing, sticky_state = load_sticky_comment(reporter=gh_reporter)
     state = resolve_prior_state(
         prior_state=prior_state,
         sticky_state=sticky_state,
@@ -386,17 +410,19 @@ def _post_skipped_review(
         # Nothing recoverable to re-render: overwriting the live board with
         # the empty-state page would erase the findings a reviewer is still
         # working from, so leave the sticky untouched and say so.
-        clear_failure_notice(reporter=gh_reporter, notices=notices)
+        _clear_after_skip(reporter=gh_reporter)
         logger.warning(
             "No prior review state is recoverable — leaving the sticky "
             "untouched instead of stamping a skipped round over it",
         )
         return False
-    body = render_state_sticky(
-        state=state,
-        banner=banner(state),
-        repo=repo or gh_reporter.repo or "",
-        pr_number=pr_number if pr_number is not None else gh_reporter.pr_number,
+    body = stamp_delivery(
+        render_state_sticky(
+            state=state,
+            banner=banner(state),
+            repo=repo or gh_reporter.repo or "",
+            pr_number=pr_number if pr_number is not None else gh_reporter.pr_number,
+        ),
     )
     outcome = upsert_comment(
         reporter=gh_reporter,
@@ -405,5 +431,27 @@ def _post_skipped_review(
         body=body,
     )
     if outcome.ok:
-        clear_failure_notice(reporter=gh_reporter, notices=notices)
+        _clear_after_skip(reporter=gh_reporter)
     return outcome.ok
+
+
+def _clear_after_skip(*, reporter: GitHubPRReporter) -> bool:
+    """Clear this account's notices up to the current attempt.
+
+    Args:
+        reporter: GitHub client.
+
+    Returns:
+        Whether the cleanup finished; a failure is logged, never hidden.
+    """
+    cleared = clear_owned_notices(
+        reporter=reporter,
+        author=verified_author(
+            reporter=reporter,
+            written=getattr(reporter, "last_comment_author", None),
+        ),
+        attempt_id=current_attempt_id(),
+    )
+    if not cleared:
+        logger.warning("Failure notices could not be cleared after the skip banner")
+    return cleared

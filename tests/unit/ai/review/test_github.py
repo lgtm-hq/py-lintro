@@ -556,6 +556,8 @@ def test_refresh_uses_replacement_id_after_cross_actor_recreate(
     reporter.find_issue_comment.side_effect = [
         (42, prior_body),
         (99, "replacement"),
+        # The author-scoped notice listing after the board write (#3663).
+        None,
     ]
     reporter.log.update_outcomes = [False, True]
     reporter.log.api_response = GitHubApiResponse(

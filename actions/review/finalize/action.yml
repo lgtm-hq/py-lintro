@@ -1,0 +1,67 @@
+---
+name: Lintro AI review finalizer
+description: >-
+  Post the lintro review failure notice for a review job that ended before
+  the review action could; needs no checkout and no lintro install
+inputs:
+  job-result:
+    description: The review job's result (success, failure, cancelled or skipped)
+    required: true
+  repository:
+    description: Repository (owner/name) of the pull request; must be this workflow's
+    required: true
+  pr-number:
+    description: Pull request number
+    required: true
+  expected-head-sha:
+    description: Head commit the review job was given
+    required: true
+  run-url:
+    description: URL of the workflow run, linked from the notice
+    required: true
+  comment-status:
+    description: The review action's comment-status output, when the job got that far
+    default: ''
+  notice-author:
+    description: Deprecated hint; it never authorizes deleting a notice
+    default: ''
+  comment:
+    description: >-
+      The review action's comment input; false means the finalizer writes
+      nothing, even when the review job never reported
+    default: 'true'
+  comment-url:
+    description: >-
+      The review action's comment-url output; the finalizer reads that
+      comment's author to verify the posting account
+    default: ''
+outputs:
+  comment-status:
+    description: >-
+      not-owed, disabled, superseded, posted, reconciled, unsettled,
+      uncleared, failed, unverified or invalid
+    value: ${{ steps.finalize.outputs.comment-status }}
+  comment-url:
+    description: URL of the notice, when one is in place
+    value: ${{ steps.finalize.outputs.comment-url }}
+runs:
+  using: composite
+  steps:
+    # The posting token comes from the caller's GITHUB_TOKEN step env.
+    - name: Post or reconcile the failure notice
+      id: finalize
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_JOB_RESULT: ${{ inputs.job-result }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        INPUT_RUN_URL: ${{ inputs.run-url }}
+        INPUT_COMMENT_STATUS: ${{ inputs.comment-status }}
+        INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_URL: ${{ inputs.comment-url }}
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/../notice.py" finalize

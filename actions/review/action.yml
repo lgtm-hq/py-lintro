@@ -1,0 +1,199 @@
+---
+name: Lintro AI review
+description: >-
+  Review one pull request with lintro review and guarantee a notice on the
+  pull request when no review was produced
+inputs:
+  repository:
+    description: Repository (owner/name) of the pull request; must be this workflow's
+    required: true
+  pr-number:
+    description: Pull request number
+    required: true
+  expected-head-sha:
+    description: Head commit the caller expects to review; a moved head is refused
+    required: true
+  lane:
+    description: Declared review lane id from scripts/ci/ai_review_lanes.json
+    required: true
+  model:
+    description: Model overlay for the lane; empty uses the lane's default model
+    default: ''
+  max-cost-usd:
+    description: Spend ceiling overlay for this round (a number or uncapped)
+    default: ''
+  pr-budget-usd:
+    description: Per-pull-request review budget overlay (a number or uncapped)
+    default: ''
+  mode:
+    description: delta (default), full or paths
+    default: delta
+  paths:
+    description: Path prefixes, one per line, for mode paths
+    default: ''
+  blocking:
+    description: Turn an ordinary no-review red instead of neutral
+    default: 'false'
+  comment:
+    description: Post the review and any failure notice to the pull request
+    default: 'true'
+  read-token:
+    description: Token that reads the pull request and its diff
+    required: true
+  post-token:
+    description: >-
+      Separate token that posts the review and the failure notice; it also
+      reads the pull request to verify the head before every write
+    default: ''
+  notice-author:
+    description: >-
+      REST login of the posting token (for example lintro-review[bot]) when
+      GraphQL cannot name it, as for installation tokens
+    default: ''
+  timeout-minutes:
+    description: Deadline for lintro review; keep it below the job timeout
+    default: '40'
+outputs:
+  status:
+    description: reviewed, skipped, no-review or refused
+    value: ${{ steps.report.outputs.status }}
+  reason:
+    description: Stable reason code
+    value: ${{ steps.report.outputs.reason }}
+  exit-code:
+    description: lintro review exit code, empty when it did not exit
+    value: ${{ steps.report.outputs.exit-code }}
+  comment-status:
+    description: >-
+      posted, reconciled, cli, not-owed, disabled, skipped, superseded,
+      failed, unverified, unsettled or uncleared; pass it to the finalizer
+    value: ${{ steps.report.outputs.comment-status }}
+  comment-url:
+    description: URL of the review or notice comment, when known
+    value: ${{ steps.report.outputs.comment-url }}
+  result-path:
+    description: Path of the lintro review result file
+    value: ${{ steps.report.outputs.result-path }}
+runs:
+  using: composite
+  steps:
+    # The provider credential is read from the caller's step env. Only the
+    # preflight (names and presence) and the review step see it; every other
+    # step blanks each credential name. Every script step runs a fixed shell
+    # and interpreter by absolute path with site and user hooks off, so
+    # nothing on PATH or in the workspace runs before the refusals.
+    - name: Refuse an unsafe setup
+      id: preflight
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        INPUT_LANE: ${{ inputs.lane }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        INPUT_PR_BUDGET_USD: ${{ inputs.pr-budget-usd }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_BLOCKING: ${{ inputs.blocking }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_READ_TOKEN: ${{ inputs.read-token }}
+        INPUT_POST_TOKEN: ${{ inputs.post-token }}
+        INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" preflight
+
+    - name: Install uv
+      if: steps.preflight.outputs.ok == 'true'
+      # yamllint disable-line rule:line-length
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: ''
+        ANTHROPIC_AUTH_TOKEN: ''
+        ANTHROPIC_API_KEY: ''
+        ZAI_AUTH_TOKEN: ''
+        KIMI_API_KEY: ''
+        CODEX_AUTH_JSON: ''
+        CODEX_API_KEY: ''
+        OPENAI_API_KEY: ''
+        CURSOR_API_KEY: ''
+      with:
+        version: ${{ steps.preflight.outputs.uv-version }}
+        enable-cache: false
+        working-directory: ${{ runner.temp }}
+
+    - name: Install pinned lintro and agent CLI
+      id: install
+      if: steps.preflight.outputs.ok == 'true'
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
+        CLAUDE_CODE_OAUTH_TOKEN: ''
+        ANTHROPIC_AUTH_TOKEN: ''
+        ANTHROPIC_API_KEY: ''
+        ZAI_AUTH_TOKEN: ''
+        KIMI_API_KEY: ''
+        CODEX_AUTH_JSON: ''
+        CODEX_API_KEY: ''
+        OPENAI_API_KEY: ''
+        CURSOR_API_KEY: ''
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" install
+
+    - name: Run lintro review outside the workspace
+      id: run
+      if: steps.install.outputs.ok == 'true'
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        INPUT_LANE: ${{ inputs.lane }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        INPUT_PR_BUDGET_USD: ${{ inputs.pr-budget-usd }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_BLOCKING: ${{ inputs.blocking }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_READ_TOKEN: ${{ inputs.read-token }}
+        INPUT_POST_TOKEN: ${{ inputs.post-token }}
+        INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+        INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" run
+
+    - name: Post or reconcile the failure notice
+      id: report
+      if: always()
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        PREFLIGHT_NONCE: ${{ steps.preflight.outputs.nonce }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        INPUT_BLOCKING: ${{ inputs.blocking }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_POST_TOKEN: ${{ inputs.post-token }}
+        INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+        CLAUDE_CODE_OAUTH_TOKEN: ''
+        ANTHROPIC_AUTH_TOKEN: ''
+        ANTHROPIC_API_KEY: ''
+        ZAI_AUTH_TOKEN: ''
+        KIMI_API_KEY: ''
+        CODEX_AUTH_JSON: ''
+        CODEX_API_KEY: ''
+        OPENAI_API_KEY: ''
+        CURSOR_API_KEY: ''
+      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/notice.py" report
