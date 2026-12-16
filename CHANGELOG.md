@@ -19,6 +19,109 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+### Security
+
+## [0.190.0] - 2026-12-16
+
+### Added
+
+- **config**: generate native configs with provenance and report drift in doctor (#3780)
+  (3ec51ac)
+- **baseline**: certify pylint findings for lintro baseline snapshots (#3775) (b472d9c)
+- **cli**: add lintro config explain to show each setting's source and argv (#3769)
+  (12dc69b)
+- **ci**: publish daily CI efficiency metrics (#3768) (c94d6bf)
+- **config**: switch on the performance profile from config or env (#3715) (6e4808e)
+- **output**: always emit per-tool `duration_seconds` in reports (#3710) (1de597e)
+- **review**: record review outcomes and confirmed GitHub posts in a result file (#3670)
+  (2c91f22)
+
+### Changed
+
+- **plugins**: classify every per-tool option as a run option or a rule (#3764)
+  (61e8b02)
+- **ai/review**: mask PR-head agent config and show CLI isolation on --pr (#3763)
+  (5132b58)
+- **ci/ai-review**: isolate agent CLIs from PR-head config in head worktrees (#3752)
+  (77d7b59)
+- **semgrep**: honour the repo's semgrep config and `SEMGREP_RULES` (#3744) (c9bc61e)
+- **typos**: stop lintro fmt rewriting string literals and regexes (#3734) (4e4ceb4)
+- **summary**: report a tool that checked no file as NOT RUN, not PASS (#3731) (ead929c)
+- **deps**: update quay.io/pypa/manylinux_2_28_x86_64 docker tag to 2026.12.11-1 (patch)
+  (#3776) (ff8fc4f)
+- **deps**: update quay.io/pypa/manylinux_2_28_aarch64 docker tag to 2026.12.11-1
+  (patch) (#3773) (91e7e03)
+- **deps**: update dependency glob to 15.0.3 (patch) (#3771) (f5e36d4)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to f6bcbac (#3703)
+  (33c69d6)
+- **docker**: profile dogfood lint and publish per-tool timings (#3766) (557947b)
+- **deps**: update dependency checkov to 3.4.15 (patch) (#3762) (a2e2f14)
+- **deps**: update dependency astral-sh/uv to 0.13.15 (patch) (#3760) (fbac44f)
+- **deps**: update python:3.15-slim docker digest to b70a7fb (#3755) (39ef8cf)
+- **incremental**: pin that a tool the version gate stops records nothing (#3724)
+  (9964806)
+- **pydoclint**: batch files across invocations instead of one process per file (#3701)
+  (1b212b1)
+- **security**: extend Semgrep mcp/wcmatch advisory exceptions to 2027-02-02 (#3706)
+  (b13b692)
+- **actions**: pin the public action runtime after stable CLI releases (#3671) (97a5527)
+- **binary**: build and verify the Linux binaries on pull requests (#3672) (878a284)
+
+### Fixed
+
+- **ci**: run the pylint duplicate-code gate with one worker (#3778) (e69e170)
+- **ai**: redact CLI output before clipping the diagnostic window (#3774) (91fa04e)
+- **tests**: guard against assertpy false passes on long strings (#3772) (0718bc2)
+- **deps**: update linting tools (#3767) (50a7bdd)
+- **ai/review**: resolve synthesis references against visible IDs and live survivors
+  (#3765) (374fabe)
+- **vue-tsc**: read installed version from vue-tsc's package.json, not --version (#3761)
+  (2af6be9)
+- **semgrep**: apply `max_target_bytes` to the files lintro hands semgrep (#3756)
+  (adb0511)
+- **tools-image**: retire the commitlint launcher non-root runs bypassed (#3753)
+  (ca37d8d)
+- **black**: use the line length black discovers in nested projects for its E501 check
+  (#3748) (3f172bb)
+- **ruff**: stop lintro fmt applying unsafe fixes by default (#3749) (aa6c887)
+- **core**: stop the verify fold misreporting clippy and dotenv-linter results (#3743)
+  (49a04fb)
+- **ai/review**: narrow a same-start re-anchored suggestion range (#3742) (8e56fb0)
+- **review**: scrub secret values instead of whole statements (#3740) (31f7eb8)
+- **install**: do not plan yarn commands when packageManager makes Yarn 1 refuse to run
+  (#3738) (64b8351)
+- **install**: replace an installed known-bad tool version with the pinned one (#3736)
+  (4b8c8db)
+- **npx**: let Ctrl-C stop a parallel run whose worker waits for a lock (#3733)
+  (2337b4a)
+- **npx**: wait out writes a stopped npx left behind instead of refusing (#3729)
+  (5e69d3b)
+- **mcp**: include tool notes and did-not-run reasons in the `lintro_check` result
+  (#3730) (74230e6)
+- **cli**: show a failed Black file check on Black's row in strict mode (#3728)
+  (0bebf37)
+- **output**: show a tool's skip reason in the markdown, CSV and SARIF formats (#3727)
+  (b7ee53d)
+- **tools**: keep pre-release suffixes when reading tool versions (#3725) (d9322ab)
+- **config**: retire tools.<name>.config_source and warn when it is set (#3723)
+  (0ab1b38)
+- **yamllint**: pass the relaxed preset as config data and read per-run options (#3722)
+  (549781a)
+- **install**: close the known limits of companion npm package installs (#3721)
+  (7a677c0)
+- **semgrep**: leave symlinked files out of the target list (#3720) (5ea2ba8)
+- **semgrep**: scan file lists too long for one command line in batches (#3716)
+  (cd71c0c)
+- **ai/review**: delete dead sticky renderers and stop a BLOCKED heading without
+  reasoning (#3714) (d2b8106)
+- **ai/review**: verify the P2s that post inline, not hidden low-confidence rows (#3711)
+  (5e83b84)
+- **taplo**: read fmt --check findings from --diff, not dropped log lines (#3712)
+  (9e7c3cb)
+- **security**: pass files named like options as ./paths (#3586) (e346cd4)
+- **deps**: drop invalid setup-py and uv Renovate managers (#3700) (b7a56d0)
+- **config**: honor per-tool YAML run options and report ignored keys (#3686) (c0ec1c0)
+- **config**: honor YAML merge precedence across PyYAML versions (#3668) (9a9fa17)
 - Semgrep: `max_target_bytes` now takes effect. Semgrep ignores `--max-target-bytes` for
   files named on its command line, which is how lintro runs it, so the option did
   nothing. Lintro now leaves files larger than the limit out of the scan itself,
@@ -36,8 +139,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   configuration that cannot be parsed now fails the run and names the file. A verify
   pass whose E501 check did not run no longer counts earlier E501 findings as fixed
   (#3079).
-
-### Security
 
 ## [0.189.0] - 2026-12-12
 
