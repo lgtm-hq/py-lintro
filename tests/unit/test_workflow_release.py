@@ -52,7 +52,7 @@ def test_release_workflows_use_paired_egress_presets() -> None:
         },
     )
     assert_that(version_pr["jobs"]["version-pr"]["with"]["egress-preset"]).is_equal_to(
-        "release-version-pr",
+        "github-minimal",
     )
     assert_that(version_pr["jobs"]["version-pr"]["permissions"]).is_equal_to(
         {

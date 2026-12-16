@@ -15,11 +15,9 @@ from tests.unit.workflow_wiring_helpers import (
     _BINARY_WORKFLOWS,
     _NPM_PACKAGE_ORDER,
     _NPM_SET_REUSABLE,
-    _OIDC_HOST,
     _PUBLISH_BINARIES_WORKFLOW,
     _REPO_ROOT,
     _SHA_PIN_RE,
-    _SIGSTORE_HOSTS,
     _canonical_lgtm_ci_pin,
     _endpoint_set,
     _job_steps,
@@ -236,29 +234,19 @@ def test_publish_npm_has_no_local_publish_script() -> None:
             )
 
 
-def test_publish_npm_reusable_allowlist_carries_the_publish_hosts() -> None:
-    """Replace-mode egress for the reusable names every host it needs.
-
-    Under ``allowed-endpoints-mode: replace`` the list is passed verbatim to
-    harden-runner, so it must carry the registry, the OIDC token endpoint,
-    the Sigstore hosts (npm provenance), the GitHub API and TUF root (gh
-    attestation verify) and the artifact download service.
-    """
-    with_block = _publish_npm_jobs()["publish"]["with"]
-    assert_that(with_block["egress-policy"]).is_equal_to("block")
-    assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
-    endpoints = _endpoint_set(with_block["allowed-endpoints"])
-    assert endpoints is not None  # literal list, narrow for mypy
-    required = {
-        "registry.npmjs.org:443",
-        "api.github.com:443",
-        "github.com:443",
-        "pipelines.actions.githubusercontent.com:443",
-        "*.blob.core.windows.net:443",
-        _OIDC_HOST,
-        *_SIGSTORE_HOSTS,
-    }
-    assert_that(sorted(required - endpoints)).is_empty()
+def test_publish_npm_uses_exact_storage_hosts_from_preset() -> None:
+    """Leave blob shards, registry, OIDC and provenance to npm-publish."""
+    options = _publish_npm_jobs()["publish"]["with"]
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(options["egress-preset"]).is_equal_to("npm-publish")
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(_endpoint_set(options["allowed-endpoints"])).is_equal_to(
+        {
+            "nodejs.org:443",
+            "results-receiver.actions.githubusercontent.com:443",
+            "timestamp.sigstore.dev:443",
+        },
+    )
 
 
 def test_publish_pypi_top_level_permissions_are_empty() -> None:

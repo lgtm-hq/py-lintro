@@ -37,7 +37,7 @@ jobs:
     # (lgtm-ci#300). v0.32.3 left gh unauthenticated and blocked Pages deploy
     # after #974 (see #1227). Pin with the repo-standard lgtm-ci tooling ref.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-deploy-site-with-reports.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-deploy-site-with-reports.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     with:
       egress-policy: block
       site-root: apps/site/dist
@@ -48,23 +48,14 @@ jobs:
       bundle-manifest: .github/pages-bundle-manifest.json
       commit-sha: ${{ github.event.workflow_run.head_sha || github.sha }}
       fallback-ref: main
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
-      # Since lgtm-ci v0.50.0 the enforcing harden-runner step runs before
-      # preset resolution, and harden-runner splits allowed-endpoints on
-      # spaces, so the reusable's newline-separated per-job defaults collapse
-      # into one unmatchable token — even github.com is dropped at checkout
-      # (#1299, class of #1287 / lgtm-hq/lgtm-ci#512). Pass the complete
-      # lists explicitly as space-separated folded scalars; contents mirror
-      # the playwright (build) and github-pages (deploy) presets that
-      # governed these jobs when they last passed (v0.48.0).
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
+      # The site build uses the same GitHub baseline as deployment. The
+      # playwright preset would also grant Google Storage and extra apt hosts.
+      egress-build-preset: github-pages
+      egress-deploy-preset: github-pages
+      allowed-endpoints-mode: append
       allowed-endpoints-build: >-
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
         raw.githubusercontent.com:443
-        release-assets.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
         pypi.org:443
         files.pythonhosted.org:443
         registry.npmjs.org:443
@@ -74,13 +65,6 @@ jobs:
         playwright-akamai.azureedge.net:443
         archive.ubuntu.com:80
         security.ubuntu.com:80
-      allowed-endpoints-deploy: >-
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        release-assets.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
       build-job-name: Build site and bundle reports
       deploy-job-name: Deploy to GitHub Pages
       runner-image: ubuntu-26.04

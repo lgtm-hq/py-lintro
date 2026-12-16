@@ -71,7 +71,7 @@ its shared tag collision check and the publication workflows are unchanged.
 ## Required upstream change (lgtm-ci)
 
 The root implementation is pinned at
-`lgtm-hq/lgtm-ci@3323bedd7965d9e7bf5f3867d6a5ceca45534129` (`v0.120.0`), in
+`lgtm-hq/lgtm-ci@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9` (`v0.121.1`), in
 `.github/workflows/reusable-release-version-pr.yml`. This patch cannot place code
 between its last caller hook and its credentialed PR write. Main can still advance after
 the hook, so the repository defenses do not constitute an atomic fix.

@@ -94,7 +94,7 @@ jobs:
     name: Generate and verify SBOM
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     with:
       target: .
       target-type: dir
@@ -104,7 +104,7 @@ jobs:
       # Remediation landed in #1126; Dependabot shows no open high alerts.
       fail-on-severity: high
       create-attestation: true
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
       egress-preset: sbom
     permissions:
@@ -129,7 +129,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       # read: checkout and build sdist/wheel (reusable-build-python-dist)
       contents: read
@@ -144,21 +144,12 @@ jobs:
       # Policy recovery window (lgtm-hq/lgtm-ci#962): the reusable defaults
       # to 90 already; pinned so a default change upstream cannot shorten it.
       artifact-retention-days: 90
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
-      # The reusable accepts only python-dist (lgtm-ci v0.120.0).
+      # The reusable accepts only python-dist (lgtm-ci v0.121.1).
       egress-preset: python-dist
-      # Full list (replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the python-dist preset baseline AND the
-      # hosts the reusable's own default list would have carried. Since lgtm-ci
-      # v0.70.0 the build job attests dist/*: the attest step fetches the
-      # OIDC token from token.actions.githubusercontent.com and signs through
-      # Sigstore (Fulcio certificate, Rekor entry, TUF root, timestamp). The
-      # old pypi preset had none of those, so the replace list blocked them and
-      # the v0.160.3a3 checkpoint died with ECONNREFUSED to fulcio (#2562).
-      # Same hosts as build-binaries.yml's attest allowlist; a wiring test
-      # keeps every attesting job on them.
+      # The only accepted preset includes test.pypi.org. Keep TestPyPI
+      # out of this production build until python-dist can exclude it.
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -350,11 +341,11 @@ jobs:
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
         with:
           artifact-name: python-dist
           python-version: '3.14'
-          tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+          tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
           require-attestation: 'true'
           # The dist attestation was made inside lgtm-ci's build reusable,
           # which is the signer identity Fulcio recorded.
@@ -374,7 +365,7 @@ jobs:
     needs: [classify-tag, pypi-upload]
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       # write: create GitHub Release and upload the gated assets
       contents: write
@@ -393,21 +384,10 @@ jobs:
       # hard-coded false and had to be edited by hand (#2562). Derived from
       # the same classifier that gates Homebrew, npm, Docker and the mirror.
       prerelease: ${{ needs.classify-tag.outputs.is_prerelease == 'true' }}
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       egress-policy: block
       egress-preset: github-tooling
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the github-tooling baseline.
-      allowed-endpoints-mode: replace
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        uploads.github.com:443
-        pipelines.actions.githubusercontent.com:443
+      allowed-endpoints-mode: append
 
   mirror-token:
     name: Check mirror app config
@@ -811,7 +791,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lgtm-hq/lgtm-ci
-          ref: 3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0 lgtm-hq/lgtm-ci
+          ref: 68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1 lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
           sparse-checkout: scripts/ci/
           persist-credentials: false
@@ -864,7 +844,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@3323bedd7965d9e7bf5f3867d6a5ceca45534129 # v0.120.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@68cbc1bae09911df48d3e67e060d2bbfdd44d8c9 # v0.121.1
     permissions:
       # read: failed-job logs for the infra-signature classifier
       actions: read
@@ -891,7 +871,7 @@ jobs:
         Get "https://registry-1.docker.io/v2/": context deadline exceeded
         No lint verdict (runner loss); auto-rerun will retry
         ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/
-      tooling-ref: '3323bedd7965d9e7bf5f3867d6a5ceca45534129' # v0.120.0
+      tooling-ref: '68cbc1bae09911df48d3e67e060d2bbfdd44d8c9' # v0.121.1
       # The reusable hardens its own runner first and resolves the
       # github-minimal allowlist itself; the caller passes no endpoints.
       egress-policy: block
