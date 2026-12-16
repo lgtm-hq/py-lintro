@@ -1,0 +1,50 @@
+---
+name: Lintro AI review finalizer
+description: >-
+  Post the lintro review failure notice for a review job that ended before
+  the review action could; needs no checkout and no lintro install
+inputs:
+  job-result:
+    description: The review job's result (success, failure, cancelled or skipped)
+    required: true
+  repository:
+    description: Repository (owner/name) of the pull request; must be this workflow's
+    required: true
+  pr-number:
+    description: Pull request number
+    required: true
+  expected-head-sha:
+    description: Head commit the review job was given
+    required: true
+  run-url:
+    description: URL of the workflow run, linked from the notice
+    required: true
+  comment-status:
+    description: The review action's comment-status output, when the job got that far
+    default: ''
+  notice-author:
+    description: REST login of the posting token when GraphQL cannot name it
+    default: ''
+outputs:
+  comment-status:
+    description: not-owed, superseded, posted, reconciled, failed or invalid
+    value: ${{ steps.finalize.outputs.comment-status }}
+  comment-url:
+    description: URL of the notice, when one is in place
+    value: ${{ steps.finalize.outputs.comment-url }}
+runs:
+  using: composite
+  steps:
+    # The posting token comes from the caller's GITHUB_TOKEN step env.
+    - name: Post or reconcile the failure notice
+      id: finalize
+      shell: bash
+      env:
+        INPUT_JOB_RESULT: ${{ inputs.job-result }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        INPUT_RUN_URL: ${{ inputs.run-url }}
+        INPUT_COMMENT_STATUS: ${{ inputs.comment-status }}
+        INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../notice.py" finalize
