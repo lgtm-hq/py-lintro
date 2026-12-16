@@ -30,6 +30,7 @@ __all__ = [
     "persist_raw_response",
     "recover_prose_envelope",
     "sanitize_for_display",
+    "sanitize_for_display_with_position",
 ]
 
 #: Workspace-relative directory holding captured raw responses.
@@ -65,8 +66,30 @@ def sanitize_for_display(*, text: str) -> str:
         The text with ANSI/OSC sequences and stray control characters replaced
         by visible placeholders. Tabs and newlines are preserved.
     """
-    stripped = _ESCAPE_SEQUENCE_RE.sub("", text)
-    return _CONTROL_CHAR_RE.sub("?", stripped)
+    return sanitize_for_display_with_position(text, 0)[0]
+
+
+def sanitize_for_display_with_position(text: str, position: int) -> tuple[str, int]:
+    """Neutralise terminal controls while retaining a diagnostic offset.
+
+    Args:
+        text: Untrusted output destined for a terminal.
+        position: Character offset before removing escape sequences.
+
+    Returns:
+        Display text and the offset adjusted for removed characters.
+    """
+    mapped = position
+
+    def remove_escape(match: re.Match[str]) -> str:
+        nonlocal mapped
+        if match.start() < position:
+            mapped -= min(position, match.end()) - match.start()
+        return ""
+
+    stripped = _ESCAPE_SEQUENCE_RE.sub(remove_escape, text)
+    # Other control characters are replaced one for one.
+    return _CONTROL_CHAR_RE.sub("?", stripped), mapped
 
 
 def _slug(*, label: str) -> str:

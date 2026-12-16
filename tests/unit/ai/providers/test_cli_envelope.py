@@ -21,8 +21,11 @@ from assertpy import assert_that
 from lintro.ai.enums import AITransport, CliBareMode
 from lintro.ai.exceptions import AIProviderError
 from lintro.ai.providers._cli_envelope import (
+    _FRAGMENT_CONTEXT,
+    _FRAGMENT_LIMIT,
     CliEnvelopeError,
     CliEnvelopeErrorKind,
+    _bounded_fragment,
     decode_envelope,
     decode_envelope_or_prose,
     decode_jsonl_events,
@@ -33,6 +36,7 @@ from lintro.ai.providers.anthropic.provider import AnthropicProvider
 from lintro.ai.providers.base import BaseAIProvider
 from lintro.ai.providers.cursor.provider import CursorProvider
 from lintro.ai.providers.openai.provider import OpenAIProvider
+from lintro.ai.secrets import REDACTED_MARKER
 from tests.unit.ai.conftest import CLAUDE_HELP, patch_cli_exec
 
 _PROVIDER = "Test"
@@ -318,6 +322,101 @@ def test_the_fragment_is_bounded_sanitised_and_redacted() -> None:
     assert_that(fragment).does_not_contain("\x1b")
     assert_that(fragment).does_not_contain(secret)
     assert_that(str(excinfo.value)).does_not_contain(secret)
+
+
+@pytest.mark.parametrize("positioned", [False, True], ids=["head", "positioned"])
+@pytest.mark.parametrize("boundary", ["leading", "trailing", "position"])
+def test_fragment_redacts_across_boundaries(positioned: bool, boundary: str) -> None:
+    """Redact whole tokens even when the raw window sees only part of one."""
+    start = _FRAGMENT_LIMIT if positioned else 0
+    anchor = start + _FRAGMENT_CONTEXT
+    # A head window cannot start inside a token. Start one at zero instead,
+    # and check that text beyond the raw cut comes back into view.
+    if boundary == "leading":
+        offset = max(0, start - 24)
+        size = 26 if positioned else _FRAGMENT_LIMIT + 10
+    elif boundary == "trailing":
+        offset = start + _FRAGMENT_LIMIT - len(REDACTED_MARKER)
+        size = 40
+    else:
+        # With no supplied position, span the same offset in the head window.
+        offset = anchor - (120 if positioned else 40)
+        size = _FRAGMENT_LIMIT + 10
+    body = "".join(str(i % 10) for i in range(size))
+    token = "sk-" + body
+    text = "." * offset + token + "!" + "." * _FRAGMENT_LIMIT
+
+    fragment = _bounded_fragment(text, position=anchor if positioned else None)
+
+    for i in range(len(body) - 3):
+        assert_that(fragment).does_not_contain(body[i : i + 4])
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment).contains(REDACTED_MARKER)
+    if boundary == "trailing":
+        assert_that(fragment).ends_with(REDACTED_MARKER)
+    elif boundary == "leading":
+        assert_that(fragment).starts_with(REDACTED_MARKER + "!")
+    else:
+        expected = _FRAGMENT_CONTEXT if positioned else offset
+        assert_that(fragment.index(REDACTED_MARKER)).is_equal_to(expected)
+        assert_that(fragment).contains(REDACTED_MARKER + "!")
+
+
+def test_fragment_maps_position_across_all_redaction_passes() -> None:
+    """Earlier replacements shift the error, including a quoted value around it."""
+    pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "a" * 250
+    pem += "\n-----END " + "PRIVATE KEY-----"
+    prefix = pem + " " + "ghp_" + "b" * 36 + " " + "sk-" + "c" * 60
+    before = prefix + "." * 120 + ' password="'
+    raw = before + "d" * 250 + '"!'
+
+    fragment = _bounded_fragment(raw, position=len(before) + 130)
+
+    assert_that(fragment).does_not_contain("d" * 4)
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment.index(REDACTED_MARKER)).is_equal_to(_FRAGMENT_CONTEXT)
+    assert_that(fragment).ends_with('password="' + REDACTED_MARKER + '"!')
+
+
+def test_fragment_bounds_expanding_replacements_and_keeps_markers_whole() -> None:
+    """Short passwords expand, leaving a marker across the final display cut."""
+    assignment = 'pwd="' + "p" * 6 + '"'
+    raw = assignment + "." * (_FRAGMENT_LIMIT - 26) + assignment
+
+    fragment = _bounded_fragment(raw)
+
+    assert_that(fragment).does_not_contain("p" * 4)
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment).contains(REDACTED_MARKER)
+    assert_that(fragment).ends_with('pwd="')
+
+
+def test_fragment_maps_the_error_past_colour_codes_and_a_split_token() -> None:
+    """Stripping ANSI joins a token that must be redacted before clipping."""
+    body = "q" * 36
+    before = "." * 200 + "sk-" + "\x1b[31m" + body + "\x1b[0m"
+
+    fragment = _bounded_fragment(before + "!", position=len(before))
+
+    assert_that(fragment).does_not_contain("\x1b")
+    assert_that(fragment).does_not_contain(body[:4])
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment).ends_with(REDACTED_MARKER + "!")
+    assert_that(fragment.index("!")).is_equal_to(_FRAGMENT_CONTEXT)
+
+
+def test_fragment_drops_the_tail_when_a_coloured_prefix_also_matches() -> None:
+    """A match before an ANSI escape must not conceal a longer display match."""
+    prefix = "sk-" + "f" * 100
+    tail = "z" * 40
+    raw = "." * 160 + prefix + "\x1b[31m" + tail
+
+    fragment = _bounded_fragment(raw, position=len(raw))
+
+    assert_that(fragment).does_not_contain("f" * 4)
+    assert_that(fragment).does_not_contain(tail[:4])
+    assert_that(len(fragment)).is_less_than_or_equal_to(_FRAGMENT_LIMIT)
+    assert_that(fragment).contains(REDACTED_MARKER)
 
 
 def test_the_error_is_a_provider_error_for_the_classifier() -> None:

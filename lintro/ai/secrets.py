@@ -73,6 +73,7 @@ __all__ = [
     "count_redactions",
     "is_config_path",
     "redact_secrets",
+    "redact_secrets_with_position",
     "redacted_line_indices",
     "scan_for_secrets",
 ]
@@ -101,7 +102,8 @@ def _redact(
     *,
     config: bool,
     keep_lines: bool = False,
-) -> tuple[str, dict[str, int]]:
+    position: int = 0,
+) -> tuple[str, dict[str, int], int]:
     """Run the three passes, counting replacements per pattern label.
 
     Args:
@@ -111,28 +113,54 @@ def _redact(
             as many newlines as the block spanned, so line ``i`` of the
             result is line ``i`` of the input. The keyed and token passes
             never add or remove a line.
+        position: Offset to carry through each pass.
 
     Returns:
-        The scrubbed text and the replacements made per pattern label.
+        The scrubbed text, replacements per pattern label and mapped offset.
     """
+    # Match offsets refer to the input of each pass. Accumulate changes to
+    # the output offset separately until the next pass starts.
+    mapped = position
+
+    def track(start: int, end: int) -> None:
+        nonlocal mapped
+        if end <= position:
+            mapped += len(REDACTED_MARKER) - (end - start)
+        elif start < position:
+            mapped -= position - start
+
+    def marker(match: re.Match[str]) -> str:
+        track(*match.span())
+        return REDACTED_MARKER
+
+    def padded_marker(match: re.Match[str]) -> str:
+        nonlocal mapped
+        padding = "\n" * match.group().count("\n")
+        if match.end() <= position:
+            mapped += len(padding)
+        return marker(match) + padding
+
     counts: dict[str, int] = {}
-    pem_replacement: str | Callable[[re.Match[str]], str] = REDACTED_MARKER
-    if keep_lines:
-        pem_replacement = _padded_marker
+    replacement: str | Callable[[re.Match[str]], str] = (
+        marker if position else REDACTED_MARKER
+    )
+    pem_replacement = padded_marker if keep_lines else replacement
     text, pem = _PEM_PATTERN.subn(pem_replacement, text)
     if pem:
         counts[_PEM_LABEL] = pem
-    text, keyed = redact_keyed(text, config=config)
+    position = mapped
+    text, keyed = redact_keyed(
+        text,
+        config=config,
+        on_redact=track if position else None,
+    )
     counts.update(keyed)
     for label, pattern in _TOKEN_PATTERNS:
-        text, replaced = pattern.subn(REDACTED_MARKER, text)
+        position = mapped
+        text, replaced = pattern.subn(replacement, text)
         if replaced:
             counts[label] = counts.get(label, 0) + replaced
-    return text, counts
-
-
-def _padded_marker(match: re.Match[str]) -> str:
-    return REDACTED_MARKER + "\n" * match.group().count("\n")
+    return text, counts, mapped
 
 
 def scan_for_secrets(text: str, *, config: bool = False) -> list[str]:
@@ -152,7 +180,7 @@ def scan_for_secrets(text: str, *, config: bool = False) -> list[str]:
     Returns:
         List of description strings for each detected secret pattern.
     """
-    _redacted, counts = _redact(text, config=config)
+    _redacted, counts, _ = _redact(text, config=config)
     return [f"Potential secret detected: {label}" for label in counts]
 
 
@@ -168,7 +196,7 @@ def count_redactions(text: str, *, config: bool = False) -> tuple[str, int]:
         The redacted text (as :func:`redact_secrets` returns it) and the
         number of values or tokens replaced.
     """
-    redacted, counts = _redact(text, config=config)
+    redacted, counts, _ = _redact(text, config=config)
     return redacted, sum(counts.values())
 
 
@@ -190,6 +218,21 @@ def redact_secrets(text: str, *, config: bool = False) -> str:
         Text with all detected secrets replaced by ``[REDACTED]``.
     """
     return _redact(text, config=config)[0]
+
+
+def redact_secrets_with_position(text: str, position: int) -> tuple[str, int]:
+    """Redact complete credentials and map a diagnostic offset into the result.
+
+    Args:
+        text: Full diagnostic text.
+        position: Character offset in the original text.
+
+    Returns:
+        Redacted text and the corresponding offset. An offset inside a
+        credential points to the start of its replacement.
+    """
+    redacted, _, mapped = _redact(text, config=False, position=position)
+    return redacted, mapped
 
 
 def redacted_line_indices(
