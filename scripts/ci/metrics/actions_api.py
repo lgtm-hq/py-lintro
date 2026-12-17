@@ -81,15 +81,43 @@ class Actions:
         if status in {403, 429} and self.remaining == 0:
             raise BudgetExhaustedError("GitHub Actions API allowance exhausted")
 
-    def get(self, path: str, *, optional: bool = False) -> bytes:
-        """Keep logs and signed download URLs out of error messages."""
+    def get(
+        self,
+        path: str,
+        *,
+        optional: bool = False,
+        unreadable_ok: bool = False,
+    ) -> bytes:
+        """Keep logs and signed download URLs out of error messages.
+
+        Args:
+            path: Route below the repository's Actions API root.
+            optional: Treat a missing (404/410) resource as empty.
+            unreadable_ok: Treat a 2xx response whose body gh could not
+                deliver, after retries, as empty. Only job logs use this.
+
+        Returns:
+            The raw response body.
+
+        Raises:
+            BudgetExhaustedError: The request budget or allowance is spent.
+            RuntimeError: The request failed and the caller needs the data.
+        """
         attempt = 0
         while True:
             if self.limit is not None and not self.has_budget(self.limit):
                 raise BudgetExhaustedError("Pausing CI metrics backfill")
             self.calls += 1
+            # Job logs carry ANSI colour codes. Without --allow-escape-sequences
+            # gh prints the 200 headers, drops the body and exits 1.
             result = subprocess.run(  # nosec B603 B607 - fixed gh subcommand
-                ["gh", "api", f"{self.root}/{path}", "--include"],
+                [
+                    "gh",
+                    "api",
+                    f"{self.root}/{path}",
+                    "--include",
+                    "--allow-escape-sequences",
+                ],
                 capture_output=True,
                 timeout=90,
                 check=False,
@@ -103,8 +131,23 @@ class Actions:
             status = int(match[1])
             headers, body = parts
             self._record_allowance(headers, status)
-            if not result.returncode and 200 <= status < 300:
-                return body
+            if 200 <= status < 300:
+                if not result.returncode:
+                    return body
+                # GitHub answered, but gh failed after the headers, usually a
+                # transfer that broke mid-body, so the body is not trustworthy.
+                # Retry like a server error; once retries run out, only a job
+                # log may go unread, and everything else still raises.
+                if attempt < _ATTEMPTS - 1:
+                    time.sleep(int(2**attempt))
+                    attempt += 1
+                    continue
+                if unreadable_ok:
+                    return b""
+                raise RuntimeError(
+                    f"GitHub Actions API request failed for {path} "
+                    f"(HTTP {status}, gh exit {result.returncode})",
+                )
             if optional and status in {404, 410}:
                 return b""
             delay = _retry_delay(status, headers, body, attempt)
@@ -167,7 +210,8 @@ class Actions:
 
     def log(self, job_id: int) -> str:
         """Job lists contain step names, while diagnostic messages live in logs."""
-        return self.get(f"jobs/{job_id}/logs", optional=True).decode(errors="replace")
+        log = self.get(f"jobs/{job_id}/logs", optional=True, unreadable_ok=True)
+        return log.decode(errors="replace")
 
     def history(self, branch: str) -> tuple[bytes, Payload]:
         """Only restore history published by this workflow on the default branch."""
