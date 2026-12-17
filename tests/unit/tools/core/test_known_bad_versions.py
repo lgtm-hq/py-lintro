@@ -8,8 +8,8 @@ The rule has three cases for an installed tool version:
    tool per run.
 3. The pin or newer: runs, no message.
 
-The known-bad entries here are test-only: lintro now pins osv-scanner 2.7.1, the
-release that fixed the npm ``resolved`` under-read of 2.7.0, but the real 2.7.0
+The known-bad entries here are test-only: lintro now pins osv-scanner 2.8.0, a
+release after 2.7.1 fixed the npm ``resolved`` under-read of 2.7.0, but the real 2.7.0
 entry is separate work (#3556). One test-only bad release sits between the minimum
 (2.6.0) and the pin, the other above the pin.
 """
@@ -58,8 +58,8 @@ from lintro.utils.tool_snapshots import (
 #: A test-only bad release between osv-scanner's minimum (2.6.0) and its pin.
 _BAD = "2.6.5"
 
-#: A test-only bad release above osv-scanner's pin (2.7.1).
-_BAD_ABOVE_PIN = "2.8.0"
+#: A test-only bad release above osv-scanner's pin (2.8.0).
+_BAD_ABOVE_PIN = "2.9.0"
 
 _ENTRY = KnownBadVersion(
     versions=f"=={_BAD}",
@@ -79,7 +79,7 @@ _ENTRY_BELOW_MIN = KnownBadVersion(
 )
 
 #: What every surface says to install instead of a known-bad osv-scanner.
-_INSTALL_PIN = "Install 2.7.1, the version lintro tests."
+_INSTALL_PIN = "Install 2.8.0, the version lintro tests."
 
 
 def _fake_osv_scanner(directory: Path, version: str) -> Path:
