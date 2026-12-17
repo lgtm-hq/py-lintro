@@ -33,7 +33,7 @@
     "@axe-core/playwright": "4.14.1",
     "@lhci/cli": "0.17.0",
     "@pagefind/default-ui": "1.6.0",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@types/sanitize-html": "2.16.2",
     "@vitest/coverage-v8": "5.1.2",
     "lightningcss": "1.33.0",
