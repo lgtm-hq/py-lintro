@@ -86,6 +86,13 @@ _EXCLUDED_ONLY: tuple[str, ...] = (
     "Error during extraction: (extracting as javascript/packagelockjson) \n"
     "\t{root}/excluded/package-lock.json: could not extract: invalid character "
     "'.' looking for beginning of value",
+    # The same two in the 2.8.0 header.  # meta-guard: allow
+    "Error running javascript/packagelockjson extractor: "
+    "{root}/excluded/package-lock.json: could not extract: invalid character "
+    "'o' in literal null (expecting 'u')",
+    "Error running javascript/packagelockjson extractor: \n"
+    "\t{root}/excluded/package-lock.json: could not extract: invalid character "
+    "'.' looking for beginning of value",
 )
 
 #: Standard output that is exactly one report: complete at exit 0.
@@ -227,6 +234,15 @@ _ERRORS: tuple[str, ...] = (
     "{root}/excluded/package-lock.json: could not extract: see two",
     "Error during extraction: (extracting as javascript/packagelockjson) "
     "{root}/excluded/package-lock.json: open C:\\x: denied",
+    "Error running javascript/packagelockjson extractor: "
+    "{root}/excluded/package-lock.json: failed reading "
+    "{root}/broken/package-lock.json: rpc error: unavailable",
+    "Error running javascript/packagelockjson extractor: \n"
+    "\t{root}/excluded/package-lock.json: failed reading "
+    "{root}/broken/package-lock.json: rpc error: unavailable",
+    "Error running javascript/packagelockjson extractor: "
+    "{root}/broken/package-lock.json: could not extract: invalid character "
+    "'o' in literal null (expecting 'u')",
     # "No package sources found" is no files only as the exact whole line.
     f"{_NO_SOURCES} rpc error: unavailable",
     f"rpc error: unavailable {_NO_SOURCES}",
