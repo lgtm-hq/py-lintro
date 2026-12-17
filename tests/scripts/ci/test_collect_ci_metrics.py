@@ -525,6 +525,49 @@ def test_api_retry_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
     assert_that(api.calls).is_equal_to(3)
 
 
+def _escape_refusing_gh(
+    args: list[str],
+    **_kwargs: Any,
+) -> subprocess.CompletedProcess[bytes]:
+    """Mimic gh 2.107: drop a body holding ESC unless explicitly allowed."""
+    escape = chr(27)
+    body = f"{escape}[36;1mexit code 143{escape}[0m\n".encode()
+    headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+    if "--allow-escape-sequences" in args:
+        return subprocess.CompletedProcess(args, 0, headers + body, b"")
+    refusal = b"the response contains terminal escape sequences"
+    return subprocess.CompletedProcess(args, 1, headers, refusal)
+
+
+def test_job_log_with_ansi_colours_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Coloured job logs reach the signature scan instead of crashing the report."""
+    monkeypatch.setattr(subprocess, "run", _escape_refusing_gh)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: pytest.fail("no retry"))
+    api = Actions("org/repo")
+    assert_that(api.log(152216210559)).contains("exit code 143")
+    assert_that(api.calls).is_equal_to(1)
+
+
+def test_gh_failure_after_success_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unreadable optional log is skipped; required data still fails loudly."""
+    calls: list[list[str]] = []
+
+    def refused(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+        return subprocess.CompletedProcess(args, 1, headers, b"gh: local failure")
+
+    monkeypatch.setattr(subprocess, "run", refused)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: pytest.fail("no retry"))
+    api = Actions("org/repo")
+    assert_that(api.log(1)).is_empty()
+    with pytest.raises(RuntimeError) as error:
+        api.get("runs")
+    assert_that(str(error.value)).contains("runs")
+    assert_that(str(error.value)).contains("HTTP 200")
+    assert_that(calls).is_length(2)
+
+
 @pytest.mark.parametrize("stop", ["budget", "remaining", "primary"])
 def test_baseline_resumes_inside_failed_run(
     stop: str,

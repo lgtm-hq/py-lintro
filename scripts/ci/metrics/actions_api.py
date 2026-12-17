@@ -88,8 +88,16 @@ class Actions:
             if self.limit is not None and not self.has_budget(self.limit):
                 raise BudgetExhaustedError("Pausing CI metrics backfill")
             self.calls += 1
+            # Job logs carry ANSI colour codes. Without --allow-escape-sequences
+            # gh prints the 200 headers, drops the body and exits 1.
             result = subprocess.run(  # nosec B603 B607 - fixed gh subcommand
-                ["gh", "api", f"{self.root}/{path}", "--include"],
+                [
+                    "gh",
+                    "api",
+                    f"{self.root}/{path}",
+                    "--include",
+                    "--allow-escape-sequences",
+                ],
                 capture_output=True,
                 timeout=90,
                 check=False,
@@ -103,8 +111,18 @@ class Actions:
             status = int(match[1])
             headers, body = parts
             self._record_allowance(headers, status)
-            if not result.returncode and 200 <= status < 300:
-                return body
+            if 200 <= status < 300:
+                if not result.returncode:
+                    return body
+                # GitHub answered, but gh failed locally and the body is not
+                # trustworthy. Retrying cannot help; an optional log is simply
+                # unread, while required data must still fail the report.
+                if optional:
+                    return b""
+                raise RuntimeError(
+                    f"GitHub Actions API request failed for {path} "
+                    f"(HTTP {status}, gh exit {result.returncode})",
+                )
             if optional and status in {404, 410}:
                 return b""
             delay = _retry_delay(status, headers, body, attempt)
