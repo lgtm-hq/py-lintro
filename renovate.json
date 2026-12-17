@@ -29,11 +29,6 @@
       "enabled": false
     },
     {
-      "description": "Hold TypeScript 7 until Astro/@astrojs/check support it",
-      "matchPackageNames": ["typescript"],
-      "allowedVersions": "<7"
-    },
-    {
       "matchDatasources": ["pypi"],
       "matchUpdateTypes": ["minor"],
       "automerge": false
