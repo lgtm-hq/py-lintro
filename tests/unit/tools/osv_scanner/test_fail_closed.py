@@ -113,7 +113,7 @@ _NOT_REPORTS: tuple[str, ...] = (
     '{"results": [}',
 )
 
-#: The whole line osv-scanner 2.4.0 to 2.7.1 prints when it found nothing.  # meta-guard: allow
+#: The whole line osv-scanner 2.4.0 to 2.8.0 prints when it found nothing.  # meta-guard: allow
 _NO_SOURCES = "No package sources found, --help for usage information."
 
 #: Errors osv-scanner prints, or could print, none of them harmless.
@@ -139,6 +139,33 @@ _ERRORS: tuple[str, ...] = (
     "Ignored invalid config file at /{root}/osv-scanner.toml because: toml: x",
     "Failed to run code analysis (govulncheck) on 'go.mod' because exit status 1\n"
     "(the Go toolchain is required)",
+    # 2.8.0 headers (``Error running <name> <type>: ``): the multi-file form  # meta-guard: allow
+    # beside a real error, then malformed headers around an otherwise
+    # harmless note. Only the five DeterminePluginType words, lower case,
+    # one space each side of the type and one after the colon, are a header.
+    "Error running javascript/packagelockjson extractor: \n"
+    "\t{root}/broken/package-lock.json: could not extract: x\n"
+    "\t{root}/private/requirements.txt: could not extract: y",
+    "Error running transitivedependency/requirements scanner: failed resolution "
+    "for {root}/private/requirements.txt: package System(7):zz-private: not found",
+    "Error running transitivedependency/requirements Enricher: failed resolution "
+    "for {root}/private/requirements.txt: package System(7):zz-private: not found",
+    "Error running transitive dependency/requirements enricher: failed "
+    "resolution for {root}/private/requirements.txt: package System(7):zz-private: "
+    "not found",
+    "Error running transitivedependency/requirements enricher:failed resolution "
+    "for {root}/private/requirements.txt: package System(7):zz-private: not found",
+    "Error running transitivedependency/requirementsenricher: failed resolution "
+    "for {root}/private/requirements.txt: package System(7):zz-private: not found",
+    "Error running  transitivedependency/requirements enricher: failed "
+    "resolution for {root}/private/requirements.txt: package System(7):zz-private: "
+    "not found",
+    "Error running transitivedependency/requirements  enricher: failed "
+    "resolution for {root}/private/requirements.txt: package System(7):zz-private: "
+    "not found",
+    "Error running transitivedependency/requirements enricher:  failed "
+    "resolution for {root}/private/requirements.txt: package System(7):zz-private: "
+    "not found",
     # Never seen; each must still leave the run incomplete.
     "context deadline exceeded",
     "x509: certificate signed by unknown authority",

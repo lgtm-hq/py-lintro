@@ -2,7 +2,9 @@
 
 Every standard error below is what osv-scanner 2.4.0, 2.7.1 or 2.8.0 prints for the  # meta-guard: allow
 case at ``--verbosity error``, with the scanned directory written as ``{root}``
-(relative to ``/``, as osv-scanner prints it).
+(relative to ``/``, as osv-scanner prints it). The 2.8.0 ones were captured  # meta-guard: allow
+from the v2.8.0 darwin/arm64 release binary run with lintro's own arguments
+(``scan --recursive --format json --verbosity error --no-call-analysis=all``).
 """
 
 from __future__ import annotations
@@ -103,18 +105,20 @@ _TWO_MALFORMED_STDERR = (
     "No package sources found, --help for usage information.\n"
 )
 
-#: osv-scanner 2.8.0 header for the transitive requirements enricher
+#: osv-scanner 2.8.0 header for the transitive requirements enricher  # meta-guard: allow
 #: (``logPluginStatus``: ``Error running <name> <type>: <detail>``).
 _ENRICHER_2_8 = "Error running transitivedependency/requirements enricher: "
 
-#: The private-package manifest as osv-scanner 2.8.0 prints it.
+#: The private-package manifest, captured from osv-scanner 2.8.0.  # meta-guard: allow
 _PRIVATE_PACKAGE_STDERR_2_8 = (
     _ENRICHER_2_8
     + f"failed resolution for {{root}}/requirements.txt: package System(7):{_PRIVATE}: "
     "not found\n"
 )
 
-#: Two unsatisfiable manifests in 2.8.0, captured in CI (run 50080592582).
+#: Two unsatisfiable manifests (``flask==99999.0.0`` in ``a``,
+#: ``requests==99999.0.0`` in ``b``), captured from osv-scanner 2.8.0  # meta-guard: allow
+#: with its blank lines.
 _TWO_UNSATISFIABLE_STDERR_2_8 = (
     _ENRICHER_2_8
     + "failed resolution for {root}/a/requirements.txt: resolution impossible:\n"
@@ -125,7 +129,8 @@ _TWO_UNSATISFIABLE_STDERR_2_8 = (
     "\n"
 )
 
-#: The private-package manifest with the network down, osv-scanner 2.8.0.
+#: The private-package manifest with ``HTTPS_PROXY=http://127.0.0.1:9``,
+#: captured from osv-scanner 2.8.0.  # meta-guard: allow
 _DEAD_NETWORK_STDERR_2_8 = (
     _ENRICHER_2_8
     + "failed resolution for {root}/requirements.txt: max retries exhausted: "

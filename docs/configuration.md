@@ -3220,7 +3220,7 @@ passes no tool option to osv-scanner, so `verbosity`, `call_analysis` and
 whitespace around it, is exactly one JSON object that is a scan report: a `results` list
 and no top-level key other than those osv-scanner's report has (`results`,
 `experimental_config`, `experimental_generic_findings`, `image_metadata`,
-`license_summary`, the same from 2.4.0 to 2.7.1). Text before or after the object, a
+`license_summary`, the same from 2.4.0 to 2.8.0). Text before or after the object, a
 second object, or an `error` key beside `results` is an incomplete run whose reason says
 the report could not be read. A top-level key outside that list is named in the reason.
 This is deliberate: if a later osv-scanner release adds a key to its report, every scan
@@ -3243,6 +3243,19 @@ OSV-Scanner reported an error (exit code 1), so the scan is incomplete. Its stan
 Error during extraction: (extracting as javascript/packagelockjson) path/to/package-lock.json: could not extract: invalid character 'g' looking for beginning of value
 ```
 
+osv-scanner 2.8.0 changed the first words of these messages. Up to 2.7.x they start
+`Error during extraction: (extracting as <plugin>)`, from 2.8.0
+`Error running <plugin> <type>:`, where `<type>` is `annotator`, `detector`, `enricher`,
+`extractor` or `plugin`. The text after the header is unchanged, and lintro reads both
+forms the same way. In 2.8.0 the message above reads:
+
+```text
+Error running javascript/packagelockjson extractor: path/to/package-lock.json: could not extract: invalid character 'g' looking for beginning of value
+```
+
+Any other variation of the 2.8.0 header, such as another type word, other spacing or a
+capital letter, is not a header and stays error text.
+
 That covers an unreadable or malformed lockfile (alone, or beside lockfiles that were
 read), an outage of the dependency-resolution service or of the OSV API, a broken
 `--config` file (exit 127), a broken `osv-scanner.toml` osv-scanner found itself (exit
@@ -3251,7 +3264,7 @@ When a future osv-scanner prints a new error, lintro reports an incomplete run q
 it. This is deliberate: lintro does not try to judge errors it does not know.
 
 "No package sources found" is a no-files run only when standard error is exactly the
-whole line osv-scanner 2.4.0 to 2.7.1 prints,
+whole line osv-scanner 2.4.0 to 2.8.0 prints,
 `No package sources found, --help for usage information.`, at exit 128, with no
 extraction error. The reason is `No package sources found`. Beside an extraction error
 it means a lockfile was there and could not be read, so that run is incomplete, and so
@@ -3267,12 +3280,13 @@ requirements:
 
 ```text
 Error during extraction: (extracting as transitivedependency/requirements) failed resolution for <path>: package System(7):<name>: not found
+Error running transitivedependency/requirements enricher: failed resolution for <path>: package System(7):<name>: not found
 ```
 
-It is harmless only when the enricher is `transitivedependency/requirements` or
-`transitivedependency/pomxml`, `<path>` names one existing regular file, and the whole
-text after it is one of: `package <key>: not found`,
-`version <key>[Concrete:<v>]: not found`, the Maven form
+The first line is the 2.7.x form, the second the 2.8.0 form. It is harmless only when
+the enricher is `transitivedependency/requirements` or `transitivedependency/pomxml`,
+`<path>` names one existing regular file, and the whole text after it is one of:
+`package <key>: not found`, `version <key>[Concrete:<v>]: not found`, the Maven form
 `failed resolving {Maven:<group>:<artifact>[Concrete:<v>] {}}:` followed by one of
 those, or `resolution impossible:` followed only by `no candidates at all for: ...` and
 `requirements conflict: ...` lines whose quoted text is a requirement specifier list
@@ -3288,10 +3302,10 @@ listed packages were scanned, so the run is complete and carries a note in
 each manifest's message up to its first lines. With several manifests the quotes are
 numbered (`[1] ...; [2] ...`), and after five the rest are counted (`; and 3 more`).
 
-**Excluded paths.** An error in an `Error during extraction` message is dropped only
-when it starts with one existing regular file under a path lintro excludes
-(`.lintro-ignore` or `--exclude`), matched as a finding for that file would be, and the
-whole text after that file is one of a fixed list of known messages:
+**Excluded paths.** An error in an `Error during extraction` (2.8.0: `Error running`)
+message is dropped only when it starts with one existing regular file under a path
+lintro excludes (`.lintro-ignore` or `--exclude`), matched as a finding for that file
+would be, and the whole text after that file is one of a fixed list of known messages:
 
 - a parser message osv-scanner 2.7.1 printed for a deliberately broken fixture of that
   file's kind. The list holds explicit messages for Go's JSON decoder
@@ -3423,7 +3437,10 @@ For example:
 
 ```text
 Error during extraction: (extracting as transitivedependency/requirements) failed resolution for app/requirements.txt: package System(7):internal-pkg: not found
+Error running transitivedependency/requirements enricher: failed resolution for app/requirements.txt: package System(7):internal-pkg: not found
 ```
+
+(2.7.x and 2.8.0 forms respectively.)
 
 This message is harmless for three reasons. It comes from the project's own manifest and
 stays the same on every run. The packages listed directly in that manifest were scanned;

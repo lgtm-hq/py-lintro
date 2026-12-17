@@ -55,11 +55,14 @@ from lintro.tools.core.incomplete_run import tool_message_excerpt
 #: The first line osv-scanner prints for a plugin that did not succeed.
 #: Up to 2.7.x: ``Error during extraction: (extracting as <name>) <detail>``.
 #: From 2.8.0 (``logPluginStatus``): ``Error running <name> <type>: <detail>``,
-#: where ``<type>`` comes from ``scalibrplugin.DeterminePluginType``.
+#: where ``<type>`` comes from ``scalibrplugin.DeterminePluginType``. The new
+#: form is matched strictly: one of those five lower-case words, single spaces,
+#: and after the colon either one space before the detail or nothing at all
+#: (the tab-indented multi-file form). Anything else stays error text.
 _HEADER_RE = re.compile(
     r"^(?:Error during extraction: \((?:extracting as )?(?P<plugin>[^)]*)\) ?"
     r"|Error running (?P<named>\S+) "
-    r"(?:annotator|detector|enricher|extractor|plugin):(?: |$))"
+    r"(?:annotator|detector|enricher|extractor|plugin):(?: (?=\S)| ?$))"
     r"(?P<detail>.*)$",
 )
 
