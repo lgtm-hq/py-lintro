@@ -42,7 +42,7 @@
     "prettier-plugin-astro": "1.1.2",
     "rehype": "13.0.2",
     "rehype-stringify": "10.0.1",
-    "sax": "1.6.1",
+    "sax": "1.8.1",
     "typescript": "6.0.3",
     "vitest": "5.1.2",
     "yaml": "2.9.1"
