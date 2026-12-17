@@ -5,7 +5,7 @@ report are still kept. Whether the run is a complete verdict is decided
 strictly: stdout, without surrounding whitespace, must be exactly one JSON
 object that is a report. That object has a ``results`` list and no top-level
 key osv-scanner's report does not have (``VulnerabilityResults`` in
-``pkg/models/results.go``, the same at every release from 2.4.0 to 2.7.1).
+``pkg/models/results.go``, the same at every release from 2.4.0 to 2.8.0).
 Text before or after the object, a second object, or an ``error`` key beside
 ``results`` is not a report. A key that is not in :data:`REPORT_KEYS` is named
 in the reason: a later osv-scanner release may add one, and until lintro knows

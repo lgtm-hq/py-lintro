@@ -1,8 +1,10 @@
 """How OSV-Scanner's ``Error during extraction`` lines are read (#3352).
 
-Every standard error below is what osv-scanner 2.4.0 or 2.7.1 prints for the  # meta-guard: allow
+Every standard error below is what osv-scanner 2.4.0, 2.7.1 or 2.8.0 prints for the  # meta-guard: allow
 case at ``--verbosity error``, with the scanned directory written as ``{root}``
-(relative to ``/``, as osv-scanner prints it).
+(relative to ``/``, as osv-scanner prints it). The 2.8.0 ones were captured  # meta-guard: allow
+from that release's darwin/arm64 binary, run with lintro's own arguments
+(``scan --recursive --format json --verbosity error --no-call-analysis=all``).
 """
 
 from __future__ import annotations
@@ -101,6 +103,42 @@ _TWO_MALFORMED_STDERR = (
     "\t{root}/b/package-lock.json: could not extract: invalid character 'g' "
     "looking for beginning of value\n"
     "No package sources found, --help for usage information.\n"
+)
+
+#: osv-scanner 2.8.0 header for the transitive requirements enricher  # meta-guard: allow
+#: (``logPluginStatus``: ``Error running <name> <type>: <detail>``).
+_ENRICHER_2_8 = "Error running transitivedependency/requirements enricher: "
+
+#: The private-package manifest, captured from osv-scanner 2.8.0.  # meta-guard: allow
+_PRIVATE_PACKAGE_STDERR_2_8 = (
+    _ENRICHER_2_8
+    + f"failed resolution for {{root}}/requirements.txt: package System(7):{_PRIVATE}: "
+    "not found\n"
+)
+
+#: Two unsatisfiable manifests (``flask==99999.0.0`` in ``a``,
+#: ``requests==99999.0.0`` in ``b``), captured from osv-scanner 2.8.0  # meta-guard: allow
+#: with its blank lines.
+_TWO_UNSATISFIABLE_STDERR_2_8 = (
+    _ENRICHER_2_8
+    + "failed resolution for {root}/a/requirements.txt: resolution impossible:\n"
+    'no candidates at all for: flask "==99999.0.0"\n'
+    "\n"
+    "failed resolution for {root}/b/requirements.txt: resolution impossible:\n"
+    'no candidates at all for: requests "==99999.0.0"\n'
+    "\n"
+)
+
+#: The private-package manifest with ``HTTPS_PROXY=http://127.0.0.1:9``,
+#: captured from osv-scanner 2.8.0.  # meta-guard: allow
+_DEAD_NETWORK_STDERR_2_8 = (
+    _ENRICHER_2_8
+    + "failed resolution for {root}/requirements.txt: max retries exhausted: "
+    f"failed after 4 attempts: rpc error: code = Unavailable desc = "
+    f"{_CONNECTION_REFUSED}\n"
+    "Error running vulnmatch/osvdev enricher: max retries exceeded: attempt 4: "
+    'request failed: Post "https://api.osv.dev/v1/querybatch": proxyconnect '
+    "tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
 )
 
 _EMPTY_REPORT = '{"results": [], "experimental_config": {}}'
@@ -300,6 +338,24 @@ def test_private_package_beside_a_vulnerable_one_is_a_complete_scan(
             _MAVEN_STDERR,
             ["pom.xml: failed resolving", "zz.private:nothere"],
         ),
+        (
+            {"requirements.txt": f"six==1.16.0\n{_PRIVATE}==1.2.3\n"},
+            _PRIVATE_PACKAGE_STDERR_2_8,
+            [f"requirements.txt: package System(7):{_PRIVATE}: not found"],
+        ),
+        (
+            {
+                "a/requirements.txt": "flask==99999.0.0\n",
+                "b/requirements.txt": "requests==99999.0.0\n",
+            },
+            _TWO_UNSATISFIABLE_STDERR_2_8,
+            [
+                "[1] a/requirements.txt: resolution impossible: | no candidates "
+                'at all for: flask "==99999.0.0"',
+                "[2] b/requirements.txt: resolution impossible: | no candidates "
+                'at all for: requests "==99999.0.0"',
+            ],
+        ),
     ],
     ids=[
         "one-manifest",
@@ -307,6 +363,8 @@ def test_private_package_beside_a_vulnerable_one_is_a_complete_scan(
         "two-manifests-2.4",
         "multiline",
         "maven",
+        "one-manifest-2.8",
+        "two-unsatisfiable-2.8",
     ],
 )
 def test_failed_resolution_alone_is_a_clean_complete_scan(
@@ -362,8 +420,18 @@ def test_failed_resolution_alone_is_a_clean_complete_scan(
                 "error when retrieving vulns: max retries exceeded",
             ],
         ),
+        (
+            127,
+            _EMPTY_REPORT,
+            _DEAD_NETWORK_STDERR_2_8,
+            [
+                "requirements.txt: max retries exhausted: failed after 4 "
+                "attempts: rpc error: code = Unavailable",
+                "Error running vulnmatch/osvdev enricher: max retries exceeded",
+            ],
+        ),
     ],
-    ids=["2.7.1", "2.4.0"],  # meta-guard: allow
+    ids=["2.7.1", "2.4.0", "2.8.0"],  # meta-guard: allow
 )
 def test_failed_resolution_with_the_network_down_is_incomplete(
     osv_scanner_plugin: OsvScannerPlugin,
