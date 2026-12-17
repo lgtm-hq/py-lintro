@@ -3,7 +3,7 @@
 Every standard error below is what osv-scanner 2.4.0, 2.7.1 or 2.8.0 prints for the  # meta-guard: allow
 case at ``--verbosity error``, with the scanned directory written as ``{root}``
 (relative to ``/``, as osv-scanner prints it). The 2.8.0 ones were captured  # meta-guard: allow
-from the v2.8.0 darwin/arm64 release binary run with lintro's own arguments
+from that release's darwin/arm64 binary, run with lintro's own arguments
 (``scan --recursive --format json --verbosity error --no-call-analysis=all``).
 """
 
