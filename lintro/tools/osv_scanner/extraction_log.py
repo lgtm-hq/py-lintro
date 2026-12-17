@@ -18,7 +18,8 @@ not resolved. A transport failure (``rpc error``, ``max retries exhausted``, a
 timeout) or any text not listed is an error.
 
 Standard error is read as messages, not lines. A message starts with an
-``Error during extraction`` header and continues on the lines osv-scanner
+``Error during extraction`` header (``Error running <name> <type>`` from
+osv-scanner 2.8.0) and continues on the lines osv-scanner
 prints under it: tab-indented ``<path>: <error>`` lines when one extractor
 failed on several files, further ``failed resolution for`` messages joined to
 a transitive one, and the cause lines of ``resolution impossible:``. That
@@ -36,8 +37,8 @@ from osv-scanner for that same file (:data:`PARSER_MESSAGE_TEMPLATES`), or,
 for a ``failed resolution for`` part, one of
 :data:`HARMLESS_RESOLUTION_ENDINGS`. Any other text keeps the error, including
 a parser message not yet on the list, and one that names a second file is
-never dropped. Checked against osv-scanner 2.4.0
-and 2.7.1 (``pkg/osvscanner/scan.go``, ``logPluginStatus``; osv-scalibr
+never dropped. Checked against osv-scanner 2.4.0,
+2.7.1 and 2.8.0 (``pkg/osvscanner/scan.go``, ``logPluginStatus``; osv-scalibr
 ``enricher/transitivedependency``; deps.dev ``util/resolve``).
 """
 
@@ -52,10 +53,31 @@ from pathlib import Path
 from lintro.tools.core.incomplete_run import tool_message_excerpt
 
 #: The first line osv-scanner prints for a plugin that did not succeed.
+#: Up to 2.7.x: ``Error during extraction: (extracting as <name>) <detail>``.
+#: From 2.8.0 (``logPluginStatus``): ``Error running <name> <type>: <detail>``,
+#: where ``<type>`` comes from ``scalibrplugin.DeterminePluginType``. The new
+#: form is matched strictly: one of those five lower-case words, single spaces,
+#: and after the colon either one space before the detail or nothing at all
+#: (the tab-indented multi-file form). Anything else stays error text.
 _HEADER_RE = re.compile(
-    r"^Error during extraction: \((?:extracting as )?(?P<plugin>[^)]*)\) ?"
+    r"^(?:Error during extraction: \((?:extracting as )?(?P<plugin>[^)]*)\) ?"
+    r"|Error running (?P<named>\S+) "
+    r"(?:annotator|detector|enricher|extractor|plugin):(?: (?=\S)| ?$))"
     r"(?P<detail>.*)$",
 )
+
+
+def _plugin(match: re.Match[str]) -> str:
+    """Return the plugin a header names, in either osv-scanner format.
+
+    Args:
+        match: A :data:`_HEADER_RE` match.
+
+    Returns:
+        The plugin name, e.g. ``transitivedependency/requirements``.
+    """
+    return match.group("plugin") or match.group("named") or ""
+
 
 #: Enrichers that resolve indirect dependencies of an already-read manifest.
 TRANSITIVE_PLUGINS: frozenset[str] = frozenset(
@@ -664,7 +686,7 @@ def _read_message(
     start: int,
     match: re.Match[str],
 ) -> tuple[list[str], int]:
-    """Read one ``Error during extraction`` message from its header on.
+    """Read one osv-scanner error message from its header on.
 
     Args:
         lines: Every standard-error line.
@@ -675,7 +697,7 @@ def _read_message(
         The message's parts (the header's own text, if any, then one per
         continuation), and the index after the message.
     """
-    transitive = match.group("plugin") in TRANSITIVE_PLUGINS
+    transitive = _plugin(match) in TRANSITIVE_PLUGINS
     detail = match.group("detail").strip()
     parts = [detail] if detail else []
     # True once the blank line that ends a ``resolution impossible:`` block
@@ -735,7 +757,7 @@ def read_stderr(
             errors.append(lines[index])
             index += 1
             continue
-        transitive = match.group("plugin") in TRANSITIVE_PLUGINS
+        transitive = _plugin(match) in TRANSITIVE_PLUGINS
         parts, end = _read_message(lines, index, match)
         message_notes: list[ResolutionNote] = []
         all_excluded = bool(parts)
