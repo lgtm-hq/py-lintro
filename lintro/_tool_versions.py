@@ -122,7 +122,7 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.TAPLO: "0.10.0",
     ToolName.TRUFFLEHOG: "3.100.1",
     ToolName.TYPOS: "1.53.0",
-    ToolName.VALE: "3.31.0",
+    ToolName.VALE: "3.32.0",
 }
 
 _NPM_PACKAGE_TO_TOOL: dict[str, ToolName] = {
