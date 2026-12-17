@@ -548,24 +548,82 @@ def test_job_log_with_ansi_colours_is_read(monkeypatch: pytest.MonkeyPatch) -> N
     assert_that(api.calls).is_equal_to(1)
 
 
+def _broken_transfer(
+    args: list[str],
+    **_kwargs: Any,
+) -> subprocess.CompletedProcess[bytes]:
+    """GitHub sent 200, but gh lost the body mid-transfer and exited 1."""
+    headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n\r\n"
+    return subprocess.CompletedProcess(args, 1, headers + b"PK\x03", b"gh: EOF")
+
+
 def test_gh_failure_after_success_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unreadable optional log is skipped; required data still fails loudly."""
-    calls: list[list[str]] = []
-
-    def refused(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        calls.append(args)
-        headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
-        return subprocess.CompletedProcess(args, 1, headers, b"gh: local failure")
-
-    monkeypatch.setattr(subprocess, "run", refused)
-    monkeypatch.setattr(time, "sleep", lambda _seconds: pytest.fail("no retry"))
+    """After retries an unreadable job log is skipped; required data still raises."""
+    pauses: list[float] = []
+    monkeypatch.setattr(subprocess, "run", _broken_transfer)
+    monkeypatch.setattr(time, "sleep", pauses.append)
     api = Actions("org/repo")
     assert_that(api.log(1)).is_empty()
+    assert_that(api.calls).is_equal_to(3)
     with pytest.raises(RuntimeError) as error:
         api.get("runs")
     assert_that(str(error.value)).contains("runs")
     assert_that(str(error.value)).contains("HTTP 200")
-    assert_that(calls).is_length(2)
+    assert_that(str(error.value)).contains("gh exit 1")
+    assert_that(api.calls).is_equal_to(6)
+    assert_that(pauses).is_equal_to([1, 2, 1, 2])
+
+
+def test_transfer_blip_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One broken transfer must not record a log as permanently missing."""
+    pauses: list[float] = []
+    api = Actions("org/repo")
+
+    def flaky(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if api.calls == 1:
+            return _broken_transfer(args, **kwargs)
+        headers = b"HTTP/1.1 200 OK\r\n\r\n"
+        return subprocess.CompletedProcess(args, 0, headers + b"exit code 143", b"")
+
+    monkeypatch.setattr(subprocess, "run", flaky)
+    monkeypatch.setattr(time, "sleep", pauses.append)
+    assert_that(api.log(7)).is_equal_to("exit code 143")
+    assert_that(api.calls).is_equal_to(2)
+    assert_that(pauses).is_equal_to([1])
+
+
+def test_broken_timing_zip_keeps_its_notice(
+    responses: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The optional timing zip still raises, so the report says it was skipped."""
+    responses["artifacts"] = {
+        "total_count": 1,
+        "artifacts": [
+            {
+                "id": 3,
+                "workflow_run": {"id": _RUN["id"]},
+                "expired": False,
+                "size_in_bytes": 1000,
+                "created_at": _RUN["updated_at"],
+            },
+        ],
+    }
+    fixture = subprocess.run
+
+    def request(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if args[2].endswith("artifacts/3/zip"):
+            return _broken_transfer(args, **kwargs)
+        return fixture(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", request)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    summary = collector.lint_summary(Actions("org/repo"), {33956917523}, _START)
+    assert_that(summary).is_none()
+    assert_that(capsys.readouterr().out).contains(
+        "Skipping unavailable lint-timings artifact",
+    )
 
 
 @pytest.mark.parametrize("stop", ["budget", "remaining", "primary"])
