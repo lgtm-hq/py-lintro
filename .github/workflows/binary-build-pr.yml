@@ -36,7 +36,7 @@ concurrency:
 # it equal to docker/tools.Dockerfile's ARG UV_VERSION via the customManager
 # on this line; a contract test asserts the pins stay equal.
 env:
-  UV_VERSION: '0.13.17'
+  UV_VERSION: '0.14.0'
 
 jobs:
   changes:
