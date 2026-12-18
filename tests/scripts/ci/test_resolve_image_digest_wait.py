@@ -37,6 +37,20 @@ LATEST_DIGEST = "sha256:" + "3" * 64
 BLOB_A = "a" * 40
 BLOB_B = "b" * 40
 GUARD = "lintro/_tool_versions.py pyproject.toml"
+# The script's default GUARD_PATHS, which a test reaches by passing an empty
+# GUARD_PATHS.
+DEFAULT_GUARD = (
+    "lintro/_tool_versions.py",
+    "lintro/_tool_packages.py",
+    "pyproject.toml",
+    "uv.lock",
+    "package.json",
+    "bun.lock",
+    "requirements-semgrep.txt",
+    "Dockerfile",
+    "scripts/utils/install-tools.sh",
+    "scripts/utils/install-semgrep.sh",
+)
 
 # docker buildx imagetools stub. A tag in ``tags`` resolves once it has been
 # looked up ``after`` times, which is how "docker-ci publishes mid-wait" is
@@ -63,8 +77,10 @@ print(tag["digest"])
 """
 
 # gh stub. ``runs`` is the sequence of docker-ci run statuses successive
-# queries see (the last one repeats); ``blobs`` maps ref -> path -> blob sha,
-# where a missing path is a 404 and the value "error" is a 500.
+# queries see (the last one repeats; the string "error" is a 500). ``blobs``
+# maps a commit to its files (path -> blob sha) and answers the recursive
+# git/trees listing the way ``--jq`` renders it; a commit missing from
+# ``blobs`` is a 404 and the value "error" is a 500.
 _GH_STUB = r"""#!/usr/bin/env python3
 import json, os, sys
 state = json.loads(open(os.environ["STUB_STATE"]).read())
@@ -77,24 +93,30 @@ if endpoint.endswith("/runs"):
     calls = int(open(calls_path).read()) if os.path.exists(calls_path) else 0
     open(calls_path, "w").write(str(calls + 1))
     runs = state["runs"]
-    if runs:
-        for status in runs[min(calls, len(runs) - 1)]:
-            print(status)
+    current = runs[min(calls, len(runs) - 1)] if runs else []
+    if current == "error":
+        sys.stderr.write("gh: Server Error (HTTP 500)\n")
+        sys.exit(1)
+    for status in current:
+        print(status)
     sys.exit(0)
-path, _, ref = endpoint.split("/contents/", 1)[1].partition("?ref=")
-blob = state["blobs"].get(ref, {}).get(path)
-if blob is None:
-    print('{"message":"Not Found","status":"404"}')
+ref = endpoint.split("/git/trees/", 1)[1].split("?", 1)[0]
+files = state["blobs"].get(ref)
+if files is None:
     sys.stderr.write("gh: Not Found (HTTP 404)\n")
     sys.exit(1)
-if blob == "error":
+if files == "error":
     sys.stderr.write("gh: Server Error (HTTP 500)\n")
     sys.exit(1)
-print(blob)
+for path, sha in files.items():
+    print(f"{sha} {path}")
 """
 
+# Records each poll; sleeps for real only when a test needs the wall-clock
+# deadline to pass.
 _SLEEP_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$1" >>"${STUB_STATE}.sleep"
+if [[ -n "${STUB_REAL_SLEEP:-}" ]]; then sleep "$1"; fi
 """
 
 
@@ -106,15 +128,15 @@ class Registry:
         tmp_path: Directory holding the stubs and their state.
         tags: Tag ref -> ``{"digest": ..., "after": n}``.
         labels: Digest -> OCI labels.
-        runs: Successive docker-ci run status lists.
-        blobs: Git ref -> path -> blob sha (absent = 404, "error" = 500).
+        runs: Successive docker-ci run status lists ("error" = 500).
+        blobs: Commit -> path -> blob sha (absent = 404, "error" = 500).
     """
 
     tmp_path: Path
     tags: dict[str, dict[str, Any]] = field(default_factory=dict)
     labels: dict[str, dict[str, str]] = field(default_factory=dict)
-    runs: list[list[str]] = field(default_factory=list)
-    blobs: dict[str, dict[str, str]] = field(default_factory=dict)
+    runs: list[list[str] | str] = field(default_factory=list)
+    blobs: dict[str, dict[str, str] | str] = field(default_factory=dict)
 
     def image(self, tag: str, digest: str, revision: str, *, after: int = 0) -> None:
         """Publish ``tag`` as ``digest`` built from ``revision``.
@@ -244,12 +266,12 @@ def world(tmp_path: Path) -> Registry:
     return registry
 
 
-def _same_manifest(world: Registry) -> None:
-    for ref in (HEAD, MAIN_BUILD):
-        world.blobs[ref] = {
-            "lintro/_tool_versions.py": BLOB_A,
-            "pyproject.toml": BLOB_A,
-        }
+def _same_manifest(world: Registry) -> dict[str, str]:
+    files = dict.fromkeys(DEFAULT_GUARD, BLOB_A) | {"README.md": BLOB_B}
+    head_files = dict(files)
+    world.blobs[MAIN_BUILD] = dict(files)
+    world.blobs[HEAD] = head_files
+    return head_files
 
 
 def test_per_commit_image_is_used_without_waiting(world: Registry) -> None:
@@ -313,28 +335,64 @@ def test_waits_for_the_per_commit_image_docker_ci_is_publishing(
     )
 
 
+def test_an_api_error_mid_wait_keeps_waiting(world: Registry) -> None:
+    """A transient Actions API error does not end the wait.
+
+    Two failed status queries in a row stay under MAX_API_ERRORS, so the
+    resolver keeps polling and takes the image docker-ci publishes next.
+
+    Args:
+        world: Stubbed registry with ``:main`` and ``:latest``.
+    """
+    # Long-tag lookups: initial miss, then polls 1-2 miss and poll 3 hits.
+    world.image(f"sha-{HEAD}", HEAD_DIGEST, HEAD, after=3)
+    world.runs = [["in_progress"], "error", "error", ["in_progress"]]
+
+    result = world.run()
+
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    assert_that(world.outputs()).contains_entry(
+        {"source": "commit"},
+        {"manifest-ref": HEAD},
+    )
+    assert_that(world.sleeps()).is_equal_to(3)
+
+
 @pytest.mark.parametrize(
-    ("runs", "expected_sleeps"),
+    ("runs", "expected_sleeps", "message"),
     [
-        pytest.param([["in_progress"]], 5, id="run-never-finishes"),
-        pytest.param([["in_progress"], ["completed"]], 1, id="run-fails-to-publish"),
-        pytest.param([["completed"]], 0, id="no-run-in-flight"),
+        pytest.param(
+            [["in_progress"], ["completed"]],
+            1,
+            "finished without publishing an image",
+            id="run-fails-to-publish",
+        ),
+        pytest.param(
+            [["in_progress"], "error"],
+            3,
+            "after 3 consecutive Actions API errors",
+            id="api-keeps-failing",
+        ),
+        pytest.param([["completed"]], 0, "falling back to :main", id="no-run"),
     ],
 )
-def test_wait_is_bounded_then_falls_back_to_main(
+def test_wait_ends_early_then_falls_back_to_main(
     world: Registry,
-    runs: list[list[str]],
+    runs: list[list[str] | str],
     expected_sleeps: int,
+    message: str,
 ) -> None:
-    """The wait ends on timeout or on docker-ci finishing, then uses ``:main``.
+    """The wait ends when docker-ci can no longer help, then uses ``:main``.
 
     ``:latest`` only moves on releases; ``:main`` is the newest main build and
-    the closest image to HEAD that exists.
+    the closest image to HEAD that exists. Each way out logs one accurate
+    reason, never the timeout's.
 
     Args:
         world: Stubbed registry with ``:main`` and ``:latest``.
         runs: Successive docker-ci run statuses.
         expected_sleeps: Polls the resolver should spend before giving up.
+        message: Warning that names why the wait ended.
     """
     world.runs = runs
     _same_manifest(world)
@@ -343,6 +401,8 @@ def test_wait_is_bounded_then_falls_back_to_main(
 
     assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
     assert_that(world.sleeps()).is_equal_to(expected_sleeps)
+    assert_that(result.stdout).contains(message)
+    assert_that(result.stdout).does_not_contain("still running after")
     assert_that(world.outputs()).contains_entry(
         {"image": f"{REPO}@{MAIN_DIGEST}"},
         {"source": "fallback"},
@@ -351,40 +411,87 @@ def test_wait_is_bounded_then_falls_back_to_main(
     )
 
 
-def test_fallback_with_a_different_tool_manifest_fails_loudly(
-    world: Registry,
-) -> None:
-    """An older image is never paired with newer tool minimums (#3821).
+def test_wait_stops_at_the_wall_clock_deadline(world: Registry) -> None:
+    """A docker-ci run that never finishes holds the nightly only so long.
 
-    dogfood-full lints HEAD and cannot check out manifest-ref, so when the
-    newest image predates a manifest change the night must fail as "no image
-    matches", not as trufflehog being too old.
+    The deadline is wall-clock time, so the polls themselves count against
+    it, not just the sleeps between them.
 
     Args:
         world: Stubbed registry with ``:main`` and ``:latest``.
     """
+    world.runs = [["in_progress"]]
     _same_manifest(world)
-    world.blobs[HEAD]["lintro/_tool_versions.py"] = BLOB_B
 
-    result = world.run()
+    result = world.run(
+        WAIT_TIMEOUT_SECONDS="2",
+        POLL_INTERVAL_SECONDS="1",
+        STUB_REAL_SLEEP="1",
+    )
+
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    assert_that(world.sleeps()).is_between(1, 2)
+    assert_that(result.stdout).contains("was still running after 2s")
+    assert_that(world.outputs()).contains_entry(
+        {"image": f"{REPO}@{MAIN_DIGEST}"},
+        {"source": "fallback"},
+        {"tag": "main"},
+        {"manifest-ref": MAIN_BUILD},
+    )
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param("lintro/_tool_versions.py", id="tool-minimums"),
+        # e1c1c140 itself: a lintro-tools digest bump in the Dockerfile with
+        # no manifest change still gives the image different binaries.
+        pytest.param("Dockerfile", id="tools-digest-only"),
+    ],
+)
+def test_fallback_with_different_tools_fails_loudly(
+    world: Registry,
+    changed: str,
+) -> None:
+    """An older image is never paired with newer tools (#3821).
+
+    dogfood-full lints HEAD and cannot check out manifest-ref, so when the
+    newest image predates a change to the tools the night must fail as "no
+    image matches", not as trufflehog being too old.
+
+    Args:
+        world: Stubbed registry with ``:main`` and ``:latest``.
+        changed: The one guarded file that differs at HEAD.
+    """
+    _same_manifest(world)[changed] = BLOB_B
+
+    result = world.run(GUARD_PATHS="")
 
     assert_that(result.returncode).is_equal_to(1)
-    assert_that(result.stderr).contains(
-        f"No image matches {HEAD}",
-        "lintro/_tool_versions.py",
-    )
+    assert_that(result.stderr).contains(f"No image matches {HEAD}", changed)
     assert_that(result.stderr).does_not_contain("pyproject.toml")
+    # One tree listing per commit; no file content is downloaded.
+    assert_that(" ".join(world.gh_calls())).does_not_contain("/contents/")
     assert_that(world.outputs()).is_empty()
     assert_that(world.summary()).contains("No image matches")
 
 
 @pytest.mark.parametrize(
-    ("env", "blob", "message"),
+    ("env", "trees", "message"),
     [
-        pytest.param({}, "error", "Could not read", id="api-error"),
+        pytest.param({}, "error", "Could not list the files", id="api-error"),
+        # A wrong repository or a token without contents access: every path
+        # would be "absent" at both commits, which must not read as equal.
+        pytest.param({}, "missing", "Could not list the files", id="no-such-tree"),
+        pytest.param(
+            {},
+            "no-manifest",
+            "lintro/_tool_versions.py is missing",
+            id="manifest-absent-at-both",
+        ),
         pytest.param(
             {"GITHUB_REPOSITORY": ""},
-            BLOB_A,
+            "same",
             "GITHUB_REPOSITORY is unset",
             id="no-repository",
         ),
@@ -393,7 +500,7 @@ def test_fallback_with_a_different_tool_manifest_fails_loudly(
 def test_fallback_guard_fails_closed(
     world: Registry,
     env: dict[str, str],
-    blob: str,
+    trees: str,
     message: str,
 ) -> None:
     """A fallback the resolver cannot prove equivalent is refused.
@@ -401,11 +508,17 @@ def test_fallback_guard_fails_closed(
     Args:
         world: Stubbed registry with ``:main`` and ``:latest``.
         env: Environment overrides for the run.
-        blob: Blob the API reports for HEAD's pyproject.toml.
+        trees: How the API answers the two tree listings.
         message: Error text the refusal must carry.
     """
-    _same_manifest(world)
-    world.blobs[HEAD]["pyproject.toml"] = blob
+    files = _same_manifest(world)
+    if trees == "error":
+        world.blobs[HEAD] = "error"
+    elif trees == "missing":
+        world.blobs.clear()
+    elif trees == "no-manifest":
+        for ref in (HEAD, MAIN_BUILD):
+            world.blobs[ref] = {"pyproject.toml": files["pyproject.toml"]}
 
     result = world.run(**env)
 

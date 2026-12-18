@@ -30,8 +30,10 @@ set -euo pipefail
 #   2. The same per-commit tags again, after a bounded wait (#3821). When a
 #      `push` run of docker-ci for COMMIT_SHA is still queued or in progress,
 #      the image this run wants is minutes away. The resolver polls for it
-#      (WAIT_TIMEOUT_SECONDS, default one hour) and stops early once that
-#      docker-ci run finishes without publishing one.
+#      until a wall-clock deadline (WAIT_TIMEOUT_SECONDS, default one hour)
+#      and stops early once that docker-ci run finishes without publishing
+#      one. An Actions API error keeps the wait going; only MAX_API_ERRORS
+#      consecutive errors end it early.
 #   3. `<repo>:<FALLBACK_TAG>` (default `main`)  the newest main build
 #      docker-ci promoted. The manifest ref is read back from the image's own
 #      `org.opencontainers.image.revision` label, so the verify job compares
@@ -44,10 +46,12 @@ set -euo pipefail
 # lgtm-ci's reusable lint workflow, which has no input for checking out any
 # other ref, and the container runs that checkout's lintro package, tool
 # minimums included. A fallback image built from another commit is therefore
-# accepted only when every path in GUARD_PATHS (the tool manifest and the
-# dependency declarations) is byte-identical at both commits, compared through
-# the GitHub contents API. Any difference, or an answer the API cannot give,
-# fails this script as "no image matches this commit" rather than letting the
+# accepted only when every path in GUARD_PATHS (the tool manifest, the
+# dependency declarations and the files that pick the image's binaries) has
+# the same git blob at both commits, read from one recursive git/trees listing
+# per commit. lintro/_tool_versions.py must exist at both, so an unreadable or
+# wrong repository cannot pass as "absent at both". Any difference, or an
+# answer the API cannot give, fails this script as "no image matches this commit" rather than letting the
 # lint report a false "tool too old" against code the image was not built for.
 #
 # Every path therefore satisfies the invariant the old pin broke: the image
@@ -90,7 +94,12 @@ Environment:
   POLL_INTERVAL_SECONDS  Optional. Seconds between polls (default: 60).
   GUARD_PATHS   Optional. Whitespace-separated repository paths that must be
                 identical at COMMIT_SHA and at a fallback image's build
-                commit (default: the tool manifest and dependency files).
+                commit (default: the tool manifest, the dependency files and
+                the files that pick the image's binaries).
+  REQUIRED_GUARD_PATHS  Optional. Guarded paths that must exist at both
+                commits (default: lintro/_tool_versions.py).
+  MAX_API_ERRORS  Optional. Consecutive Actions API failures tolerated while
+                waiting before giving up on the wait (default: 3).
   DOCKER_BIN    Optional. Docker executable (default: docker).
   GH_BIN        Optional. GitHub CLI executable (default: gh).
   SLEEP_BIN     Optional. Sleep executable (default: sleep).
@@ -127,11 +136,20 @@ docker_ci_workflow="${DOCKER_CI_WORKFLOW:-docker-ci.yml}"
 wait_timeout="${WAIT_TIMEOUT_SECONDS:-3600}"
 poll_interval="${POLL_INTERVAL_SECONDS:-60}"
 # Everything the image's tool set and the linted code's tool minimums are
-# derived from: lintro/_tool_versions.py holds the binary minimums and
+# derived from. lintro/_tool_versions.py holds the binary minimums and
 # re-exports the rest, which scripts/ci/generate-tool-versions.py computes from
 # pyproject.toml, package.json and requirements-semgrep.txt; the lockfiles pin
-# what the image actually installs.
-guard_paths="${GUARD_PATHS:-lintro/_tool_versions.py lintro/_tool_packages.py pyproject.toml uv.lock package.json bun.lock requirements-semgrep.txt}"
+# what the image installs. The binaries themselves are picked by the Dockerfile
+# (the lintro-tools digest it copies from, and the `install-tools.sh --docker
+# --tools` bridge) and by the two install scripts, so a digest-only tools bump
+# counts as a difference too.
+guard_paths="${GUARD_PATHS:-lintro/_tool_versions.py lintro/_tool_packages.py pyproject.toml uv.lock package.json bun.lock requirements-semgrep.txt Dockerfile scripts/utils/install-tools.sh scripts/utils/install-semgrep.sh}"
+# Paths that must exist at both commits. Every guarded path being absent on
+# both sides would otherwise compare equal, which is exactly what a tree from
+# the wrong repository or an unreadable one looks like.
+required_paths="${REQUIRED_GUARD_PATHS:-lintro/_tool_versions.py}"
+# Consecutive Actions API failures tolerated while waiting for docker-ci.
+max_api_errors="${MAX_API_ERRORS:-3}"
 docker_bin="${DOCKER_BIN:-docker}"
 gh_bin="${GH_BIN:-gh}"
 sleep_bin="${SLEEP_BIN:-sleep}"
@@ -154,8 +172,8 @@ if [[ -z "$image_repo" || -z "$fallback_tag" ]]; then
 	log_error "IMAGE_REPO and FALLBACK_TAG must be non-empty"
 	exit 2
 fi
-if ! [[ "$wait_timeout" =~ ^[0-9]+$ && "$poll_interval" =~ ^[1-9][0-9]*$ ]]; then
-	log_error "WAIT_TIMEOUT_SECONDS must be >= 0 and POLL_INTERVAL_SECONDS >= 1 (got: ${wait_timeout}, ${poll_interval})"
+if ! [[ "$wait_timeout" =~ ^[0-9]+$ && "$poll_interval" =~ ^[1-9][0-9]*$ && "$max_api_errors" =~ ^[1-9][0-9]*$ ]]; then
+	log_error "WAIT_TIMEOUT_SECONDS must be >= 0, POLL_INTERVAL_SECONDS and MAX_API_ERRORS >= 1 (got: ${wait_timeout}, ${poll_interval}, ${max_api_errors})"
 	exit 2
 fi
 
@@ -224,12 +242,11 @@ find_commit_image() {
 	return 1
 }
 
-# docker_ci_in_flight — succeed while a docker-ci push run for COMMIT_SHA is
-# still queued or running, i.e. while the per-commit image may yet appear.
-# Pull-request runs are excluded: they never promote a `sha-` tag, so waiting
-# on one (a dispatch on a PR branch) would only burn the timeout. An API
-# failure answers "not in flight": skipping the wait is safe, because the
-# fallback guard below still refuses an image that does not match.
+# docker_ci_in_flight — return 0 while a docker-ci push run for COMMIT_SHA is
+# still queued or running (the per-commit image may yet appear), 1 when none
+# is, and 2 when the Actions API could not answer. Pull-request runs are
+# excluded: they never promote a `sha-` tag, so waiting on one (a dispatch on a
+# PR branch) would only burn the timeout.
 docker_ci_in_flight() {
 	local statuses
 	[[ -n "$github_repo" ]] || return 1
@@ -237,31 +254,32 @@ docker_ci_in_flight() {
 		"repos/${github_repo}/actions/workflows/${docker_ci_workflow}/runs" \
 		-f head_sha="$commit_sha_lower" -f event=push -f per_page=20 \
 		--jq '.workflow_runs[].status' 2>/dev/null)"; then
-		log_warn "Could not list ${docker_ci_workflow} runs for ${commit_sha}; not waiting for its image"
-		return 1
+		log_warn "Could not list ${docker_ci_workflow} runs for ${commit_sha}"
+		return 2
 	fi
 	grep -qxE 'queued|in_progress|waiting|requested|pending' <<<"$statuses"
 }
 
-# blob_sha <ref> <path> — print the git blob sha of <path> at <ref>, or
-# "absent" when the file does not exist there. Any other API failure returns
-# 1, which the caller treats as "cannot prove equivalence".
-blob_sha() {
-	local ref="$1" path="$2" sha err
-	err="$(mktemp)"
-	if sha="$("$gh_bin" api "repos/${github_repo}/contents/${path}?ref=${ref}" \
-		--jq '.sha' 2>"$err")" && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-		rm -f "$err"
-		printf '%s\n' "$sha"
-		return 0
-	fi
-	if grep -q 'HTTP 404' "$err"; then
-		rm -f "$err"
-		printf 'absent\n'
-		return 0
-	fi
-	rm -f "$err"
-	return 1
+# tree_blobs <ref> — print "<blob sha> <path>" for every file at <ref>, from
+# one recursive git/trees call (blob shas only; no file is downloaded). A
+# missing commit, an unreadable repository or a truncated tree returns 1,
+# which the caller treats as "cannot prove equivalence".
+tree_blobs() {
+	local ref="$1" listing
+	listing="$("$gh_bin" api "repos/${github_repo}/git/trees/${ref}?recursive=1" \
+		--jq '(if .truncated then "TRUNCATED" else empty end),
+			(.tree[] | select(.type == "blob") | "\(.sha) \(.path)")' \
+		2>/dev/null)" || return 1
+	! grep -qx TRUNCATED <<<"$listing" || return 1
+	printf '%s\n' "$listing"
+}
+
+# blob_in <listing> <path> — print <path>'s blob sha from a tree_blobs
+# listing, or "absent" when the commit has no such file.
+blob_in() {
+	local sha
+	sha="$(awk -v path="$2" 'substr($0, 42) == path { print substr($0, 1, 40) }' <<<"$1")"
+	printf '%s\n' "${sha:-absent}"
 }
 
 write_mismatch_summary() {
@@ -279,22 +297,46 @@ write_mismatch_summary() {
 	} >>"$GITHUB_STEP_SUMMARY"
 }
 
-if ! find_commit_image; then
-	if [[ "$wait_timeout" -gt 0 ]] && docker_ci_in_flight; then
-		log_info "${docker_ci_workflow} for ${commit_sha} is still running; waiting up to ${wait_timeout}s for its image"
-		waited=0
-		while [[ "$waited" -lt "$wait_timeout" ]]; do
-			"$sleep_bin" "$poll_interval"
-			waited=$((waited + poll_interval))
-			find_commit_image && break
-			if ! docker_ci_in_flight; then
-				# The run finished between the two checks above: look once more,
-				# since publishing is its last job, then stop waiting.
-				find_commit_image || log_warn "${docker_ci_workflow} for ${commit_sha} finished without publishing an image"
+# Bounded wait (#3821). Enter it when docker-ci for this commit is in flight,
+# or when the API cannot say: a transient API error must not cost the night
+# its per-commit image. Inside, only MAX_API_ERRORS consecutive errors, the run
+# finishing, or the wall-clock deadline end the wait.
+if ! find_commit_image && [[ "$wait_timeout" -gt 0 ]]; then
+	in_flight=0
+	docker_ci_in_flight || in_flight=$?
+	api_errors=0
+	[[ "$in_flight" -ne 2 ]] || api_errors=1
+	if [[ "$in_flight" -ne 1 ]]; then
+		log_info "Waiting up to ${wait_timeout}s for ${docker_ci_workflow} to publish the ${commit_sha} image"
+		deadline=$((SECONDS + wait_timeout))
+		outcome="timeout"
+		while [[ "$SECONDS" -lt "$deadline" ]]; do
+			if [[ "$api_errors" -ge "$max_api_errors" ]]; then
+				outcome="api-errors"
 				break
 			fi
+			"$sleep_bin" "$poll_interval"
+			find_commit_image && break
+			in_flight=0
+			docker_ci_in_flight || in_flight=$?
+			case "$in_flight" in
+			0) api_errors=0 ;;
+			2) api_errors=$((api_errors + 1)) ;;
+			*)
+				# The run finished after the lookup above. Publishing is its
+				# last job, so look once more before giving up.
+				find_commit_image || outcome="finished"
+				break
+				;;
+			esac
 		done
-		[[ -n "$source" ]] || log_warn "Stopped waiting for the ${commit_sha} image after ${waited}s"
+		if [[ -z "$source" ]]; then
+			case "$outcome" in
+			finished) log_warn "${docker_ci_workflow} for ${commit_sha} finished without publishing an image" ;;
+			api-errors) log_warn "Stopped waiting for the ${commit_sha} image after ${api_errors} consecutive Actions API errors" ;;
+			*) log_warn "Stopped waiting for the ${commit_sha} image: ${docker_ci_workflow} was still running after ${wait_timeout}s" ;;
+			esac
+		fi
 	fi
 fi
 
@@ -339,16 +381,26 @@ if [[ "$(lower "$manifest_ref")" != "$commit_sha_lower" ]]; then
 		write_mismatch_summary "GITHUB_REPOSITORY was unset, so the two tool manifests could not be compared."
 		exit 1
 	fi
+	if ! image_tree="$(tree_blobs "$manifest_ref")" ||
+		! head_tree="$(tree_blobs "$commit_sha")"; then
+		log_error "Could not list the files of ${manifest_ref} and ${commit_sha} in ${github_repo} from the GitHub API"
+		write_mismatch_summary "The two commits' files could not be listed through the GitHub API."
+		exit 1
+	fi
+	read -r -d "" -a required_list <<<"$required_paths" || true
+	for path in "${required_list[@]}"; do
+		if [[ "$(blob_in "$image_tree" "$path")" == absent ||
+			"$(blob_in "$head_tree" "$path")" == absent ]]; then
+			log_error "${path} is missing at ${manifest_ref} or ${commit_sha}; refusing to call the two commits equivalent"
+			write_mismatch_summary "\`${path}\` is missing at one of the two commits."
+			exit 1
+		fi
+	done
 	changed=()
 	read -r -d "" -a guard_list <<<"$guard_paths" || true
 	for path in "${guard_list[@]}"; do
-		if ! image_blob="$(blob_sha "$manifest_ref" "$path")" ||
-			! head_blob="$(blob_sha "$commit_sha" "$path")"; then
-			log_error "Could not read ${path} at ${manifest_ref} and ${commit_sha} from the GitHub API"
-			write_mismatch_summary "\`${path}\` could not be compared through the GitHub API."
-			exit 1
-		fi
-		[[ "$image_blob" == "$head_blob" ]] || changed+=("$path")
+		[[ "$(blob_in "$image_tree" "$path")" == "$(blob_in "$head_tree" "$path")" ]] ||
+			changed+=("$path")
 	done
 	if [[ "${#changed[@]}" -gt 0 ]]; then
 		log_error "No image matches ${commit_sha}: the fallback ${image} was built from ${manifest_ref}, and these differ between the two commits: ${changed[*]}"

@@ -72,7 +72,7 @@ EOF
 	export DOCKER_BIN="${DOCKER_STUB}"
 
 	# Stubbed gh (#3821): no docker-ci run is in flight, and every guarded
-	# file has the same blob at every ref, so a fallback image passes the
+	# file has the same blob at every commit, so a fallback image passes the
 	# guard. The pytest suite in tests/scripts/ci/ covers the wait and the
 	# guard's refusals.
 	GH_STUB="${BATS_TEST_TMPDIR}/gh"
@@ -80,7 +80,7 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
 */runs*) exit 0 ;;
-*/contents/*) printf '%s\n' 3333333333333333333333333333333333333333 ;;
+*/git/trees/*) printf '%s lintro/_tool_versions.py\n' 3333333333333333333333333333333333333333 ;;
 *) exit 1 ;;
 esac
 EOF

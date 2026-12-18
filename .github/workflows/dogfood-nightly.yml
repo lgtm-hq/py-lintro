@@ -50,7 +50,8 @@ jobs:
   # The lint jobs cannot follow manifest-ref (#3821): dogfood-full runs
   # lgtm-ci's reusable lint workflow, which always checks out the event
   # commit. So the resolver accepts a fallback image built from another commit
-  # only when that commit's tool manifest and dependency files are identical
+  # only when that commit's tool manifest, dependency files and the files
+  # that pick the image's binaries (Dockerfile, install scripts) are identical
   # to this one's; otherwise it fails as "no image matches", instead of the
   # lint reporting a false "tool too old" against code the image predates.
   # Fail-loud: an unresolvable or unmatched image fails this job, every
