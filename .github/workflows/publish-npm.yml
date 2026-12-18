@@ -290,7 +290,6 @@ jobs:
       # Runs inside the scratch install of the published meta package.
       smoke-command: ./node_modules/.bin/lintro --version
       node-version: '26'
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: npm-publish
       # Full list (replace semantics): the reusable passes allowed-endpoints

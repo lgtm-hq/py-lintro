@@ -36,13 +36,14 @@ def test_publish_npm_calls_the_lgtm_ci_package_set_reusable() -> None:
     the ordered, idempotent publish loop, pre-publish artifact verification
     and post-publish registry verification. The caller must grant the
     callee's static permissions or the run startup-fails (#2484 class), and
-    both the ``uses:`` ref and ``tooling-ref`` must be the repo-wide pin.
+    the ``uses:`` ref must be the repo-wide pin. No ``tooling-ref``: the
+    reusable checks out the tooling of that pin (``job.workflow_sha``, #3822).
     """
     jobs = _publish_npm_jobs()
     publish = jobs["publish"]
     canonical = _canonical_lgtm_ci_pin()
     assert_that(publish["uses"]).is_equal_to(f"{_NPM_SET_REUSABLE}@{canonical}")
-    assert_that(publish["with"]["tooling-ref"]).is_equal_to(canonical)
+    assert_that(publish["with"]).does_not_contain_key("tooling-ref")
     assert_that(publish["permissions"]).is_equal_to(
         {"contents": "read", "id-token": "write", "attestations": "write"},
     )

@@ -182,7 +182,6 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
@@ -275,7 +274,6 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in
@@ -376,7 +374,6 @@ jobs:
       cosign-sign: true
       scan: true
       scan-exit-code: '0'
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: docker
       # Shared allowlist, maintained once in

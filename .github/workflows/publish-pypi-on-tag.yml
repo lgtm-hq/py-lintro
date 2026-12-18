@@ -104,7 +104,6 @@ jobs:
       # Remediation landed in #1126; Dependabot shows no open high alerts.
       fail-on-severity: high
       create-attestation: true
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: sbom
     permissions:
@@ -144,7 +143,6 @@ jobs:
       # Policy recovery window (lgtm-hq/lgtm-ci#962): the reusable defaults
       # to 90 already; pinned so a default change upstream cannot shorten it.
       artifact-retention-days: 90
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       # The reusable accepts only python-dist (lgtm-ci v0.120.0).
       egress-preset: python-dist
@@ -354,7 +352,6 @@ jobs:
         with:
           artifact-name: python-dist
           python-version: '3.14'
-          tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
           require-attestation: 'true'
           # The dist attestation was made inside lgtm-ci's build reusable,
           # which is the signer identity Fulcio recorded.
@@ -393,7 +390,6 @@ jobs:
       # hard-coded false and had to be edited by hand (#2562). Derived from
       # the same classifier that gates Homebrew, npm, Docker and the mirror.
       prerelease: ${{ needs.classify-tag.outputs.is_prerelease == 'true' }}
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: github-tooling
       # Full list (v0.50.0+ replace semantics): the reusable passes
@@ -891,7 +887,6 @@ jobs:
         Get "https://registry-1.docker.io/v2/": context deadline exceeded
         No lint verdict (runner loss); auto-rerun will retry
         ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       # The reusable hardens its own runner first and resolves the
       # github-minimal allowlist itself; the caller passes no endpoints.
       egress-policy: block

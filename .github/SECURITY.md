@@ -129,7 +129,9 @@ uses: actions/checkout@v4
 uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 ```
 
-The same rule applies to `tooling-ref:` and manual lgtm-ci checkout `ref:` fields.
+The same rule applies to manual lgtm-ci checkout `ref:` fields and to the one remaining
+`tooling-ref:` input (`release-recover.yml`, which its reusable still requires). Other
+lgtm-ci calls pass no `tooling-ref`: the reusable checks out its own pin (#3822).
 Enforcement runs via `validate-action-pinning.yml` (lgtm-ci reusable workflow). Renovate
 automation comes from the org preset (`extends: local>lgtm-hq/.github:renovate-config`).
 

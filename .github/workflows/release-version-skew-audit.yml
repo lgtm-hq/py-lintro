@@ -98,4 +98,3 @@ jobs:
     with:
       egress-policy: block
       workflow-key: release-version-skew
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0

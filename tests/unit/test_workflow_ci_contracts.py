@@ -213,7 +213,7 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
     )
     with_block = job["with"]
     assert_that(with_block["test-path"]).is_equal_to("tests/bats")
-    assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
+    assert_that(with_block).does_not_contain_key("tooling-ref")
     assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     assert_that(set(str(with_block["allowed-endpoints"]).split())).contains(
@@ -929,6 +929,29 @@ def test_test_jobs_allow_setup_uv_github_release_fallback(job_id: str) -> None:
     )
 
 
+def test_lgtm_ci_callers_pass_no_deprecated_tooling_ref() -> None:
+    """Only release recovery still passes ``tooling-ref`` to lgtm-ci (#3822).
+
+    Since lgtm-ci v0.125.0 (lgtm-ci#995) every reusable checks out the tooling
+    of its own ``uses:`` pin (``job.workflow_sha``), and a set ``tooling-ref``
+    logs a deprecation warning on every run; lgtm-ci#1368 fails the job when
+    it differs from that pin, so it cannot select other tooling either.
+    ``prepare-pypi-upload`` ignores the input outright. The one exception is
+    ``reusable-release-recover.yml``, which still declares it required.
+    """
+    allowed = {("release-recover.yml", "recover")}
+    callers: set[tuple[str, str]] = set()
+    for path in _workflow_paths():
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            blocks = [job.get("with") or {}]
+            blocks += [step.get("with") or {} for step in job.get("steps") or []]
+            if any("tooling-ref" in block for block in blocks):
+                callers.add((path.name, job_id))
+
+    assert_that(callers).is_equal_to(allowed)
+
+
 def test_deploy_pages_pins_bundler_with_github_token() -> None:
     """Pages deploy must use lgtm-ci tooling that exports GH_TOKEN to gh.
 
@@ -1453,10 +1476,15 @@ def test_dependency_vuln_gate_matches_release_fail_on_threshold() -> None:
     assert_that(scan_step["with"]["fail-on"]).is_equal_to(release_threshold)
 
 
-def test_dependency_vuln_gate_shares_release_tooling_ref() -> None:
-    """Gate actions are pinned at the release gate's lgtm-ci tooling-ref."""
+def test_dependency_vuln_gate_shares_release_lgtm_ci_pin() -> None:
+    """Gate actions are pinned at the release gate's lgtm-ci commit.
+
+    The release SBOM job passes no ``tooling-ref`` (#3822): its tooling is the
+    commit of its ``uses:`` pin (``job.workflow_sha``), so that pin is the ref
+    the gate's actions must match.
+    """
     publish = _load_workflow(name="publish-pypi-on-tag.yml")
-    release_ref = str(publish["jobs"]["sbom"]["with"]["tooling-ref"])
+    release_ref = str(publish["jobs"]["sbom"]["uses"]).split("@", 1)[1]
 
     pinned = [
         step["uses"]

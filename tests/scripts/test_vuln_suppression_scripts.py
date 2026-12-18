@@ -22,9 +22,6 @@ _WORKFLOW_PATH = _REPO_ROOT / ".github/workflows/vuln-suppression-check.yml"
 _USES_PIN_RE = re.compile(
     r"reusable-vuln-suppression-check\.yml@([0-9a-f]{40})",
 )
-_TOOLING_REF_RE = re.compile(
-    r"tooling-ref:\s*[\"']?([0-9a-f]{40})[\"']?",
-)
 
 
 @pytest.mark.parametrize(
@@ -369,10 +366,7 @@ def test_vuln_suppression_workflow_uses_local_scripts() -> None:
         "check-script: scripts/ci/security/check-vuln-suppressions.sh",
     )
 
-    uses_match = _USES_PIN_RE.search(content)
-    tooling_match = _TOOLING_REF_RE.search(content)
-    assert_that(uses_match).is_not_none()
-    assert_that(tooling_match).is_not_none()
-    assert uses_match is not None  # narrow type for mypy
-    assert tooling_match is not None  # narrow type for mypy
-    assert_that(uses_match.group(1)).is_equal_to(tooling_match.group(1))
+    # The reusable checks out the tooling of its own pin (job.workflow_sha),
+    # so the caller passes no second pin to keep in sync (#3822).
+    assert_that(_USES_PIN_RE.search(content)).is_not_none()
+    assert_that(content).does_not_contain("tooling-ref:")
