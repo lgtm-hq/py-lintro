@@ -1112,6 +1112,57 @@ def test_dogfood_nightly_resolves_its_image_once() -> None:
         assert_that(images).described_as(job_id).is_equal_to([expression])
 
 
+def test_dogfood_nightly_lints_only_with_an_image_matching_its_checkout() -> None:
+    """Every nightly consumer pairs the image with code it can lint (#3821).
+
+    The verify job checks out ``manifest-ref``. The lint jobs cannot:
+    ``dogfood-full`` and its retry run lgtm-ci's reusable workflow, which
+    always checks out the event commit, and the skip gates lint what
+    ``dogfood-full`` linted. For them the resolver has to deliver an image
+    whose tools match the event commit, so it must be able to wait for
+    docker-ci's per-commit image (``actions: read``, a token, a wait that fits
+    inside the job timeout) and to compare manifests on fallback. It must also
+    fall back to ``:main`` rather than the release-only ``:latest``.
+    """
+    nightly = _load_workflow(name="dogfood-nightly.yml")
+    jobs = nightly["jobs"]
+    resolver = jobs["resolve-image"]
+    step = next(step for step in resolver["steps"] if step.get("id") == "resolve")
+    env = step["env"]
+
+    assert_that(resolver["permissions"]).contains_entry({"actions": "read"})
+    assert_that(env["GH_TOKEN"]).is_equal_to("${{ github.token }}")
+    wait_seconds = int(env["WAIT_TIMEOUT_SECONDS"])
+    assert_that(wait_seconds).is_greater_than_or_equal_to(1800)
+    assert_that(resolver["timeout-minutes"] * 60).is_greater_than(wait_seconds)
+    # The script's :main default and its full guard list apply unaltered.
+    assert_that(env).does_not_contain_key("FALLBACK_TAG")
+    assert_that(env).does_not_contain_key("GUARD_PATHS")
+
+    checkout_refs = {
+        job_id: next(
+            (s.get("with") or {}).get("ref", "")
+            for s in jobs[job_id]["steps"]
+            if str(s.get("uses", "")).startswith("actions/checkout@")
+        )
+        for job_id in (*_NIGHTLY_IMAGE_STEP_CONSUMERS, "verify-pinned-image-tools")
+    }
+    # The image's own commit where the job can follow it; the event commit,
+    # which the resolver guarantees matches, everywhere else.
+    assert_that(checkout_refs).is_equal_to(
+        {
+            **dict.fromkeys(_NIGHTLY_IMAGE_STEP_CONSUMERS, ""),
+            "verify-pinned-image-tools": (
+                "${{ needs.resolve-image.outputs.manifest-ref }}"
+            ),
+        },
+    )
+    for job_id in _NIGHTLY_IMAGE_CONSUMERS:
+        assert_that(jobs[job_id]["with"]).described_as(job_id).does_not_contain_key(
+            "ref",
+        )
+
+
 def test_dogfood_nightly_resolver_script_is_executable() -> None:
     """The resolver the nightly invokes must exist and be runnable (#2602)."""
     script = _REPO_ROOT / "scripts" / "ci" / "resolve-image-digest.sh"

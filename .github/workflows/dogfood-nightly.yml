@@ -40,19 +40,32 @@ jobs:
   # pin at five sites; nothing moved it, so it froze at 0.148.0 while main
   # reached 0.156.x and every night failed on manifest-vs-image mismatches
   # that were pure pin lag. `scripts/ci/resolve-image-digest.sh` prefers the
-  # per-commit image docker-ci promoted for THIS run's commit and falls back
-  # to the newest published release, reporting the git ref whose manifest that
-  # image must be compared against. Image and manifest therefore always
-  # describe the same commit, and the digest-lag gate below keeps meaning what
-  # it says. Fail-loud: an unresolvable image fails this job, every consumer
-  # is skipped, and classify-failure pings the tracker for the lost night.
+  # per-commit image docker-ci promoted for THIS run's commit, waits (bounded)
+  # for it while docker-ci for that commit is still running, and only then
+  # falls back to the newest main build (`:main`), reporting the git ref whose
+  # manifest that image must be compared against. Image and manifest therefore
+  # always describe the same commit, and the digest-lag gate below keeps
+  # meaning what it says.
+  #
+  # The lint jobs cannot follow manifest-ref (#3821): dogfood-full runs
+  # lgtm-ci's reusable lint workflow, which always checks out the event
+  # commit. So the resolver accepts a fallback image built from another commit
+  # only when that commit's tool manifest, dependency files and the files
+  # that pick the image's binaries (Dockerfile, install scripts) are identical
+  # to this one's; otherwise it fails as "no image matches", instead of the
+  # lint reporting a false "tool too old" against code the image predates.
+  # Fail-loud: an unresolvable or unmatched image fails this job, every
+  # consumer is skipped, and classify-failure pings the tracker for the lost
+  # night.
   resolve-image:
     name: 🏷️ Resolve Dogfood Image
     runs-on: ubuntu-26.04
     permissions:
-      contents: read # checkout the resolver script
+      actions: read # see whether docker-ci for this commit is still running
+      contents: read # checkout the resolver script; compare manifest files
       packages: read # read GHCR manifests/labels (no image pull)
-    timeout-minutes: 10
+    # Up to 60 minutes waiting for docker-ci's per-commit image, plus slack.
+    timeout-minutes: 75
     outputs:
       # Always `<repo>@sha256:<digest>` — resolved by digest so every consumer
       # runs the exact bits this job inspected, even if a tag moves mid-run.
@@ -93,6 +106,12 @@ jobs:
         id: resolve
         env:
           COMMIT_SHA: ${{ github.sha }}
+          # docker-ci run status and the fallback guard's file comparison.
+          GH_TOKEN: ${{ github.token }}
+          # Bounded wait for docker-ci to publish this commit's image (#3821):
+          # a nightly that fires while docker-ci for HEAD is mid-run would
+          # otherwise lint HEAD with an older image.
+          WAIT_TIMEOUT_SECONDS: '3600'
         # The script writes the resolved ref, version, resolution source and
         # manifest ref to the job summary, so a triage hop from the tracker
         # issue to this run answers "which image failed?" without digging.
