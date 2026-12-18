@@ -213,7 +213,7 @@ def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
     )
     with_block = job["with"]
     assert_that(with_block["test-path"]).is_equal_to("tests/bats")
-    assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
+    assert_that(with_block).does_not_contain_key("tooling-ref")
     assert_that(with_block["egress-policy"]).is_equal_to("block")
     assert_that(with_block["allowed-endpoints-mode"]).is_equal_to("replace")
     assert_that(set(str(with_block["allowed-endpoints"]).split())).contains(
@@ -764,8 +764,8 @@ def test_every_attestation_verifying_job_allows_the_attestation_store() -> None:
 def test_all_lgtm_ci_refs_use_the_canonical_pin() -> None:
     """Every lgtm-ci reference uses the one canonical pin, without exceptions.
 
-    Guards the repo-wide invariant from #1280: `uses:` refs,
-    `tooling-ref:` inputs, and manual `actions/checkout` steps targeting
+    Guards the repo-wide invariant from #1280: `uses:` refs, the one
+    remaining `tooling-ref:` input, and manual `actions/checkout` steps targeting
     lgtm-hq/lgtm-ci all point at the same lgtm-ci commit, so pins cannot
     silently drift apart again. The per-caller repair pins (#1197/#1207 gate,
     #3093/#3089/#3200 Trivy) collapsed onto v0.87.0, which carries both
@@ -927,6 +927,36 @@ def test_test_jobs_allow_setup_uv_github_release_fallback(job_id: str) -> None:
         "release-assets.githubusercontent.com:443",
         "github-releases.githubusercontent.com:443",
     )
+
+
+def test_lgtm_ci_callers_pass_no_deprecated_tooling_ref() -> None:
+    """Only release recovery still passes ``tooling-ref`` to lgtm-ci (#3822).
+
+    Since lgtm-ci v0.125.0 (lgtm-ci#995) every reusable checks out the tooling
+    of its own ``uses:`` pin (``job.workflow_sha``), and a set ``tooling-ref``
+    logs a deprecation warning on every run; lgtm-ci#1368 fails the job when
+    it differs from that pin, so it cannot select other tooling either.
+    ``prepare-pypi-upload`` ignores the input outright. The one exception is
+    ``reusable-release-recover.yml``, which still declares it required.
+    Local composite actions are scanned too, so a wrapper cannot reintroduce
+    the input out of sight.
+    """
+    allowed = {("release-recover.yml", "recover")}
+    callers: set[tuple[str, str]] = set()
+    for path in _workflow_paths():
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            blocks = [job.get("with") or {}]
+            blocks += [step.get("with") or {} for step in job.get("steps") or []]
+            if any("tooling-ref" in block for block in blocks):
+                callers.add((path.name, job_id))
+    for path in sorted((_REPO_ROOT / ".github" / "actions").glob("*/action.yml")):
+        action = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        steps = (action.get("runs") or {}).get("steps") or []
+        if any("tooling-ref" in (step.get("with") or {}) for step in steps):
+            callers.add((path.parent.name, "action.yml"))
+
+    assert_that(callers).is_equal_to(allowed)
 
 
 def test_deploy_pages_pins_bundler_with_github_token() -> None:
@@ -1453,10 +1483,15 @@ def test_dependency_vuln_gate_matches_release_fail_on_threshold() -> None:
     assert_that(scan_step["with"]["fail-on"]).is_equal_to(release_threshold)
 
 
-def test_dependency_vuln_gate_shares_release_tooling_ref() -> None:
-    """Gate actions are pinned at the release gate's lgtm-ci tooling-ref."""
+def test_dependency_vuln_gate_shares_release_lgtm_ci_pin() -> None:
+    """Gate actions are pinned at the release gate's lgtm-ci commit.
+
+    The release SBOM job passes no ``tooling-ref`` (#3822): its tooling is the
+    commit of its ``uses:`` pin (``job.workflow_sha``), so that pin is the ref
+    the gate's actions must match.
+    """
     publish = _load_workflow(name="publish-pypi-on-tag.yml")
-    release_ref = str(publish["jobs"]["sbom"]["with"]["tooling-ref"])
+    release_ref = str(publish["jobs"]["sbom"]["uses"]).split("@", 1)[1]
 
     pinned = [
         step["uses"]

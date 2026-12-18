@@ -71,7 +71,6 @@ jobs:
       # default `python` so stage-coverage-html still finds python-coverage.
       artifact-prefix: python_compat
       runner-image: ubuntu-26.04
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
@@ -124,7 +123,6 @@ jobs:
       pipeline-skip: false
       job-name: Python Coverage
       runner-image: ubuntu-26.04
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       egress-preset: pypi
       # Full list (v0.50.0+ replace semantics): the reusable passes
@@ -171,7 +169,6 @@ jobs:
       publish-test-summary: false
       draft-pr-skip: true
       runner-image: ubuntu-26.04
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       # The reusable accepts only shell-test (lgtm-ci v0.120.0).
       egress-preset: shell-test
@@ -284,7 +281,6 @@ jobs:
     permissions:
       contents: read
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🧪 Test Suite & Coverage'
       runner-image: ubuntu-26.04
       upstream-result: ${{ needs.test-gate.outputs.result }}

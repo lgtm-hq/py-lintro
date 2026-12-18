@@ -113,7 +113,6 @@ jobs:
       # .github/SECURITY.md keeps a version-agnostic table. Logic lives in
       # dedicated scripts, not inline runs.
       version-update-script: scripts/ci/finalize-version-pr.py
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       egress-policy: block
       # Paired with release-auto-tag.yml (egress-preset: github-tooling).
       # Guarded by test_release_workflows_use_paired_egress_presets.

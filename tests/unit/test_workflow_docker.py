@@ -2167,7 +2167,8 @@ def test_release_images_select_the_verified_trivy_repair(job_id: str) -> None:
 
     The Trivy repair first shipped in lgtm-ci v0.83.11 and was adopted per
     caller; since v0.87.0 it rides the canonical pin (#3047), so the caller
-    and its ``tooling-ref`` must both name that canonical commit.
+    names that canonical commit and passes no ``tooling-ref``: the reusable
+    checks out the tooling of its own pin (``job.workflow_sha``, #3822).
 
     Args:
         job_id: Base, full or AI release image job.
@@ -2177,7 +2178,7 @@ def test_release_images_select_the_verified_trivy_repair(job_id: str) -> None:
     assert_that(job["uses"]).is_equal_to(
         f"lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@{canonical}",
     )
-    assert_that(job["with"]["tooling-ref"]).is_equal_to(canonical)
+    assert_that(job["with"]).does_not_contain_key("tooling-ref")
 
 
 def test_docker_build_runs_before_the_gate_in_staging_mode() -> None:

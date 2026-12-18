@@ -203,7 +203,6 @@ jobs:
       egress-policy: block
       workflow-key: ai-provider-api-smoke
       failure-issue-labels: 'bug,ci,ai,ai-provider-smoke'
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
 
   annotate-failure-issue:
     name: 🧾 Quote provider errors on the tracker

@@ -24,7 +24,7 @@ The release automation itself is delegated to shared, reusable workflows from
 
 The two are deliberately paired (matching egress presets, guarded by
 `test_release_workflows_use_paired_egress_presets`) and pinned to a specific `lgtm-ci`
-tooling ref by SHA.
+commit by SHA in their `uses:` refs.
 
 ## Decision
 
@@ -39,8 +39,8 @@ capped at a `minor` bump.
   commit discipline directly determines release semantics.
 - Release logic lives in shared `lgtm-ci` workflows, reducing per-repo maintenance but
   coupling releases to that tooling and its pinned ref.
-- The paired workflows must stay in sync (egress presets, tooling ref); the parity test
-  enforces this and must be kept green.
+- The paired workflows must stay in sync (egress presets, `lgtm-ci` pin); the parity
+  test enforces this and must be kept green.
 
 ## References
 

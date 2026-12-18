@@ -684,6 +684,7 @@ def test_release_recovery_entry_calls_the_reusable_with_the_tag_path_values() ->
         },
     )
     with_block = job["with"]
+    # The one kept tooling-ref (#3822): reusable-release-recover requires it.
     assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
     assert_that(with_block["source-workflow"]).is_equal_to(
         ".github/workflows/publish-pypi-on-tag.yml",
@@ -759,7 +760,7 @@ def test_release_failure_notifier_runs_after_every_publish_job() -> None:
     assert_that(with_block["tag"]).is_equal_to("${{ github.ref_name }}")
     assert_that(with_block["channels"]).is_equal_to("${{ toJson(needs) }}")
     assert_that(with_block["egress-policy"]).is_equal_to("block")
-    assert_that(with_block["tooling-ref"]).is_equal_to(_canonical_lgtm_ci_pin())
+    assert_that(with_block).does_not_contain_key("tooling-ref")
     assert_that(job).does_not_contain_key("secrets")
     assert_that(list(publish["jobs"])[-1]).is_equal_to("notify-failure")
 

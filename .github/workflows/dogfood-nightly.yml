@@ -127,7 +127,6 @@ jobs:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🌙 Nightly Dogfooding Lint'
       # Same startup protection as docker-ci; metrics stay auto (#2521).
       semgrep-enable-version-check: '0'
@@ -174,7 +173,6 @@ jobs:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🌙 Nightly Dogfooding Lint (retry)'
       semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
@@ -608,4 +606,3 @@ jobs:
     with:
       egress-policy: block
       workflow-key: dogfood-nightly
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0

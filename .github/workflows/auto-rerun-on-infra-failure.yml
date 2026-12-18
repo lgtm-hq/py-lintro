@@ -88,7 +88,6 @@ jobs:
       checks: read
       contents: read
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       # Publish runs are never re-run automatically: their jobs have
       # irreversible steps (PyPI upload, npm publish, GHCR retag) and a
       # --failed rerun cannot exclude them. v0.160.3rc1's failed publish run

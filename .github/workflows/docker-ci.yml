@@ -581,7 +581,6 @@ jobs:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🛠️ Dogfooding Lint'
       # Disable Semgrep's startup update request; keep scan metrics auto (#2521).
       semgrep-enable-version-check: '0'
@@ -991,7 +990,6 @@ jobs:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🛠️ Dogfooding Lint (retry)'
       semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
@@ -1218,7 +1216,6 @@ jobs:
           needs.dogfooding_lint_retry.outputs.exit-code
         )
         || needs.dogfooding-lint.outputs.exit-code }}
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🛠️ Dogfooding Lint PR Comment'
       egress-policy: block
 
@@ -1242,7 +1239,6 @@ jobs:
     permissions:
       contents: read
     with:
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
       job-name: '🛠️ Lintro Code Quality'
       runner-image: ubuntu-26.04
       # Consumes the rolled-up gate verdict (#1313), which itself mirrors
