@@ -34,8 +34,8 @@ FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:66791f09e494acf9c18958d6967dcf7b
 # registry or release feed to query -- so it is bumped by hand; the weekly
 # rebuild keeps everything around it fresh regardless.
 ARG NODE_VERSION=26.15.0
-ARG CLAUDE_CODE_VERSION=2.1.318
-ARG CODEX_VERSION=0.159.2
+ARG CLAUDE_CODE_VERSION=2.1.346
+ARG CODEX_VERSION=0.177.4
 ARG CURSOR_AGENT_VERSION=2026.07.23-e383d2b
 # Cursor ships no checksum sidecar, so both architectures' hashes are pinned
 # here by hand and bumped together with CURSOR_AGENT_VERSION. Recompute with:
