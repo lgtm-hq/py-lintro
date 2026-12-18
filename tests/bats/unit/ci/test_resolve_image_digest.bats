@@ -7,9 +7,9 @@ load "../../helpers/common"
 SCRIPT="${PROJECT_ROOT}/scripts/ci/resolve-image-digest.sh"
 
 COMMIT="1111111111111111111111111111111111111111"
-RELEASE_COMMIT="2222222222222222222222222222222222222222"
+MAIN_COMMIT="2222222222222222222222222222222222222222"
 COMMIT_DIGEST="sha256:aaaa111111111111111111111111111111111111111111111111111111111111"
-LATEST_DIGEST="sha256:bbbb222222222222222222222222222222222222222222222222222222222222"
+MAIN_DIGEST="sha256:bbbb222222222222222222222222222222222222222222222222222222222222"
 
 setup() {
 	setup_temp_dir
@@ -71,6 +71,24 @@ EOF
 	chmod +x "${DOCKER_STUB}"
 	export DOCKER_BIN="${DOCKER_STUB}"
 
+	# Stubbed gh (#3821): no docker-ci run is in flight, and every guarded
+	# file has the same blob at every ref, so a fallback image passes the
+	# guard. The pytest suite in tests/scripts/ci/ covers the wait and the
+	# guard's refusals.
+	GH_STUB="${BATS_TEST_TMPDIR}/gh"
+	cat >"${GH_STUB}" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+*/runs*) exit 0 ;;
+*/contents/*) printf '%s\n' 3333333333333333333333333333333333333333 ;;
+*) exit 1 ;;
+esac
+EOF
+	chmod +x "${GH_STUB}"
+	export GH_BIN="${GH_STUB}"
+	export SLEEP_BIN="true"
+	export GITHUB_REPOSITORY="lgtm-hq/py-lintro"
+
 	# Row-derived labels by default; a test that needs a label shape the rows
 	# cannot express (a multi-platform index, a missing label) sets its own.
 	export LABELS_JSON=""
@@ -103,7 +121,7 @@ teardown() {
 
 @test "resolve-image-digest.sh: prefers the per-commit image" {
 	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST} ${COMMIT}
-ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
+ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_success
@@ -126,27 +144,27 @@ ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
 	assert_output --partial "manifest-ref=${COMMIT}"
 }
 
-@test "resolve-image-digest.sh: falls back to latest and its build commit" {
-	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
+@test "resolve-image-digest.sh: falls back to main and its build commit" {
+	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_success
-	assert_output --partial "image=ghcr.io/lgtm-hq/py-lintro@${LATEST_DIGEST}"
+	assert_output --partial "image=ghcr.io/lgtm-hq/py-lintro@${MAIN_DIGEST}"
 	assert_output --partial "version=0.158.0"
 	assert_output --partial "source=fallback"
 	# The whole point of #2602: a release image is compared against the
 	# manifest of the commit that built it, never against main's.
-	assert_output --partial "manifest-ref=${RELEASE_COMMIT}"
+	assert_output --partial "manifest-ref=${MAIN_COMMIT}"
 }
 
 @test "resolve-image-digest.sh: reads labels from a multi-platform index" {
-	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
-	export LABELS_JSON='{"image":{"linux/amd64":{"config":{"Labels":{"org.opencontainers.image.version":"0.158.0","org.opencontainers.image.revision":"'"${RELEASE_COMMIT}"'"}}}}}'
+	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
+	export LABELS_JSON='{"image":{"linux/amd64":{"config":{"Labels":{"org.opencontainers.image.version":"0.158.0","org.opencontainers.image.revision":"'"${MAIN_COMMIT}"'"}}}}}'
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_success
 	assert_output --partial "version=0.158.0"
-	assert_output --partial "manifest-ref=${RELEASE_COMMIT}"
+	assert_output --partial "manifest-ref=${MAIN_COMMIT}"
 }
 
 @test "resolve-image-digest.sh: ignores a commit image built from another commit" {
@@ -154,39 +172,39 @@ ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
 	# alone must never select the image: this one resolves but attests to a
 	# different commit, and using it would verify that image against THIS
 	# commit's manifest — the very mismatch #2602 removes.
-	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST} ${RELEASE_COMMIT}
-ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
+	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST} ${MAIN_COMMIT}
+ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_success
 	assert_output --partial "does not attest to ${COMMIT}"
 	assert_output --partial "source=fallback"
-	assert_output --partial "image=ghcr.io/lgtm-hq/py-lintro@${LATEST_DIGEST}"
-	assert_output --partial "manifest-ref=${RELEASE_COMMIT}"
+	assert_output --partial "image=ghcr.io/lgtm-hq/py-lintro@${MAIN_DIGEST}"
+	assert_output --partial "manifest-ref=${MAIN_COMMIT}"
 }
 
 @test "resolve-image-digest.sh: ignores a commit image with no revision label" {
 	# Unprovable provenance is treated exactly like the wrong provenance.
 	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST}
-ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
+ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_success
 	assert_output --partial "revision: 'none'"
 	assert_output --partial "source=fallback"
-	assert_output --partial "manifest-ref=${RELEASE_COMMIT}"
+	assert_output --partial "manifest-ref=${MAIN_COMMIT}"
 }
 
 @test "resolve-image-digest.sh: fails when only an unattested commit image exists" {
 	# Nothing coherent to lint with: no per-commit image that attests to this
 	# commit and no fallback. Fail the night loudly rather than compare an
 	# arbitrary image against this commit's manifest.
-	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST} ${RELEASE_COMMIT}"
+	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:sha-${COMMIT} ${COMMIT_DIGEST} ${MAIN_COMMIT}"
 
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_failure
 	assert_equal "1" "$status"
-	assert_output --partial "Could not resolve ghcr.io/lgtm-hq/py-lintro:latest"
+	assert_output --partial "Could not resolve ghcr.io/lgtm-hq/py-lintro:main"
 }
 
 @test "resolve-image-digest.sh: fails when nothing resolves" {
@@ -195,11 +213,11 @@ ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
 	run env COMMIT_SHA="${COMMIT}" "$SCRIPT"
 	assert_failure
 	assert_equal "1" "$status"
-	assert_output --partial "Could not resolve ghcr.io/lgtm-hq/py-lintro:latest"
+	assert_output --partial "Could not resolve ghcr.io/lgtm-hq/py-lintro:main"
 }
 
 @test "resolve-image-digest.sh: fails when the fallback has no revision label" {
-	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:latest ${LATEST_DIGEST} ${RELEASE_COMMIT}"
+	export RESOLVABLE="ghcr.io/lgtm-hq/py-lintro:main ${MAIN_DIGEST} ${MAIN_COMMIT}"
 	export LABELS_JSON='{"image":{"config":{"Labels":{"org.opencontainers.image.version":"0.158.0"}}}}'
 
 	# Without a revision there is no manifest to compare against, and

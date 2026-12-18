@@ -27,22 +27,38 @@ set -euo pipefail
 #      candidate is accepted only once its own
 #      `org.opencontainers.image.revision` label says it was built from this
 #      commit. A candidate that does not attest to it is ignored, not used.
-#   2. `<repo>:<FALLBACK_TAG>` (default `latest`)  the newest published
-#      release. docker-ci only promotes `sha-` tags for main pushes that ran
-#      the docker pipeline, so a nightly on a docs-only HEAD has no per-commit
-#      image. The fallback stays coherent a different way: the manifest ref is
-#      read back from the image's own `org.opencontainers.image.revision`
-#      label, so the comparison is against the commit that BUILT the image,
-#      not against main.
+#   2. The same per-commit tags again, after a bounded wait (#3821). When a
+#      `push` run of docker-ci for COMMIT_SHA is still queued or in progress,
+#      the image this run wants is minutes away. The resolver polls for it
+#      (WAIT_TIMEOUT_SECONDS, default one hour) and stops early once that
+#      docker-ci run finishes without publishing one.
+#   3. `<repo>:<FALLBACK_TAG>` (default `main`)  the newest main build
+#      docker-ci promoted. The manifest ref is read back from the image's own
+#      `org.opencontainers.image.revision` label, so the verify job compares
+#      the image against the commit that BUILT it, not against main. `main`
+#      rather than `latest`: `latest` only moves on releases, so it can be days
+#      behind main, which is how the v0.190.0 image came to lint a main whose
+#      manifest already required a newer trufflehog (#3821).
 #
-# Both paths therefore satisfy the invariant the old pin broke: the image
-# under test and the manifest it is checked against always describe the same
-# commit. A genuine manifest-vs-image drift still fails loudly; a stale pin
-# can no longer manufacture one.
+# The fallback guard (#3821). dogfood-full lints the event commit through
+# lgtm-ci's reusable lint workflow, which has no input for checking out any
+# other ref, and the container runs that checkout's lintro package, tool
+# minimums included. A fallback image built from another commit is therefore
+# accepted only when every path in GUARD_PATHS (the tool manifest and the
+# dependency declarations) is byte-identical at both commits, compared through
+# the GitHub contents API. Any difference, or an answer the API cannot give,
+# fails this script as "no image matches this commit" rather than letting the
+# lint report a false "tool too old" against code the image was not built for.
 #
-# Fail-loud, not fail-open: an unresolvable image, or a fallback image whose
-# revision label cannot be read, exits non-zero. A night with no coverage must
-# reach the tracker, never pass silently.
+# Every path therefore satisfies the invariant the old pin broke: the image
+# under test, the manifest it is checked against, and the tool minimums of the
+# code it lints all describe the same tool set. A genuine manifest-vs-image
+# drift still fails loudly; a stale image can no longer manufacture one.
+#
+# Fail-loud, not fail-open: an unresolvable image, a fallback image whose
+# revision label cannot be read, or a fallback the guard cannot prove
+# equivalent exits non-zero. A night with no coverage must reach the tracker,
+# never pass silently.
 #
 # Usage:
 #   COMMIT_SHA=$GITHUB_SHA scripts/ci/resolve-image-digest.sh
@@ -62,9 +78,23 @@ Environment:
                 A per-commit candidate is used only when its
                 org.opencontainers.image.revision label names COMMIT_SHA.
   FALLBACK_TAG  Optional. Tag used when no per-commit image exists
-                (default: latest).
-  DOCKER_BIN    Optional. Docker executable (default: docker). Tests point
-                this at a stub.
+                (default: main, the newest main build).
+  GITHUB_REPOSITORY  owner/repo for the GitHub API calls (set by Actions).
+                Without it the resolver cannot wait for docker-ci and
+                refuses any fallback image built from another commit.
+  DOCKER_CI_WORKFLOW  Optional. Workflow file that publishes the per-commit
+                image (default: docker-ci.yml).
+  WAIT_TIMEOUT_SECONDS  Optional. Longest wait for an in-flight docker-ci
+                run to publish the per-commit image (default: 3600; 0
+                disables the wait).
+  POLL_INTERVAL_SECONDS  Optional. Seconds between polls (default: 60).
+  GUARD_PATHS   Optional. Whitespace-separated repository paths that must be
+                identical at COMMIT_SHA and at a fallback image's build
+                commit (default: the tool manifest and dependency files).
+  DOCKER_BIN    Optional. Docker executable (default: docker).
+  GH_BIN        Optional. GitHub CLI executable (default: gh).
+  SLEEP_BIN     Optional. Sleep executable (default: sleep).
+                Tests point the three *_BIN variables at stubs.
   GITHUB_OUTPUT Optional. When set, the outputs below are appended to it.
   GITHUB_STEP_SUMMARY  Optional. When set, a summary block is appended.
 
@@ -77,7 +107,8 @@ Outputs (stdout, and appended to GITHUB_OUTPUT when set):
 
 Exit codes:
   0  an image and a manifest ref were resolved
-  1  no image could be resolved, or the fallback carried no revision label
+  1  no image could be resolved, the fallback carried no revision label, or
+     the fallback was built from a commit whose tool manifest differs
   2  usage error
 EOF
 }
@@ -90,8 +121,20 @@ fi
 commit_sha="${COMMIT_SHA:-}"
 image_repo="${IMAGE_REPO:-ghcr.io/lgtm-hq/py-lintro}"
 commit_tag_prefix="${COMMIT_TAG_PREFIX:-sha-}"
-fallback_tag="${FALLBACK_TAG:-latest}"
+fallback_tag="${FALLBACK_TAG:-main}"
+github_repo="${GITHUB_REPOSITORY:-}"
+docker_ci_workflow="${DOCKER_CI_WORKFLOW:-docker-ci.yml}"
+wait_timeout="${WAIT_TIMEOUT_SECONDS:-3600}"
+poll_interval="${POLL_INTERVAL_SECONDS:-60}"
+# Everything the image's tool set and the linted code's tool minimums are
+# derived from: lintro/_tool_versions.py holds the binary minimums and
+# re-exports the rest, which scripts/ci/generate-tool-versions.py computes from
+# pyproject.toml, package.json and requirements-semgrep.txt; the lockfiles pin
+# what the image actually installs.
+guard_paths="${GUARD_PATHS:-lintro/_tool_versions.py lintro/_tool_packages.py pyproject.toml uv.lock package.json bun.lock requirements-semgrep.txt}"
 docker_bin="${DOCKER_BIN:-docker}"
+gh_bin="${GH_BIN:-gh}"
+sleep_bin="${SLEEP_BIN:-sleep}"
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -109,6 +152,10 @@ if ! [[ "$commit_sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
 fi
 if [[ -z "$image_repo" || -z "$fallback_tag" ]]; then
 	log_error "IMAGE_REPO and FALLBACK_TAG must be non-empty"
+	exit 2
+fi
+if ! [[ "$wait_timeout" =~ ^[0-9]+$ && "$poll_interval" =~ ^[1-9][0-9]*$ ]]; then
+	log_error "WAIT_TIMEOUT_SECONDS must be >= 0 and POLL_INTERVAL_SECONDS >= 1 (got: ${wait_timeout}, ${poll_interval})"
 	exit 2
 fi
 
@@ -149,27 +196,107 @@ source=""
 tag=""
 digest=""
 
-for candidate in "${commit_tags[@]}"; do
-	candidate_digest="$(resolve_digest "${image_repo}:${candidate}")" || continue
-	# Trust the image's own attestation, never the tag that led to it. A
-	# stale, re-pointed or (at seven characters) ambiguous tag would otherwise
-	# hand this run an image built from some other commit and verify it
-	# against THIS commit's manifest — the mismatch this script exists to
-	# prevent, reintroduced through the preferred path.
-	candidate_revision="$(
-		image_label "${image_repo}@${candidate_digest}" \
-			org.opencontainers.image.revision
-	)"
-	if [[ "$(lower "$candidate_revision")" != "$commit_sha_lower" ]]; then
-		log_warn "${image_repo}:${candidate} does not attest to ${commit_sha} (revision: '${candidate_revision:-none}'); ignoring it"
-		continue
+# find_commit_image — set digest/source/tag from the first per-commit tag
+# whose image attests to COMMIT_SHA; return 1 when none does.
+find_commit_image() {
+	local candidate candidate_digest candidate_revision
+	for candidate in "${commit_tags[@]}"; do
+		candidate_digest="$(resolve_digest "${image_repo}:${candidate}")" || continue
+		# Trust the image's own attestation, never the tag that led to it. A
+		# stale, re-pointed or (at seven characters) ambiguous tag would
+		# otherwise hand this run an image built from some other commit and
+		# verify it against THIS commit's manifest — the mismatch this script
+		# exists to prevent, reintroduced through the preferred path.
+		candidate_revision="$(
+			image_label "${image_repo}@${candidate_digest}" \
+				org.opencontainers.image.revision
+		)"
+		if [[ "$(lower "$candidate_revision")" != "$commit_sha_lower" ]]; then
+			log_warn "${image_repo}:${candidate} does not attest to ${commit_sha} (revision: '${candidate_revision:-none}'); ignoring it"
+			continue
+		fi
+		digest="$candidate_digest"
+		source="commit"
+		tag="$candidate"
+		log_info "Resolved the per-commit image for ${commit_sha} via ${candidate}"
+		return 0
+	done
+	return 1
+}
+
+# docker_ci_in_flight — succeed while a docker-ci push run for COMMIT_SHA is
+# still queued or running, i.e. while the per-commit image may yet appear.
+# Pull-request runs are excluded: they never promote a `sha-` tag, so waiting
+# on one (a dispatch on a PR branch) would only burn the timeout. An API
+# failure answers "not in flight": skipping the wait is safe, because the
+# fallback guard below still refuses an image that does not match.
+docker_ci_in_flight() {
+	local statuses
+	[[ -n "$github_repo" ]] || return 1
+	if ! statuses="$("$gh_bin" api -X GET \
+		"repos/${github_repo}/actions/workflows/${docker_ci_workflow}/runs" \
+		-f head_sha="$commit_sha_lower" -f event=push -f per_page=20 \
+		--jq '.workflow_runs[].status' 2>/dev/null)"; then
+		log_warn "Could not list ${docker_ci_workflow} runs for ${commit_sha}; not waiting for its image"
+		return 1
 	fi
-	digest="$candidate_digest"
-	source="commit"
-	tag="$candidate"
-	log_info "Resolved the per-commit image for ${commit_sha} via ${candidate}"
-	break
-done
+	grep -qxE 'queued|in_progress|waiting|requested|pending' <<<"$statuses"
+}
+
+# blob_sha <ref> <path> — print the git blob sha of <path> at <ref>, or
+# "absent" when the file does not exist there. Any other API failure returns
+# 1, which the caller treats as "cannot prove equivalence".
+blob_sha() {
+	local ref="$1" path="$2" sha err
+	err="$(mktemp)"
+	if sha="$("$gh_bin" api "repos/${github_repo}/contents/${path}?ref=${ref}" \
+		--jq '.sha' 2>"$err")" && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+		rm -f "$err"
+		printf '%s\n' "$sha"
+		return 0
+	fi
+	if grep -q 'HTTP 404' "$err"; then
+		rm -f "$err"
+		printf 'absent\n'
+		return 0
+	fi
+	rm -f "$err"
+	return 1
+}
+
+write_mismatch_summary() {
+	local detail="$1"
+	[[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+	{
+		echo "### Nightly dogfood image"
+		echo
+		echo "No image matches \`${commit_sha}\`: there is no per-commit image,"
+		echo "and the fallback \`${image_repo}:${fallback_tag}\` was built from"
+		echo "\`${revision}\`. ${detail}"
+		echo
+		echo "Linting this commit with that image would report its tools as"
+		echo "too old for code it was not built for, so the night fails here."
+	} >>"$GITHUB_STEP_SUMMARY"
+}
+
+if ! find_commit_image; then
+	if [[ "$wait_timeout" -gt 0 ]] && docker_ci_in_flight; then
+		log_info "${docker_ci_workflow} for ${commit_sha} is still running; waiting up to ${wait_timeout}s for its image"
+		waited=0
+		while [[ "$waited" -lt "$wait_timeout" ]]; do
+			"$sleep_bin" "$poll_interval"
+			waited=$((waited + poll_interval))
+			find_commit_image && break
+			if ! docker_ci_in_flight; then
+				# The run finished between the two checks above: look once more,
+				# since publishing is its last job, then stop waiting.
+				find_commit_image || log_warn "${docker_ci_workflow} for ${commit_sha} finished without publishing an image"
+				break
+			fi
+		done
+		[[ -n "$source" ]] || log_warn "Stopped waiting for the ${commit_sha} image after ${waited}s"
+	fi
+fi
 
 if [[ -z "$source" ]]; then
 	log_warn "No per-commit image attesting to ${commit_sha} (tried: ${commit_tags[*]}); falling back to :${fallback_tag}"
@@ -193,7 +320,7 @@ if [[ "$source" == "commit" ]]; then
 	manifest_ref="$commit_sha"
 else
 	# Verify against the manifest of the commit that built the fallback image,
-	# never against main's — comparing a release image with main's manifest is
+	# never against main's — comparing an older image with main's manifest is
 	# exactly the mismatch #2602 exists to stop.
 	if ! [[ "$revision" =~ ^[0-9a-fA-F]{40}$ ]]; then
 		log_error "${image} carries no usable org.opencontainers.image.revision label (got: '${revision}')"
@@ -201,6 +328,35 @@ else
 		exit 1
 	fi
 	manifest_ref="$revision"
+fi
+
+# The fallback guard (#3821): the lint jobs check out COMMIT_SHA, not
+# manifest-ref, so a fallback built from another commit is usable only when
+# the two commits declare the same tools.
+if [[ "$(lower "$manifest_ref")" != "$commit_sha_lower" ]]; then
+	if [[ -z "$github_repo" ]]; then
+		log_error "GITHUB_REPOSITORY is unset, so ${image} (built from ${manifest_ref}) cannot be shown to match ${commit_sha}"
+		write_mismatch_summary "GITHUB_REPOSITORY was unset, so the two tool manifests could not be compared."
+		exit 1
+	fi
+	changed=()
+	read -r -d "" -a guard_list <<<"$guard_paths" || true
+	for path in "${guard_list[@]}"; do
+		if ! image_blob="$(blob_sha "$manifest_ref" "$path")" ||
+			! head_blob="$(blob_sha "$commit_sha" "$path")"; then
+			log_error "Could not read ${path} at ${manifest_ref} and ${commit_sha} from the GitHub API"
+			write_mismatch_summary "\`${path}\` could not be compared through the GitHub API."
+			exit 1
+		fi
+		[[ "$image_blob" == "$head_blob" ]] || changed+=("$path")
+	done
+	if [[ "${#changed[@]}" -gt 0 ]]; then
+		log_error "No image matches ${commit_sha}: the fallback ${image} was built from ${manifest_ref}, and these differ between the two commits: ${changed[*]}"
+		log_error "Linting ${commit_sha} with it would report false 'tool too old' failures (#3821); failing loudly instead."
+		write_mismatch_summary "These files differ between the two commits: \`${changed[*]}\`."
+		exit 1
+	fi
+	log_info "Fallback ${image} (built from ${manifest_ref}) declares the same tools as ${commit_sha}: ${guard_paths}"
 fi
 
 log_info "Image:        ${image}"
@@ -235,8 +391,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
 		if [[ "$source" != "commit" ]]; then
 			echo
 			echo "No per-commit image existed for \`${commit_sha}\`, so the"
-			echo "newest published release was used and its own build commit"
-			echo "supplies the manifest under comparison."
+			echo "newest main build was used. Its own build commit supplies the"
+			echo "manifest under comparison, and its tool manifest and dependency"
+			echo "files match this commit's."
 		fi
 	} >>"$GITHUB_STEP_SUMMARY"
 fi
