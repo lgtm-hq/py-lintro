@@ -72,18 +72,18 @@ jobs:
 
       - name: Checkout
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
 
       - name: Setup Python and uv
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
         with:
           python-version: '3.15'
           install-dependencies: false
 
       - name: Setup Node and Bun
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-node@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-node@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
         with:
           node-version: '26'
           working-directory: apps/site
@@ -106,7 +106,7 @@ jobs:
       # that build.sh already installed.
       - name: Run Lighthouse
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/run-lighthouse@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/run-lighthouse@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
         with:
           url: http://localhost/
           package-manager: bun
@@ -124,7 +124,7 @@ jobs:
         with:
           repository: lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
-          ref: 9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+          ref: d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
           sparse-checkout: scripts/ci/
           sparse-checkout-cone-mode: true
           persist-credentials: false
@@ -206,18 +206,18 @@ jobs:
 
       - name: Checkout
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/secure-checkout@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
 
       - name: Setup Python and uv
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-python@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
         with:
           python-version: '3.15'
           install-dependencies: false
 
       - name: Setup Node and Bun
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/setup-node@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/setup-node@d32fe5be31c94d894616db15e433f7ec76865bd3 # v0.126.0
         with:
           node-version: '26'
           working-directory: apps/site
