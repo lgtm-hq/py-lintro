@@ -39,8 +39,8 @@ capped at a `minor` bump.
   commit discipline directly determines release semantics.
 - Release logic lives in shared `lgtm-ci` workflows, reducing per-repo maintenance but
   coupling releases to that tooling and its pinned ref.
-- The paired workflows must stay in sync (egress presets, `lgtm-ci` pin); the parity test
-  enforces this and must be kept green.
+- The paired workflows must stay in sync (egress presets, `lgtm-ci` pin); the parity
+  test enforces this and must be kept green.
 
 ## References
 
