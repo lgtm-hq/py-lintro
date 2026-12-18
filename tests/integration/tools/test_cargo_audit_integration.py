@@ -3,10 +3,19 @@
 These run the real ``cargo audit`` and need its advisory database, which
 cargo-audit fetches on first use. They reproduce the issue: two separate
 crates, where only the second pins a crate with an advisory.
+
+Every test shares one advisory database under ``$CARGO_HOME/advisory-db``.
+cargo-audit locks it while it fetches, but a ``--no-fetch`` read takes no
+lock, so under pytest-xdist one worker could parse an advisory file another
+worker's fetch was rewriting and fail on an empty file. The tests in this
+module therefore run one at a time across workers.
 """
 
 from __future__ import annotations
 
+import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -21,6 +30,30 @@ pytestmark = require_tool(
     label="cargo-audit",
     pin="cargo_audit",
 )
+
+#: Lock file every pytest-xdist worker on this machine agrees on.
+_ADVISORY_DB_LOCK = Path(tempfile.gettempdir()) / "lintro-cargo-audit-tests.lock"
+
+
+@pytest.fixture(autouse=True)
+def _one_advisory_db_user() -> Iterator[None]:
+    """Hold an exclusive cross-process lock for the whole test.
+
+    Yields:
+        None: Control to the test while the lock is held.
+    """
+    if sys.platform == "win32":
+        yield
+        return
+    import fcntl
+
+    with _ADVISORY_DB_LOCK.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
 
 # smallvec 1.6.0 carries RUSTSEC-2021-0003 (fixed in 1.6.1).
 VULNERABLE_LOCK = """version = 3
