@@ -764,8 +764,8 @@ def test_every_attestation_verifying_job_allows_the_attestation_store() -> None:
 def test_all_lgtm_ci_refs_use_the_canonical_pin() -> None:
     """Every lgtm-ci reference uses the one canonical pin, without exceptions.
 
-    Guards the repo-wide invariant from #1280: `uses:` refs,
-    `tooling-ref:` inputs, and manual `actions/checkout` steps targeting
+    Guards the repo-wide invariant from #1280: `uses:` refs, the one
+    remaining `tooling-ref:` input, and manual `actions/checkout` steps targeting
     lgtm-hq/lgtm-ci all point at the same lgtm-ci commit, so pins cannot
     silently drift apart again. The per-caller repair pins (#1197/#1207 gate,
     #3093/#3089/#3200 Trivy) collapsed onto v0.87.0, which carries both
@@ -938,6 +938,8 @@ def test_lgtm_ci_callers_pass_no_deprecated_tooling_ref() -> None:
     it differs from that pin, so it cannot select other tooling either.
     ``prepare-pypi-upload`` ignores the input outright. The one exception is
     ``reusable-release-recover.yml``, which still declares it required.
+    Local composite actions are scanned too, so a wrapper cannot reintroduce
+    the input out of sight.
     """
     allowed = {("release-recover.yml", "recover")}
     callers: set[tuple[str, str]] = set()
@@ -948,6 +950,11 @@ def test_lgtm_ci_callers_pass_no_deprecated_tooling_ref() -> None:
             blocks += [step.get("with") or {} for step in job.get("steps") or []]
             if any("tooling-ref" in block for block in blocks):
                 callers.add((path.name, job_id))
+    for path in sorted((_REPO_ROOT / ".github" / "actions").glob("*/action.yml")):
+        action = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        steps = (action.get("runs") or {}).get("steps") or []
+        if any("tooling-ref" in (step.get("with") or {}) for step in steps):
+            callers.add((path.parent.name, "action.yml"))
 
     assert_that(callers).is_equal_to(allowed)
 
