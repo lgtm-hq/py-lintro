@@ -21,6 +21,43 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.191.0] - 2026-12-18
+
+### Added
+
+- **actions**: publish actions/review with a guaranteed did-not-run notice (#3779)
+  (2223406)
+
+### Changed
+
+- cut README to 146 lines with a generated tool summary and AA badges (#3783) (78e66ef)
+- **ci**: drop the deprecated tooling-ref input from lgtm-ci calls (#3823) (8dcf1f4)
+- **deps**: update dependency svelte to 5.61.1 (patch) (#3818) (acd367f)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to eebac52 (#3809)
+  (e1c1c14)
+- **cargo-audit**: run the advisory-db integration tests one at a time (#3813) (721fc57)
+- **deps**: catch up on all Renovate updates (#3811) (08df626)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to 2971407
+  (#3804) (3ed75ba)
+- **deps**: update linting tools (#3806) (048e64b)
+- **renovate**: use the shared TypeScript hold for Astro sites (#3807) (edff2c9)
+- **deps**: catch up on all Renovate updates (#3803) (cce374c)
+- **deps**: update dependency astral-sh/uv to 0.13.17 (patch) (#3797) (d7cb301)
+- **deps**: update dependency @playwright/test to 1.66.0 (minor) (#3777) (4d7b58e)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to 0116caf (#3795)
+  (82b3c20)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to d08adf6
+  (#3702) (2616a03)
+- **site**: clean up and polish the shipped Workbench site (#3595) (9648f4b)
+
+### Fixed
+
+- **ci**: wait for HEAD's image and refuse a mismatched fallback in the nightly (#3824)
+  (713f7a8)
+- **docker**: pin lintro-tools to the image built from main at cce374c (#3805) (a1172d1)
+- **ci**: read coloured job logs in the CI Efficiency report (#3793) (7476e2f)
+- **ci**: stop the main gate waiting on tag-publish approvals (#3789) (c19ceec)
+
 ## [0.190.0] - 2026-12-16
 
 ### Added
