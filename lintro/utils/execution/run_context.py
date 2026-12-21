@@ -46,9 +46,7 @@ class RunContext:
             gates rendering.
         python_formatting: Immutable policy shared by all execution phases.
         exit_code_detail: Whether the run resolves its exit code under the
-            detailed contract (3 for no usable verdict, #3611). Only a
-            ``lintro check`` run sets it; ``fmt``, ``fmt --dry-run`` and
-            ``test`` keep the 0/1 contract.
+            detailed contract (3 for no usable verdict, #3611).
     """
 
     action: Action

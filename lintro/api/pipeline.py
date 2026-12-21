@@ -295,6 +295,7 @@ def run_lint_artifact(
     ignore_conflicts: bool = False,
     transport: str | None = None,
     dry_run: bool = False,
+    format_exit_code_detail: bool = False,
     diff_base: str | None = None,
     no_art: bool = False,
     profile: bool = False,
@@ -326,6 +327,7 @@ def run_lint_artifact(
         ignore_conflicts: Whether to ignore tool configuration conflicts.
         transport: Optional CLI override for ``ai.transport`` when AI runs.
         dry_run: Preview what ``fmt`` would fix without modifying files.
+        format_exit_code_detail: Opt in to detailed exits for format runs.
         diff_base: Git base ref for ``--diff`` scanning, or ``None``.
         no_art: When True, suppress decorative ASCII art.
         profile: When True, render the per-tool timing table (human output) or
@@ -355,6 +357,7 @@ def run_lint_artifact(
         debug=debug,
         no_art=no_art,
         dry_run=dry_run,
+        format_exit_code_detail=format_exit_code_detail,
         group_by=group_by,
         profile=profile,
     )
@@ -472,6 +475,7 @@ def run_lint_with_ai(
     ignore_conflicts: bool = False,
     transport: str | None = None,
     dry_run: bool = False,
+    format_exit_code_detail: bool = False,
     diff_base: str | None = None,
     no_art: bool = False,
     profile: bool = False,
@@ -506,6 +510,7 @@ def run_lint_with_ai(
         ignore_conflicts: Whether to ignore tool configuration conflicts.
         transport: Optional CLI override for ``ai.transport`` when AI runs.
         dry_run: Preview what ``fmt`` would fix without modifying files.
+        format_exit_code_detail: Opt in to detailed exits for format runs.
         diff_base: Git base ref for ``--diff`` scanning, or ``None``.
         no_art: When True, suppress decorative ASCII art.
         profile: When True, render the per-tool timing table (human output) or
@@ -541,6 +546,7 @@ def run_lint_with_ai(
         ignore_conflicts=ignore_conflicts,
         transport=transport,
         dry_run=dry_run,
+        format_exit_code_detail=format_exit_code_detail,
         diff_base=diff_base,
         no_art=no_art,
         profile=profile,

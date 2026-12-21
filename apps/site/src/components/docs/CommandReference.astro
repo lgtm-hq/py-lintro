@@ -24,6 +24,20 @@ const route = (name: string) => `${base}docs/reference/cli/${name.replaceAll(' '
   </div>
   <details class="command-help"><summary>Complete public command help</summary><pre tabindex="0"><code>{command.help}</code></pre></details>
   {command.name === 'check' && <aside class="doc-notice"><code>check --fix</code> requests optional AI fix suggestions; it does not run the deterministic format pipeline. Use <code>lintro format</code> for supported tool fixes and verification. AI needs its own opt-in configuration.</aside>}
+  {command.name === 'format' && command.options.some(option => option.flags.includes('--exit-code-detail')) && (
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Format exit codes">
+      <table>
+        <caption>Exit codes with <code>--exit-code-detail</code></caption>
+        <thead><tr><th scope="col">Code</th><th scope="col">fmt</th><th scope="col">fmt --dry-run</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">0</th><td>Clean or fully fixed</td><td>No changes needed</td></tr>
+          <tr><th scope="row">1</th><td>Issues remain after fixing</td><td>Changes pending</td></tr>
+          <tr><th scope="row">2</th><td colspan="2">Invalid arguments, lintro configuration or baseline</td></tr>
+          <tr><th scope="row">3</th><td colspan="2">No usable verdict, including a crash, timeout or missing tool under <code>--strict-missing-tools</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  )}
   {command.name === 'format' && <aside class="doc-notice">The frozen CLI publicly exposes <code>--no-log</code> and <code>--stream/--no-stream</code>. Its pipeline documents those parameters as not yet implemented; their presence in help is not a functionality guarantee.</aside>}
   {command.name.startsWith('baseline') && <aside class="doc-notice">Certified check findings are limited to Ruff and Black in this release. Failed unsupported or incomplete results remain visible and failing; format also requires a certified mutation result. <a href={`${base}docs/guides/baseline/`}>Baseline limits and failure behavior →</a></aside>}
 </section>

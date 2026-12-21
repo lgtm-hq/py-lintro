@@ -1,12 +1,12 @@
-"""``--exit-code-detail`` through the real ``lintro chk`` CLI (#3611).
+"""``--exit-code-detail`` through the real check and format commands.
 
-Only the capability probe is replaced, so the outcome model, exit-code
-resolution and renderers run as shipped.
+The outcome model, exit-code resolution and renderers run as shipped.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -17,7 +17,9 @@ from lintro.ai.hook import AIPostExecutionHook
 from lintro.cli import cli
 from lintro.config.config_loader import get_config
 from lintro.enums.probe_failure import ProbeFailure
+from lintro.models.core.tool_result import ToolResult
 from lintro.models.core.tool_snapshot import ToolSnapshot
+from lintro.tools.ruff.definition import RuffPlugin
 from lintro.utils import tool_snapshots
 
 
@@ -347,3 +349,111 @@ def test_explain_order_reports_an_invalid_config_as_a_usage_error(
     )
 
     assert_that(result.exit_code).is_equal_to(expected)
+
+
+def _tree(root: Path) -> dict[Path, bytes]:
+    """Capture every file in the format target.
+
+    Args:
+        root: Source directory.
+
+    Returns:
+        File names and exact contents.
+    """
+    return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("detail", [False, True], ids=["default", "detailed"])
+@pytest.mark.parametrize("preview", [False, True], ids=["write", "dry-run"])
+@pytest.mark.parametrize(
+    ("case", "write_code", "preview_code"),
+    [
+        ("clean", 0, 0),
+        ("fixable", 0, 1),
+        ("remaining", 1, 1),
+        ("config", 2, 2),
+        ("yaml", 2, 2),
+        ("selection", 2, 2),
+        ("order", 2, 2),
+        ("baseline", 2, 2),
+        ("crash", 3, 3),
+        ("timeout", 3, 3),
+        ("missing", 3, 3),
+    ],
+)
+def test_format_exit_codes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    write_code: int,
+    preview_code: int,
+    preview: bool,
+    detail: bool,
+) -> None:
+    """Check both format contracts and every preview's source bytes.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Control probes and formatter failures.
+        case: Formatter or invocation scenario.
+        write_code: Detailed code after applying fixes.
+        preview_code: Detailed code for the read-only preview.
+        preview: Whether to preview the fixes.
+        detail: Whether to opt into detailed exits.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    root = tmp_path / "src"
+    root.mkdir()
+    source = root / "example.py"
+    source.write_text(
+        {"clean": "x = 1\n", "remaining": "import os\nx = undefined\n"}.get(
+            case,
+            "import os\nx = 1\n",
+        ),
+    )
+    config = tmp_path / ".lintro-config.yaml"
+    args = ["format" if preview else "fmt", "--no-art", "--yes"]
+    if preview:
+        args.append("--dry-run")
+    if detail:
+        args.append("--exit-code-detail")
+    args.extend(
+        ["--tools", "unknown-tool" if case in {"selection", "order"} else "ruff"],
+    )
+    if case == "order":
+        args.append("--explain-order")
+    if case == "config":
+        config.write_text("execution:\n  max_fix_retries: 99\n")
+    if case == "yaml":
+        config.write_text("execution: [\n")
+    if case == "baseline":
+        args.extend(["--baseline", "absent.json"])
+    if case == "missing":
+        config.write_text("execution:\n  exit_code_detail: true\n")
+        monkeypatch.setattr(tool_snapshots, "get_tool_snapshot", _missing)
+        args.append("--strict-missing-tools")
+    if case in {"crash", "timeout"}:
+        failure = ToolResult(
+            name="ruff",
+            success=False,
+            timed_out=case == "timeout",
+            execution_failed=case == "crash",
+            inspected_files=False,
+        )
+        monkeypatch.setattr(RuffPlugin, "check", Mock(return_value=failure))
+        monkeypatch.setattr(RuffPlugin, "fix", Mock(return_value=failure))
+
+    before = _tree(root)
+    result = CliRunner().invoke(cli, [*args, str(root)])
+    expected = preview_code if preview else write_code
+    assert_that(result.exit_code).described_as(
+        f"{result.exception} {result.output}",
+    ).is_equal_to(expected if detail else min(expected, 1))
+    if preview:
+        assert_that(_tree(root)).is_equal_to(before)
+    elif case == "fixable":
+        assert_that(source.read_text()).is_equal_to("x = 1\n")
+    if case == "yaml" and not detail:
+        assert_that(result.exception).is_instance_of(yaml.YAMLError)
