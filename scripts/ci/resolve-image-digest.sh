@@ -49,8 +49,10 @@ set -euo pipefail
 # accepted only when every path in GUARD_PATHS (the tool manifest, the
 # dependency declarations and the files that pick the image's binaries) has
 # the same git blob at both commits, read from one recursive git/trees listing
-# per commit. lintro/_tool_versions.py must exist at both, so an unreadable or
-# wrong repository cannot pass as "absent at both". Any difference, or an
+# per commit. A path ending in "/" names a directory and stands for every file
+# under it, so a file added, changed or removed there is a difference. Every
+# path in REQUIRED_GUARD_PATHS must exist at both, so an unreadable or wrong
+# repository cannot pass as "absent at both". Any difference, or an
 # answer the API cannot give, fails this script as "no image matches this commit" rather than letting the
 # lint report a false "tool too old" against code the image was not built for.
 #
@@ -94,10 +96,13 @@ Environment:
   POLL_INTERVAL_SECONDS  Optional. Seconds between polls (default: 60).
   GUARD_PATHS   Optional. Whitespace-separated repository paths that must be
                 identical at COMMIT_SHA and at a fallback image's build
-                commit (default: the tool manifest, the dependency files and
-                the files that pick the image's binaries).
+                commit (default: the tool manifest and its source, the
+                dependency files, the version generators and the files that
+                pick the image's binaries). A path ending in "/" is a
+                directory: every file under it is compared.
   REQUIRED_GUARD_PATHS  Optional. Guarded paths that must exist at both
-                commits (default: lintro/_tool_versions.py).
+                commits (default: lintro/_tool_versions.py,
+                lintro/tools/manifest.src.json and lintro_build/versions/).
   MAX_API_ERRORS  Optional. Consecutive Actions API failures tolerated while
                 waiting before giving up on the wait (default: 3).
   DOCKER_BIN    Optional. Docker executable (default: docker).
@@ -143,11 +148,20 @@ poll_interval="${POLL_INTERVAL_SECONDS:-60}"
 # (the lintro-tools digest it copies from, and the `install-tools.sh --docker
 # --tools` bridge) and by the two install scripts, so a digest-only tools bump
 # counts as a difference too.
-guard_paths="${GUARD_PATHS:-lintro/_tool_versions.py lintro/_tool_packages.py pyproject.toml uv.lock package.json bun.lock requirements-semgrep.txt Dockerfile scripts/utils/install-tools.sh scripts/utils/install-semgrep.sh}"
+#
+# lintro/tools/manifest.src.json is the hand-authored source the manifest is
+# rendered from, tool minimums included: the verify job regenerates the
+# manifest at the image's build commit, so a minimum-only change there must
+# count (#3828). The generators that do the rendering are part of the image as
+# well: the two scripts/ci shims the Dockerfile copies and runs, and the
+# lintro_build/ package behind them (a trailing "/" guards every file under a
+# directory). scripts/utils/utils.sh is sourced by install-tools.sh.
+guard_paths="${GUARD_PATHS:-lintro/_tool_versions.py lintro/_tool_packages.py lintro/tools/manifest.src.json pyproject.toml uv.lock package.json bun.lock requirements-semgrep.txt Dockerfile scripts/utils/install-tools.sh scripts/utils/install-semgrep.sh scripts/utils/utils.sh scripts/ci/generate-tool-versions.py scripts/ci/generate-builtin-tool-index.py lintro_build/}"
 # Paths that must exist at both commits. Every guarded path being absent on
 # both sides would otherwise compare equal, which is exactly what a tree from
-# the wrong repository or an unreadable one looks like.
-required_paths="${REQUIRED_GUARD_PATHS:-lintro/_tool_versions.py}"
+# the wrong repository or an unreadable one looks like. A required directory
+# must hold at least one file at both commits.
+required_paths="${REQUIRED_GUARD_PATHS:-lintro/_tool_versions.py lintro/tools/manifest.src.json lintro_build/versions/}"
 # Consecutive Actions API failures tolerated while waiting for docker-ci.
 max_api_errors="${MAX_API_ERRORS:-3}"
 docker_bin="${DOCKER_BIN:-docker}"
@@ -275,10 +289,18 @@ tree_blobs() {
 }
 
 # blob_in <listing> <path> — print <path>'s blob sha from a tree_blobs
-# listing, or "absent" when the commit has no such file.
+# listing, or "absent" when the commit has no such file. A <path> ending in
+# "/" is a directory: print the sorted "<blob sha> <path>" line of every file
+# under it (so an added, changed, removed or renamed file changes the answer),
+# or "absent" when it holds none. tree_blobs lists files only, at any depth,
+# which is why a directory is matched by prefix and never looked up itself.
 blob_in() {
 	local sha
-	sha="$(awk -v path="$2" 'substr($0, 42) == path { print substr($0, 1, 40) }' <<<"$1")"
+	if [[ "$2" == */ ]]; then
+		sha="$(awk -v dir="$2" 'index(substr($0, 42), dir) == 1' <<<"$1" | LC_ALL=C sort)"
+	else
+		sha="$(awk -v path="$2" 'substr($0, 42) == path { print substr($0, 1, 40) }' <<<"$1")"
+	fi
 	printf '%s\n' "${sha:-absent}"
 }
 

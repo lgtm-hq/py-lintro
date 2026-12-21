@@ -80,7 +80,11 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
 */runs*) exit 0 ;;
-*/git/trees/*) printf '%s lintro/_tool_versions.py\n' 3333333333333333333333333333333333333333 ;;
+*/git/trees/*)
+	printf '3333333333333333333333333333333333333333 %s\n' \
+		lintro/_tool_versions.py lintro/tools/manifest.src.json \
+		lintro_build/versions/generate.py
+	;;
 *) exit 1 ;;
 esac
 EOF
