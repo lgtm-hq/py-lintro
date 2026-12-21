@@ -17,8 +17,16 @@ from typing import Any
 
 try:
     from github_api import gh_json as _gh_json
+    from tools_image_paths import CONSUMER_PATHS, pull_request_files, slurped_pages
+    from tools_image_paths import is_consumer_only as _is_consumer_only
 except ModuleNotFoundError:
     from scripts.ci.github_api import gh_json as _gh_json
+    from scripts.ci.tools_image_paths import (
+        CONSUMER_PATHS,
+        pull_request_files,
+        slurped_pages,
+    )
+    from scripts.ci.tools_image_paths import is_consumer_only as _is_consumer_only
 
 CANDIDATE_RE = re.compile(
     r"^tools-candidate-pr(?P<number>[1-9][0-9]*)-(?P<sha>[0-9a-f]{7,40})$",
@@ -50,21 +58,8 @@ BUILD_PATHS = frozenset(
         ".github/workflows/docker-tools-publish.yml",
     },
 )
-CONSUMER_PATHS = frozenset({"Dockerfile", "docker/ai-tools.Dockerfile"})
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _ZERO_SHA = "0" * 40
-
-
-def _pages(payload: object) -> list[dict[str, Any]]:
-    """Flatten a ``gh api --paginate --slurp`` response."""
-    if not isinstance(payload, list):
-        raise RuntimeError("GitHub returned a non-list package response")
-    entries: list[dict[str, Any]] = []
-    for page in payload:
-        if not isinstance(page, list):
-            raise RuntimeError("GitHub returned a malformed package page")
-        entries.extend(item for item in page if isinstance(item, dict))
-    return entries
 
 
 def _merged_pr(*, repository: str, merge_sha: str) -> dict[str, Any] | None:
@@ -116,15 +111,12 @@ def _is_merged_pr(pr: dict[str, Any]) -> bool:
 
 def _pull_request_files(*, repository: str, pr_number: int) -> set[str]:
     """Return all changed paths for a pull request."""
-    payload = _gh_json(
-        f"repos/{repository}/pulls/{pr_number}/files?per_page=100",
-        "--paginate",
-        "--slurp",
+    paths: set[str] = pull_request_files(
+        repository=repository,
+        pr_number=pr_number,
+        gh_json=_gh_json,
     )
-    files = _pages(payload)
-    return {
-        filename for file in files if isinstance(filename := file.get("filename"), str)
-    }
+    return paths
 
 
 def _has_build_path(paths: set[str]) -> bool:
@@ -134,11 +126,6 @@ def _has_build_path(paths: set[str]) -> bool:
     )
 
 
-def _is_consumer_only(paths: set[str]) -> bool:
-    """Return whether a PR only changes downstream image consumer pins."""
-    return bool(paths) and paths.issubset(CONSUMER_PATHS)
-
-
 def _candidate_tag_for_pr(
     *,
     repository: str,
@@ -146,7 +133,7 @@ def _candidate_tag_for_pr(
     head_sha: str | None = None,
 ) -> str | None:
     """Return the newest candidate tag for a PR number."""
-    versions = _pages(
+    versions = slurped_pages(
         _gh_json(
             f"orgs/{repository.split('/', 1)[0]}/packages/container/"
             f"{PACKAGE}/versions?per_page=100",

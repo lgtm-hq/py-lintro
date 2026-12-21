@@ -1920,7 +1920,8 @@ _EVIDENCE_CALLER_IF_ALLOWLIST: dict[str, str] = {
         "needs.docker-full.result == 'success'"
     ),
     "docker-tools-candidate.yml::candidate-build": (
-        "github.actor == 'renovate[bot]' && needs.resolve-pr.result == 'success'"
+        "github.actor == 'renovate[bot]' && needs.resolve-pr.result == 'success' && "
+        "needs.candidate-gate.result == 'success'"
     ),
     "docker-tools-promote.yml::publish-fallback": (
         "needs.resolve.outputs.action == 'publish' && github.ref == 'refs/heads/main'"
