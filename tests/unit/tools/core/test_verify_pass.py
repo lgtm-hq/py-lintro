@@ -898,13 +898,68 @@ def test_a_relative_issue_path_resolves_against_the_tools_working_directory() ->
     assert_that([i.file for i in folded.issues or []]).is_equal_to(["sub/b.py"])
 
 
+@dataclass
+class _BrokenCheckTool(_FakeTool):
+    """A fake tool whose ``check`` hits a programming error.
+
+    Attributes:
+        error: Exception type ``check`` raises.
+    """
+
+    error: type[Exception] = AttributeError
+
+    def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Raise the configured programming error.
+
+        Args:
+            paths: Ignored files.
+            options: Ignored runtime options.
+
+        Returns:
+            ToolResult: Never; the check always raises.
+
+        Raises:
+            error: Always.
+        """
+        del paths, options
+        error = self.error
+        raise error("check bug")
+
+
+@pytest.mark.parametrize("error", [TypeError, AttributeError])
 def test_a_check_that_raises_a_programming_error_propagates(
     monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
 ) -> None:
-    """A bug in the verify path is not a tool that could not run.
+    """A bug in the verify check is not a tool that could not run.
 
     The mutation phase re-raises ``TypeError``/``AttributeError`` instead of
     folding them into a failed result; the verify pass matches it.
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture.
+        error: Programming error the check raises.
+    """
+    ruff = _BrokenCheckTool(
+        definition=_FakeDefinition(
+            claims=[Claim(patterns=["*.py"], capabilities={Cap.FIX, Cap.CHECK})],
+        ),
+        error=error,
+    )
+    _register(monkeypatch, {"ruff": ruff})
+
+    with pytest.raises(error, match="check bug"):
+        run_verify_pass(
+            tools_to_run=["ruff"],
+            scope=VerifyScope(files=("/a.py",), narrowed=True),
+            configure=lambda *, tool_name: ruff,
+        )
+
+
+def test_a_type_error_while_configuring_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``TypeError`` from configuration is still a programming error.
 
     Args:
         monkeypatch: pytest monkeypatch fixture.
@@ -917,14 +972,61 @@ def test_a_check_that_raises_a_programming_error_propagates(
     _register(monkeypatch, {"ruff": ruff})
 
     def _boom(*, tool_name: str) -> VerifiableTool:
-        raise AttributeError(tool_name)
+        raise TypeError(tool_name)
 
-    with pytest.raises(AttributeError):
+    with pytest.raises(TypeError):
         run_verify_pass(
             tools_to_run=["ruff"],
             scope=VerifyScope(files=("/a.py",), narrowed=True),
             configure=_boom,
         )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [AttributeError, KeyError, OSError, RuntimeError, ValueError],
+    ids=lambda error: error.__name__,
+)
+def test_a_tool_that_cannot_be_configured_has_an_unknown_residual(
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
+) -> None:
+    """A plugin that fails to apply its options again leaves it unknown.
+
+    The mutation phase already failed the tool for the same cause. The verify
+    pass records an unknown residual instead of aborting the run's report,
+    and still verifies the tools after it.
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture.
+        error: Exception the plugin raises while applying its options.
+    """
+    claims = [Claim(patterns=["*.py"], capabilities={Cap.FIX, Cap.CHECK})]
+    clean = ToolResult(name="black", success=True, issues_count=0, issues=[])
+    ruff = _FakeTool(definition=_FakeDefinition(claims=claims))
+    black = _FakeTool(definition=_FakeDefinition(claims=claims), result=clean)
+    _register(monkeypatch, {"ruff": ruff, "black": black})
+
+    def _configure(*, tool_name: str) -> VerifiableTool:
+        if tool_name == "ruff":
+            raise error("storage unavailable")
+        return black
+
+    outcomes = run_verify_pass(
+        tools_to_run=["ruff", "black"],
+        scope=VerifyScope(files=("/a.py",), narrowed=True),
+        configure=_configure,
+    )
+
+    assert_that([o.tool for o in outcomes]).is_equal_to(["ruff", "black"])
+    assert_that(outcomes[0].status).is_equal_to(VerifyStatus.UNKNOWN)
+    assert_that(outcomes[0].unknown_reason).is_equal_to(
+        CRASHED_REASON.format(
+            error=f"{error.__name__}: {error('storage unavailable')}",
+        ),
+    )
+    assert_that(outcomes[1].status).is_not_equal_to(VerifyStatus.UNKNOWN)
+    assert_that(black.seen_files).is_equal_to(["/a.py"])
 
 
 @pytest.mark.parametrize("narrowing", ["incremental", "diff"])

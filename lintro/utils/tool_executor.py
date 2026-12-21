@@ -804,6 +804,7 @@ def execute_run(
         tools_to_run,
         tool_option_dict,
         explicit=bool(tools and tools.lower() != "all"),
+        defer_plugin_errors=True,
     )
     _warn_retired_keys(diagnostics)
     if output_format.lower() != "json":

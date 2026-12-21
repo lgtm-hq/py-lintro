@@ -339,6 +339,49 @@ def resolve_run_options(
     )[0]
 
 
+def ignored_option_findings(
+    tool: Any,
+    candidates: Mapping[str, object],
+    *,
+    global_options: Mapping[str, object] | None = None,
+    project_path: str | None = None,
+    global_path: str | None = None,
+) -> list[dict[str, str]]:
+    """Report the keys a tool cannot take from YAML, without probing it.
+
+    Used when probing the declared options failed, so a typo beside the
+    option that broke the plugin is still reported.
+
+    Args:
+        tool: Registered plugin.
+        candidates: Project YAML options.
+        global_options: User-level YAML options.
+        project_path: Project YAML file.
+        global_path: Global YAML file.
+
+    Returns:
+        Source-qualified diagnostics for undeclared keys.
+    """
+    findings = []
+    for options, path in (
+        (global_options or {}, global_path),
+        (candidates, project_path),
+    ):
+        for key in options:
+            if key in tool.definition.run_options:
+                continue
+            code, message, hint = _ignored_option(tool, key)
+            item = {
+                "code": str(code),
+                "location": f"tools.{tool.definition.name}.{key}",
+                "message": f"{message} ({path})" if path else message,
+            }
+            if hint:
+                item["suggestion"] = hint
+            findings.append(item)
+    return findings
+
+
 def apply_run_options(
     tool: Any,
     candidates: Mapping[str, object],

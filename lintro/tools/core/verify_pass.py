@@ -685,6 +685,46 @@ def _carried_findings(mutation: ToolResult) -> list[BaseIssue]:
     return union_issues(detected, mutation.issues)
 
 
+#: Errors a plugin raises while applying its options that are not
+#: programming errors in the verify path: its own I/O, missing state, or a
+#: failure it reports itself. The mutation phase already recorded the tool as
+#: failed for the same cause, so the verify retry must not abort the report.
+_CONFIGURE_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    KeyError,
+    OSError,
+    RuntimeError,
+    ValueError,
+)
+
+
+def _could_not_run(name: str, exc: Exception) -> VerifyOutcome:
+    """Record a verify check that raised before it could answer.
+
+    The row that follows flips to failed with a note that reads like a lint
+    finding, so the warning says plainly that the residual is unknown rather
+    than measured. The traceback stays at debug so the default level keeps
+    one line per tool.
+
+    Args:
+        name: Tool whose verify check failed.
+        exc: What it raised.
+
+    Returns:
+        VerifyOutcome: An unknown residual naming the error.
+    """
+    logger.warning(
+        f"Verify pass for {name} could not run: {type(exc).__name__}: {exc}",
+    )
+    logger.opt(exception=exc).debug(f"Verify pass failed for {name}")
+    return VerifyOutcome(
+        tool=name,
+        result=None,
+        status=VerifyStatus.UNKNOWN,
+        unknown_reason=CRASHED_REASON.format(error=f"{type(exc).__name__}: {exc}"),
+    )
+
+
 def run_verify_pass(
     *,
     tools_to_run: Sequence[str],
@@ -712,8 +752,11 @@ def run_verify_pass(
         list[VerifyOutcome]: One outcome per verifying tool.
 
     Raises:
-        TypeError: If a programming error occurs while a check runs.
+        TypeError: If a programming error occurs while a tool is configured
+            or a check runs.
         AttributeError: If a programming error occurs while a check runs.
+            The same error from ``configure`` is a plugin that could not
+            apply its options, recorded as an unknown residual.
     """
     outcomes: list[VerifyOutcome] = []
     files = list(scope.scan_targets)
@@ -742,9 +785,18 @@ def run_verify_pass(
             )
             continue
         started = time.monotonic()
-        tool: VerifiableTool | None = None
         try:
             tool = configure(tool_name=name)
+        except _CONFIGURE_ERRORS as exc:
+            # The mutation phase failed on the same configuration and already
+            # reports the tool as failed. Configuring it again for the verify
+            # pass fails the same way; that leaves its residual unknown, and
+            # must not lose the report of every other tool. Only
+            # ``configure`` is guarded: an AttributeError from ``check``
+            # below is still a programming error.
+            outcomes.append(_could_not_run(name, exc))
+            continue
+        try:
             # A refusal the plugin caught still marks the run incomplete, so
             # it never reads as a verdict (#3497, #3498).
             result = mark_refused_command(tool, tool.check(files, {}), fix=False)
@@ -773,24 +825,8 @@ def run_verify_pass(
                     ),
                 )
                 continue
-            # A brand-new failure path: the row that follows flips to failed
-            # with a note that reads like a lint finding, so say plainly that
-            # the residual is unknown rather than measured. The traceback
-            # stays at debug so the default level keeps one line per tool.
-            logger.warning(
-                f"Verify pass for {name} could not run: {type(exc).__name__}: {exc}",
-            )
-            logger.opt(exception=True).debug(f"Verify pass failed for {name}")
-            outcomes.append(
-                VerifyOutcome(
-                    tool=name,
-                    result=None,
-                    status=VerifyStatus.UNKNOWN,
-                    unknown_reason=CRASHED_REASON.format(
-                        error=f"{type(exc).__name__}: {exc}",
-                    ),
-                ),
-            )
+            # A brand-new failure path: the residual is unknown, not measured.
+            outcomes.append(_could_not_run(name, exc))
             continue
         if isinstance(execution, TimedOut):
             # A timed-out CHECK examined only part of its target set — a

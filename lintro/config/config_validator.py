@@ -925,17 +925,32 @@ def validate_config_file(
         return result
 
     result.errors.extend(global_errors)
-    result.warnings.extend(
-        ValidationMessage(
+    try:
+        findings = check_options(
+            config,
+            toml_options=toml_options,
+            toml_path=toml_path,
+        )
+    except (OSError, KeyError, RuntimeError, AttributeError) as exc:
+        # No run follows validation to report a plugin that could not check
+        # its options, so the configuration cannot be called valid.
+        result.errors.append(
+            ValidationMessage(
+                code=ValidationCode.OPTION_PROBE_FAILED,
+                location="tools",
+                message=f"could not check tool options: {type(exc).__name__}: {exc}",
+            ),
+        )
+        return result
+    for item in findings:
+        message = ValidationMessage(
             code=ValidationCode(item["code"]),
             location=item["location"],
             message=item["message"],
             suggestion=item.get("suggestion"),
         )
-        for item in check_options(
-            config,
-            toml_options=toml_options,
-            toml_path=toml_path,
-        )
-    )
+        if message.code == ValidationCode.OPTION_PROBE_FAILED:
+            result.errors.append(message)
+        else:
+            result.warnings.append(message)
     return result

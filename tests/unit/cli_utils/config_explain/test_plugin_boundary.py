@@ -117,3 +117,55 @@ def test_existing_log_patcher_survives_explain(
 
     assert_that(marked_logs).is_length(1)
     assert_that(marked_logs[0]).contains_entry({"marker": "active"})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_plugin_setup_failure_is_a_handled_error(
+    project: Callable[[dict[str, str]], Path],
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
+) -> None:
+    """A plugin that fails to apply its options exits 1 with a message.
+
+    Args:
+        project: Fixture project writer.
+        cli_runner: Click runner.
+        monkeypatch: Makes Ruff's option application fail.
+        error: Exception the plugin raises.
+    """
+    project({"app.py": "VALUE = 1\n"})
+    real_set_options = RuffPlugin.set_options
+
+    def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
+        if "timeout" in kwargs:
+            raise error(f"storage unavailable at {SECRET_URL}")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
+
+    result = cli_runner.invoke(
+        cli,
+        [
+            "config",
+            "explain",
+            "ruff",
+            "--path",
+            "app.py",
+            "--tool-options",
+            "ruff:timeout=30",
+            "--json",
+        ],
+    )
+
+    assert_that(result.exception).described_as(result.output).is_instance_of(
+        SystemExit,
+    )
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that(result.stderr).contains("storage unavailable")
+    for part in SECRET_PARTS:
+        assert_that(result.stderr).does_not_contain(part)

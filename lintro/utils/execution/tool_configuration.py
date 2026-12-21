@@ -18,6 +18,7 @@ from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
+from lintro.enums.validation_code import ValidationCode
 from lintro.exceptions.errors import ToolOptionError, ToolSelectionError
 from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
@@ -30,6 +31,7 @@ from lintro.utils.file_cache import ToolCache
 from lintro.utils.path_filtering import walk_files_with_excludes
 from lintro.utils.python_formatting import resolve_python_formatting
 from lintro.utils.run_options import (
+    ignored_option_findings,
     resolve_run_options,
     retired_key_finding,
     suggest,
@@ -37,10 +39,16 @@ from lintro.utils.run_options import (
 from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
 from lintro.utils.unified_config_manager import _explicit_toml_options
 
-# Errors a plugin raises while applying options that are not validation
-# failures (e.g. plugin I/O). Only per-tool execution reports them, as that
-# tool's failure; probes before the run leave them for it.
-_PLUGIN_RUNTIME_ERRORS = (OSError, KeyError, RuntimeError, AttributeError)
+#: Errors a plugin raises while applying options that are not validation
+#: failures (e.g. plugin I/O). A run reports them as that tool's failure, so
+#: its probes before the tools execute leave them for it. A command that runs
+#: no tool (``config validate``, ``config explain``) reports them itself.
+PLUGIN_RUNTIME_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    KeyError,
+    RuntimeError,
+    AttributeError,
+)
 
 if TYPE_CHECKING:
     from lintro.config.lintro_config import LintroConfig
@@ -108,6 +116,7 @@ def tool_option_diagnostics(
     explicit: bool = False,
     toml_options: dict[str, Any] | None = None,
     toml_path: Path | None = None,
+    defer_plugin_errors: bool = False,
 ) -> list[dict[str, str]]:
     """Check all configured tools for validation or a run's selected subset.
 
@@ -118,6 +127,10 @@ def tool_option_diagnostics(
         explicit: Whether the user named specific tools on the command line.
         toml_options: Already parsed companion settings, when validating.
         toml_path: Source of already parsed companion settings.
+        defer_plugin_errors: Leave a plugin error while probing options to the
+            tool's own run, which reports it as that tool's failure. Only a
+            run sets this; without it the error is an
+            ``option_probe_failed`` finding.
 
     Returns:
         Structured diagnostics for the run and config validate.
@@ -196,11 +209,35 @@ def tool_option_diagnostics(
                     toml_path=str(toml_path) if toml_path else None,
                 ),
             )
-        except _PLUGIN_RUNTIME_ERRORS as exc:
-            # The plugin failed rather than rejecting a value: the run applies
-            # these options again and reports the tool as failed.
-            logger.opt(exception=exc).debug(
-                f"Deferring {registered} option error to its run",
+        except PLUGIN_RUNTIME_ERRORS as exc:
+            # The plugin failed rather than rejecting a value.
+            if defer_plugin_errors:
+                # The run applies these options again and reports the tool as
+                # failed.
+                logger.opt(exception=exc).debug(
+                    f"Deferring {registered} option error to its run",
+                )
+                continue
+            # No run follows: the options are unvalidated, which is an error,
+            # and a typo beside them must still be reported.
+            findings.append(
+                {
+                    "code": str(ValidationCode.OPTION_PROBE_FAILED),
+                    "location": f"tools.{registered}",
+                    "message": (
+                        f"could not check {registered}'s options: "
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                },
+            )
+            findings.extend(
+                ignored_option_findings(
+                    tool,
+                    block.plugin_options,
+                    global_options=block.global_options,
+                    project_path=config.config_path,
+                    global_path=config.global_config_path,
+                ),
             )
     return findings
 
@@ -443,7 +480,7 @@ def validate_tool_options(
             raise ToolOptionError(
                 f"Error: invalid options for {tool_name}: {exc}",
             ) from exc
-        except _PLUGIN_RUNTIME_ERRORS:
+        except PLUGIN_RUNTIME_ERRORS:
             # Not a validation failure (e.g. plugin I/O): the run applies the
             # options again and reports the tool as failed.
             continue
@@ -701,7 +738,7 @@ def _ruff_options(
                 global_options=block.global_options,
                 cli=cli,
             )
-        except _PLUGIN_RUNTIME_ERRORS as exc:
+        except PLUGIN_RUNTIME_ERRORS as exc:
             # Ruff's own run applies these options again and reports the
             # failure as Ruff's; ownership falls back to the other sources.
             logger.opt(exception=exc).debug(

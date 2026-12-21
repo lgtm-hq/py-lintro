@@ -645,3 +645,73 @@ def test_plugin_error_while_applying_options_is_a_tool_failure(
     assert_that(result.exit_code).described_as(result.output).is_equal_to(
         3 if detail else 1,
     )
+
+
+@pytest.mark.parametrize("detail", [False, True], ids=["default", "detailed"])
+@pytest.mark.parametrize("parallel", [False, True], ids=["sequential", "parallel"])
+@pytest.mark.parametrize("source", ["tool-options", "yaml"])
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_plugin_option_error_survives_the_verify_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    detail: bool,
+    parallel: bool,
+    source: str,
+    error: type[Exception],
+) -> None:
+    """A tool whose options fail stays a handled failure after a rewrite.
+
+    Black rewrites the file, so the verify pass configures Ruff again and
+    its ``set_options`` raises a second time. That must become an unknown
+    residual on Ruff's row, not an escaped exception: the final report is
+    printed and the run exits 3 under the detailed contract, 1 without it.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Plugin option-application control.
+        detail: Whether to opt into detailed exits.
+        parallel: Whether the tools run in parallel.
+        source: Where the failing option is configured.
+        error: Exception the plugin raises.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    real_set_options = RuffPlugin.set_options
+
+    def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
+        if "timeout" in kwargs:
+            raise error("plugin storage unavailable")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
+    root = tmp_path / "src"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("x=1\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+    config: dict[str, Any] = {"execution": {"parallel": parallel}}
+    args = ["fmt", "--yes", "--no-art", "--tools", "ruff,black"]
+    if source == "yaml":
+        config["tools"] = {"ruff": {"timeout": 30}}
+    else:
+        args.extend(["--tool-options", "ruff:timeout=30"])
+    (tmp_path / ".lintro-config.yaml").write_text(yaml.safe_dump(config))
+    if detail:
+        args.append("--exit-code-detail")
+
+    result = CliRunner().invoke(cli, [*args, str(root)])
+
+    # Black really rewrote the file, so the verify pass had to re-check Ruff.
+    assert_that(target.read_text()).is_equal_to("x = 1\n")
+    assert_that(result.exception).described_as(result.output).is_instance_of(
+        SystemExit,
+    )
+    assert_that(result.output).contains("plugin storage unavailable")
+    assert_that(result.output).contains("Verify pass for ruff")
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(
+        3 if detail else 1,
+    )
