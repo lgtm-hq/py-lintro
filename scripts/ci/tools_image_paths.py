@@ -120,8 +120,9 @@ def pull_request_file_list(
 
     Raises:
         RuntimeError: If a page is malformed, an entry is not an object or
-            has no filename, or a rename has no source path, so a partial
-            list is never mistaken for the complete one.
+            has no filename, a rename has no source path, or two records
+            name the same destination filename, so a partial list is never
+            mistaken for the complete one.
 
     Returns:
         The changed paths across all result pages and the number of records
@@ -137,8 +138,18 @@ def pull_request_file_list(
         strict=True,
     )
     paths: set[str] = set()
+    seen_filenames: set[str] = set()
     for record in records:
-        paths |= _record_paths(record=record, pr_number=pr_number)
+        record_paths = _record_paths(record=record, pr_number=pr_number)
+        # Validated as a non-empty string by _record_paths. Rename sources
+        # stay out of this check: one may equal another record's destination.
+        filename = record["filename"]
+        if filename in seen_filenames:
+            raise RuntimeError(
+                f"PR #{pr_number} file list repeats the path {filename!r}",
+            )
+        seen_filenames.add(filename)
+        paths |= record_paths
     return PullRequestFileList(paths=paths, record_count=len(records))
 
 

@@ -471,6 +471,76 @@ def test_rename_between_consumer_paths_still_skips(
     assert_that(action).is_equal_to("skip")
 
 
+@pytest.mark.parametrize("author", ["renovate[bot]", "octocat"])
+def test_repeated_destination_filename_never_skips(
+    *,
+    promotion_module: ModuleType,
+    resolver_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    author: str,
+) -> None:
+    """Neither flow skips when the file list repeats one destination path.
+
+    Two identical consumer records match ``changed_files=2`` by record count
+    while a second changed file, possibly a tool input, is missing from the
+    response. The repeated destination marks the list as malformed.
+    """
+    records: list[object] = [{"filename": "Dockerfile"}, {"filename": "Dockerfile"}]
+    monkeypatch.setattr(
+        resolver_module,
+        "_gh_json",
+        _fake_gh(records=records, changed_files=2),
+    )
+
+    skipped = resolver_module.is_consumer_only_pr(
+        repository=_REPOSITORY,
+        pr_number=_PR_NUMBER,
+    )
+    action = _promotion_action(
+        promotion_module=promotion_module,
+        monkeypatch=monkeypatch,
+        records=records,
+        author=author,
+    )
+
+    assert_that(skipped).is_false()
+    assert_that(action).is_not_equal_to("skip")
+
+
+def test_rename_source_may_repeat_another_destination(
+    *,
+    resolver_module: ModuleType,
+) -> None:
+    """A rename source equal to another record's destination is accepted.
+
+    Only destination filenames must be unique. Renaming ``A`` to ``B`` while
+    ``C`` is renamed to ``A`` is a well-formed list of two records.
+    """
+    records: list[object] = [
+        {
+            "status": "renamed",
+            "previous_filename": "Dockerfile",
+            "filename": "docker/ai-tools.Dockerfile",
+        },
+        {
+            "status": "renamed",
+            "previous_filename": "docker/tools.Dockerfile",
+            "filename": "Dockerfile",
+        },
+    ]
+
+    listing = resolver_module.pull_request_file_list(
+        repository=_REPOSITORY,
+        pr_number=_PR_NUMBER,
+        gh_json=_fake_gh(records=records),
+    )
+
+    assert_that(listing.paths).is_equal_to(
+        {"Dockerfile", "docker/ai-tools.Dockerfile", "docker/tools.Dockerfile"},
+    )
+    assert_that(listing.record_count).is_equal_to(2)
+
+
 def test_pr_detail_lookup_failure_builds_a_candidate(
     *,
     resolver_module: ModuleType,
