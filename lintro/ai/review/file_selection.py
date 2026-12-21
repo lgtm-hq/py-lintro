@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFERRED_AWAITING_REASON",
+    "DIFF_BUDGET_GUIDANCE",
     "FileSelection",
     "agent_scope_skips",
     "describe_generated_skips",
@@ -34,6 +35,11 @@ __all__ = [
 
 #: Why a file deferred over the diff ceiling is still awaiting review (#3785).
 DEFERRED_AWAITING_REASON = "deferred: the diff is over ai.cli_max_diff_bytes"
+#: What to change so deferred files get reviewed. One wording on the sticky
+#: comment, the coverage note, the command line and the CI classifier, which
+#: mirrors it (``scripts/ci/classify_review_outcome.py``). A rerun alone does
+#: not help: it fits the same diff to the same ceiling.
+DIFF_BUDGET_GUIDANCE = "raise ai.cli_max_diff_bytes or narrow with ai.exclude_paths"
 
 
 def describe_generated_skips(*, skipped: Sequence[SkippedFile]) -> str:

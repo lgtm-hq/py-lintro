@@ -115,8 +115,8 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(
         diff_scope,
-        "_base_gitattributes",
-        lambda **_: "docs/reference/** linguist-generated=true\n",
+        "_base_attributes",
+        lambda **_: {"": "docs/reference/** linguist-generated=true\n"},
     )
     monkeypatch.setattr(generated_files, "read_base_headers", lambda **_: frozenset())
 

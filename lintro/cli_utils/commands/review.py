@@ -79,6 +79,7 @@ from lintro.ai.review.exceptions import (
     ReviewContextError,
     ReviewPreparationError,
 )
+from lintro.ai.review.file_selection import DIFF_BUDGET_GUIDANCE
 from lintro.ai.review.finding_matcher import count_blocking_findings
 from lintro.ai.review.interrupt import defer_sigterm
 from lintro.ai.review.lifecycle.state import (
@@ -1111,20 +1112,28 @@ def _finish_context_failure(
         provider_label: Configured provider identifier.
 
     Raises:
-        SystemExit: Zero for no changes, two for a context failure.
+        SystemExit: Two for a context failure. For no changes, zero, or one
+            when the selection is empty only because generated files were
+            left out and an earlier round left an open P1 record (#3785): a
+            skipped round resolves nothing, so it keeps that round's gate,
+            as the converged and already-reviewed skips do.
     """
     from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
     from lintro.ai.review.github_status import post_review_no_changes_to_github
-    from lintro.ai.review.no_changes import no_changes_payload
+    from lintro.ai.review.no_changes import left_out_by_default, no_changes_payload
 
+    head_ref = getattr(exc, REVIEW_HEAD_ATTR, None)
     if attempt := current_attempt.get():
-        attempt.head_sha = getattr(exc, REVIEW_HEAD_ATTR, None)
+        attempt.head_sha = head_ref
+    gated = exc.code == ReviewContextErrorCode.NO_CHANGES and left_out_by_default(exc)
     prior_state = None
-    if options.post and targets.state_pr is not None:
+    if (options.post and targets.state_pr is not None) or gated:
         with suppress(Exception):
             prior_state = load_prior_review_state(
                 pr_number=targets.state_pr,
-                head_ref="",
+                # The ledger key of a local branch run; a pull request is
+                # keyed by its number whatever this is.
+                head_ref=(head_ref or "") if gated else "",
                 repo=targets.effective_repo or os.environ.get("GITHUB_REPOSITORY", ""),
                 post=False,
             )
@@ -1140,24 +1149,36 @@ def _finish_context_failure(
         )
     if attempt:
         attempt.skip(reason="no_changes")
-    payload = no_changes_payload(exc)
+    open_p1 = (
+        count_blocking_findings(findings=prior_state.findings)
+        if gated and prior_state is not None
+        else 0
+    )
+    payload = no_changes_payload(exc, open_p1=open_p1)
     if options.output_format == "json":
         click.echo(json.dumps(payload, indent=2))
     else:
         click.echo(payload["detail"])
         for skipped in exc.skipped_files:
             click.echo(f"  {skipped.path}: {skipped.label}")
+        if open_p1:
+            click.echo(
+                f"  {open_p1} open P1 finding(s) from an earlier round still "
+                "block: exiting 1. Pass --include-generated to review the "
+                "files left out.",
+            )
     if options.post and targets.resolved_pr is not None:
         try:
             post_review_no_changes_to_github(
                 pr_number=targets.resolved_pr,
                 repo=targets.effective_repo,
                 prior_state=prior_state,
+                skipped_files=exc.skipped_files,
             )
         except Exception as post_error:
             if attempt:
                 attempt.post_failed(error=post_error)
-    raise SystemExit(0)
+    raise SystemExit(1 if open_p1 else 0)
 
 
 def _prepare(
@@ -1782,7 +1803,9 @@ def _render_post_and_exit(
 
     Raises:
         Exception: Posting error propagated when no result file was requested.
-        SystemExit: Review verdict, 1 for a blocking outcome and 0 otherwise.
+        SystemExit: Review verdict, 1 for a blocking outcome (an open P1, a
+            run that reviewed nothing, files deferred over the diff ceiling)
+            and 0 otherwise.
     """
     if attempt := current_attempt.get():
         attempt.reviewed(result=result)
@@ -1862,6 +1885,19 @@ def _render_post_and_exit(
     # A run that reviewed nothing (#2731) is a delivery failure, exit 1 like a
     # P1; ``incomplete`` in general still exits 0 (that policy is separate).
     exit_code = 1 if result.has_p1_findings or result.reviewed_nothing else 0
+    deferred = result.deferred_over_diff_budget
+    if deferred:
+        # Unlike a cost stop, nothing resumes these files: the next run fits
+        # the same diff to the same ceiling and defers them again (#3785).
+        exit_code = 1
+        if options.output_format != "json":
+            click.secho(
+                f"Review incomplete: {len(deferred)} file(s) over "
+                f"ai.cli_max_diff_bytes were not reviewed, exiting 1. "
+                f"{DIFF_BUDGET_GUIDANCE[0].upper()}{DIFF_BUDGET_GUIDANCE[1:]}.",
+                err=True,
+                fg="yellow",
+            )
     if options.fail_on_findings and advisory_findings_count(advisory_results):
         exit_code = 1
     raise SystemExit(exit_code)

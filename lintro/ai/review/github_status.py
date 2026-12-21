@@ -10,7 +10,7 @@ comment from another actor is handled identically whichever one runs.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from loguru import logger
 
@@ -47,7 +47,8 @@ from lintro.ai.review.lifecycle.state import resolve_prior_state
 from lintro.ai.review.models.convergence_decision import ConvergenceDecision
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_state import ReviewState
-from lintro.ai.review.no_changes import NO_CHANGES_DETAIL
+from lintro.ai.review.models.skipped_file import SkippedFile
+from lintro.ai.review.no_changes import no_changes_banner
 from lintro.ai.review.sticky import parse_sticky_state, render_state_sticky
 
 __all__ = [
@@ -356,20 +357,30 @@ def post_review_no_changes_to_github(
     repo: str | None = None,
     reporter: GitHubPRReporter | None = None,
     prior_state: ReviewState | None = None,
+    skipped_files: Sequence[SkippedFile] = (),
 ) -> bool:
     """Disclose an empty selection over the stored board without editing state.
+
+    The banner names every file that was left out and why (a selection of
+    only generated files reviews nothing, #3785), and how many open P1
+    records the stored board still carries. No record is resolved: the board
+    is re-rendered from the stored state as the last real round left it.
 
     Args:
         pr_number: Pull request number.
         repo: Repository slug.
         reporter: Optional GitHub reporter.
         prior_state: Stored state recovered before context collection completed.
+        skipped_files: Files left out before the selection came up empty.
 
     Returns:
         Whether a recoverable board was successfully re-rendered.
     """
     return _post_skipped_review(
-        banner=lambda _: f"> {NO_CHANGES_DETAIL}",
+        banner=lambda state: no_changes_banner(
+            skipped_files=skipped_files,
+            open_p1=count_blocking_findings(findings=state.findings),
+        ),
         pr_number=pr_number,
         repo=repo,
         reporter=reporter,

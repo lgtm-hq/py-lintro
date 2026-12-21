@@ -176,6 +176,12 @@ def test_a_pull_request_reads_gitattributes_at_the_base_commit(
         return "gen/** linguist-generated\n"
 
     monkeypatch.setattr(diff_scope, "read_file_at_head", read)
+    # The base is not in this checkout, so the tree is listed from GitHub.
+    monkeypatch.setattr(
+        diff_scope,
+        "_remote_attribute_files",
+        lambda **_: [".gitattributes"],
+    )
     monkeypatch.setattr(generated_files, "read_base_headers", lambda **_: frozenset())
     context = ReviewContext(
         base_ref=base,
@@ -204,10 +210,8 @@ def test_a_pull_request_reads_gitattributes_at_the_base_commit(
     )
 
 
-def test_a_local_run_without_a_base_commit_reads_the_working_tree(
-    repo: Path,
-) -> None:
-    """Only a local run whose base cannot be resolved uses the checked-out file."""
+def test_an_unresolved_base_yields_no_attribute_rules(repo: Path) -> None:
+    """The index and the working tree can hold the head's edits: never read."""
     _write(repo, ".gitattributes", "gen/** linguist-generated\n")
     _write(repo, "gen/api.py", "value = 1\n")
     commit(repo, "only")
@@ -224,8 +228,9 @@ def test_a_local_run_without_a_base_commit_reads_the_working_tree(
     scoped = scope_review_diff(context=context, ai_config=_CONFIG)
 
     assert_that([file.path for file in scoped.changed_files]).is_equal_to(
-        ["src/app.py"],
+        ["gen/api.py", "src/app.py"],
     )
+    assert_that(scoped.skipped_files).is_empty()
 
 
 def _modified(path: str) -> str:
@@ -305,15 +310,17 @@ def test_marker_lines_need_a_comment_that_opens_with_the_marker(
 def test_gitattributes_patterns_follow_git_semantics() -> None:
     """Basename patterns match at any depth; a later line can unset the mark."""
     marked = generated_attribute_paths(
-        gitattributes=(
-            "# comment\n"
-            "*.pb.go linguist-generated\n"
-            "/dist/** linguist-generated=true\n"
-            "docs/*.md linguist-generated\n"
-            "docs/keep.md -linguist-generated\n"
-            "vendor/** linguist-vendored\n"
-            "other/** linguist-generated=false\n"
-        ),
+        attributes={
+            "": (
+                "# comment\n"
+                "*.pb.go linguist-generated\n"
+                "/dist/** linguist-generated=true\n"
+                "docs/*.md linguist-generated\n"
+                "docs/keep.md -linguist-generated\n"
+                "vendor/** linguist-vendored\n"
+                "other/** linguist-generated=false\n"
+            ),
+        },
         paths=[
             "pkg/api/v1.pb.go",
             "dist/js/app.js",

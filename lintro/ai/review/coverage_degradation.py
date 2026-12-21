@@ -17,6 +17,7 @@ from lintro.ai.review.enums.coverage_degradation_reason import (
     NARRATIVE_DEGRADATION_REASONS,
     CoverageDegradationReason,
 )
+from lintro.ai.review.file_selection import DIFF_BUDGET_GUIDANCE
 from lintro.ai.review.models.coverage_degradation import (
     CARRIED_CHUNK_INDEX,
     CoverageDegradation,
@@ -189,8 +190,7 @@ def describe_coverage_degradations(*, metadata: ReviewMetadata) -> str:
     clauses.extend(
         f"the diff is over ai.cli_max_diff_bytes ({item.limit or 0:,} bytes), so "
         f"only the highest-priority files that fit were reviewed ({item.detail}); "
-        "raise ai.cli_max_diff_bytes or narrow with ai.exclude_paths to review "
-        "the rest"
+        f"{DIFF_BUDGET_GUIDANCE} to review the rest"
         for item in deferred
     )
     # A single-file chunk cannot be split, so it is retried once unchanged and

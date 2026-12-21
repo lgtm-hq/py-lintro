@@ -20,6 +20,7 @@ withheld.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -32,7 +33,7 @@ from lintro.ai.review.context.diff_parse import (
     split_unified_diff_by_file,
     unified_diff_preamble,
 )
-from lintro.ai.review.context.git_ops import _run_git
+from lintro.ai.review.context.git_ops import _run_gh, _run_git
 from lintro.ai.review.enums.coverage_degradation_reason import (
     CoverageDegradationReason,
 )
@@ -42,7 +43,7 @@ from lintro.ai.review.enums.file_skip_reason import FileSkipReason
 from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
 from lintro.ai.review.exceptions import ReviewContextError
 from lintro.ai.review.generated_files import (
-    GITATTRIBUTES_PATH,
+    attribute_file_candidates,
     detect_generated_files,
 )
 from lintro.ai.review.models.coverage_degradation import (
@@ -50,9 +51,10 @@ from lintro.ai.review.models.coverage_degradation import (
     CoverageDegradation,
 )
 from lintro.ai.review.models.skipped_file import SkippedFile
+from lintro.ai.text_bytes import transport_byte_length
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from lintro.ai.config import AIConfig
     from lintro.ai.review.models.review_context import ReviewContext
@@ -99,46 +101,141 @@ def rank_changed_file(
 
 
 def _size(text: str) -> int:
-    """Return the UTF-8 byte length the diff ceiling measures."""
-    return len(text.encode("utf-8", errors="surrogateescape"))
+    """Return the byte length the diff ceiling measures and the CLI is sent."""
+    return transport_byte_length(text)
 
 
-def _base_gitattributes(*, context: ReviewContext) -> str:
-    """Read the root ``.gitattributes`` the change under review cannot edit.
+_TREE_BATCH = 200
+#: ``gh api --jq`` filter: regular-file ``.gitattributes`` paths of a tree.
+_TREE_ATTRIBUTES_FILTER = (
+    '{truncated, paths: [.tree[] | select(.type == "blob" and '
+    '(.mode | startswith("100")) and (.path | endswith(".gitattributes")))'
+    " | .path]}"
+)
+
+
+def _local_attribute_files(*, base: str, wanted: Sequence[str]) -> list[str] | None:
+    """List which attributes files exist in the base tree, from local objects.
+
+    Args:
+        base: The base commit.
+        wanted: Candidate ``.gitattributes`` paths.
+
+    Returns:
+        The candidates that are regular files at the base (git ignores a
+        symlinked attributes file), or ``None`` when the base is not in the
+        local object store.
+    """
+    present: list[str] = []
+    for start in range(0, len(wanted), _TREE_BATCH):
+        batch = list(wanted[start : start + _TREE_BATCH])
+        try:
+            listed = _run_git(
+                args=["ls-tree", "-z", "--full-tree", base, "--", *batch],
+                check=False,
+            )
+        except ReviewContextError:
+            return None
+        if listed.returncode != 0:
+            return None
+        for record in listed.stdout.split("\0"):
+            meta, _, path = record.partition("\t")
+            mode, _, rest = meta.partition(" ")
+            if path in batch and rest.startswith("blob ") and mode.startswith("100"):
+                present.append(path)
+    return present
+
+
+def _remote_attribute_files(
+    *,
+    base: str,
+    repo: str,
+    wanted: Sequence[str],
+) -> list[str] | None:
+    """List which attributes files exist in the base tree, from GitHub.
+
+    Args:
+        base: The pull request's base commit OID.
+        repo: The base repository, ``owner/name``.
+        wanted: Candidate ``.gitattributes`` paths.
+
+    Returns:
+        The candidates present at the base, or ``None`` when the tree could
+        not be listed in full.
+    """
+    try:
+        listed = _run_gh(
+            args=[
+                "api",
+                f"repos/{repo}/git/trees/{base}?recursive=1",
+                "--jq",
+                _TREE_ATTRIBUTES_FILTER,
+            ],
+        )
+        payload = json.loads(listed.stdout)
+    except (ReviewContextError, ValueError):
+        return None
+    paths = payload.get("paths") if isinstance(payload, dict) else None
+    if not isinstance(paths, list) or payload.get("truncated"):
+        return None  # A truncated listing can miss a nested override.
+    candidates = set(wanted)
+    return [path for path in paths if path in candidates]
+
+
+def _base_attributes(
+    *,
+    context: ReviewContext,
+    paths: Iterable[str],
+) -> dict[str, str | None]:
+    """Read the ``.gitattributes`` files the change under review cannot edit.
+
+    Only ever the base commit: its root file and the nested ones above the
+    given paths, so a nested override is honoured. A base that cannot be
+    resolved yields no rules at all. The index and the working tree are never
+    consulted, since both can hold the head's own edits.
 
     Args:
         context: The collected review context.
+        paths: Changed paths (both sides of a rename).
 
     Returns:
-        The file at the base commit. Only a local run whose base commit
-        cannot be resolved at all falls back to the working tree; a pull
-        request never does, so its head cannot mark its own files generated.
+        Content per directory (``""`` for the root); ``None`` for a file
+        that exists at the base but could not be read, which keeps the paths
+        under it in the review.
     """
     base = context.base_ref
-    if context.pr_metadata is not None:
-        repo = context.pr_metadata.repo
-        return (
-            read_file_at_head(path=GITATTRIBUTES_PATH, head_ref=base, repo=repo) or ""
+    if not base or base.startswith("-"):
+        return {}
+    wanted = attribute_file_candidates(paths=paths)
+    repo = context.pr_metadata.repo if context.pr_metadata is not None else None
+    present = _local_attribute_files(base=base, wanted=wanted)
+    if present is None and repo is not None:
+        present = _remote_attribute_files(base=base, repo=repo, wanted=wanted)
+    if present is None:
+        return {}
+    return {
+        path.rpartition("/")[0]: read_file_at_head(
+            path=path,
+            head_ref=base,
+            repo=repo,
         )
-    try:
-        shown = _run_git(args=["show", f"{base}:{GITATTRIBUTES_PATH}"], check=False)
-        if shown.returncode == 0:
-            return shown.stdout
-        resolved = _run_git(args=["cat-file", "-e", f"{base}^{{commit}}"], check=False)
-    except ReviewContextError:
-        return ""
-    if resolved.returncode == 0:
-        return ""  # The base exists and carries no attributes file.
-    return read_file_at_head(path=GITATTRIBUTES_PATH, head_ref="WORKTREE") or ""
+        for path in present
+    }
 
 
 def _exclude_generated(*, context: ReviewContext) -> ReviewContext:
     """Drop generated files and lockfiles, recording each with its size."""
     diffs = split_unified_diff_by_file(unified_diff=context.unified_diff)
+    sides = {
+        side
+        for file in context.changed_files
+        for side in (file.path, file.previous_path)
+        if side
+    }
     found = detect_generated_files(
         changed_files=context.changed_files,
         diffs=diffs,
-        gitattributes=_base_gitattributes(context=context),
+        attributes=_base_attributes(context=context, paths=sorted(sides)),
         base_ref=context.base_ref,
     )
     if not found:

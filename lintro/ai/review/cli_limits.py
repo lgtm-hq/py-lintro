@@ -24,6 +24,7 @@ from lintro.ai.exceptions import (
 from lintro.ai.output_exhaustion import is_output_exhaustion_error
 from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
 from lintro.ai.review.exceptions import ReviewContextError
+from lintro.ai.text_bytes import transport_byte_length
 from lintro.ai.token_budget import estimate_tokens
 
 if TYPE_CHECKING:
@@ -58,7 +59,9 @@ class DiffSize:
 
     Attributes:
         lines: Newline count (plus one when the text has no trailing newline).
-        bytes: UTF-8 byte length.
+        bytes: Byte length as the CLI transport sends the text
+            (:func:`~lintro.ai.text_bytes.transport_byte_length`), the same
+            measure :mod:`~lintro.ai.review.diff_scope` fits to the ceiling.
         tokens: Estimated tokens via the shared 4-chars-per-token heuristic.
     """
 
@@ -83,7 +86,7 @@ def measure_diff_size(*, unified_diff: str) -> DiffSize:
         lines += 1
     return DiffSize(
         lines=lines,
-        bytes=len(unified_diff.encode("utf-8")),
+        bytes=transport_byte_length(unified_diff),
         tokens=estimate_tokens(unified_diff),
     )
 

@@ -163,6 +163,16 @@ DEFAULT_TRANSPORT: Final[str] = "cli"
 # in tests/scripts/test_classify_review_outcome_pr_budget.py pins the pair.
 PR_BUDGET_REASON_PREFIX: Final[str] = "PR budget"
 
+# The degradation reason a review records when it left files unread over
+# ``ai.cli_max_diff_bytes`` (#3785), and what to change about it. Mirror
+# lintro.ai.review.enums.coverage_degradation_reason and
+# lintro.ai.review.file_selection.DIFF_BUDGET_GUIDANCE (the sticky comment's
+# wording); a contract test pins both pairs.
+DIFF_BUDGET_DEFERRED_REASON: Final[str] = "diff_budget_deferred"
+DIFF_BUDGET_GUIDANCE: Final[str] = (
+    "raise ai.cli_max_diff_bytes or narrow with ai.exclude_paths"
+)
+
 # Top-level key `lintro review` writes when the convergence stop rule skipped
 # the round (#2099). Mirrors lintro.ai.review.output.CONVERGED_ENVELOPE_KEY;
 # tests/scripts/test_classify_review_outcome.py fails if the two drift.
@@ -369,6 +379,8 @@ class OutcomeReport:
         notes: Narrative degradations the review recorded (#2803): each is
             emitted as a ``::warning::`` and a job-summary line, and none
             changes the exit code.
+        explanation: The job-summary paragraph for this report, in place of
+            the outcome's default one; empty uses the default.
     """
 
     outcome: ReviewOutcome
@@ -379,6 +391,7 @@ class OutcomeReport:
     status: str = ""
     warnings: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    explanation: str = ""
 
 
 def _payload_has_p1_findings(payload: Mapping[str, Any]) -> bool:
@@ -453,15 +466,23 @@ def _parse_coverage_envelope(*, text: str) -> dict[str, Any] | None:
         if "readiness_verdict" not in payload:
             continue
         coverage = payload.get("coverage")
+        degradations = payload.get(DEPTH_DEGRADATIONS_KEY)
         extras = {
             "stopped_reason": payload.get("stopped_reason") or "",
             "has_p1_findings": _payload_has_p1_findings(payload),
+            "diff_budget_deferred": isinstance(degradations, list)
+            and any(
+                isinstance(item, Mapping)
+                and item.get("reason") == DIFF_BUDGET_DEFERRED_REASON
+                for item in degradations
+            ),
         }
         if isinstance(coverage, dict):
             merged = {**coverage}
             if not merged.get("stopped_reason") and extras["stopped_reason"]:
                 merged["stopped_reason"] = extras["stopped_reason"]
             merged["has_p1_findings"] = extras["has_p1_findings"]
+            merged["diff_budget_deferred"] = extras["diff_budget_deferred"]
             return merged
         if payload.get("readiness_verdict") == "incomplete":
             return {
@@ -759,9 +780,16 @@ def _skipped_round_report(*, output: str, transport: str) -> OutcomeReport | Non
             payload.get("outcome") == "no_changes"
             and payload.get("review_ran") is False
         ):
+            # ``open_p1`` is written only by a skip that left generated
+            # files out while an earlier round's P1 is still open (#3785).
+            # Named, not hidden, and exit 0 like a converged skip: this check
+            # reports P1 findings without reddening for them.
+            open_p1 = _converged_open_p1(converged=payload) or 0
+            noun = "finding" if open_p1 == 1 else "findings"
+            remaining = f"; {open_p1} open P1 {noun} remain" if open_p1 else ""
             return OutcomeReport(
                 outcome=ReviewOutcome.NO_CHANGES,
-                headline="skipped — no reviewable changes, no review ran",
+                headline=f"skipped — no reviewable changes, no review ran{remaining}",
                 detail=str(payload.get("detail") or ""),
                 exit_code=0,
                 transport=transport,
@@ -930,6 +958,17 @@ def _with_transport(*, transport: str, headline: str) -> str:
     return f"[{transport}] {headline}"
 
 
+#: The job-summary paragraph under a deferral headline. The default
+#: INCOMPLETE paragraph promises a resume, and a deferral never resumes.
+DIFF_BUDGET_EXPLANATION: Final[str] = (
+    "A review was produced, but the diff is over `ai.cli_max_diff_bytes`, so "
+    "only the highest-priority files that fit were reviewed and the rest "
+    "were deferred. A rerun defers the same files: "
+    f"{DIFF_BUDGET_GUIDANCE} to review them. P1 findings still pass this "
+    "check; an unfinished review does not."
+)
+
+
 def _incomplete_report(
     *,
     coverage: dict[str, Any],
@@ -942,11 +981,31 @@ def _incomplete_report(
         transport: Active transport named on the headline.
 
     Returns:
-        Report that reddens the check and tells the next round to resume.
+        Report that reddens the check and says what completes the review:
+        the next round for a stopped one, a larger ceiling or a narrower
+        diff for one that deferred files over ``ai.cli_max_diff_bytes``.
     """
     covered = coverage.get("covered_at_head", 0)
     eligible = coverage.get("eligible", 0)
     stopped_reason = str(coverage.get("stopped_reason") or "")
+    if coverage.get("diff_budget_deferred") and not stopped_reason:
+        # No promise of a resume: the next round fits the same diff to the
+        # same ceiling and defers the same files (#3785).
+        return OutcomeReport(
+            outcome=ReviewOutcome.INCOMPLETE,
+            headline=_with_transport(
+                transport=transport,
+                headline=(
+                    "review incomplete — "
+                    f"{covered}/{eligible} files covered at HEAD; the diff is "
+                    f"over ai.cli_max_diff_bytes, {DIFF_BUDGET_GUIDANCE}"
+                ),
+            ),
+            detail="",
+            exit_code=1,
+            transport=transport,
+            explanation=DIFF_BUDGET_EXPLANATION,
+        )
     if stopped_reason.startswith(PR_BUDGET_REASON_PREFIX):
         return OutcomeReport(
             outcome=ReviewOutcome.PR_BUDGET,
@@ -1484,7 +1543,7 @@ def render_summary(*, report: OutcomeReport) -> str:
         f"### {icon} AI Review ({report.transport}) — {report.headline}",
         "",
     ]
-    explanation = _OUTCOME_EXPLANATIONS.get(report.outcome)
+    explanation = report.explanation or _OUTCOME_EXPLANATIONS.get(report.outcome)
     if explanation:
         lines.extend([explanation, ""])
     if report.detail:

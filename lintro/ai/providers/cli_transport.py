@@ -42,6 +42,7 @@ from lintro.ai.providers.cli_capabilities import (
     OptionalArg,
 )
 from lintro.ai.providers.cli_contracts import CliContract, flag_named_in
+from lintro.ai.text_bytes import encode_transport_text
 from lintro.ai.transcript import cli_transcript
 
 __all__ = [
@@ -454,7 +455,11 @@ class CliTransport(ABC):
                     f"{self._binary_name} CLI failed to start: {exc}",
                 ) from exc
 
-            payload = input_text.encode() if input_text is not None else None
+            # The same bytes the diff ceiling measured (#3785): a strict
+            # encode would raise on a diff holding a non-UTF-8 byte.
+            payload = (
+                encode_transport_text(input_text) if input_text is not None else None
+            )
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
                     process.communicate(payload),

@@ -74,6 +74,28 @@ class ReviewResult:
         return self.metadata.stopped_reason == NOTHING_REVIEWED_REASON
 
     @property
+    def deferred_over_diff_budget(self) -> tuple[str, ...]:
+        """Return the files this round left unread over the CLI diff ceiling.
+
+        A rerun selects the same files again, so nothing resumes them: the
+        run is incomplete until the ceiling is raised or the diff narrowed,
+        and it must not exit like a clean pass (#3785).
+
+        Returns:
+            The deferred paths, empty when the whole diff fitted.
+        """
+        from lintro.ai.review.enums.coverage_degradation_reason import (
+            CoverageDegradationReason,
+        )
+
+        return tuple(
+            path
+            for item in self.metadata.coverage_degradations
+            if item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
+            for path in item.paths
+        )
+
+    @property
     def has_p1_findings(self) -> bool:
         """Return True when any P1 defect finding exists.
 

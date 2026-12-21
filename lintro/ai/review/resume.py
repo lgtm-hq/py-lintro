@@ -119,7 +119,8 @@ def plan_resume(
     hashes = hashes_for_diffs(diffs=diffs)
     eligible = review_eligible_paths(
         # Files deferred over the diff ceiling are out of the diff but still
-        # owed a review, so they stay in the denominator (#3785).
+        # owed a review, so they stay in the denominator: deletions too,
+        # which their DIFF_BUDGET skip record keeps eligible (#3785).
         changed_files=(*context.changed_files, *context.deferred_files),
         skipped=(*context.skipped_files, *extra_skips),
     )
