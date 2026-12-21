@@ -10,10 +10,13 @@ import time
 
 try:
     from github_api import gh_json as _gh_json
-    from tools_image_paths import is_consumer_only, pull_request_files
+    from tools_image_paths import is_consumer_only, pull_request_file_list
 except ModuleNotFoundError:
     from scripts.ci.github_api import gh_json as _gh_json
-    from scripts.ci.tools_image_paths import is_consumer_only, pull_request_files
+    from scripts.ci.tools_image_paths import (
+        is_consumer_only,
+        pull_request_file_list,
+    )
 
 DEFAULT_ATTEMPTS = 6
 DEFAULT_DELAY_SECONDS = 10
@@ -80,9 +83,11 @@ def is_consumer_only_pr(*, repository: str, pr_number: int) -> bool:
     tool-version changes after a Renovate rebase. The PR's file list is
     computed against its merge base, so it shows what the PR itself changes.
 
-    Any doubt means "build": an API error, an empty list, or a list whose
-    length disagrees with the PR's ``changed_files`` count (a truncated
-    lookup) never classifies a PR as consumer-only.
+    Any doubt means "build": an API error, an empty list, an unusable file
+    record, or a list whose record count disagrees with the PR's
+    ``changed_files`` count (a truncated lookup) never classifies a PR as
+    consumer-only. The count is compared per file record, because a rename is
+    one record that touches two paths.
 
     Args:
         repository: ``owner/name`` repository slug.
@@ -92,12 +97,12 @@ def is_consumer_only_pr(*, repository: str, pr_number: int) -> bool:
         ``True`` only when the complete file list is consumer-only.
     """
     try:
-        paths = pull_request_files(
+        listing = pull_request_file_list(
             repository=repository,
             pr_number=pr_number,
             gh_json=_gh_json,
         )
-        if not is_consumer_only(paths):
+        if not is_consumer_only(listing.paths):
             return False
         pr = _gh_json(f"repos/{repository}/pulls/{pr_number}")
     except (RuntimeError, ValueError) as exc:
@@ -107,7 +112,7 @@ def is_consumer_only_pr(*, repository: str, pr_number: int) -> bool:
         )
         return False
     changed_files = pr.get("changed_files") if isinstance(pr, dict) else None
-    if type(changed_files) is not int or changed_files != len(paths):
+    if type(changed_files) is not int or changed_files != listing.record_count:
         print(
             f"PR #{pr_number} file list is incomplete; building a candidate",
             file=sys.stderr,
