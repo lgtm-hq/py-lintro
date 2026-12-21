@@ -10,7 +10,6 @@ import json
 import os
 import subprocess  # nosec B404 - subprocess used safely to resolve ruff rule names
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -24,7 +23,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
 from lintro.parsers.ruff.ruff_issue import RuffIssue
-from lintro.plugins.base import BaseToolPlugin
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.line_length_resolution import (
@@ -37,13 +36,9 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.tools.ruff.native_config import ruff_run_configs
 from lintro.utils.config import load_ruff_config
-from lintro.utils.native_cache import (
-    NativeCache,
-    config_table,
-    native_config_files,
-    user_config_files,
-)
+from lintro.utils.native_cache import NativeCache
 from lintro.utils.path_utils import load_lintro_ignore
 
 # Constants for Ruff configuration
@@ -288,28 +283,28 @@ class RuffPlugin(BaseToolPlugin):
             return DocUrlTemplate.RUFF.format(code=name)
         return None
 
-    def _native_cache(self, cwd: str) -> NativeCache:
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache:
         """Describe Ruff's cache for the unified cache root.
 
-        ``RUFF_CACHE_DIR`` overrides Ruff's config file, so a ``cache-dir``
-        in any config above ``cwd`` or in the user's config directory
-        counts as the user's own setting.
+        ``RUFF_CACHE_DIR`` overrides Ruff's config files, and Ruff reads the
+        closest config of every file it is handed. A ``cache-dir`` in any of
+        those configs, or in one they ``extend``, therefore counts as the
+        user's own setting. Ruff infers its target version from
+        ``requires-python`` when no config names one, so that value is keyed
+        on too.
 
         Args:
-            cwd: Directory Ruff will execute in.
+            prepared: The prepared execution.
 
         Returns:
-            The cache description, keyed on those config files.
+            The cache description, keyed on the configs of the run's files.
         """
-        names = self.definition.native_configs
-        files = (
-            *native_config_files(Path(cwd), names),
-            *user_config_files("ruff", names),
-        )
+        configs = ruff_run_configs(prepared.files, prepared.cwd)
         return NativeCache(
             env_var="RUFF_CACHE_DIR",
-            overridden=any("cache-dir" in config_table(f, "ruff") for f in files),
-            config_files=files,
+            overridden=configs.sets_cache_dir,
+            config_files=configs.files,
+            keyed=configs.inferred_targets,
         )
 
     def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:

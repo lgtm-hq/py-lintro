@@ -7,6 +7,7 @@ import platform
 import re
 import stat
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,6 +169,105 @@ def test_root_that_is_a_file_is_refused(tmp_path: Path) -> None:
     assert_that(resolve_cache_root).raises(ValueError).when_called_with(
         str(target),
     ).contains("is not a directory")
+
+
+_NEEDS_PERMISSION_BITS = pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a directory the current user may not search",
+)
+
+
+@pytest.fixture
+def locked_directory(tmp_path: Path) -> Iterator[Path]:
+    """Provide a directory the current user may not search.
+
+    Args:
+        tmp_path: Temporary directory.
+
+    Yields:
+        Path: The directory, made searchable again after the test.
+    """
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        yield locked
+    finally:
+        locked.chmod(0o700)
+
+
+@_NEEDS_PERMISSION_BITS
+def test_root_below_an_unsearchable_directory_is_refused(
+    locked_directory: Path,
+) -> None:
+    """A root lintro may not look up is refused, not a crash.
+
+    On Python 3.11 to 3.13 ``Path.exists()`` raises ``PermissionError``
+    there, which no caller of the validation catches.
+
+    Args:
+        locked_directory: Directory the current user may not search.
+    """
+    assert_that(resolve_cache_root).raises(ValueError).when_called_with(
+        str(locked_directory / "cache"),
+    ).contains("cannot look up", "Permission denied")
+
+
+@_NEEDS_PERMISSION_BITS
+def test_unsearchable_environment_root_routes_nothing(
+    locked_directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside the CLI a root that cannot be looked up is warned about and left.
+
+    Args:
+        locked_directory: Directory the current user may not search.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setenv(CACHE_DIR_ENV, str(locked_directory / "cache"))
+
+    assert_that(active_cache_root()).is_none()
+
+
+def test_root_below_a_file_is_refused(tmp_path: Path) -> None:
+    """A root whose parent is a file can never become a directory.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    (tmp_path / "occupied").write_text("not a directory", encoding="utf-8")
+
+    assert_that(resolve_cache_root).raises(ValueError).when_called_with(
+        str(tmp_path / "occupied" / "cache"),
+    ).contains("cannot look up")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [PermissionError(13, "Permission denied"), OSError(5, "Input/output error")],
+    ids=["permission", "io"],
+)
+def test_any_lookup_failure_is_a_validation_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+) -> None:
+    """Whatever stops the lookup, callers only ever see ``ValueError``.
+
+    Args:
+        tmp_path: Temporary directory.
+        monkeypatch: Pytest monkeypatch fixture.
+        failure: Error the lookup of the root raises.
+    """
+
+    def fail(path: Path) -> bool:
+        raise failure
+
+    monkeypatch.setattr("lintro.utils.native_cache._is_not_a_directory", fail)
+
+    assert_that(resolve_cache_root).raises(ValueError).when_called_with(
+        str(tmp_path / "cache"),
+    ).contains("cannot look up", str(failure.strerror))
 
 
 # -- active_cache_root / cache_root_override ----------------------------------
@@ -403,6 +503,16 @@ def test_non_toml_config_is_hashed_by_its_bytes(tmp_path: Path) -> None:
     ).is_not_equal_to(before)
 
 
+def test_keyed_values_are_part_of_the_config_hash() -> None:
+    """A value the tool infers, such as Ruff's target, separates two caches."""
+    hashes = {
+        config_hash(tool="ruff", config_files=[], settings={}, keyed=keyed)
+        for keyed in ((), (">=3.9",), (">=3.12",), (">=3.9", ">=3.12"))
+    }
+
+    assert_that(hashes).is_length(4)
+
+
 def test_lintro_settings_are_part_of_the_config_hash() -> None:
     """Lintro's own rule options change the hash, whatever their key order."""
     base = config_hash(tool="ruff", config_files=[], settings={"a": 1, "b": [2]})
@@ -505,6 +615,23 @@ def test_route_moves_with_the_tool_version_and_the_settings(tmp_path: Path) -> N
     }
 
     assert_that(routes).is_length(3)
+
+
+def test_route_moves_with_the_keyed_values(tmp_path: Path) -> None:
+    """Two runs that differ only in a keyed value get two directories.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    older = NativeCache(env_var="FAKE_CACHE_DIR", keyed=(">=3.9",))
+    newer = NativeCache(env_var="FAKE_CACHE_DIR", keyed=(">=3.12",))
+
+    first, second = _route(tmp_path, native=older), _route(tmp_path, native=newer)
+
+    assert first is not None
+    assert second is not None
+    assert_that(second.path).is_not_equal_to(first.path)
+    assert_that(_route(tmp_path, native=older)).is_equal_to(first)
 
 
 def test_tool_config_override_is_never_routed(tmp_path: Path) -> None:

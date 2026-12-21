@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from lintro.models.core.run_facts import cache_state_for_dir
 from lintro.models.core.tool_outcome import Checked, NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.mypy.mypy_parser import parse_mypy_output
-from lintro.plugins.base import BaseToolPlugin
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
@@ -33,16 +34,16 @@ from lintro.tools.core.option_validators import (
     OptionSchema,
     validate_option_types,
 )
+from lintro.tools.mypy.config_discovery import find_mypy_config
 from lintro.utils.config import load_mypy_config
-from lintro.utils.native_cache import (
-    NativeCache,
-    native_config_files,
-    user_config_files,
-)
+from lintro.utils.native_cache import NativeCache
 from lintro.utils.option_paths import option_path_value, option_safe_paths
 
 # Constants for Mypy configuration
 MYPY_DEFAULT_TIMEOUT: int = 60
+# Environment variable mypy reads its cache directory from. It overrides the
+# ``cache_dir`` of a config file.
+MYPY_CACHE_ENV: str = "MYPY_CACHE_DIR"
 MYPY_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
 
 # mypy prints this diagnostic (to stderr, not as JSON) and exits non-zero when
@@ -390,37 +391,47 @@ class MypyPlugin(BaseToolPlugin):
             return super()._cache_state(cwd)
         return cache_state_for_dir(Path.cwd() / option_path_value(str(cache_dir)))
 
-    def _native_cache(self, cwd: str) -> NativeCache:
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache | None:
         """Describe mypy's incremental cache for the unified cache root.
 
+        ``MYPY_CACHE_DIR`` and the ``cache_dir`` option are the user's own
+        setting and are settled first, before any config file is opened.
+
         ``MYPY_CACHE_DIR`` overrides mypy's config file, so a ``cache_dir``
-        in any config mypy may read counts as the user's own setting, like
-        the ``cache_dir`` option. With a config lintro loaded, mypy is given
-        that file. Without one mypy looks itself: upwards from the working
-        directory, then in the user's config directories.
+        in the one config mypy reads counts as the user's own setting too.
+        With a config lintro loaded, mypy is given that file. Without one
+        mypy looks itself and takes the first file it can use: upwards from
+        the working directory, then in the user's config directories.
 
         Args:
-            cwd: Directory execution preparation resolved.
+            prepared: The prepared execution.
 
         Returns:
-            The cache description, keyed on the config files mypy reads.
+            The cache description, keyed on the config file mypy reads.
+            ``None`` when that file cannot be read: the cache then stays
+            where mypy puts it.
         """
-        if self._config_path is not None:
-            files: tuple[Path, ...] = (self._config_path,)
-            configs = [self._config_data or {}]
-        else:
-            home_ini = Path.home() / ".mypy.ini"
-            files = (
-                *native_config_files(Path.cwd(), self.definition.native_configs),
-                *user_config_files("mypy", ["config"]),
-                *((home_ini,) if home_ini.is_file() else ()),
+        if MYPY_CACHE_ENV in os.environ or self.options.get("cache_dir"):
+            return NativeCache(
+                env_var=MYPY_CACHE_ENV,
+                overridden=True,
+                python_hosted=True,
             )
-            configs = [load_mypy_config(config_file=str(f))[0] for f in files]
+        config_path = self._config_path
+        settings: Mapping[str, object] = self._config_data or {}
+        if config_path is None:
+            try:
+                found = find_mypy_config(Path.cwd())
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    f"[mypy] Cannot read the mypy config: {exc}; default cache kept",
+                )
+                return None
+            config_path, settings = found if found is not None else (None, {})
         return NativeCache(
-            env_var="MYPY_CACHE_DIR",
-            overridden=bool(self.options.get("cache_dir"))
-            or any("cache_dir" in config for config in configs),
-            config_files=files,
+            env_var=MYPY_CACHE_ENV,
+            overridden="cache_dir" in settings,
+            config_files=(config_path,) if config_path is not None else (),
             python_hosted=True,
         )
 

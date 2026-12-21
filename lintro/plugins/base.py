@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import copy
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -801,14 +801,15 @@ class BaseToolPlugin(ABC):
             return CacheState.UNKNOWN
         return cache_state_for_dir(self.cache_route.path)
 
-    def _native_cache(self, cwd: str) -> NativeCache | None:
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache | None:
         """Describe this tool's own cache for the unified cache root.
 
         Override in a plugin whose tool reads its cache directory from an
         environment variable.
 
         Args:
-            cwd: Directory the tool will execute in.
+            prepared: The prepared execution: the files the tool is handed
+                and the directory it runs in.
 
         Returns:
             ``None``: lintro cannot move this tool's cache.
@@ -831,16 +832,18 @@ class BaseToolPlugin(ABC):
             lintro cannot move, or when the tool's own cache setting wins.
         """
         root = active_cache_root()
-        native = self._native_cache(prepared.cwd) if root is not None else None
+        native = self._native_cache(prepared) if root is not None else None
         if root is None or native is None:
             return None
         definition = self.definition
         kinds = definition.option_kinds
-        # A run option such as the timeout changes no cache entry.
+        # Only an option the tool classifies as a rule changes a cache entry.
+        # A run option such as the timeout does not, and neither do the scope
+        # options lintro sets on every tool, such as the ``--diff`` base.
         rules = {
             name: value
             for name, value in {**self.options, **options}.items()
-            if name not in kinds or kinds[name].kind is not OptionKind.RUN
+            if name in kinds and kinds[name].kind is not OptionKind.RUN
         }
         return route_native_cache(
             root=root,
@@ -857,19 +860,35 @@ class BaseToolPlugin(ABC):
             env: Environment the caller passes, or None.
 
         Returns:
-            ``env`` unchanged without a route. Otherwise ``env`` plus the
-            tool's cache variable, which a caller's own value overrides.
+            ``env`` unchanged without a route, and when the caller sets the
+            tool's cache variable itself: no directory is created then.
+            Otherwise ``env`` plus the tool's cache variable.
         """
         route = self.cache_route
         if route is None:
+            return env
+        if env is not None and route.env_var in env:
+            # The caller's cache is used, so the routed one is not created.
+            self._forget_cache_state()
             return env
         if not ensure_cache_dir(route.path):
             logger.warning(
                 f"[{self.name}] Cannot use {route.path}; default cache kept",
             )
             self.cache_route = None
+            self._forget_cache_state()
             return env
-        return {route.env_var: str(route.path), **(env or {})}
+        return {**(env or {}), route.env_var: str(route.path)}
+
+    def _forget_cache_state(self) -> None:
+        """Report the cache state as unknown once a spawn leaves the route.
+
+        Preparation read the state off the routed directory. A spawn that
+        uses another cache makes that reading describe a directory the tool
+        did not use, so it must not be published.
+        """
+        if self.run_facts is not None:
+            self.run_facts = replace(self.run_facts, cache_state=CacheState.UNKNOWN)
 
     def prepare(
         self,

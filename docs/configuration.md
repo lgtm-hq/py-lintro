@@ -1259,10 +1259,13 @@ The fingerprint is the first 16 hex characters of a SHA-256 over:
 - for a tool that runs on Python (mypy, pylint), the `major.minor` of the Python lintro
   runs on;
 - the tool version lintro read before the run;
-- the tool's effective configuration: the config files it reads in the run directory and
-  its ancestors, and the rule options and enforced settings lintro passes. A
-  `pyproject.toml` counts only its `[tool.<name>]` table, so an unrelated edit keeps the
-  cache. Run options such as `timeout` are not part of it.
+- the tool's effective configuration: the config files it reads for the run, and the
+  rule options and enforced settings lintro passes. A `pyproject.toml` counts only its
+  `[tool.<name>]` table, so an unrelated edit, such as a new `[project].version`, keeps
+  the cache. Run options such as `timeout`, and the scope lintro hands the tool
+  (`--diff`, `--incremental`, excludes), are not part of it;
+- for Ruff, the `[project].requires-python` it infers its target version from. That
+  value counts only while no Ruff config names a `target-version`.
 
 A run that differs in any of these gets a new, empty directory. The old one stays where
 it is and that configuration never reads it again. Lintro does not prune the root.
@@ -1278,13 +1281,26 @@ A cache location you gave the tool itself always wins: lintro then sets nothing 
 tool. A tool's own variable counts when it is set at all, even to an empty value.
 
 `MYPY_CACHE_DIR` and `RUFF_CACHE_DIR` override the tool's config file, so lintro reads
-the config files before it sets either. For mypy that is the config lintro loads and
-passes as `--config-file`; without one it is every `mypy.ini`, `.mypy.ini`,
-`pyproject.toml` and `setup.cfg` from the working directory upwards, plus the per-user
-`mypy/config` and `~/.mypy.ini`. For Ruff it is every `pyproject.toml`, `ruff.toml` and
-`.ruff.toml` from the run directory upwards, plus the per-user `ruff/` config directory.
-A `cache-dir` that only a file pulled in through Ruff's `extend` names is not seen: set
-`RUFF_CACHE_DIR` in that case.
+the config files a run uses before it sets either. The same files are the ones the
+fingerprint hashes:
+
+- **mypy** reads one config file. `MYPY_CACHE_DIR` and the `cache_dir` option are
+  settled first, without opening any file. Otherwise the file is the config lintro loads
+  and passes as `--config-file`. Without one, it is the first file mypy itself would
+  take: `mypy.ini`, `.mypy.ini`, `pyproject.toml` or `setup.cfg` in the working
+  directory, then in each parent up to the repository root, then the per-user
+  `mypy/config` and `~/.mypy.ini`. A `pyproject.toml` or `setup.cfg` without mypy
+  settings is passed over, and a file behind the chosen one is never opened. If the
+  chosen file cannot be read, or is not UTF-8, lintro logs a warning and mypy keeps its
+  default cache for that run.
+- **Ruff** reads a config per file: the closest `.ruff.toml`, `ruff.toml` or
+  `pyproject.toml` with a `[tool.ruff]` table at or above each file it is handed, which
+  can sit below the directory Ruff runs in. Lintro resolves that config for every file,
+  follows `extend` from each one, and leaves Ruff alone when any of them names a
+  `cache-dir`. The per-user `ruff/` config counts only for a file no project config
+  covers, which is when Ruff reads it.
+- **pylint** is given one rcfile, the closest one at or above the paths you pass. Lintro
+  resolves it once and uses that file both as `--rcfile` and in the fingerprint.
 
 Semgrep is not routed because it keeps no scan cache: the only cache path it reads,
 `SEMGREP_VERSION_CACHE_PATH`, holds its update check, not results. Every tool not in the
@@ -1292,10 +1308,11 @@ table is unaffected by the root as well.
 
 Lintro refuses an unusable root. `lintro check` and `lintro format` exit `2` with a
 message naming `--cache-dir` or `LINTRO_CACHE_DIR` when the value is empty, contains a
-null byte, starts with a `~` that cannot be expanded, is the filesystem root, or names
-something that is not a directory. Other entry points (the Python API, `lintro watch`,
-the MCP server) log a warning and leave the tools on their default caches. A leading `~`
-is expanded; `./~/x` is a project path. A relative root is resolved once against the
+null byte, starts with a `~` that cannot be expanded, is the filesystem root, names
+something that is not a directory, or cannot be looked up at all, for example below a
+directory you may not search. Other entry points (the Python API, `lintro watch`, the
+MCP server) log a warning and leave the tools on their default caches. A leading `~` is
+expanded; `./~/x` is a project path. A relative root is resolved once against the
 directory lintro was started in.
 
 A cache only ever saves time:
@@ -1314,8 +1331,14 @@ A cache only ever saves time:
 Keep the root outside the paths lintro checks, or under an excluded directory such as
 `.lintro-cache/`, so that the cache files are not linted.
 
+`lintro format --dry-run` leaves the files being formatted alone, but it still runs the
+tools' checks. Ruff therefore writes its cache during a dry run, into its directory
+under the root when one is set.
+
 With `--profile`, `cache_state` is read off the routed directory: `cold` on the first
-run of a fingerprint, `warm` afterwards. See
+run of a fingerprint, `warm` afterwards. When a tool ends up not using that directory,
+because it could not be created safely just before the tool started, the state is
+`unknown`. See
 [Run Observations and Timeout-Budget Warnings](#run-observations-and-timeout-budget-warnings).
 
 #### Node.js Dependency Options

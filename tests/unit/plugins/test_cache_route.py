@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from assertpy import assert_that
+from loguru import logger
 
 from lintro.enums.cache_state import CacheState
 from lintro.models.core.subprocess_result import SubprocessResult
@@ -14,7 +17,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.execution_preparation import PreparedExecution
 from lintro.tools.mypy.definition import MypyPlugin
-from lintro.tools.pylint.definition import PylintPlugin
+from lintro.tools.pylint.definition import PylintPlugin, find_pylint_config
 from lintro.tools.ruff.definition import RuffPlugin
 from lintro.tools.semgrep.definition import SemgrepPlugin
 from lintro.utils.config import load_mypy_config
@@ -59,6 +62,25 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+@pytest.fixture
+def logged_warnings() -> Iterator[list[str]]:
+    """Capture the warnings lintro logs during the test.
+
+    Yields:
+        list[str]: The warning messages, appended to as they are logged.
+    """
+    messages: list[str] = []
+    sink_id = logger.add(
+        lambda message: messages.append(message.record["message"]),
+        level="WARNING",
+        format="{message}",
+    )
+    try:
+        yield messages
+    finally:
+        logger.remove(sink_id)
+
+
 def _prepare(
     plugin: BaseToolPlugin,
     project: Path,
@@ -76,6 +98,28 @@ def _prepare(
         version: Version the version gate is said to have read.
         options: Runtime options of the run.
     """
+    _skip_version_probe(monkeypatch, version=version)
+    if isinstance(plugin, MypyPlugin):
+        # ``MypyPlugin.check`` loads the config before it prepares the run.
+        plugin._config_data, plugin._config_path = load_mypy_config(base_dir=project)
+    if isinstance(plugin, PylintPlugin):
+        # ``PylintPlugin.check`` resolves the rcfile before it prepares the run.
+        plugin._config_path = find_pylint_config([str(project)])
+    prepared = plugin.prepare([str(project)], options or {})
+    assert_that(prepared).is_instance_of(PreparedExecution)
+
+
+def _skip_version_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    version: str | None = "1.19.0",
+) -> None:
+    """Let preparation pass its version gate without running the tool.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        version: Version the version gate is said to have read.
+    """
     monkeypatch.setattr(
         "lintro.plugins.execution_preparation.verify_tool_version",
         lambda *args, **kwargs: None,
@@ -84,11 +128,61 @@ def _prepare(
         "lintro.plugins.execution_preparation.cached_tool_version",
         lambda *args, **kwargs: version,
     )
-    if isinstance(plugin, MypyPlugin):
-        # ``MypyPlugin.check`` loads the config before it prepares the run.
-        plugin._config_data, plugin._config_path = load_mypy_config(base_dir=project)
-    prepared = plugin.prepare([str(project)], options or {})
-    assert_that(prepared).is_instance_of(PreparedExecution)
+
+
+@dataclass(frozen=True)
+class _Spawn:
+    """One command a plugin handed to the subprocess runner.
+
+    Attributes:
+        argv: The command line.
+        cwd: Directory it ran in.
+        env: Environment the plugin passed, or None.
+    """
+
+    argv: list[str]
+    cwd: str | None
+    env: dict[str, str] | None
+
+
+def _record_spawns(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stdout: str = "[]",
+) -> list[_Spawn]:
+    """Replace the subprocess runner with one that records and succeeds.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        stdout: Report every recorded command prints.
+
+    Returns:
+        The commands spawned so far, in order.
+    """
+    spawns: list[_Spawn] = []
+
+    def fake_run(*args: Any, **kwargs: Any) -> SubprocessResult:
+        spawns.append(_Spawn(argv=list(args[0]), cwd=args[2], env=args[3]))
+        return SubprocessResult(returncode=0, stdout=stdout, stderr="", output=stdout)
+
+    monkeypatch.setattr("lintro.plugins.base.run_subprocess", fake_run)
+    return spawns
+
+
+def _observed_cache_state(plugin: BaseToolPlugin) -> object:
+    """Read the ``cache_state`` a finished run of ``plugin`` reports.
+
+    Args:
+        plugin: A plugin whose run is over.
+
+    Returns:
+        The ``cache_state`` of the run's ``--profile`` observation.
+    """
+    result = with_run_facts(
+        plugin,
+        ToolResult(name=plugin.definition.name, success=True, duration_seconds=1.0),
+    )
+    return build_observation(result)["cache_state"]
 
 
 def _spawn_env(plugin: BaseToolPlugin, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -420,8 +514,14 @@ def test_semgrep_has_no_cache_directory_to_route(
         monkeypatch: Pytest monkeypatch fixture.
     """
     plugin = SemgrepPlugin()
+    prepared = PreparedExecution(
+        files=[str(project / "a.py")],
+        rel_files=["a.py"],
+        cwd=str(project),
+        timeout=30.0,
+    )
 
-    assert_that(plugin._native_cache(str(project))).is_none()
+    assert_that(plugin._native_cache(prepared)).is_none()
     assert_that(plugin._cache_state(str(project))).is_equal_to(CacheState.UNKNOWN)
     assert_that(_spawn_env(plugin, monkeypatch)).is_none()
 
@@ -515,25 +615,26 @@ def test_caller_environment_wins_over_the_route(
 ) -> None:
     """A spawn that sets the tool's variable itself keeps its own value.
 
+    The routed directory is then not used, so it is not created and its
+    state is not what ``--profile`` reports.
+
     Args:
         project: Project directory with the cache root on.
         monkeypatch: Pytest monkeypatch fixture.
     """
     plugin = RuffPlugin()
     _prepare(plugin, project, monkeypatch)
-    seen: list[Any] = []
+    assert_that(plugin.run_facts).has_cache_state(CacheState.COLD)
+    spawns = _record_spawns(monkeypatch)
 
-    def fake_run(*args: Any, **kwargs: Any) -> SubprocessResult:
-        seen.append(args[3])
-        return SubprocessResult(returncode=0, stdout="", stderr="", output="")
-
-    monkeypatch.setattr("lintro.plugins.base.run_subprocess", fake_run)
     plugin._run_subprocess_result(
         ["python", "--version"],
         env={"RUFF_CACHE_DIR": "/caller", "OTHER": "1"},
     )
 
-    assert_that(seen[0]).is_equal_to({"RUFF_CACHE_DIR": "/caller", "OTHER": "1"})
+    assert_that(spawns[0].env).is_equal_to({"RUFF_CACHE_DIR": "/caller", "OTHER": "1"})
+    assert_that((project.parent / "cache").exists()).is_false()
+    assert_that(_observed_cache_state(plugin)).is_equal_to(str(CacheState.UNKNOWN))
 
 
 def test_symlink_planted_before_the_spawn_drops_the_route(
@@ -548,17 +649,80 @@ def test_symlink_planted_before_the_spawn_drops_the_route(
     """
     plugin = MypyPlugin()
     _prepare(plugin, project, monkeypatch)
-    assert plugin.cache_route is not None
+    route = plugin.cache_route
+    assert route is not None
+    assert_that(plugin.run_facts).has_cache_state(CacheState.COLD)
     elsewhere = project.parent / "elsewhere"
     elsewhere.mkdir()
-    plugin.cache_route.path.parent.mkdir(parents=True)
-    plugin.cache_route.path.symlink_to(elsewhere, target_is_directory=True)
+    route.path.parent.mkdir(parents=True)
+    route.path.symlink_to(elsewhere, target_is_directory=True)
 
     env = _spawn_env(plugin, monkeypatch)
 
     assert_that(env).is_none()
     assert_that(plugin.cache_route).is_none()
     assert_that(list(elsewhere.iterdir())).is_empty()
+    assert_that(list(route.path.parent.iterdir())).is_equal_to([route.path])
+    assert_that(_observed_cache_state(plugin)).is_equal_to(str(CacheState.UNKNOWN))
+
+
+def test_cache_directory_that_cannot_be_created_is_not_reported(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A route that fails at the spawn leaves no state of its directory behind.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    plugin = PylintPlugin()
+    _prepare(plugin, project, monkeypatch)
+    assert_that(plugin.run_facts).has_cache_state(CacheState.COLD)
+    cache_root = project.parent / "cache"
+    cache_root.write_text("a file took the root's place", encoding="utf-8")
+
+    env = _spawn_env(plugin, monkeypatch)
+
+    assert_that(env).is_none()
+    assert_that(plugin.cache_route).is_none()
+    assert_that(cache_root.is_file()).is_true()
+    assert_that(_observed_cache_state(plugin)).is_equal_to(str(CacheState.UNKNOWN))
+
+
+@_ROUTED
+@pytest.mark.parametrize(
+    "scope",
+    [{"diff_base": "origin/main"}, {"incremental": True}, {"exclude_patterns": ["x"]}],
+    ids=["diff-base", "incremental", "exclude"],
+)
+def test_scope_options_do_not_move_the_cache(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin_class: type[BaseToolPlugin],
+    scope: dict[str, object],
+) -> None:
+    """What lintro hands a tool to look at is no part of the cache key.
+
+    A ``--diff`` base differs on every CI run, so keying on it would give
+    each run a cold directory.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        plugin_class: Plugin under test.
+        scope: A scope option lintro sets on every tool.
+    """
+    base, configured, at_runtime = plugin_class(), plugin_class(), plugin_class()
+    configured.set_options(**scope)
+
+    _prepare(base, project, monkeypatch)
+    _prepare(configured, project, monkeypatch)
+    _prepare(at_runtime, project, monkeypatch, options=scope)
+
+    assert_that(base.cache_route).is_not_none()
+    assert_that(configured.cache_route).is_equal_to(base.cache_route)
+    assert_that(at_runtime.cache_route).is_equal_to(base.cache_route)
 
 
 def test_streaming_spawn_is_routed_too(
@@ -603,3 +767,473 @@ def test_execution_copy_starts_without_a_route(
 
     assert_that(plugin.cache_route).is_not_none()
     assert_that(plugin.copy_for_execution().cache_route).is_none()
+
+
+# -- Ruff: the config of every file the run is handed --------------------------
+
+
+def _ruff_action(plugin: RuffPlugin, action: str, paths: list[str]) -> ToolResult:
+    """Run ``lintro check`` or ``lintro format`` through the Ruff plugin.
+
+    Args:
+        plugin: Plugin under test.
+        action: ``check`` or ``fix``.
+        paths: Paths handed to the plugin.
+
+    Returns:
+        The result of the run.
+    """
+    if action == "check":
+        return plugin.check(paths, {})
+    return plugin.fix(paths, {})
+
+
+def _nested_ruff_project(project: Path, nested_config: str) -> list[str]:
+    """Give the project a root Ruff config and another one below it.
+
+    Args:
+        project: Project directory, holding ``a.py``.
+        nested_config: Text of ``pkg/ruff.toml``.
+
+    Returns:
+        ``a.py`` and ``pkg/b.py``: one input under each config.
+    """
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "1"\n\n[tool.ruff]\nline-length = 88\n',
+        encoding="utf-8",
+    )
+    (project / "pkg").mkdir()
+    (project / "pkg" / "b.py").write_text("y = 2\n", encoding="utf-8")
+    (project / "pkg" / "ruff.toml").write_text(nested_config, encoding="utf-8")
+    return [str(project / "a.py"), str(project / "pkg" / "b.py")]
+
+
+def _ruff_subcommands(spawns: list[_Spawn]) -> set[str]:
+    """Name the Ruff subcommands among the recorded spawns.
+
+    Args:
+        spawns: Recorded commands.
+
+    Returns:
+        ``check`` and/or ``format``.
+    """
+    return {
+        word for spawn in spawns for word in spawn.argv if word in {"check", "format"}
+    }
+
+
+@pytest.mark.parametrize("action", ["check", "fix"])
+def test_ruff_cache_dir_below_the_run_directory_is_respected(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    """A nested ``cache-dir`` keeps ``ruff check`` and ``ruff format`` off the root.
+
+    ``a.py`` and ``pkg/b.py`` run from the project root, so ``pkg/ruff.toml``
+    is below the run directory. ``RUFF_CACHE_DIR`` would override its
+    ``cache-dir`` for both subcommands.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        action: Lintro action under test.
+    """
+    paths = _nested_ruff_project(project, 'cache-dir = "nested-cache"\n')
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch)
+    plugin = RuffPlugin()
+
+    _ruff_action(plugin, action, paths)
+
+    assert_that(_ruff_subcommands(spawns)).is_equal_to({"check", "format"})
+    assert_that({spawn.cwd for spawn in spawns}).is_equal_to({str(project)})
+    assert_that([spawn.env for spawn in spawns]).contains_only(None)
+    assert_that(plugin.cache_route).is_none()
+    assert_that((project.parent / "cache").exists()).is_false()
+    assert_that(_observed_cache_state(plugin)).is_equal_to(str(CacheState.UNKNOWN))
+
+
+@pytest.mark.parametrize("action", ["check", "fix"])
+def test_ruff_check_and_format_share_the_routed_cache(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    """Without a ``cache-dir`` every Ruff command of the run gets the route.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        action: Lintro action under test.
+    """
+    paths = _nested_ruff_project(project, "line-length = 100\n")
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch)
+    plugin = RuffPlugin()
+
+    _ruff_action(plugin, action, paths)
+
+    route = plugin.cache_route
+    assert route is not None
+    assert_that(_ruff_subcommands(spawns)).is_equal_to({"check", "format"})
+    assert_that([spawn.env for spawn in spawns]).contains_only(
+        {"RUFF_CACHE_DIR": str(route.path)},
+    )
+    assert_that(route.path.is_dir()).is_true()
+
+
+def test_ruff_config_below_the_run_directory_is_part_of_the_key(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Editing the rules of a nested config gives the next run a cold directory.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    _nested_ruff_project(project, "line-length = 100\n")
+    before = RuffPlugin()
+    _prepare(before, project, monkeypatch)
+    (project / "pkg" / "ruff.toml").write_text("line-length = 120\n", encoding="utf-8")
+    after = RuffPlugin()
+
+    _prepare(after, project, monkeypatch)
+
+    assert before.cache_route is not None
+    assert after.cache_route is not None
+    assert_that(after.cache_route.path).is_not_equal_to(before.cache_route.path)
+
+
+def test_ruff_cache_dir_inherited_through_extend_is_respected(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``cache-dir`` only an extended config names still wins.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project.parent / "base.toml").write_text(
+        'cache-dir = "shared-cache"\n',
+        encoding="utf-8",
+    )
+    (project / "ruff.toml").write_text('extend = "../base.toml"\n', encoding="utf-8")
+    plugin = RuffPlugin()
+
+    _prepare(plugin, project, monkeypatch)
+
+    assert_that(plugin.cache_route).is_none()
+    assert_that(_spawn_env(plugin, monkeypatch)).is_none()
+
+
+def test_ruff_user_config_a_project_config_shadows_does_not_stop_routing(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A per-user ``cache-dir`` Ruff never reads leaves the route in place.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    user = project.parent / "home" / ".config" / "ruff" / "ruff.toml"
+    user.parent.mkdir(parents=True)
+    user.write_text('cache-dir = "user-cache"\n', encoding="utf-8")
+    (project / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
+    plugin = RuffPlugin()
+
+    _prepare(plugin, project, monkeypatch)
+
+    route = plugin.cache_route
+    assert route is not None
+    assert_that(_spawn_env(plugin, monkeypatch)).is_equal_to(
+        {"RUFF_CACHE_DIR": str(route.path)},
+    )
+
+
+def _ruff_route_for(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pyproject: str,
+) -> Path:
+    """Route Ruff for a project with the given ``pyproject.toml``.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        pyproject: Text of the project's ``pyproject.toml``.
+
+    Returns:
+        The routed cache directory.
+    """
+    (project / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    plugin = RuffPlugin()
+    _prepare(plugin, project, monkeypatch)
+    assert plugin.cache_route is not None
+    return plugin.cache_route.path
+
+
+_RUFF_PROJECT = (
+    '[project]\nname = "demo"\nversion = "{version}"\n'
+    'requires-python = "{requires}"\n\n[tool.ruff]\nline-length = 88\n{target}'
+)
+
+
+def test_ruff_requires_python_moves_the_cache(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The target Ruff infers from ``requires-python`` is part of the key.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    old = _RUFF_PROJECT.format(version="1", requires=">=3.9", target="")
+    new = _RUFF_PROJECT.format(version="1", requires=">=3.12", target="")
+
+    before = _ruff_route_for(project, monkeypatch, old)
+    after = _ruff_route_for(project, monkeypatch, new)
+
+    assert_that(after).is_not_equal_to(before)
+
+
+def test_ruff_project_version_keeps_the_cache(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release bump next to ``requires-python`` leaves the key alone.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    old = _RUFF_PROJECT.format(version="1", requires=">=3.9", target="")
+    new = _RUFF_PROJECT.format(version="2", requires=">=3.9", target="")
+
+    before = _ruff_route_for(project, monkeypatch, old)
+    after = _ruff_route_for(project, monkeypatch, new)
+
+    assert_that(after).is_equal_to(before)
+
+
+def test_ruff_requires_python_is_ignored_under_an_explicit_target(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``target-version`` set Ruff infers nothing, so the key holds.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    target = 'target-version = "py311"\n'
+    old = _RUFF_PROJECT.format(version="1", requires=">=3.9", target=target)
+    new = _RUFF_PROJECT.format(version="1", requires=">=3.12", target=target)
+
+    before = _ruff_route_for(project, monkeypatch, old)
+    after = _ruff_route_for(project, monkeypatch, new)
+
+    assert_that(after).is_equal_to(before)
+
+
+# -- pylint: the rcfile of the run ---------------------------------------------
+
+_PYLINT_REPORT = '{"messages": [], "statistics": {"score": 10.0}}'
+
+
+def _pylint_run(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[PylintPlugin, _Spawn]:
+    """Check ``pkg/a.py`` with pylint and return the plugin and its command.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The plugin after the run and the one pylint command it spawned.
+    """
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch, stdout=_PYLINT_REPORT)
+    plugin = PylintPlugin()
+    plugin.check([str(project / "pkg" / "a.py")], {})
+    assert_that(spawns).is_length(1)
+    return plugin, spawns[0]
+
+
+def test_pylint_rcfile_below_the_run_directory_is_part_of_the_key(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rcfile pylint is handed is the one the cache is keyed on.
+
+    The project marker anchors the run at the root, while the rcfile of
+    ``pkg/a.py`` is ``pkg/.pylintrc``, below it.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "1"\n',
+        encoding="utf-8",
+    )
+    (project / "pkg").mkdir()
+    (project / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    rcfile = project / "pkg" / ".pylintrc"
+    rcfile.write_text("[MESSAGES CONTROL]\ndisable=C0114\n", encoding="utf-8")
+
+    before, first = _pylint_run(project, monkeypatch)
+    rcfile.write_text("[MESSAGES CONTROL]\ndisable=C0115\n", encoding="utf-8")
+    after, second = _pylint_run(project, monkeypatch)
+
+    assert before.cache_route is not None
+    assert after.cache_route is not None
+    for spawn in (first, second):
+        assert_that(spawn.cwd).is_equal_to(str(project))
+        assert_that(spawn.argv[spawn.argv.index("--rcfile") + 1]).is_equal_to(
+            str(rcfile),
+        )
+    assert_that(first.env).is_equal_to({"PYLINTHOME": str(before.cache_route.path)})
+    assert_that(second.env).is_equal_to({"PYLINTHOME": str(after.cache_route.path)})
+    assert_that(after.cache_route.path).is_not_equal_to(before.cache_route.path)
+
+
+def test_pylint_rcfile_is_resolved_once_for_the_key_and_the_command(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One lookup decides both the hashed file and ``--rcfile``.
+
+    A second lookup could pick another file than the one already hashed.
+    Here every lookup after the first would find none.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project / "pkg").mkdir()
+    (project / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    rcfile = project / "pkg" / ".pylintrc"
+    rcfile.write_text("[MESSAGES CONTROL]\ndisable=C0114\n", encoding="utf-8")
+    answers: list[Path | None] = [rcfile]
+    monkeypatch.setattr(
+        "lintro.tools.pylint.definition.find_pylint_config",
+        lambda paths: answers.pop() if answers else None,
+    )
+
+    plugin, spawn = _pylint_run(project, monkeypatch)
+
+    assert_that(answers).is_empty()
+    assert_that(plugin._config_path).is_equal_to(rcfile)
+    assert_that(spawn.argv[spawn.argv.index("--rcfile") + 1]).is_equal_to(str(rcfile))
+
+
+# -- mypy: overrides first, then the one config mypy reads ---------------------
+
+_NOT_UTF8 = b"[mypy]\n# \xe9\ncache_dir = own-cache\n"
+
+
+@pytest.mark.parametrize("override", ["environment", "option"])
+def test_mypy_override_is_settled_before_any_config_is_read(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    override: str,
+) -> None:
+    """``MYPY_CACHE_DIR`` or the ``cache_dir`` option needs no config discovery.
+
+    A valid ``setup.cfg`` sits next to the files and a parent ``mypy.ini`` is
+    not UTF-8. Neither is opened: the user's own location already wins.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        override: How the user set mypy's cache location.
+    """
+    (project / "setup.cfg").write_text("[mypy]\nstrict = True\n", encoding="utf-8")
+    (project.parent / "mypy.ini").write_bytes(_NOT_UTF8)
+    looked: list[Path] = []
+    monkeypatch.setattr(
+        "lintro.tools.mypy.definition.find_mypy_config",
+        looked.append,
+        raising=False,
+    )
+    plugin = MypyPlugin()
+    if override == "environment":
+        monkeypatch.setenv("MYPY_CACHE_DIR", str(project / "own-cache"))
+    else:
+        plugin.set_options(cache_dir="own-cache")
+
+    _prepare(plugin, project, monkeypatch)
+
+    assert_that(looked).is_empty()
+    assert_that(plugin.cache_route).is_none()
+    assert_that(_spawn_env(plugin, monkeypatch)).is_none()
+    assert_that((project.parent / "cache").exists()).is_false()
+
+
+def test_mypy_config_behind_the_one_it_reads_is_ignored(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mypy stops at the first config, so a later one cannot stop the route.
+
+    ``setup.cfg`` next to the files is the config mypy reads. The parent
+    ``mypy.ini`` behind it is not UTF-8 and names a ``cache_dir``, and
+    neither matters.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project / "setup.cfg").write_text("[mypy]\nstrict = True\n", encoding="utf-8")
+    (project.parent / "mypy.ini").write_bytes(_NOT_UTF8)
+    plugin = MypyPlugin()
+
+    _prepare(plugin, project, monkeypatch)
+
+    route = plugin.cache_route
+    assert route is not None
+    assert_that(_spawn_env(plugin, monkeypatch)).is_equal_to(
+        {"MYPY_CACHE_DIR": str(route.path)},
+    )
+
+
+@pytest.mark.parametrize("unreadable", ["not-utf8", "directory"])
+def test_mypy_config_that_cannot_be_read_leaves_routing_off(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    logged_warnings: list[str],
+    unreadable: str,
+) -> None:
+    """A config mypy would open but lintro cannot read stops no run.
+
+    Whether it names a ``cache_dir`` is unknown, so the cache stays where
+    mypy puts it and preparation goes on.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        logged_warnings: Warnings logged during the test.
+        unreadable: Why the config cannot be read.
+    """
+    config = project / "setup.cfg"
+    if unreadable == "not-utf8":
+        config.write_bytes(_NOT_UTF8)
+    else:
+        config.mkdir()
+    plugin = MypyPlugin()
+
+    _prepare(plugin, project, monkeypatch)
+
+    assert_that(plugin.cache_route).is_none()
+    assert_that(plugin.run_facts).has_cache_state(CacheState.UNKNOWN)
+    assert_that(_spawn_env(plugin, monkeypatch)).is_none()
+    assert_that((project.parent / "cache").exists()).is_false()
+    assert_that(logged_warnings).is_length(1)
+    assert_that(logged_warnings[0]).contains("Cannot read the mypy config")

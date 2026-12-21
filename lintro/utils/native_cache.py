@@ -54,12 +54,16 @@ class NativeCache:
         config_files: Config files the tool reads for this run, nearest first.
         python_hosted: The tool runs on Python, so its cache depends on the
             interpreter's ``major.minor``.
+        keyed: Further values the tool's cache entries depend on that the
+            hashed part of no config file carries, in a stable order. Ruff's
+            are the ``requires-python`` it infers its target version from.
     """
 
     env_var: str
     overridden: bool = False
     config_files: tuple[Path, ...] = ()
     python_hosted: bool = False
+    keyed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,8 +90,9 @@ def resolve_cache_root(value: str) -> Path:
 
     Raises:
         ValueError: The value is empty, holds a null byte, starts with a
-            ``~`` that cannot be expanded, is the filesystem root, or names
-            something that is not a directory.
+            ``~`` that cannot be expanded, is the filesystem root, names
+            something that is not a directory, or cannot be looked up, for
+            example below a directory the user may not search.
     """
     if not value.strip():
         raise ValueError("it is empty; name a directory or leave it unset")
@@ -96,12 +101,40 @@ def resolve_cache_root(value: str) -> Path:
     expanded = os.path.expanduser(value)
     if expanded.startswith("~"):
         raise ValueError(f"cannot expand the home directory in {value!r}")
-    root = Path(os.path.realpath(expanded))
+    # One ``stat`` instead of ``Path.exists()`` and ``Path.is_dir()``: on
+    # Python 3.11 to 3.13 those raise for a root below a directory the user
+    # may not search, and no caller expects anything but ``ValueError``.
+    try:
+        root = Path(os.path.realpath(expanded))
+        occupied = _is_not_a_directory(root)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise ValueError(f"cannot look up {value!r}: {reason}") from exc
     if root == Path(root.anchor):
         raise ValueError(f"{value!r} is the filesystem root")
-    if root.exists() and not root.is_dir():
+    if occupied:
         raise ValueError(f"{value!r} exists and is not a directory")
     return root
+
+
+def _is_not_a_directory(path: Path) -> bool:
+    """Tell whether something other than a directory is at a path.
+
+    A path that cannot be looked up, for example because a parent is not
+    searchable or is not a directory, fails with the ``OSError`` of the
+    lookup.
+
+    Args:
+        path: Path to look up, following symlinks.
+
+    Returns:
+        True for a file or anything else that is not a directory. False for
+        a directory and for a path nothing is at yet.
+    """
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def active_cache_root() -> Path | None:
@@ -225,6 +258,7 @@ def config_hash(
     tool: str,
     config_files: Sequence[Path],
     settings: Mapping[str, object],
+    keyed: Sequence[str] = (),
 ) -> str:
     """Hash the configuration a tool's cache entries depend on.
 
@@ -237,6 +271,7 @@ def config_hash(
         tool: Tool name.
         config_files: Config files the tool reads, nearest first.
         settings: Lintro's own rule options and enforced arguments.
+        keyed: Values from :attr:`NativeCache.keyed`.
 
     Returns:
         A hex SHA-256 digest.
@@ -251,6 +286,7 @@ def config_hash(
                 content = path.read_bytes()
         digest.update(path.name.encode() + b"\0" + content + b"\0")
     digest.update(_canonical(settings))
+    digest.update(_canonical(list(keyed)))
     return digest.hexdigest()
 
 
@@ -346,6 +382,7 @@ def route_native_cache(
             tool=tool,
             config_files=native.config_files,
             settings=settings,
+            keyed=native.keyed,
         ),
     )
     path = root / tool / fingerprint

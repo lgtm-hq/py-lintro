@@ -7,6 +7,7 @@ per-run override all run as shipped.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -200,3 +201,63 @@ def test_root_that_is_a_file_is_a_usage_error(
     assert_that(result.exit_code).is_equal_to(2)
     assert_that(result.output).contains("exists and is not a directory")
     assert_that(root_during_run).is_empty()
+
+
+@_COMMANDS
+@pytest.mark.parametrize("source", ["flag", "environment"])
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a directory the current user may not search",
+)
+def test_root_that_cannot_be_looked_up_is_a_usage_error(
+    cli_runner: CliRunner,
+    root_during_run: list[str | None],
+    tmp_path: Path,
+    command: str,
+    source: str,
+) -> None:
+    """A root below a directory the user may not search exits 2, no traceback.
+
+    Args:
+        cli_runner: Click test runner.
+        root_during_run: Values the runs saw.
+        tmp_path: Temporary directory.
+        command: Command under test.
+        source: Whether the flag or the variable names the root.
+    """
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    root = str(locked / "cache")
+    try:
+        if source == "flag":
+            result = cli_runner.invoke(cli, [command, "--cache-dir", root, "."])
+        else:
+            result = cli_runner.invoke(cli, [command, "."], env={CACHE_DIR_ENV: root})
+    finally:
+        locked.chmod(0o700)
+
+    hint = "--cache-dir" if source == "flag" else CACHE_DIR_ENV
+    assert_that(result.exit_code).is_equal_to(2)
+    assert_that(result.exception).is_instance_of(SystemExit)
+    assert_that(result.output).contains(f"Invalid value for {hint}: cannot look up")
+    assert_that(root_during_run).is_empty()
+
+
+def test_dry_run_help_says_the_tools_may_write_their_caches(
+    cli_runner: CliRunner,
+) -> None:
+    """``fmt --dry-run`` promises untouched sources, not an untouched cache root.
+
+    Args:
+        cli_runner: Click test runner.
+    """
+    result = cli_runner.invoke(cli, ["fmt", "--help"], terminal_width=200)
+
+    text = " ".join(result.output.split())
+    assert_that(result.exit_code).is_equal_to(0)
+    assert_that(text).contains(
+        "without modifying any of the files being formatted",
+        "with --cache-dir or LINTRO_CACHE_DIR, Ruff can fill its directory under "
+        "that root",
+    )

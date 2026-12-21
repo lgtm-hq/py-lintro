@@ -144,9 +144,12 @@ DEFAULT_ACTION: str = "fmt"
     is_flag=True,
     default=False,
     help=(
-        "Preview what would be fixed without modifying any files. Lists the "
-        "issues each tool would fix and a summary count. Exits 0 when nothing "
-        "would be fixed and 1 when fixes are available (useful for CI checks)."
+        "Preview what would be fixed without modifying any of the files being "
+        "formatted. Lists the issues each tool would fix and a summary count. "
+        "Exits 0 when nothing would be fixed and 1 when fixes are available "
+        "(useful for CI checks). The tools still run their checks, so they "
+        "write their own caches: with --cache-dir or LINTRO_CACHE_DIR, Ruff "
+        "can fill its directory under that root."
     ),
 )
 @click.option(
@@ -227,7 +230,8 @@ def format_command(
         cache_dir: Path | None: Validated root for the tools' own caches,
             from ``--cache-dir`` or ``LINTRO_CACHE_DIR``; None routes none.
         yes: bool: Skip confirmation prompt and proceed immediately.
-        dry_run: bool: Preview would-be fixes without modifying any files.
+        dry_run: bool: Preview would-be fixes without modifying the files being
+            formatted. The tools' own caches may still be written.
         no_art: bool: Suppress the decorative ASCII art printed after the run.
         profile: bool: Whether to emit a per-tool performance profile.
         explain_order: bool: Print the derived execution order
