@@ -24,6 +24,9 @@ from typing import Any
 import pytest
 from assertpy import assert_that
 
+from lintro_build.versions.generate import REQUIREMENTS_PYPI_SOURCES
+from lintro_build.versions.paths import GeneratorPaths
+
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "ci" / "resolve-image-digest.sh"
 
@@ -42,6 +45,7 @@ GUARD = "lintro/_tool_versions.py pyproject.toml"
 DEFAULT_GUARD = (
     "lintro/_tool_versions.py",
     "lintro/_tool_packages.py",
+    "lintro/tools/manifest.src.json",
     "pyproject.toml",
     "uv.lock",
     "package.json",
@@ -50,6 +54,23 @@ DEFAULT_GUARD = (
     "Dockerfile",
     "scripts/utils/install-tools.sh",
     "scripts/utils/install-semgrep.sh",
+    "scripts/utils/utils.sh",
+    "scripts/ci/generate-tool-versions.py",
+    "scripts/ci/generate-builtin-tool-index.py",
+    "lintro_build/",
+)
+# The script's default REQUIRED_GUARD_PATHS.
+DEFAULT_REQUIRED = (
+    "lintro/_tool_versions.py",
+    "lintro/tools/manifest.src.json",
+    "lintro_build/versions/",
+)
+# Files a commit holds under the guarded lintro_build/ directory. The tree
+# listing names files only, so a directory is guarded through these.
+BUILD_FILES = (
+    "lintro_build/__init__.py",
+    "lintro_build/versions/generate.py",
+    "lintro_build/versions/inputs.py",
 )
 
 # docker buildx imagetools stub. A tag in ``tags`` resolves once it has been
@@ -267,7 +288,8 @@ def world(tmp_path: Path) -> Registry:
 
 
 def _same_manifest(world: Registry) -> dict[str, str]:
-    files = dict.fromkeys(DEFAULT_GUARD, BLOB_A) | {"README.md": BLOB_B}
+    guarded = [path for path in DEFAULT_GUARD if not path.endswith("/")]
+    files = dict.fromkeys([*guarded, *BUILD_FILES], BLOB_A) | {"README.md": BLOB_B}
     head_files = dict(files)
     world.blobs[MAIN_BUILD] = dict(files)
     world.blobs[HEAD] = head_files
@@ -524,6 +546,230 @@ def test_fallback_guard_fails_closed(
 
     assert_that(result.returncode).is_equal_to(1)
     assert_that(result.stderr).contains(message)
+    assert_that(world.outputs()).is_empty()
+
+
+def _script_default(variable: str) -> tuple[str, ...]:
+    """Read a ``${VARIABLE:-default}`` path list out of the resolver script.
+
+    Args:
+        variable: Environment variable whose default to read.
+
+    Returns:
+        The default's whitespace-separated paths.
+    """
+    marker = f"${{{variable}:-"
+    text = SCRIPT.read_text(encoding="utf-8")
+    return tuple(text.split(marker, 1)[1].split("}", 1)[0].split())
+
+
+def test_default_guard_covers_every_image_and_generator_input() -> None:
+    """The default guard names every file the image's tool set comes from.
+
+    The lists here mirror the script's, so each one is checked against the
+    script itself, then against the two places new inputs appear: the paths
+    the version generator reads and the files the Dockerfile copies in to
+    install tools and regenerate the manifest (#3828).
+    """
+    guard = _script_default("GUARD_PATHS")
+    required = _script_default("REQUIRED_GUARD_PATHS")
+    assert_that(guard).is_equal_to(DEFAULT_GUARD)
+    assert_that(required).is_equal_to(DEFAULT_REQUIRED)
+
+    def guarded(path: str) -> bool:
+        return any(
+            path.startswith(entry) if entry.endswith("/") else path == entry
+            for entry in guard
+        )
+
+    paths = GeneratorPaths.from_repo_root(ROOT)
+    generator_inputs = [
+        paths.seed_path,
+        paths.tool_versions_path,
+        paths.package_json_path,
+        paths.pyproject_path,
+        paths.manifest_src_path,
+        *(ROOT / name for name in REQUIREMENTS_PYPI_SOURCES.values()),
+        *(ROOT / "lintro_build").rglob("*.py"),
+    ]
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    copied = [
+        source
+        for line in dockerfile.splitlines()
+        if line.startswith("COPY ") and "--from" not in line
+        for source in line.split()[1:-1]
+        if source.startswith(("scripts/ci/", "scripts/utils/", "lintro_build"))
+        or "/" not in source
+    ]
+    inputs = [path.relative_to(ROOT).as_posix() for path in generator_inputs]
+
+    assert_that(copied).contains("scripts/utils/utils.sh", "lintro_build/")
+    for path in [*inputs, *copied]:
+        assert_that(guarded(path)).described_as(path).is_true()
+    for path in required:
+        assert_that(guarded(path)).described_as(path).is_true()
+
+
+def _drift(files: dict[str, str], change: str, path: str) -> None:
+    """Make ``path`` differ at HEAD: modified, added or removed.
+
+    Args:
+        files: HEAD's files, path -> blob sha.
+        change: ``modified``, ``added`` or ``removed``.
+        path: The file to change.
+    """
+    if change == "removed":
+        del files[path]
+    else:
+        files[path] = BLOB_B
+
+
+@pytest.mark.parametrize(
+    ("change", "path", "reported"),
+    [
+        # A raised minimum lives in the manifest source alone: the rendered
+        # manifest and _tool_versions.py need not move with it.
+        pytest.param(
+            "modified",
+            "lintro/tools/manifest.src.json",
+            "lintro/tools/manifest.src.json",
+            id="minimum-only",
+        ),
+        pytest.param(
+            "modified",
+            "scripts/ci/generate-tool-versions.py",
+            "scripts/ci/generate-tool-versions.py",
+            id="versions-shim",
+        ),
+        pytest.param(
+            "modified",
+            "scripts/ci/generate-builtin-tool-index.py",
+            "scripts/ci/generate-builtin-tool-index.py",
+            id="builtin-index-shim",
+        ),
+        pytest.param(
+            "modified",
+            "scripts/utils/utils.sh",
+            "scripts/utils/utils.sh",
+            id="install-helpers",
+        ),
+        pytest.param(
+            "modified",
+            "lintro_build/versions/inputs.py",
+            "lintro_build/",
+            id="generator-file-modified",
+        ),
+        pytest.param(
+            "added",
+            "lintro_build/versions/sub/new_source.py",
+            "lintro_build/",
+            id="generator-file-added",
+        ),
+        pytest.param(
+            "removed",
+            "lintro_build/versions/inputs.py",
+            "lintro_build/",
+            id="generator-file-removed",
+        ),
+        pytest.param(
+            "modified",
+            "lintro_build/__init__.py",
+            "lintro_build/",
+            id="build-package-modified",
+        ),
+    ],
+)
+def test_fallback_with_a_drifted_manifest_input_fails_loudly(
+    world: Registry,
+    change: str,
+    path: str,
+    reported: str,
+) -> None:
+    """Drift in a manifest source or a generator refuses the fallback (#3828).
+
+    The verify job regenerates the manifest at the image's build commit, so a
+    change to its source, to the generators or to the install helpers gives
+    the linted commit a tool set the fallback image was not built for, even
+    while ``lintro/_tool_versions.py`` is identical at both commits.
+
+    Args:
+        world: Stubbed registry with ``:main`` and ``:latest``.
+        change: How the file differs at HEAD.
+        path: The file that differs.
+        reported: The guarded path the refusal must name.
+    """
+    _drift(_same_manifest(world), change, path)
+
+    result = world.run(GUARD_PATHS="")
+
+    assert_that(result.returncode).is_equal_to(1)
+    assert_that(result.stderr).contains(
+        f"No image matches {HEAD}",
+        f"differ between the two commits: {reported}\n",
+    )
+    assert_that(world.outputs()).is_empty()
+    assert_that(world.summary()).contains("No image matches", f"`{reported}`")
+
+
+def test_fallback_after_a_docs_only_commit_is_still_allowed(
+    world: Registry,
+) -> None:
+    """A commit that touches no guarded path keeps its fallback image.
+
+    Under the script's full default guard, docs added, changed and removed at
+    HEAD must not cost the night its coverage.
+
+    Args:
+        world: Stubbed registry with ``:main`` and ``:latest``.
+    """
+    files = _same_manifest(world)
+    files["README.md"] = BLOB_A
+    files["docs/guide.md"] = BLOB_B
+    world.blobs[MAIN_BUILD] = {**world.blobs[MAIN_BUILD], "docs/old.md": BLOB_B}  # type: ignore[dict-item]
+
+    result = world.run(GUARD_PATHS="")
+
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    assert_that(result.stderr).is_empty()
+    assert_that(world.outputs()).contains_entry(
+        {"image": f"{REPO}@{MAIN_DIGEST}"},
+        {"source": "fallback"},
+        {"manifest-ref": MAIN_BUILD},
+    )
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        pytest.param("lintro/tools/manifest.src.json", id="manifest-source"),
+        pytest.param("lintro_build/versions/", id="generator-directory"),
+    ],
+)
+def test_fallback_without_a_required_input_at_both_commits_fails_closed(
+    world: Registry,
+    missing: str,
+) -> None:
+    """A required input absent at both commits is not "equal" (#3828).
+
+    A tree with no manifest source, or with no file under the generator
+    directory, is what a wrong or half-readable repository looks like.
+
+    Args:
+        world: Stubbed registry with ``:main`` and ``:latest``.
+        missing: The required path neither commit holds.
+    """
+    files = {
+        path: sha
+        for path, sha in _same_manifest(world).items()
+        if not path.startswith(missing)
+    }
+    world.blobs[HEAD] = dict(files)
+    world.blobs[MAIN_BUILD] = dict(files)
+
+    result = world.run(GUARD_PATHS="")
+
+    assert_that(result.returncode).is_equal_to(1)
+    assert_that(result.stderr).contains(f"{missing} is missing")
     assert_that(world.outputs()).is_empty()
 
 
