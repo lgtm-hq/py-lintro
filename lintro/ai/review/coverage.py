@@ -93,7 +93,8 @@ def review_eligible_paths(
     """Return paths that count toward 100% coverage.
 
     Deletions leave the denominator (their findings resolve as a delete).
-    Path/config/agent-scope skips never make completion impossible.
+    Path/config/agent-scope/generated skips never make completion
+    impossible; a file deferred over the diff ceiling stays eligible.
     Repetitive-diff samples stay eligible so an identical-hash sibling
     can inherit coverage.
 
@@ -119,6 +120,7 @@ def review_eligible_paths(
             FileSkipReason.PATH_FILTER,
             FileSkipReason.CONFIG_EXCLUDED,
             FileSkipReason.AGENT_SCOPE,
+            FileSkipReason.GENERATED,
         }:
             continue
         eligible.append(changed.path)

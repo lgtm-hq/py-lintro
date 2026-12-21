@@ -30,6 +30,7 @@ from lintro.ai.review.agent_prompts import (
     render_agent_prompt_panel,
 )
 from lintro.ai.review.enums.agent_prompt_scope_kind import AgentPromptScopeKind
+from lintro.ai.review.file_selection import describe_generated_skips
 from lintro.ai.review.github_badges import (
     format_badge_tables,
     run_stats_primary_cells,
@@ -473,7 +474,8 @@ def _files_section(*, result: ReviewResult) -> str:
     # a wide PR's reviewed list crowd out the skip lines, and the skips are the
     # half a reader cannot reconstruct from the diff.
     warning = _partial_run_warning(result=result)
-    entries = [*([warning, ""] if warning else [])]
+    generated = describe_generated_skips(skipped=skipped)
+    entries = [line for note in (warning, generated) if note for line in (note, "")]
     entries.extend(
         f"- `{sanitize_comment_text(path, limit=300)}`"
         for path in reviewed[:_MAX_LISTED_FILES]

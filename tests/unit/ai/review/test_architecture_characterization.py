@@ -55,6 +55,7 @@ PREPARATION_PATH = PROJECT_ROOT / "lintro/ai/review/preparation.py"
 _SHARED_PREPARATION_CALLS: frozenset[str] = frozenset(
     {
         "collect_review_context",
+        "scope_review_diff",
         "classify_changed_files",
         "get_all_checklist_items",
         "select_checklist_items",

@@ -527,10 +527,30 @@ class AIConfig(BaseModel):
         default=1_500_000,
         ge=10_000,
         description=(
-            "Hard ceiling on the full unified-diff byte size under "
-            "--transport cli. Diffs above this fail with an actionable "
-            "advisory to use --paths filtering or --transport api instead of "
-            "spawning an unbounded number of CLI chunks."
+            "Ceiling on the reviewed unified-diff byte size under "
+            "--transport cli, measured after generated files and lockfiles "
+            "are left out. A larger diff is reviewed in part: the "
+            "highest-priority files that fit are reviewed and the rest are "
+            "deferred and reported, instead of spawning an unbounded number "
+            "of CLI chunks. See cli_strict_diff_ceiling."
+        ),
+    )
+    cli_strict_diff_ceiling: bool = Field(
+        default=False,
+        description=(
+            "Fail closed: refuse a CLI-transport review whose diff is over "
+            "cli_max_diff_bytes instead of reviewing the highest-priority "
+            "files that fit."
+        ),
+    )
+    review_include_generated: bool = Field(
+        default=False,
+        description=(
+            "Review generated files and lockfiles too. By default lintro "
+            "review leaves out lockfiles, paths the base branch's "
+            ".gitattributes marks linguist-generated, and files with a "
+            "generated-file header, and lists them as skipped. Same as "
+            "--include-generated."
         ),
     )
     cli_max_findings_per_call: int | None = Field(

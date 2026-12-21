@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from lintro.ai.review.enums.coverage_degradation_reason import (
+    CoverageDegradationReason,
+)
 from lintro.ai.review.enums.finding_status import FindingStatus
 from lintro.ai.review.enums.review_verdict import ReviewVerdict
 from lintro.ai.review.github_constants import _SEVERITY_EMOJI
@@ -102,12 +105,26 @@ def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
             + " · ".join(items)
             + "\n>\n> </details>"
         )
+    why = (
+        f"{cap_text} stopped this round after {counts.reviewed} files. The "
+        "check stays ❌ until every file is covered at HEAD; the next round "
+        "resumes with the unreviewed files first."
+    )
+    if not result.metadata.partial and any(
+        item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
+        for item in result.metadata.coverage_degradations
+    ):
+        # Not a cost stop, and a rerun defers the same files (#3785).
+        why = (
+            "The diff is over `ai.cli_max_diff_bytes`, so only the "
+            "highest-priority files that fit were reviewed. The check stays "
+            "❌ until the rest are reviewed: raise `ai.cli_max_diff_bytes` or "
+            "narrow with `ai.exclude_paths`."
+        )
     return (
         "> [!WARNING]\n"
         f"> **Verdict withheld — {awaiting} of {eligible} files not yet "
-        f"reviewed.** {cap_text} stopped this round after {counts.reviewed} "
-        "files. The check stays ❌ until every file is covered at HEAD; "
-        "the next round resumes with the unreviewed files first."
+        f"reviewed.** {why}"
         f"{files_block}\n"
     )
 

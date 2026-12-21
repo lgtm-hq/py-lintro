@@ -882,6 +882,20 @@ def _without_gate(kwargs: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in kwargs.items() if key != "origin_gate"}
 
 
+def _unscoped(*, context: Any, ai_config: Any) -> Any:
+    """Stand in for the diff-scope step on a mocked context (#3785).
+
+    Args:
+        context: The mocked review context.
+        ai_config: The effective AI configuration, unused.
+
+    Returns:
+        The context unchanged.
+    """
+    del ai_config
+    return context
+
+
 def _mock_review_pipeline(
     *,
     mock_collect: MagicMock | None = None,
@@ -1203,6 +1217,8 @@ def test_review_failure_renders_friendly_error_without_traceback() -> None:
             "lintro.cli_utils.commands.review.load_prior_review_state",
             return_value=ReviewState(),
         ),
+        # The mocked context has no real diff to scope (#3785).
+        patch("lintro.ai.review.preparation.scope_review_diff", _unscoped),
     ):
         with patch(
             "lintro.cli_utils.commands.review.get_config",
@@ -2367,6 +2383,7 @@ def test_post_replay_guards_an_unguarded_checkpoint_finding() -> None:
         patches["require_ai"],
         patches["get_config"],
         patches["collect_review_context"],
+        patch("lintro.ai.review.preparation.scope_review_diff", _unscoped),
         patches["classify_changed_files"],
         patches["get_all_checklist_items"],
         patches["select_checklist_items"],

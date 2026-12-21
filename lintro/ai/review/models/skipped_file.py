@@ -21,11 +21,15 @@ class SkippedFile:
         reason: Which selection rule dropped it.
         detail: Optional extra context (for example the file whose diff it
             duplicated). Empty when the reason alone is the whole story.
+        diff_bytes: UTF-8 size of the file's diff section, recorded for the
+            generated and over-budget skips so the summary can total what
+            was left out (#3785). ``0`` when the size was not measured.
     """
 
     path: str
     reason: FileSkipReason
     detail: str = ""
+    diff_bytes: int = 0
 
     @property
     def label(self) -> str:

@@ -81,6 +81,13 @@ class CoverageDegradationReason(StrEnum):
             PR head out in (#2733), so every CLI call went out without tools
             and the agent reviewed from the diff and the context section
             alone. A narrative degradation: every file was still reviewed.
+        DIFF_BUDGET_DEFERRED: The hand-authored diff was over
+            ``ai.cli_max_diff_bytes``, so the run reviewed the
+            highest-priority files that fit and deferred the rest (#3785).
+            A coverage loss: the deferred files stay unreviewed and the
+            verdict is withheld. Recorded once with the synthesis sentinel
+            index; ``paths`` names the deferred files, ``limit`` the ceiling
+            and ``detail`` the per-category byte counts.
     """
 
     OUTPUT_EXHAUSTION_RETRIED = auto()
@@ -94,6 +101,7 @@ class CoverageDegradationReason(StrEnum):
     TURN_LIMIT_REACHED = auto()
     DELEGATED_DIFF_EMBEDDED = auto()
     NO_TREE_FOR_AGENT = auto()
+    DIFF_BUDGET_DEFERRED = auto()
 
 
 #: Degradations of the whole-PR synthesis pass (#2702, #2704).

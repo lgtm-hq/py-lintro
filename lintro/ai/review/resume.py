@@ -118,7 +118,9 @@ def plan_resume(
     diffs = split_unified_diff_by_file(unified_diff=context.unified_diff)
     hashes = hashes_for_diffs(diffs=diffs)
     eligible = review_eligible_paths(
-        changed_files=context.changed_files,
+        # Files deferred over the diff ceiling are out of the diff but still
+        # owed a review, so they stay in the denominator (#3785).
+        changed_files=(*context.changed_files, *context.deferred_files),
         skipped=(*context.skipped_files, *extra_skips),
     )
     coverage = () if prior is None or force_full else prior.coverage

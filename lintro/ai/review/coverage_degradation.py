@@ -180,6 +180,19 @@ def describe_coverage_degradations(*, metadata: ReviewMetadata) -> str:
     total = max(metadata.chunks_total, len(affected))
 
     clauses: list[str] = []
+    deferred = [
+        item
+        for item in degradations
+        if item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
+    ]
+    # Leads the sentence: whole files went unread, the largest loss there is.
+    clauses.extend(
+        f"the diff is over ai.cli_max_diff_bytes ({item.limit or 0:,} bytes), so "
+        f"only the highest-priority files that fit were reviewed ({item.detail}); "
+        "raise ai.cli_max_diff_bytes or narrow with ai.exclude_paths to review "
+        "the rest"
+        for item in deferred
+    )
     # A single-file chunk cannot be split, so it is retried once unchanged and
     # keeps the whole-chunk view a split gives up. Reporting both as splits
     # would claim a loss of context the unchanged retry never took.
@@ -272,6 +285,7 @@ def describe_coverage_degradations(*, metadata: ReviewMetadata) -> str:
         CoverageDegradationReason.DIFF_TRUNCATED,
         CoverageDegradationReason.SPLIT_HALF_FAILED,
         CoverageDegradationReason.TURN_LIMIT_REACHED,
+        CoverageDegradationReason.DIFF_BUDGET_DEFERRED,
         *_DEPTH_PASS_CLAUSES,
     }
     other = sorted(
@@ -290,7 +304,7 @@ def describe_coverage_degradations(*, metadata: ReviewMetadata) -> str:
     # split chunk lost a half (its files went unreviewed).
     coverage = (
         ""
-        if metadata.partial or lost_half or turn_limited or not_redone
+        if metadata.partial or lost_half or turn_limited or not_redone or deferred
         else "Every chunk was reviewed, but "
     )
     # A split chunk lost its whole-chunk view; a run degraded solely by an

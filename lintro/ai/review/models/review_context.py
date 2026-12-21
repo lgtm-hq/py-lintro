@@ -10,6 +10,7 @@ from lintro.ai.review.enums.review_checkout import ReviewCheckout
 if TYPE_CHECKING:
     from lintro.ai.review.pr_head import PrHeadWorktree
 from lintro.ai.review.models.changed_file import ChangedFile
+from lintro.ai.review.models.coverage_degradation import CoverageDegradation
 from lintro.ai.review.models.pr_metadata import PRMetadata
 from lintro.ai.review.models.skipped_file import SkippedFile
 
@@ -42,6 +43,12 @@ class ReviewContext:
         agent_config_changes: Agent configuration files the pull request
             adds or changes (#3759), captured from its full file list
             before any path filter. Empty off ``--pr``.
+        deferred_files: Hand-authored changed files left out because the
+            diff was over ``ai.cli_max_diff_bytes`` (#3785). They are out of
+            ``changed_files`` and the diff but stay review-eligible, so the
+            round's coverage is incomplete until they are reviewed.
+        scope_degradations: Coverage degradations the diff-scope step
+            recorded for this run (the deferral above).
     """
 
     base_ref: str
@@ -56,3 +63,5 @@ class ReviewContext:
     checkout: ReviewCheckout = ReviewCheckout.UNKNOWN
     diff_source: str = "git"
     agent_config_changes: tuple[str, ...] = ()
+    deferred_files: tuple[ChangedFile, ...] = ()
+    scope_degradations: tuple[CoverageDegradation, ...] = ()

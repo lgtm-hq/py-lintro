@@ -95,6 +95,11 @@ def assert_cli_diff_within_ceiling(
 ) -> None:
     """Refuse a CLI review when the full diff exceeds the hard byte ceiling.
 
+    Preparation fits the diff to the ceiling first
+    (:func:`~lintro.ai.review.diff_scope.scope_review_diff`, #3785), so a
+    prepared review never trips this. It stays as the backstop for a caller
+    that hands the orchestrator a context it did not scope.
+
     Args:
         context: Collected review context whose unified diff is measured.
         cli_max_diff_bytes: Absolute UTF-8 byte ceiling from AI config.

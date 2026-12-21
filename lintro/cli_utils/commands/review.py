@@ -162,6 +162,8 @@ class ReviewCommandOptions:
         allow_unisolated_cli: Whether ``--allow-unisolated-cli`` was passed
             (#3759). Deliberately not a config key: a pull request can change
             the config, never the command line.
+        include_generated: Whether ``--include-generated`` was passed
+            (#3785): review generated files and lockfiles too.
         depth: ``--depth`` value, or None for ``review.depth``.
         strictness: ``--strictness`` value, or None for ``review.strictness``.
         semantic_chunks: Whether ``--semantic-chunks`` was passed.
@@ -196,6 +198,7 @@ class ReviewCommandOptions:
     repo: str | None = None
     expect_head_sha: str | None = None
     allow_unisolated_cli: bool = False
+    include_generated: bool = False
     depth: int | None = None
     strictness: str | None = None
     semantic_chunks: bool = False
@@ -571,6 +574,15 @@ def _advisory_provider_error(
         "configuration (hooks, rules, skills) cannot be kept from it -- a head "
         "that could not be masked, or a fork PR on the Cursor CLI. "
         "Command line only."
+    ),
+)
+@click.option(
+    "--include-generated",
+    is_flag=True,
+    help=(
+        "Review generated files and lockfiles too. By default they are left "
+        "out of the review and of the ai.cli_max_diff_bytes measurement, and "
+        "listed as skipped. Same as ai.review_include_generated."
     ),
 )
 @click.option(
@@ -1191,6 +1203,14 @@ def _prepare(
         custom_agent_mode=lintro_config.review.custom_agents,
         allow_unisolated_cli=options.allow_unisolated_cli,
     )
+    if options.include_generated:
+        # The flag is ai.review_include_generated for this invocation (#3785).
+        resolved_ai = replace(
+            resolved_ai,
+            config=resolved_ai.config.model_copy(
+                update={"review_include_generated": True},
+            ),
+        )
     try:
         prepared = prepare_review(request, resolved=resolved_ai)
     except ReviewContextError as exc:
