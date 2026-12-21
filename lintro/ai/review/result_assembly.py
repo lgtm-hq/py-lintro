@@ -32,6 +32,7 @@ from lintro.ai.review.enums.degradation_step import DegradationStep
 from lintro.ai.review.enums.file_review_need import FileReviewNeed
 from lintro.ai.review.enums.finding_origin import FindingOrigin
 from lintro.ai.review.file_selection import (
+    DEFERRED_AWAITING_REASON,
     agent_scope_skips,
     resolve_file_selection,
 )
@@ -290,6 +291,7 @@ def assemble_review_result(
             *question_pass_degradations(questions=outcome.questions),
             *verification_degradations(summary=outcome.verification),
             *no_tree_degradations(plan=plan, ai_config=options.ai_config),
+            *context.scope_degradations,
             *(
                 CoverageDegradation(
                     reason=CoverageDegradationReason.DIFF_TRUNCATED,
@@ -399,10 +401,11 @@ def assemble_review_result(
     # Built once: the membership test below runs per classified file, and a
     # large diff would otherwise rebuild the same set for every one of them.
     awaiting = set(awaiting_paths)
+    deferred = {file.path for file in context.deferred_files}
     awaiting_reasons = tuple(
-        (item.path, item.flag_reason)
+        (item.path, item.flag_reason or DEFERRED_AWAITING_REASON)
         for item in plan.resume.classified
-        if item.path in awaiting and item.flag_reason
+        if item.path in awaiting and (item.flag_reason or item.path in deferred)
     )
     # The validation span (context-finding rejection, coverage and resume
     # bookkeeping, flag reconciliation) and the run total are closed here so

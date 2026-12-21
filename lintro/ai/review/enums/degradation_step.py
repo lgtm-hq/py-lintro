@@ -25,8 +25,8 @@ class DegradationStep(StrEnum):
         QUESTION_PASS: The once-per-run per-PR question pass.
         SYNTHESIS: The whole-PR synthesis pass.
         VERIFICATION: The verification pass.
-        RUN: A fact about the whole run's setup (no tree for the agent),
-            recomputed by every round.
+        RUN: A fact about the whole run's setup (no tree for the agent, files
+            deferred over the diff ceiling), recomputed by every round.
     """
 
     CHUNK = auto()
@@ -53,6 +53,7 @@ _STEP_BY_REASON: dict[CoverageDegradationReason, DegradationStep] = {
     CoverageDegradationReason.SYNTHESIS_FAILED: DegradationStep.SYNTHESIS,
     CoverageDegradationReason.VERIFICATION_FAILED: DegradationStep.VERIFICATION,
     CoverageDegradationReason.NO_TREE_FOR_AGENT: DegradationStep.RUN,
+    CoverageDegradationReason.DIFF_BUDGET_DEFERRED: DegradationStep.RUN,
 }
 
 

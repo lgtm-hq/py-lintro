@@ -90,7 +90,9 @@ def _double_star_segments_match(*, path: str, pattern: str) -> bool:
         pattern_part = pattern_parts[pattern_index]
         if pattern_part == "**":
             if pattern_index == len(pattern_parts) - 1:
-                return True
+                # A trailing ``**`` is what lies below: ``gen/**`` needs a
+                # descendant and never matches a file named ``gen``.
+                return path_index < len(path_parts)
             for skip in range(len(path_parts) - path_index + 1):
                 if match_at(
                     path_index=path_index + skip,

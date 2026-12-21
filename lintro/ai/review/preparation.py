@@ -43,6 +43,7 @@ from lintro.ai.review.cli_isolation import (
     assess_pr_head,
     require_isolable_origin,
 )
+from lintro.ai.review.diff_scope import scope_review_diff
 from lintro.ai.review.enums.custom_agent_mode import CustomAgentMode
 from lintro.ai.review.enums.review_strictness import ReviewStrictness
 from lintro.ai.review.exceptions import known_review_head
@@ -363,6 +364,7 @@ def _prepare_from_context(
         ai_config=ai_config,
         allow_unisolated_cli=request.allow_unisolated_cli,
     )
+    context = scope_review_diff(context=context, ai_config=ai_config)  # #3785
     review_config = request.lintro_config.review
     classifications = classify_changed_files(context.changed_files)
     selected_items = select_checklist_items(

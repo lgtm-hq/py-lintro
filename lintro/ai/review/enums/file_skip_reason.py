@@ -20,6 +20,8 @@ class FileSkipReason(StrEnum):
     CONFIG_EXCLUDED = auto()
     REPETITIVE_DIFF = auto()
     AGENT_SCOPE = auto()
+    GENERATED = auto()
+    DIFF_BUDGET = auto()
 
 
 #: Human-readable phrase rendered after a skipped file's path.
@@ -31,6 +33,12 @@ FILE_SKIP_REASON_LABELS: dict[FileSkipReason, str] = {
     ),
     FileSkipReason.AGENT_SCOPE: (
         "matched no enabled review agent's globs (review.custom_agents: only)"
+    ),
+    FileSkipReason.GENERATED: (
+        "generated file or lockfile, excluded by default (--include-generated)"
+    ),
+    FileSkipReason.DIFF_BUDGET: (
+        "deferred, not reviewed: the diff is over ai.cli_max_diff_bytes"
     ),
 }
 

@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from lintro.ai.review.enums.coverage_degradation_reason import (
+    CoverageDegradationReason,
+)
 from lintro.ai.review.enums.finding_status import FindingStatus
 from lintro.ai.review.enums.review_verdict import ReviewVerdict
 from lintro.ai.review.github_constants import _SEVERITY_EMOJI
@@ -25,6 +28,7 @@ from lintro.ai.review.models.inline_post_failure import InlinePostFailure
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.patch_validation import describe_suggestion_drops
+from lintro.ai.review.pr_budget import PR_BUDGET_REASON_PREFIX
 from lintro.ai.review.sticky.constants import (
     VERDICT_EMOJI,
 )
@@ -65,6 +69,40 @@ def _header(
     return f"## 🔎 Lintro Review — {emoji} {label}{suffix}"
 
 
+def _pr_budget_stop(*, result: ReviewResult, reviewed: int, deferred: bool) -> str:
+    """Say what completes a round the PR's review budget stopped (#3785).
+
+    The budget counts every round of the pull request, so a later round
+    stops where this one did. Promising a resume would contradict the CI
+    check, which asks for a larger budget.
+
+    Args:
+        result: Current review result, stopped by the PR budget.
+        reviewed: Files reviewed before the stop.
+        deferred: Whether files were also deferred over the diff ceiling.
+
+    Returns:
+        The banner's explanation: raise the budget, and for deferred files
+        change the ceiling as well, since no budget reaches them.
+    """
+    budget = result.metadata.pr_budget_usd
+    amount = f" (`${budget:.2f}`)" if budget is not None else ""
+    why = (
+        f"The PR review budget{amount} stopped this round after {reviewed} "
+        "files. The check stays ❌ until every file is covered at HEAD. "
+        "Later rounds stop at the same budget: raise "
+        "`ai.review_pr_budget_usd` (`LINTRO_AI_REVIEW_PR_BUDGET_USD`) to "
+        "review the "
+    )
+    if not deferred:
+        return f"{why}rest."
+    return (
+        f"{why}files that fit `ai.cli_max_diff_bytes`. The files deferred "
+        "over it stay deferred whatever the budget: raise "
+        "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`."
+    )
+
+
 def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
     """Render the Variant B withheld-verdict callout.
 
@@ -102,12 +140,45 @@ def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
             + " · ".join(items)
             + "\n>\n> </details>"
         )
+    why = (
+        f"{cap_text} stopped this round after {counts.reviewed} files. The "
+        "check stays ❌ until every file is covered at HEAD; the next round "
+        "resumes with the unreviewed files first."
+    )
+    deferred = any(
+        item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
+        for item in result.metadata.coverage_degradations
+    )
+    if result.metadata.stopped_reason.startswith(PR_BUDGET_REASON_PREFIX):
+        # Before the round-cap wording: this budget outlasts the round.
+        why = _pr_budget_stop(
+            result=result,
+            reviewed=counts.reviewed,
+            deferred=deferred,
+        )
+    elif deferred and result.metadata.partial:
+        # Both: the stop resumes, but only for the files within the
+        # ceiling. The deferred ones need the ceiling changed (#3785).
+        why = (
+            f"{cap_text} stopped this round after {counts.reviewed} files, "
+            "and the diff is over `ai.cli_max_diff_bytes`. The check stays "
+            "❌ until every file is covered at HEAD; the next round resumes "
+            "with the unreviewed files that fit `ai.cli_max_diff_bytes`. The "
+            "files deferred over it stay deferred: raise "
+            "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`."
+        )
+    elif deferred:
+        # Not a cost stop, and a rerun defers the same files (#3785).
+        why = (
+            "The diff is over `ai.cli_max_diff_bytes`, so only the "
+            "highest-priority files that fit were reviewed. The check stays "
+            "❌ until the rest are reviewed: raise `ai.cli_max_diff_bytes` or "
+            "narrow with `ai.exclude_paths`."
+        )
     return (
         "> [!WARNING]\n"
         f"> **Verdict withheld — {awaiting} of {eligible} files not yet "
-        f"reviewed.** {cap_text} stopped this round after {counts.reviewed} "
-        "files. The check stays ❌ until every file is covered at HEAD; "
-        "the next round resumes with the unreviewed files first."
+        f"reviewed.** {why}"
         f"{files_block}\n"
     )
 

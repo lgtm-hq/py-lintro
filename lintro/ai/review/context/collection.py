@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
@@ -734,7 +734,7 @@ def _filter_context_by_paths(
             prefixes=normalized_paths,
         )
     ]
-    return _restrict_context(
+    return restrict_context(
         context=context,
         retained=retained,
         reason=FileSkipReason.PATH_FILTER,
@@ -776,18 +776,19 @@ def _filter_context_by_excludes(
     ]
     if len(retained) == len(context.changed_files):
         return context
-    return _restrict_context(
+    return restrict_context(
         context=context,
         retained=retained,
         reason=FileSkipReason.CONFIG_EXCLUDED,
     )
 
 
-def _restrict_context(
+def restrict_context(
     *,
     context: ReviewContext,
     retained: list[ChangedFile],
     reason: FileSkipReason,
+    records: Mapping[str, SkippedFile] | None = None,
 ) -> ReviewContext:
     """Rebuild a context around a retained subset of its changed files.
 
@@ -795,6 +796,8 @@ def _restrict_context(
         context: Source review context.
         retained: Changed files the caller decided to keep.
         reason: Why the dropped files were dropped, recorded per file.
+        records: Skip records to use for dropped paths in place of the bare
+            reason, for a caller that knows more (size, category; #3785).
 
     Returns:
         A context whose diff, post-image files and changed-file list cover only
@@ -824,7 +827,8 @@ def _restrict_context(
     skipped = [
         *context.skipped_files,
         *(
-            SkippedFile(path=changed_file.path, reason=reason)
+            (records or {}).get(changed_file.path)
+            or SkippedFile(path=changed_file.path, reason=reason)
             for changed_file in context.changed_files
             if changed_file.path not in retained_paths
         ),

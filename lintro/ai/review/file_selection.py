@@ -24,7 +24,43 @@ from lintro.ai.review.models.skipped_file import SkippedFile
 if TYPE_CHECKING:
     from lintro.ai.review.custom_agents import CustomAgentSelection
 
-__all__ = ["FileSelection", "agent_scope_skips", "resolve_file_selection"]
+__all__ = [
+    "DEFERRED_AWAITING_REASON",
+    "DIFF_BUDGET_GUIDANCE",
+    "FileSelection",
+    "agent_scope_skips",
+    "describe_generated_skips",
+    "resolve_file_selection",
+]
+
+#: Why a file deferred over the diff ceiling is still awaiting review (#3785).
+DEFERRED_AWAITING_REASON = "deferred: the diff is over ai.cli_max_diff_bytes"
+#: What to change so deferred files get reviewed. One wording on the sticky
+#: comment, the coverage note, the command line and the CI classifier, which
+#: mirrors it (``scripts/ci/classify_review_outcome.py``). A rerun alone does
+#: not help: it fits the same diff to the same ceiling.
+DIFF_BUDGET_GUIDANCE = "raise ai.cli_max_diff_bytes or narrow with ai.exclude_paths"
+
+
+def describe_generated_skips(*, skipped: Sequence[SkippedFile]) -> str:
+    """Total the generated files and lockfiles a review left out (#3785).
+
+    Args:
+        skipped: The round's skipped files.
+
+    Returns:
+        One sentence with the file count, the diff bytes and the override,
+        or an empty string when nothing was left out as generated.
+    """
+    generated = [entry for entry in skipped if entry.reason is FileSkipReason.GENERATED]
+    if not generated:
+        return ""
+    total = sum(entry.diff_bytes for entry in generated)
+    return (
+        f"Generated files and lockfiles not reviewed: {len(generated)} "
+        f"({total:,} bytes of diff). Pass --include-generated or set "
+        "ai.review_include_generated to review them."
+    )
 
 
 @dataclass(frozen=True, slots=True)

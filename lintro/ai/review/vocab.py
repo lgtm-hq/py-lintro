@@ -14,6 +14,8 @@ consumer picks it up is decided by which set it is added to.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 #: Manifests and lockfiles recognised by every consumer of this vocabulary.
 #:
 #: These are the JavaScript package manifests and lockfiles that both define a
@@ -50,3 +52,39 @@ DEPENDENCY_MANIFEST_EXTRA_NAMES: frozenset[str] = frozenset(
         "uv.lock",
     },
 )
+
+#: Dependency lockfiles the review leaves out by default (#3785, #3288).
+#:
+#: A lockfile is a regenerated artefact: its diff is large, says nothing a
+#: reviewer can act on, and used to push a small change over the CLI diff
+#: ceiling. Manifests (``pyproject.toml``, ``package.json``) carry intent and
+#: stay in scope. Names are lowercase; :func:`is_lockfile_path` folds case.
+LOCKFILE_NAMES: frozenset[str] = frozenset(
+    {
+        "bun.lock",
+        "bun.lockb",
+        "cargo.lock",
+        "composer.lock",
+        "gemfile.lock",
+        "go.sum",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pipfile.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "yarn.lock",
+    },
+)
+
+
+def is_lockfile_path(path: str) -> bool:
+    """Tell whether a path names a dependency lockfile.
+
+    Args:
+        path: Repository-relative path.
+
+    Returns:
+        True when the file name is a known lockfile.
+    """
+    return PurePosixPath(path.replace("\\", "/")).name.lower() in LOCKFILE_NAMES

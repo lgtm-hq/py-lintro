@@ -22,6 +22,7 @@ from lintro.ai.review.coverage_degradation import (
     format_narrative_note,
 )
 from lintro.ai.review.enums.checklist_display import ChecklistDisplay
+from lintro.ai.review.file_selection import describe_generated_skips
 from lintro.ai.review.models.review_finding import ReviewFinding
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.patch_validation import describe_suggestion_drops
@@ -115,6 +116,11 @@ def render_review_terminal(
             f"[bold yellow]⚠ {COVERAGE_LIMITED_HEADLINE}[/bold yellow]",
         )
         output.print(f"[yellow]{coverage_note}[/yellow]")
+
+    generated_note = describe_generated_skips(skipped=metadata.skipped_files)
+    if generated_note:
+        # What was left out by default is said, with its size (#3785).
+        output.print(f"[dim]{generated_note}[/dim]")
 
     synthesis_note = format_synthesis_note(metadata=metadata)
     if synthesis_note:

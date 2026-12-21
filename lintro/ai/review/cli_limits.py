@@ -24,6 +24,7 @@ from lintro.ai.exceptions import (
 from lintro.ai.output_exhaustion import is_output_exhaustion_error
 from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorCode
 from lintro.ai.review.exceptions import ReviewContextError
+from lintro.ai.text_bytes import transport_byte_length
 from lintro.ai.token_budget import estimate_tokens
 
 if TYPE_CHECKING:
@@ -58,7 +59,9 @@ class DiffSize:
 
     Attributes:
         lines: Newline count (plus one when the text has no trailing newline).
-        bytes: UTF-8 byte length.
+        bytes: Byte length as the CLI transport sends the text
+            (:func:`~lintro.ai.text_bytes.transport_byte_length`), the same
+            measure :mod:`~lintro.ai.review.diff_scope` fits to the ceiling.
         tokens: Estimated tokens via the shared 4-chars-per-token heuristic.
     """
 
@@ -83,7 +86,7 @@ def measure_diff_size(*, unified_diff: str) -> DiffSize:
         lines += 1
     return DiffSize(
         lines=lines,
-        bytes=len(unified_diff.encode("utf-8")),
+        bytes=transport_byte_length(unified_diff),
         tokens=estimate_tokens(unified_diff),
     )
 
@@ -94,6 +97,11 @@ def assert_cli_diff_within_ceiling(
     cli_max_diff_bytes: int,
 ) -> None:
     """Refuse a CLI review when the full diff exceeds the hard byte ceiling.
+
+    Preparation fits the diff to the ceiling first
+    (:func:`~lintro.ai.review.diff_scope.scope_review_diff`, #3785), so a
+    prepared review never trips this. It stays as the backstop for a caller
+    that hands the orchestrator a context it did not scope.
 
     Args:
         context: Collected review context whose unified diff is measured.
