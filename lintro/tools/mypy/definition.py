@@ -136,6 +136,8 @@ class MypyPlugin(BaseToolPlugin):
     # Internal state for config
     _config_data: dict[str, Any] | None = None
     _config_path: Path | None = None
+    # Options given to the ``check`` in progress, ``None`` outside one
+    _run_options: Mapping[str, object] | None = None
 
     @property
     def definition(self) -> ToolDefinition:
@@ -309,10 +311,9 @@ class MypyPlugin(BaseToolPlugin):
             cmd.extend(
                 ["--config-file", option_path_value(str(self.options["config_file"]))],
             )
-        if self.options.get("cache_dir"):
-            cmd.extend(
-                ["--cache-dir", option_path_value(str(self.options["cache_dir"]))],
-            )
+        cache_dir = self._cache_dir_option()
+        if cache_dir:
+            cmd.extend(["--cache-dir", option_path_value(cache_dir)])
 
         # Add raw regex excludes first (from config, preserves fidelity)
         if exclude_regexes:
@@ -365,6 +366,20 @@ class MypyPlugin(BaseToolPlugin):
 
         return effective_excludes
 
+    def _cache_dir_option(self) -> str | None:
+        """Read the ``cache_dir`` option the run in progress uses.
+
+        A value given to ``check`` for one run wins over the configured
+        option, as it does for every other option of the run. Routing, the
+        reported cache state and ``--cache-dir`` all read it here, so the
+        three never disagree about where mypy's cache is.
+
+        Returns:
+            The directory, or ``None`` when the option names none.
+        """
+        value = {**self.options, **(self._run_options or {})}.get("cache_dir")
+        return str(value) if value else None
+
     def _cache_state(self, cwd: str) -> CacheState:
         """Report whether mypy's incremental cache was populated before the run.
 
@@ -386,16 +401,17 @@ class MypyPlugin(BaseToolPlugin):
             The state of the configured or routed cache directory, or
             ``UNKNOWN``.
         """
-        cache_dir = self.options.get("cache_dir")
+        cache_dir = self._cache_dir_option()
         if not cache_dir:
             return super()._cache_state(cwd)
-        return cache_state_for_dir(Path.cwd() / option_path_value(str(cache_dir)))
+        return cache_state_for_dir(Path.cwd() / option_path_value(cache_dir))
 
     def _native_cache(self, prepared: PreparedExecution) -> NativeCache | None:
         """Describe mypy's incremental cache for the unified cache root.
 
         ``MYPY_CACHE_DIR`` and the ``cache_dir`` option are the user's own
-        setting and are settled first, before any config file is opened.
+        setting and are settled first, before any config file is opened. The
+        option counts whether it was configured or given to this ``check``.
 
         ``MYPY_CACHE_DIR`` overrides mypy's config file, so a ``cache_dir``
         in the one config mypy reads counts as the user's own setting too.
@@ -411,7 +427,7 @@ class MypyPlugin(BaseToolPlugin):
             ``None`` when that file cannot be read: the cache then stays
             where mypy puts it.
         """
-        if MYPY_CACHE_ENV in os.environ or self.options.get("cache_dir"):
+        if MYPY_CACHE_ENV in os.environ or self._cache_dir_option():
             return NativeCache(
                 env_var=MYPY_CACHE_ENV,
                 overridden=True,
@@ -453,6 +469,24 @@ class MypyPlugin(BaseToolPlugin):
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Mypy.
+
+        Args:
+            paths: List of file or directory paths to check.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with check results.
+        """
+        # Kept for the length of the run: the cache hooks and the command
+        # builder are reached without the options this call was given.
+        self._run_options = dict(options)
+        try:
+            return self._check(paths, options)
+        finally:
+            self._run_options = None
+
+    def _check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Run the check :meth:`check` was asked for.
 
         Args:
             paths: List of file or directory paths to check.

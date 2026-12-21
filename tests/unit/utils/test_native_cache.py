@@ -28,7 +28,6 @@ from lintro.utils.native_cache import (
     native_config_files,
     resolve_cache_root,
     route_native_cache,
-    user_config_files,
 )
 
 _NATIVE = NativeCache(env_var="FAKE_CACHE_DIR")
@@ -364,33 +363,6 @@ def test_config_files_are_listed_nearest_first(tmp_path: Path) -> None:
     assert_that([path.name for path in found[:2]]).is_equal_to(
         ["ruff.toml", "pyproject.toml"],
     )
-
-
-def test_user_config_files_are_found_in_the_per_user_directories(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A tool's per-user config is found under XDG and the home directory.
-
-    Args:
-        tmp_path: Temporary directory.
-        monkeypatch: Pytest monkeypatch fixture.
-    """
-    home, xdg = tmp_path / "home", tmp_path / "xdg"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    monkeypatch.delenv("APPDATA", raising=False)
-    expected = [xdg / "ruff" / "ruff.toml", home / ".config" / "ruff" / "ruff.toml"]
-    for path in expected:
-        path.parent.mkdir(parents=True)
-        path.write_text("", encoding="utf-8")
-    (xdg / "other").mkdir()
-    (xdg / "other" / "ruff.toml").write_text("", encoding="utf-8")
-
-    found = user_config_files("ruff", ["ruff.toml", ".ruff.toml"])
-
-    assert_that(list(found)).is_equal_to(expected)
 
 
 def test_pyproject_contributes_only_the_tools_own_table(tmp_path: Path) -> None:

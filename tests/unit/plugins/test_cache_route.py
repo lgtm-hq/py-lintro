@@ -345,6 +345,65 @@ def test_mypy_cache_dir_option_is_respected(
     assert_that(plugin._build_command(files=["a.py"])).contains("--cache-dir")
 
 
+def test_mypy_cache_dir_given_to_check_is_respected(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``cache_dir`` passed to ``check`` wins like the configured option.
+
+    Routing, the reported state and ``--cache-dir`` all follow the value of
+    the run. No config is looked for: the user's own location already wins.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project / "own").mkdir()
+    (project / "own" / "entry").write_text("x", encoding="utf-8")
+    looked: list[Path] = []
+    monkeypatch.setattr(
+        "lintro.tools.mypy.definition.find_mypy_config",
+        looked.append,
+    )
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch)
+    plugin = MypyPlugin()
+
+    plugin.check(["a.py"], {"cache_dir": "own"})
+
+    assert_that(spawns).is_length(1)
+    argv = spawns[0].argv
+    assert_that(argv[argv.index("--cache-dir") + 1]).is_equal_to("own")
+    assert_that(spawns[0].env).is_none()
+    assert_that(looked).is_empty()
+    assert_that(plugin.cache_route).is_none()
+    assert_that((project.parent / "cache").exists()).is_false()
+    assert_that(_observed_cache_state(plugin)).is_equal_to(str(CacheState.WARM))
+
+
+def test_mypy_cache_dir_given_to_check_does_not_outlive_the_run(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next ``check`` without the option is routed again.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch)
+    plugin = MypyPlugin()
+    plugin.check(["a.py"], {"cache_dir": "own"})
+
+    plugin.check(["a.py"], {})
+
+    route = plugin.cache_route
+    assert route is not None
+    assert_that(spawns[1].argv).does_not_contain("--cache-dir")
+    assert_that(spawns[1].env).is_equal_to({"MYPY_CACHE_DIR": str(route.path)})
+
+
 @pytest.mark.parametrize(
     ("name", "content"),
     [
@@ -491,7 +550,9 @@ def test_ruff_config_outside_the_project_is_respected(
         monkeypatch: Pytest monkeypatch fixture.
         location: Config file, relative to the directory above the project.
     """
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+    if location.startswith("xdg/"):
+        # With the variable set Ruff no longer looks under ``~/.config``.
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
     config = project.parent / location
     config.parent.mkdir(parents=True, exist_ok=True)
     table = "[tool.ruff]\n" if config.name == "pyproject.toml" else ""
@@ -954,6 +1015,64 @@ def test_ruff_user_config_a_project_config_shadows_does_not_stop_routing(
     )
 
 
+@pytest.mark.parametrize("action", ["check", "fix"])
+@pytest.mark.parametrize(
+    ("loser", "content"),
+    [
+        ("home/.config/ruff/ruff.toml", 'cache-dir = "shadowed-cache"\n'),
+        ("home/.config/ruff/ruff.toml", "line-length = 120\n"),
+        ("home/.config/ruff/pyproject.toml", '[tool.ruff]\ncache-dir = "shadowed"\n'),
+        ("xdg/ruff/ruff.toml", 'cache-dir = "other-directory"\n'),
+    ],
+    ids=["cache-dir", "rule-edit", "pyproject", "other-directory"],
+)
+def test_ruff_user_config_ruff_passes_over_changes_nothing(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    loser: str,
+    content: str,
+) -> None:
+    """Only the one per-user config Ruff reads counts for the route and the key.
+
+    ``~/.config/ruff/.ruff.toml`` is the file Ruff reads here: no project
+    config applies and ``XDG_CONFIG_HOME`` is unset. A file next to it under
+    a later name, or one in a directory Ruff does not look in, is never
+    opened by Ruff, whatever it says.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+        action: Lintro action under test.
+        loser: The file Ruff passes over, relative to the directory above
+            the project.
+        content: Text of that file.
+    """
+    winner = project.parent / "home" / ".config" / "ruff" / ".ruff.toml"
+    winner.parent.mkdir(parents=True)
+    winner.write_text("line-length = 100\n", encoding="utf-8")
+    _skip_version_probe(monkeypatch)
+    spawns = _record_spawns(monkeypatch)
+    paths = [str(project / "a.py")]
+    before = RuffPlugin()
+    _ruff_action(before, action, paths)
+    passed_over = project.parent / loser
+    passed_over.parent.mkdir(parents=True, exist_ok=True)
+    passed_over.write_text(content, encoding="utf-8")
+    del spawns[:]
+    after = RuffPlugin()
+
+    _ruff_action(after, action, paths)
+
+    assert before.cache_route is not None
+    assert after.cache_route is not None
+    assert_that(after.cache_route.path).is_equal_to(before.cache_route.path)
+    assert_that(_ruff_subcommands(spawns)).is_equal_to({"check", "format"})
+    assert_that([spawn.env for spawn in spawns]).contains_only(
+        {"RUFF_CACHE_DIR": str(after.cache_route.path)},
+    )
+
+
 def _ruff_route_for(
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1038,6 +1157,57 @@ def test_ruff_requires_python_is_ignored_under_an_explicit_target(
     after = _ruff_route_for(project, monkeypatch, new)
 
     assert_that(after).is_equal_to(before)
+
+
+def test_ruff_requires_python_wins_over_a_user_target_version(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A per-user ``target-version`` does not hide the project's constraint.
+
+    The project has no Ruff config, so Ruff reads the per-user one, and its
+    target still comes from the project's ``requires-python``.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    user = project.parent / "home" / ".config" / "ruff" / "ruff.toml"
+    user.parent.mkdir(parents=True)
+    user.write_text('target-version = "py39"\n', encoding="utf-8")
+    plain = '[project]\nname = "demo"\nversion = "1"\nrequires-python = "{requires}"\n'
+
+    before = _ruff_route_for(project, monkeypatch, plain.format(requires=">=3.9"))
+    after = _ruff_route_for(project, monkeypatch, plain.format(requires=">=3.12"))
+
+    assert_that(after).is_not_equal_to(before)
+
+
+def test_ruff_requires_python_wins_over_an_inherited_target_version(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``pyproject.toml`` infers its own target before it is merged.
+
+    The ``target-version`` of the config it extends applies only where the
+    ``pyproject.toml`` has no ``requires-python`` of its own.
+
+    Args:
+        project: Project directory with the cache root on.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (project.parent / "base.toml").write_text(
+        'target-version = "py311"\n',
+        encoding="utf-8",
+    )
+    extend = 'extend = "../base.toml"\n'
+    old = _RUFF_PROJECT.format(version="1", requires=">=3.9", target=extend)
+    new = _RUFF_PROJECT.format(version="1", requires=">=3.12", target=extend)
+
+    before = _ruff_route_for(project, monkeypatch, old)
+    after = _ruff_route_for(project, monkeypatch, new)
+
+    assert_that(after).is_not_equal_to(before)
 
 
 # -- pylint: the rcfile of the run ---------------------------------------------

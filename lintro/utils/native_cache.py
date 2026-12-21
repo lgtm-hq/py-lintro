@@ -206,32 +206,6 @@ def native_config_files(start: Path, names: Sequence[str]) -> tuple[Path, ...]:
     )
 
 
-def user_config_files(tool: str, names: Sequence[str]) -> tuple[Path, ...]:
-    """Find a tool's config files in the per-user config directories.
-
-    Args:
-        tool: Directory name the tool uses there.
-        names: Config file names the tool reads.
-
-    Returns:
-        Every match under ``$XDG_CONFIG_HOME``, ``~/.config``, the macOS
-        application support directory and ``%APPDATA%``.
-    """
-    homes = (
-        os.environ.get("XDG_CONFIG_HOME"),
-        "~/.config",
-        "~/Library/Application Support",
-        os.environ.get("APPDATA"),
-    )
-    return tuple(
-        candidate
-        for home in homes
-        if home
-        for name in names
-        if (candidate := Path(os.path.expanduser(home)) / tool / name).is_file()
-    )
-
-
 def config_table(path: Path, tool: str) -> dict[str, object]:
     """Read the table of a TOML config file that belongs to one tool.
 

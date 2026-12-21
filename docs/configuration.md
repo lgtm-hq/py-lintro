@@ -1264,8 +1264,11 @@ The fingerprint is the first 16 hex characters of a SHA-256 over:
   `[tool.<name>]` table, so an unrelated edit, such as a new `[project].version`, keeps
   the cache. Run options such as `timeout`, and the scope lintro hands the tool
   (`--diff`, `--incremental`, excludes), are not part of it;
-- for Ruff, the `[project].requires-python` it infers its target version from. That
-  value counts only while no Ruff config names a `target-version`.
+- for Ruff, the `[project].requires-python` it infers its target version from. Ruff
+  settles this per config file: a `pyproject.toml` with no `target-version` of its own
+  uses its own `requires-python`, even when it extends a config that names one. A
+  per-user `target-version` never hides the `requires-python` of the project Ruff runs
+  in.
 
 A run that differs in any of these gets a new, empty directory. The old one stays where
 it is and that configuration never reads it again. Lintro does not prune the root.
@@ -1297,8 +1300,11 @@ fingerprint hashes:
   `pyproject.toml` with a `[tool.ruff]` table at or above each file it is handed, which
   can sit below the directory Ruff runs in. Lintro resolves that config for every file,
   follows `extend` from each one, and leaves Ruff alone when any of them names a
-  `cache-dir`. The per-user `ruff/` config counts only for a file no project config
-  covers, which is when Ruff reads it.
+  `cache-dir`. The per-user config counts only for a file no project config covers,
+  which is when Ruff reads it. It is one file: the first of `.ruff.toml`, `ruff.toml`
+  and `pyproject.toml` in `ruff/` under `$XDG_CONFIG_HOME` (`~/.config` when that is
+  unset or not an absolute path), or under `%APPDATA%` on Windows. A file a sibling
+  shadows, or one in another directory, changes nothing.
 - **pylint** is given one rcfile, the closest one at or above the paths you pass. Lintro
   resolves it once and uses that file both as `--rcfile` and in the fingerprint.
 

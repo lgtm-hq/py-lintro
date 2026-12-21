@@ -289,9 +289,9 @@ class RuffPlugin(BaseToolPlugin):
         ``RUFF_CACHE_DIR`` overrides Ruff's config files, and Ruff reads the
         closest config of every file it is handed. A ``cache-dir`` in any of
         those configs, or in one they ``extend``, therefore counts as the
-        user's own setting. Ruff infers its target version from
-        ``requires-python`` when no config names one, so that value is keyed
-        on too.
+        user's own setting. Where no ``target-version`` settles a config's
+        target, Ruff infers it from ``requires-python``, so that value is
+        keyed on too.
 
         Args:
             prepared: The prepared execution.

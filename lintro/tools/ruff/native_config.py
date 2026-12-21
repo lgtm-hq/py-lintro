@@ -2,7 +2,7 @@
 
 Ruff reads a config per file, not per run: the closest directory above the
 file that holds one. A file with none above it falls back to the config
-closest to the directory Ruff runs in, then to the per-user config. Each
+closest to the directory Ruff runs in, then to the one per-user config. Each
 config can pull in others through ``extend``.
 
 ``RUFF_CACHE_DIR`` overrides a ``cache-dir`` in every one of them, so lintro
@@ -12,12 +12,11 @@ has to know all of them before it sets the variable.
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-
-from lintro.utils.native_cache import user_config_files
 
 #: Config file names in the order Ruff looks for them in one directory.
 RUFF_CONFIG_NAMES: tuple[str, ...] = (".ruff.toml", "ruff.toml", "pyproject.toml")
@@ -34,8 +33,9 @@ class RuffRunConfigs:
             the ones reached through ``extend``, in a stable order.
         sets_cache_dir: One of them names a ``cache-dir``.
         inferred_targets: The ``requires-python`` Ruff infers its target
-            version from, one entry per config that names no
-            ``target-version``.
+            version from, one entry per config whose target no
+            ``target-version`` settles. The entry is empty where Ruff finds
+            nothing to infer from.
     """
 
     files: tuple[Path, ...]
@@ -88,6 +88,22 @@ class _Documents:
         table = tools.get("ruff") if isinstance(tools, dict) else None
         return table if isinstance(table, dict) else None
 
+    def own_requires_python(self, config: Path) -> str | None:
+        """Read the ``requires-python`` a config file carries itself.
+
+        Args:
+            config: A Ruff config file.
+
+        Returns:
+            ``[project].requires-python`` of a ``pyproject.toml``, or
+            ``None`` when it has none. Always ``None`` for any other file.
+        """
+        if config.name != _PYPROJECT:
+            return None
+        project = self.document(config).get("project")
+        requires = project.get("requires-python") if isinstance(project, dict) else None
+        return requires if isinstance(requires, str) else None
+
     def requires_python(self, start: Path) -> str | None:
         """Find the ``requires-python`` Ruff falls back to for a directory.
 
@@ -100,11 +116,8 @@ class _Documents:
             that has one, in ``start`` or above it, or ``None``.
         """
         for directory in (start, *start.parents):
-            project = self.document(directory / _PYPROJECT).get("project")
-            requires = (
-                project.get("requires-python") if isinstance(project, dict) else None
-            )
-            if isinstance(requires, str):
+            requires = self.own_requires_python(directory / _PYPROJECT)
+            if requires is not None:
                 return requires
         return None
 
@@ -157,6 +170,33 @@ def _closest_config(
     return found
 
 
+def _user_config() -> Path | None:
+    """Pick the per-user config Ruff reads when no project config applies.
+
+    Ruff looks in one directory: ``ruff`` under ``%APPDATA%`` on Windows,
+    elsewhere under ``$XDG_CONFIG_HOME`` when that variable holds an absolute
+    path and under ``~/.config`` otherwise. It takes the first of its config
+    names there, and a ``pyproject.toml`` needs no ``[tool.ruff]`` table to
+    count.
+
+    Returns:
+        The one file Ruff reads, or ``None``. A file another name shadows,
+        and a file in any other directory, is never returned.
+    """
+    if sys.platform == "win32":
+        home = os.environ.get("APPDATA") or "~/AppData/Roaming"
+    else:
+        home = os.environ.get("XDG_CONFIG_HOME", "")
+        if not os.path.isabs(home):
+            home = "~/.config"
+    directory = Path(os.path.expanduser(home)) / "ruff"
+    for name in RUFF_CONFIG_NAMES:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _extend_chain(config: Path, documents: _Documents) -> Iterator[Path]:
     """Follow a config's ``extend`` settings.
 
@@ -182,11 +222,42 @@ def _extend_chain(config: Path, documents: _Documents) -> Iterator[Path]:
         current = Path(os.path.normpath(current.parent / target))
 
 
+def _chain_target(
+    chain: Sequence[Path],
+    documents: _Documents,
+) -> tuple[str, ...] | None:
+    """Find what settles the target version within one ``extend`` chain.
+
+    Ruff settles each config on its own before it merges them: a
+    ``pyproject.toml`` that names no ``target-version`` infers one from its
+    own ``[project].requires-python``. The nearest config with a target then
+    wins, so a base config's ``target-version`` does not reach past a
+    ``requires-python`` in a file that extends it.
+
+    Args:
+        chain: A config and the files it inherits from, nearest first.
+        documents: Documents read so far.
+
+    Returns:
+        Empty when a ``target-version`` settles it, which the hashed config
+        already carries. The ``requires-python`` the target is inferred from
+        otherwise. ``None`` when no config in the chain settles it.
+    """
+    for config in chain:
+        if _names(config, "target-version", documents):
+            return ()
+        requires = documents.own_requires_python(config)
+        if requires is not None:
+            return (requires,)
+    return None
+
+
 def ruff_run_configs(files: Sequence[str], cwd: str) -> RuffRunConfigs:
     """Resolve the Ruff configs behind one run's files.
 
-    A ``cache-dir`` in a config nothing in the run reads, for example a
-    per-user config a project config shadows, is not reported.
+    A ``cache-dir`` in a config nothing in the run reads is not reported:
+    neither one in a per-user config a project config shadows, nor one in a
+    per-user file Ruff passes over for another.
 
     Args:
         files: Files Ruff is handed.
@@ -209,16 +280,20 @@ def ruff_run_configs(files: Sequence[str], cwd: str) -> RuffRunConfigs:
     read: dict[Path, None] = {}
     targets: list[str] = []
     for root in sorted(roots, key=lambda config: (config is None, str(config))):
-        # Where no project config applies, Ruff reads the per-user one and
-        # infers its target from the directory it runs in.
-        heads = (
-            user_config_files("ruff", RUFF_CONFIG_NAMES) if root is None else (root,)
-        )
-        start = run_directory if root is None else root.parent
-        chain = [member for head in heads for member in _extend_chain(head, documents)]
+        # Where no project config applies, Ruff reads the one per-user config.
+        head = _user_config() if root is None else root
+        chain = list(_extend_chain(head, documents)) if head is not None else []
         read.update(dict.fromkeys(chain))
-        if not any(_names(config, "target-version", documents) for config in chain):
-            targets.append(documents.requires_python(start) or "")
+        project = documents.requires_python(
+            run_directory if root is None else root.parent,
+        )
+        if root is None and project is not None:
+            # The ``requires-python`` of the project Ruff runs in wins over
+            # everything the per-user config says about the target.
+            targets.append(project)
+            continue
+        settled = _chain_target(chain, documents)
+        targets.extend((project or "",) if settled is None else settled)
     return RuffRunConfigs(
         files=tuple(read),
         sets_cache_dir=any(_names(config, "cache-dir", documents) for config in read),
