@@ -166,10 +166,6 @@ def pull_request_files(
         pr_number: Pull-request number.
         gh_json: ``gh api`` runner returning the decoded JSON response.
 
-    Raises:
-        RuntimeError: If the file list is malformed; see
-            ``pull_request_file_list``.
-
     Returns:
         The changed paths across all result pages, including rename sources.
     """
