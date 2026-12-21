@@ -21,6 +21,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.191.1] - 2026-12-21
+
+### Fixed
+
+- **ci**: skip tools candidate for consumer-only digest PRs (#3839) (9765828)
+- **ai/review**: stop marking unchanged findings Addressed on silence (#3837) (3bf558e)
+- **ci**: guard manifest source and version generators in nightly image fallback (#3838)
+  (26c51ce)
+
 ## [0.191.0] - 2026-12-18
 
 ### Added
