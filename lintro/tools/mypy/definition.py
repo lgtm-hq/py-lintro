@@ -34,6 +34,11 @@ from lintro.tools.core.option_validators import (
     validate_option_types,
 )
 from lintro.utils.config import load_mypy_config
+from lintro.utils.native_cache import (
+    NativeCache,
+    native_config_files,
+    user_config_files,
+)
 from lintro.utils.option_paths import option_path_value, option_safe_paths
 
 # Constants for Mypy configuration
@@ -362,12 +367,14 @@ class MypyPlugin(BaseToolPlugin):
     def _cache_state(self, cwd: str) -> CacheState:
         """Report whether mypy's incremental cache was populated before the run.
 
-        Only a ``cache_dir`` option is read: lintro passes it as
+        A ``cache_dir`` option is read first: lintro passes it as
         ``--cache-dir``, so that is the directory mypy uses. The value goes
         through ``option_path_value`` exactly as the command's does, so a
         ``~`` path is read in the home directory mypy writes to. Without the
-        option mypy picks the directory from its own configuration, which
-        lintro does not resolve, and the state stays unknown.
+        option, the directory the unified cache root routes this run to is
+        read. Otherwise mypy picks the directory from its own
+        configuration, which lintro does not resolve, and the state stays
+        unknown.
 
         Args:
             cwd: Directory execution preparation resolved. Mypy runs from the
@@ -375,12 +382,47 @@ class MypyPlugin(BaseToolPlugin):
                 is resolved against.
 
         Returns:
-            The state of the configured cache directory, or ``UNKNOWN``.
+            The state of the configured or routed cache directory, or
+            ``UNKNOWN``.
         """
         cache_dir = self.options.get("cache_dir")
         if not cache_dir:
-            return CacheState.UNKNOWN
+            return super()._cache_state(cwd)
         return cache_state_for_dir(Path.cwd() / option_path_value(str(cache_dir)))
+
+    def _native_cache(self, cwd: str) -> NativeCache:
+        """Describe mypy's incremental cache for the unified cache root.
+
+        ``MYPY_CACHE_DIR`` overrides mypy's config file, so a ``cache_dir``
+        in any config mypy may read counts as the user's own setting, like
+        the ``cache_dir`` option. With a config lintro loaded, mypy is given
+        that file. Without one mypy looks itself: upwards from the working
+        directory, then in the user's config directories.
+
+        Args:
+            cwd: Directory execution preparation resolved.
+
+        Returns:
+            The cache description, keyed on the config files mypy reads.
+        """
+        if self._config_path is not None:
+            files: tuple[Path, ...] = (self._config_path,)
+            configs = [self._config_data or {}]
+        else:
+            home_ini = Path.home() / ".mypy.ini"
+            files = (
+                *native_config_files(Path.cwd(), self.definition.native_configs),
+                *user_config_files("mypy", ["config"]),
+                *((home_ini,) if home_ini.is_file() else ()),
+            )
+            configs = [load_mypy_config(config_file=str(f))[0] for f in files]
+        return NativeCache(
+            env_var="MYPY_CACHE_DIR",
+            overridden=bool(self.options.get("cache_dir"))
+            or any("cache_dir" in config for config in configs),
+            config_files=files,
+            python_hosted=True,
+        )
 
     def doc_url(self, code: str) -> str | None:
         """Return mypy documentation URL for the given error code.

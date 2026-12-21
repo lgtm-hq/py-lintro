@@ -614,6 +614,10 @@ state. A tool that used 80% or more of its timeout is named in a
 `--profile`. The warning only reports; no timeout is changed and nothing is retried. See
 [Run Observations and Timeout-Budget Warnings](configuration.md#run-observations-and-timeout-budget-warnings).
 
+To keep the caches of mypy, ruff and pylint under one directory, for example one a CI
+job saves and restores, pass `--cache-dir <path>` or set `LINTRO_CACHE_DIR`. See
+[Unified Tool Cache Directory](configuration.md#unified-tool-cache-directory---cache-dir).
+
 ## Tips and Tricks
 
 ### 1. Use Grid Formatting

@@ -10,6 +10,7 @@ import json
 import os
 import subprocess  # nosec B404 - subprocess used safely to resolve ruff rule names
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -37,6 +38,12 @@ from lintro.tools.core.option_validators import (
     validate_str,
 )
 from lintro.utils.config import load_ruff_config
+from lintro.utils.native_cache import (
+    NativeCache,
+    config_table,
+    native_config_files,
+    user_config_files,
+)
 from lintro.utils.path_utils import load_lintro_ignore
 
 # Constants for Ruff configuration
@@ -280,6 +287,30 @@ class RuffPlugin(BaseToolPlugin):
         if name:
             return DocUrlTemplate.RUFF.format(code=name)
         return None
+
+    def _native_cache(self, cwd: str) -> NativeCache:
+        """Describe Ruff's cache for the unified cache root.
+
+        ``RUFF_CACHE_DIR`` overrides Ruff's config file, so a ``cache-dir``
+        in any config above ``cwd`` or in the user's config directory
+        counts as the user's own setting.
+
+        Args:
+            cwd: Directory Ruff will execute in.
+
+        Returns:
+            The cache description, keyed on those config files.
+        """
+        names = self.definition.native_configs
+        files = (
+            *native_config_files(Path(cwd), names),
+            *user_config_files("ruff", names),
+        )
+        return NativeCache(
+            env_var="RUFF_CACHE_DIR",
+            overridden=any("cache-dir" in config_table(f, "ruff") for f in files),
+            config_files=files,
+        )
 
     def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
         """Return the commands :meth:`check` runs, from the same builder.

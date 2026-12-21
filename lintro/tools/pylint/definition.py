@@ -39,6 +39,7 @@ from lintro.tools.core.incomplete_run import (
 )
 from lintro.tools.pylint.completeness import incomplete_reason, unreadable_paths
 from lintro.utils.duplicate_code import resolve_duplicate_code_baseline
+from lintro.utils.native_cache import NativeCache, native_config_files
 from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
@@ -362,6 +363,24 @@ class PylintPlugin(BaseToolPlugin):
         values = raw if isinstance(raw, (list, tuple)) else [raw]
         prefixes = (_normalize_include_prefix(value) for value in values)
         return tuple(prefix for prefix in prefixes if prefix)
+
+    def _native_cache(self, cwd: str) -> NativeCache:
+        """Describe pylint's persistent stats for the unified cache root.
+
+        ``PYLINTHOME`` is the only way to move them: pylint has no option
+        or config key for the directory.
+
+        Args:
+            cwd: Directory pylint will execute in.
+
+        Returns:
+            The cache description, keyed on the config files above ``cwd``.
+        """
+        return NativeCache(
+            env_var="PYLINTHOME",
+            config_files=native_config_files(Path(cwd), PYLINT_CONFIG_FILES),
+            python_hosted=True,
+        )
 
     def _build_check_command(
         self,

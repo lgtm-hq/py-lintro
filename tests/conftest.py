@@ -674,3 +674,13 @@ def no_local_node_install(monkeypatch: pytest.MonkeyPatch) -> None:
         "lintro.tools.core.command_builders.find_local_node_binary",
         lambda *_args, **_kwargs: None,
     )
+
+
+@pytest.fixture(autouse=True)
+def clear_cache_dir_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's ``LINTRO_CACHE_DIR`` from routing tool caches in tests.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("LINTRO_CACHE_DIR", raising=False)
