@@ -445,14 +445,11 @@ def _finish_converged_review(
             record is left over — and equally not a CI failure.
 
             The exit is over *records*, so it tracks open threads rather than
-            this round's findings. The one case where that differs from the
-            round that found them is a P1 demoted to a note (#2572): the
-            demotion round exits 0 because its finding-based gate ignores
-            notes, while its record is deliberately carried open so the thread
-            stays. A skip after it exits 1, reporting the thread a human still
-            has to deal with. That is the intended reading — the skip mirrors
-            what is still open on the PR, not what the last round chose to
-            gate.
+            this round's findings. A real round reads the same records
+            (#3836): a P1 defect claim is never demoted to a note, and an
+            open P1 record the round carried without re-reporting still
+            exits 1, so a skip is never stricter or laxer than the round
+            before it.
     """
     if attempt := current_attempt.get():
         attempt.skip(reason="converged")
@@ -1782,6 +1779,7 @@ def _render_post_and_exit(
         result=result,
         prior_state=prior_state,
         head_sha=prepared.context.head_ref,
+        departed_paths=departed_paths(context=prepared.context),
     )
     question_map = build_prompt_question_map(items=prepared.checklist_items)
     render = _ReviewRender(

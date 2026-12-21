@@ -37,6 +37,12 @@ class ReviewResult:
         awaiting_reasons: Path to reviewer flag reason for awaiting files.
         pending_invalidations: Unserved group/import paths to persist.
         consumed_flags: ``(path, hash)`` pairs already honored once.
+        open_record_severities: Severities of the open defect records the
+            match against prior state tracks after this round, questions
+            excluded. It covers records this round did not re-report (carried
+            on silence, held as not re-verified), which ``findings`` cannot
+            show, so the verdict and the exit code cannot read clean above
+            them (#3836). Empty when no match ran.
     """
 
     metadata: ReviewMetadata
@@ -51,6 +57,7 @@ class ReviewResult:
     awaiting_reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     pending_invalidations: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     consumed_flags: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    open_record_severities: tuple[Severity, ...] = field(default_factory=tuple)
 
     @property
     def reviewed_nothing(self) -> bool:
@@ -76,26 +83,26 @@ class ReviewResult:
         (:func:`~lintro.ai.review.finding_matcher.derive_verdict`, which has
         always excluded questions) and with the converged-skip gate in the CLI
         — otherwise a round of P1 questions would exit 1 while the skip that
-        follows it exits 0 (#2099 review). A P1 the posting policy routed to
-        the notes block (#2572) is excluded on the same terms: the verdict
-        ignores it, so the exit code must too.
+        follows it exits 0 (#2099 review). Neither the routing of a P1 nor
+        its absence from this round's findings excludes it (#3836): a P1
+        marked as a note, and an open P1 record carried from an earlier
+        round, both block, as they do in the verdict.
 
         Returns:
             True when an open P1 defect claim exists.
         """
-        return any(
-            finding.severity == Severity.P1
-            and not finding.is_question
-            and finding.posted_inline
+        return Severity.P1 in self.open_record_severities or any(
+            finding.severity == Severity.P1 and not finding.is_question
             for finding in self.findings
         )
 
     @property
     def readiness_verdict(self) -> ReviewVerdict:
-        """Return the merge-readiness verdict derived from this run's findings.
+        """Return the merge-readiness verdict derived from the open findings.
 
         The verdict is computed from finding severities, never taken from the
-        model. See :mod:`lintro.ai.review.verdict` for the rubric.
+        model. See :mod:`lintro.ai.review.verdict` for the rubric. Open
+        records carried from earlier rounds count beside this run's findings.
 
         Returns:
             The derived readiness verdict.
@@ -105,7 +112,10 @@ class ReviewResult:
             derive_readiness_verdict,
         )
 
-        findings_verdict = derive_readiness_verdict(findings=self.findings)
+        findings_verdict = derive_readiness_verdict(
+            findings=self.findings,
+            carried_severities=self.open_record_severities,
+        )
         if self.coverage is None:
             return findings_verdict
         return apply_coverage_gate(

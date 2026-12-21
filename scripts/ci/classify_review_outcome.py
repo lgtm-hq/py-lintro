@@ -382,7 +382,7 @@ class OutcomeReport:
 
 
 def _payload_has_p1_findings(payload: Mapping[str, Any]) -> bool:
-    """Return whether a review envelope lists any P1 finding.
+    """Return whether a review envelope reports an open P1 finding.
 
     Questions are excluded even when the model labelled one P1, matching
     ``ReviewResult.has_p1_findings`` and ``derive_verdict`` on the lintro
@@ -393,8 +393,12 @@ def _payload_has_p1_findings(payload: Mapping[str, Any]) -> bool:
         payload: Decoded review JSON object.
 
     Returns:
-        True when any non-question finding severity is ``P1``.
+        True when any non-question finding severity is ``P1``, or when the
+        envelope's derived verdict is ``blocked``: an open P1 carried from an
+        earlier round blocks without being listed in this round's findings.
     """
+    if str(payload.get("readiness_verdict") or "").lower() == "blocked":
+        return True
     findings = payload.get("findings")
     if not isinstance(findings, list):
         return False

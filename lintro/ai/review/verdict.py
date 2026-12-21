@@ -61,12 +61,17 @@ VERDICT_RUBRIC_FINE_PRINT: str = (
 def derive_readiness_verdict(
     *,
     findings: Iterable[ReviewFinding],
+    carried_severities: Iterable[Severity] = (),
 ) -> ReviewVerdict:
     """Derive the merge-readiness verdict from open finding severities.
 
     Args:
         findings: The run's open findings. Findings already resolved in an
             earlier round must be filtered out by the caller.
+        carried_severities: Severities of the open defect records tracked
+            across rounds, including the ones this round did not re-report
+            (carried on silence, held as not re-verified). They count exactly
+            like a finding of this round (#3836).
 
     Returns:
         ``BLOCKED`` when any P1 is open, ``CHANGES_REQUESTED`` when any P2 is
@@ -74,15 +79,19 @@ def derive_readiness_verdict(
         is open. Questions (#1925) are excluded entirely: a question is
         suspicion without proof, and letting it move the verdict would
         reintroduce exactly the severity inflation it exists to absorb. So
-        is any finding the posting policy routed to the notes block (#2572):
+        is a P2 or P3 the posting policy routed to the notes block (#2572):
         a low-confidence claim the reviewer never opened a thread for cannot
-        be the reason a PR reads blocked.
+        be the reason a PR reads as needing changes. A P1 defect claim is
+        the exception (#3836): it blocks wherever it was routed, because a
+        verdict of ``READY`` above an unrefuted P1 is false assurance.
     """
     severities = {
         finding.severity
         for finding in findings
-        if not finding.is_question and finding.posted_inline
+        if not finding.is_question
+        and (finding.posted_inline or finding.severity is Severity.P1)
     }
+    severities.update(carried_severities)
     if Severity.P1 in severities:
         return ReviewVerdict.BLOCKED
     if Severity.P2 in severities:

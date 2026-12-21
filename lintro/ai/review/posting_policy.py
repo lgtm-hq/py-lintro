@@ -81,8 +81,10 @@ class PostingPolicy:
 
     Attributes:
         inline_min_confidence: Lowest confidence still posted inline. A
-            finding below it becomes a note. Defaults to ``MEDIUM``, so only
-            ``low`` is routed away out of the box.
+            P2 or P3 finding, or a question, below it becomes a note; a P1
+            defect claim is posted inline at any confidence (#3836).
+            Defaults to ``MEDIUM``, so only ``low`` is routed away out of
+            the box.
         post_questions_inline: Whether question-kind entries open inline
             threads. Off by default: a question is suspicion without proof
             and belongs in the notes block, not in a thread that blocks the
@@ -145,10 +147,15 @@ class PostingPolicy:
         Returns:
             True when the finding's confidence meets the floor, its category
             is not routed to notes, and it is either a defect claim or a
-            question the policy lets through.
+            question the policy lets through. A P1 defect claim is always
+            posted inline, whatever its confidence (#3836): a note opens no
+            record, so a P1 routed there would vanish from the verdict, the
+            exit code and every later round while the claim still stood.
         """
         if finding.is_question and not self.post_questions_inline:
             return False
+        if not finding.is_question and finding.severity is Severity.P1:
+            return True
         if self.routes_category_to_notes(finding=finding):
             return False
         confidence = coerce_confidence(raw=finding.confidence)

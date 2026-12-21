@@ -388,7 +388,7 @@ def _records(*, result: ReviewResult) -> tuple[FindingRecord, ...]:
 
 
 @pytest.mark.parametrize("post", [True, False], ids=["posted", "not-posted"])
-def test_a_gated_p1_never_reaches_the_state_store_as_an_open_record(
+def test_a_gated_p2_never_reaches_the_state_store_as_an_open_record(
     monkeypatch: pytest.MonkeyPatch,
     persisted: dict[str, Any],
     post: bool,
@@ -397,10 +397,10 @@ def test_a_gated_p1_never_reaches_the_state_store_as_an_open_record(
 
     The store is what the next round matches against, so an unmarked write
     would record a note as an open inline finding: the next board would read
-    BLOCKED and a converged skip would exit 1 on a finding the verdict of the
-    round that found it deliberately ignored.
+    CHANGES_REQUESTED on a finding the verdict of the round that found it
+    deliberately ignored.
     """
-    gated = _finding(severity=Severity.P1, confidence="low", title="Only a note")
+    gated = _finding(severity=Severity.P2, confidence="low", title="Only a note")
 
     _round(monkeypatch=monkeypatch, result=_result(gated), post=post)
 
@@ -408,8 +408,8 @@ def test_a_gated_p1_never_reaches_the_state_store_as_an_open_record(
     assert_that([f.posted_inline for f in written.findings]).is_equal_to([False])
     records = _records(result=written)
     assert_that(records).is_empty()
-    assert_that(derive_verdict(findings=records)).is_not_equal_to(
-        ReviewVerdict.BLOCKED,
+    assert_that(derive_verdict(findings=records)).is_equal_to(
+        ReviewVerdict.READY,
     )
     assert_that(count_blocking_findings(findings=records)).is_equal_to(0)
 
