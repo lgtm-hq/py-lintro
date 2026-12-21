@@ -241,6 +241,7 @@ def run_tools_parallel(
                         )
                     except (
                         OSError,
+                        KeyError,
                         ValueError,
                         RuntimeError,
                         TypeError,

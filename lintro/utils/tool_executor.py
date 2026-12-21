@@ -452,7 +452,14 @@ def _execute_tools_sequential(
             # --fix-able).
             if ctx.dry_run_preview:
                 result = _filter_result_to_fixable(result)
-        except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as e:
+        except (
+            OSError,
+            KeyError,
+            ValueError,
+            RuntimeError,
+            TypeError,
+            AttributeError,
+        ) as e:
             from loguru import logger as loguru_logger
 
             # Includes invalid plugin result collections and legacy read-only

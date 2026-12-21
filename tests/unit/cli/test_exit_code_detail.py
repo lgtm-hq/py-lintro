@@ -576,24 +576,36 @@ def test_config_option_and_module_read_errors_follow_the_contract(
 
 @pytest.mark.parametrize("detail", [False, True], ids=["default", "detailed"])
 @pytest.mark.parametrize("command", list(_COMMANDS))
-def test_plugin_io_error_while_applying_options_is_a_tool_failure(
+@pytest.mark.parametrize("source", ["tool-options", "yaml"])
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_plugin_error_while_applying_options_is_a_tool_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     command: str,
     detail: bool,
+    source: str,
+    error: type[Exception],
 ) -> None:
-    """An I/O error applying a valid option is a handled tool failure.
+    """A plugin error applying a valid option is a handled tool failure.
 
-    Option preflight only turns validation errors into usage errors. An
-    ``OSError`` from a plugin's ``set_options`` reaches the run, which
+    Option preflight only turns validation errors into usage errors. Any
+    other error from a plugin's ``set_options``, whether the option came from
+    ``--tool-options`` or ``.lintro-config.yaml``, reaches the run, which
     reports that tool as failed: exit 3 under the detailed contract and the
-    legacy 1 without it, never an escaped traceback.
+    legacy 1 without it. It is never swallowed as success, and never an
+    escaped traceback from config diagnostics or the formatting probe.
 
     Args:
         tmp_path: Isolated workspace.
         monkeypatch: Plugin option-application control.
         command: ``chk``, ``fmt`` or ``fmt --dry-run``.
         detail: Whether to opt into detailed exits.
+        source: Where the failing option is configured.
+        error: Exception the plugin raises.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
@@ -601,7 +613,7 @@ def test_plugin_io_error_while_applying_options_is_a_tool_failure(
 
     def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
         if "timeout" in kwargs:
-            raise OSError("plugin storage unavailable")
+            raise error("plugin storage unavailable")
         real_set_options(self, **kwargs)
 
     monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
@@ -614,9 +626,13 @@ def test_plugin_io_error_while_applying_options_is_a_tool_failure(
         "--no-art",
         "--tools",
         "ruff",
-        "--tool-options",
-        "ruff:timeout=30",
     ]
+    if source == "yaml":
+        (tmp_path / ".lintro-config.yaml").write_text(
+            "tools:\n  ruff:\n    timeout: 30\n",
+        )
+    else:
+        args.extend(["--tool-options", "ruff:timeout=30"])
     if detail:
         args.append("--exit-code-detail")
 

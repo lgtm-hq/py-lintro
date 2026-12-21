@@ -37,6 +37,11 @@ from lintro.utils.run_options import (
 from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
 from lintro.utils.unified_config_manager import _explicit_toml_options
 
+# Errors a plugin raises while applying options that are not validation
+# failures (e.g. plugin I/O). Only per-tool execution reports them, as that
+# tool's failure; probes before the run leave them for it.
+_PLUGIN_RUNTIME_ERRORS = (OSError, KeyError, RuntimeError, AttributeError)
+
 if TYPE_CHECKING:
     from lintro.config.lintro_config import LintroConfig
     from lintro.plugins.base import BaseToolPlugin
@@ -174,22 +179,29 @@ def tool_option_diagnostics(
             registered,
             is_tool_injectable(registered),
         )
-        findings.extend(
-            resolve_run_options(
-                tool=tool,
-                candidates=block.plugin_options,
-                global_options=block.global_options,
-                effective=raw_options,
-                project_path=config.config_path,
-                global_path=config.global_config_path,
-                cli={
-                    key: value
-                    for alias in _ordered_tool_keys(registered)
-                    for key, value in (overrides or {}).get(alias, {}).items()
-                },
-                toml_path=str(toml_path) if toml_path else None,
-            ),
-        )
+        try:
+            findings.extend(
+                resolve_run_options(
+                    tool=tool,
+                    candidates=block.plugin_options,
+                    global_options=block.global_options,
+                    effective=raw_options,
+                    project_path=config.config_path,
+                    global_path=config.global_config_path,
+                    cli={
+                        key: value
+                        for alias in _ordered_tool_keys(registered)
+                        for key, value in (overrides or {}).get(alias, {}).items()
+                    },
+                    toml_path=str(toml_path) if toml_path else None,
+                ),
+            )
+        except _PLUGIN_RUNTIME_ERRORS as exc:
+            # The plugin failed rather than rejecting a value: the run applies
+            # these options again and reports the tool as failed.
+            logger.opt(exception=exc).debug(
+                f"Deferring {registered} option error to its run",
+            )
     return findings
 
 
@@ -431,7 +443,7 @@ def validate_tool_options(
             raise ToolOptionError(
                 f"Error: invalid options for {tool_name}: {exc}",
             ) from exc
-        except (KeyError, OSError, RuntimeError, AttributeError):
+        except _PLUGIN_RUNTIME_ERRORS:
             # Not a validation failure (e.g. plugin I/O): the run applies the
             # options again and reports the tool as failed.
             continue
@@ -681,13 +693,20 @@ def _ruff_options(
     block = lintro_config.get_tool_config("ruff")
     cli = cli or {}
     if block.plugin_options or block.global_options:
-        resolve_run_options(
-            tool_manager.get_tool("ruff"),
-            candidates=block.plugin_options,
-            effective=options,
-            global_options=block.global_options,
-            cli=cli,
-        )
+        try:
+            resolve_run_options(
+                tool_manager.get_tool("ruff"),
+                candidates=block.plugin_options,
+                effective=options,
+                global_options=block.global_options,
+                cli=cli,
+            )
+        except _PLUGIN_RUNTIME_ERRORS as exc:
+            # Ruff's own run applies these options again and reports the
+            # failure as Ruff's; ownership falls back to the other sources.
+            logger.opt(exception=exc).debug(
+                f"Deferring ruff option error to its run: {exc}",
+            )
     return {**options, **cli}
 
 
