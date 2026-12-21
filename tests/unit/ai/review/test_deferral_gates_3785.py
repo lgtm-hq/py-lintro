@@ -481,10 +481,6 @@ async def test_the_cli_transport_sends_the_bytes_the_ceiling_measured() -> None:
         "utf-8",
         errors="surrogateescape",
     )
-    provider = AnthropicProvider(
-        transport=AITransport.CLI,
-        cli_bare=CliBareMode.ALWAYS,
-    )
     with (
         patch(
             "lintro.ai.providers.anthropic.provider._find_claude",
@@ -497,6 +493,10 @@ async def test_the_cli_transport_sends_the_bytes_the_ceiling_measured() -> None:
         ) as encode,
         patch_cli_exec(help_text=CLAUDE_HELP) as mock_run,
     ):
+        provider = AnthropicProvider(
+            transport=AITransport.CLI,
+            cli_bare=CliBareMode.ALWAYS,
+        )
         mock_run.return_value = subprocess.CompletedProcess(
             args=[],
             returncode=0,
