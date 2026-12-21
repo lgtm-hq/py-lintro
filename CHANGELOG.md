@@ -21,6 +21,27 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.192.0] - 2026-12-21
+
+### Added
+
+- **ai/review**: auto-exclude generated files and review oversized diffs in part (#3845)
+  (2a0e5ee)
+- **core**: add unified `LINTRO_CACHE_DIR` with tool-version and config-hash
+  subdirectories (#3843) (05ba64e)
+- **cli**: emit per-tool timing and budget warnings (#3841) (44d63cf)
+
+### Fixed
+
+- **docker**: pin Node 26.15.1 lintro-tools and lintro-ai-tools base digests (#3847)
+  (3f53d73)
+- **docker**: bump Node.js runtime to 26.15.1 (CVE-2026-143945) (#3846) (fff3727)
+- **ai/review**: never read Ready above an open P1 (#3842) (437454e)
+- **ci**: skip tools candidate for consumer-only digest PRs (#3839) (9765828)
+- **ai/review**: stop marking unchanged findings Addressed on silence (#3837) (3bf558e)
+- **ci**: guard manifest source and version generators in nightly image fallback (#3838)
+  (26c51ce)
+
 ## [0.191.0] - 2026-12-18
 
 ### Added
