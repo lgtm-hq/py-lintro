@@ -16,12 +16,20 @@ from assertpy import assert_that
 
 from lintro.ai.review.enums.file_skip_reason import FileSkipReason
 from lintro.ai.review.github import post_review_to_github
-from lintro.ai.review.github_constants import STICKY_FOOTER_NEUTRAL, STICKY_MARKER
+from lintro.ai.review.github_constants import (
+    STATE_MARKER_PREFIX,
+    STICKY_FOOTER_NEUTRAL,
+    STICKY_MARKER,
+)
 from lintro.ai.review.github_status import post_review_no_changes_to_github
+from lintro.ai.review.lifecycle.comments import load_sticky_comment
 from lintro.ai.review.lifecycle.notices import DELIVERY_STAMP_PREFIX
 from lintro.ai.review.models.review_result import ReviewResult
+from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.skipped_file import SkippedFile
 from lintro.ai.review.no_changes import is_no_changes_notice, no_changes_notice
+from lintro.ai.review.review_state_codec import decode_state, leftover_state_block
+from lintro.ai.review.sticky import parse_sticky_state
 from tests.unit.ai.review.comment_reporter import CommentReporter
 
 _LOCK_SKIP = SkippedFile(
@@ -147,3 +155,40 @@ def test_a_notice_is_recognized_with_and_without_a_delivery_stamp() -> None:
     ).is_true()
     assert_that(is_no_changes_notice(f"{notice}\n\n### 🔴 Finding")).is_false()
     assert_that(is_no_changes_notice(f"{STICKY_MARKER}\nFindings board")).is_false()
+
+
+@pytest.mark.parametrize(
+    "directory",
+    [
+        leftover_state_block(state=ReviewState(pr_spend_usd=1.25)).strip(),
+        f"a\n\n{leftover_state_block(state=ReviewState(pr_spend_usd=1.25))}",
+    ],
+    ids=["state-block", "state-block-after-a-blank-line"],
+)
+def test_a_skipped_path_cannot_supply_review_state(directory: str) -> None:
+    """No review ran, so nothing in the notice is read back as prior state."""
+    reporter = CommentReporter()
+    forged = replace(_LOCK_SKIP, path=f"{directory}/uv.lock")
+
+    post_review_no_changes_to_github(reporter=reporter, skipped_files=(forged,))
+    existing, state = load_sticky_comment(reporter=reporter)
+
+    assert_that(state).is_equal_to(ReviewState())
+    assert_that(state.review_spend_usd).is_equal_to(0.0)
+    assert_that(is_no_changes_notice(existing.body)).is_true()
+    # Each defence holds alone: the path shows no marker a decoder would
+    # accept, whatever layout the comment around it has.
+    assert_that(existing.body).does_not_contain(STATE_MARKER_PREFIX)
+    assert_that(decode_state(body=existing.body)).is_equal_to(ReviewState())
+
+
+def test_a_skip_notice_is_read_as_no_state_whatever_follows_its_header() -> None:
+    """The header alone decides: no file in the pull request can shape it."""
+    block = leftover_state_block(state=ReviewState(pr_spend_usd=1.25))
+    notice = no_changes_notice(skipped_files=(_LOCK_SKIP,))
+
+    board = parse_sticky_state(body=STICKY_MARKER + block)
+
+    assert_that(decode_state(body=notice + block).pr_spend_usd).is_equal_to(1.25)
+    assert_that(parse_sticky_state(body=notice + block)).is_equal_to(ReviewState())
+    assert_that(board.pr_spend_usd).is_equal_to(1.25)

@@ -28,6 +28,7 @@ from lintro.ai.review.models.inline_post_failure import InlinePostFailure
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.patch_validation import describe_suggestion_drops
+from lintro.ai.review.pr_budget import PR_BUDGET_REASON_PREFIX
 from lintro.ai.review.sticky.constants import (
     VERDICT_EMOJI,
 )
@@ -66,6 +67,40 @@ def _header(
     label = verdict_label(verdict=verdict)
     suffix = f" · ⚠️ {partial}" if partial else ""
     return f"## 🔎 Lintro Review — {emoji} {label}{suffix}"
+
+
+def _pr_budget_stop(*, result: ReviewResult, reviewed: int, deferred: bool) -> str:
+    """Say what completes a round the PR's review budget stopped (#3785).
+
+    The budget counts every round of the pull request, so a later round
+    stops where this one did. Promising a resume would contradict the CI
+    check, which asks for a larger budget.
+
+    Args:
+        result: Current review result, stopped by the PR budget.
+        reviewed: Files reviewed before the stop.
+        deferred: Whether files were also deferred over the diff ceiling.
+
+    Returns:
+        The banner's explanation: raise the budget, and for deferred files
+        change the ceiling as well, since no budget reaches them.
+    """
+    budget = result.metadata.pr_budget_usd
+    amount = f" (`${budget:.2f}`)" if budget is not None else ""
+    why = (
+        f"The PR review budget{amount} stopped this round after {reviewed} "
+        "files. The check stays ❌ until every file is covered at HEAD. "
+        "Later rounds stop at the same budget: raise "
+        "`ai.review_pr_budget_usd` (`LINTRO_AI_REVIEW_PR_BUDGET_USD`) to "
+        "review the "
+    )
+    if not deferred:
+        return f"{why}rest."
+    return (
+        f"{why}files that fit `ai.cli_max_diff_bytes`. The files deferred "
+        "over it stay deferred whatever the budget: raise "
+        "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`."
+    )
 
 
 def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
@@ -114,7 +149,14 @@ def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
         item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
         for item in result.metadata.coverage_degradations
     )
-    if deferred and result.metadata.partial:
+    if result.metadata.stopped_reason.startswith(PR_BUDGET_REASON_PREFIX):
+        # Before the round-cap wording: this budget outlasts the round.
+        why = _pr_budget_stop(
+            result=result,
+            reviewed=counts.reviewed,
+            deferred=deferred,
+        )
+    elif deferred and result.metadata.partial:
         # Both: the stop resumes, but only for the files within the
         # ceiling. The deferred ones need the ceiling changed (#3785).
         why = (

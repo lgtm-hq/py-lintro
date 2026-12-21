@@ -42,6 +42,7 @@ from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.models.sticky_request import StickyRequest
 from lintro.ai.review.orchestrator import run_review_async
+from lintro.ai.review.pr_budget import PrBudget
 from lintro.ai.review.session import ReviewSessionOptions
 from lintro.ai.review.sticky import build_sticky_comment
 from lintro.cli import cli
@@ -261,12 +262,20 @@ def test_the_api_transport_has_no_ceiling_to_fit() -> None:
     assert_that(scoped.scope_degradations).is_empty()
 
 
-async def _review(context: ReviewContext, tmp_path: Path) -> ReviewResult:
+async def _review(
+    context: ReviewContext,
+    tmp_path: Path,
+    *,
+    ai_config: AIConfig = _CLI,
+    pr_budget: PrBudget | None = None,
+) -> ReviewResult:
     """Run a scoped context through the orchestrator with a quiet provider.
 
     Args:
         context: The scoped review context.
         tmp_path: Workspace the run is anchored to.
+        ai_config: The run's AI configuration.
+        pr_budget: The pull request's review budget for the round, if any.
 
     Returns:
         The review result.
@@ -294,11 +303,12 @@ async def _review(context: ReviewContext, tmp_path: Path) -> ReviewResult:
             context=context,
             options=ReviewSessionOptions(
                 provider=fake_provider(),
-                ai_config=_CLI,
+                ai_config=ai_config,
                 depth=1,
                 checklist_items=[],
                 checklist_text="",
                 classifications=[],
+                pr_budget=pr_budget,
             ),
         )
 
@@ -382,6 +392,75 @@ async def test_a_cost_stop_over_a_deferral_says_what_the_next_round_can_resume(
         "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`.",
     )
     assert_that(board).does_not_contain("resumes with the unreviewed files first")
+
+
+async def test_a_spent_pr_budget_over_a_deferral_promises_no_resume(
+    tmp_path: Path,
+) -> None:
+    """The PR budget outlasts the round, so no later round resumes by itself."""
+    capped = _CLI.model_copy(update={"max_cost_usd": 5.0})
+    scoped = scope_review_diff(context=_context(_HAND_AUTHORED), ai_config=capped)
+
+    result = await _review(
+        scoped,
+        tmp_path,
+        ai_config=capped,
+        pr_budget=PrBudget(budget_usd=2.0, prior_spend_usd=2.0, enforced=True),
+    )
+    # What the review command stamps on the run before it is posted.
+    stamped = replace(
+        result,
+        metadata=replace(
+            result.metadata,
+            max_cost_usd=5.0,
+            pr_budget_usd=2.0,
+            pr_budget_spent_usd=2.0,
+            pr_budget_enforced=True,
+        ),
+    )
+    board = build_sticky_comment(
+        request=StickyRequest(result=stamped, prior_state=None, head_sha="head"),
+    )
+
+    assert_that(result.metadata.stopped_reason).is_equal_to(
+        "PR budget ($2.00) reached",
+    )
+    assert_that(board).contains(
+        "Verdict withheld — 8 of 8 files not yet reviewed.",
+        "The PR review budget (`$2.00`) stopped this round after 0 files",
+        "Later rounds stop at the same budget: raise `ai.review_pr_budget_usd` "
+        "(`LINTRO_AI_REVIEW_PR_BUDGET_USD`) to review the files that fit "
+        "`ai.cli_max_diff_bytes`.",
+        "The files deferred over it stay deferred whatever the budget: raise "
+        "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`.",
+    )
+    assert_that(board).does_not_contain("`$5.00` stopped", "the next round resumes")
+
+
+async def test_a_spent_pr_budget_within_the_ceiling_asks_only_for_the_budget(
+    tmp_path: Path,
+) -> None:
+    """With nothing deferred, the diff ceiling is not part of the advice."""
+    scoped = scope_review_diff(context=_context({"src/app.py": 2_000}), ai_config=_CLI)
+
+    result = await _review(
+        scoped,
+        tmp_path,
+        pr_budget=PrBudget(budget_usd=2.0, prior_spend_usd=2.0, enforced=True),
+    )
+    board = build_sticky_comment(
+        request=StickyRequest(result=result, prior_state=None, head_sha="head"),
+    )
+
+    assert_that(board).contains(
+        "The PR review budget stopped this round after 0 files.",
+        "raise `ai.review_pr_budget_usd` (`LINTRO_AI_REVIEW_PR_BUDGET_USD`) to "
+        "review the rest.",
+    )
+    assert_that(board).does_not_contain(
+        "the next round resumes",
+        "ai.cli_max_diff_bytes",
+    )
 
 
 async def test_generated_skips_are_totalled_on_the_review_surfaces(

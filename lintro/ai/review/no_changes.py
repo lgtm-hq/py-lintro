@@ -14,6 +14,7 @@ from lintro.ai.review.sanitize import sanitize_comment_text
 __all__ = [
     "MAX_LISTED_SKIPS",
     "NO_CHANGES_DETAIL",
+    "has_no_changes_header",
     "is_no_changes_notice",
     "left_out_by_default",
     "no_changes_banner",
@@ -75,6 +76,25 @@ def no_changes_payload(
     return payload
 
 
+def _shown(text: str) -> str:
+    """Make a skipped path or its reason safe to show in the comment.
+
+    A path is whatever the pull request names its files. One spelling a
+    hidden HTML comment could plant a review-state block for a later round
+    to read back, and a line break in one could end the banner early. The
+    comment delimiters are split by a zero-width space, which a code span
+    still shows as written, and the text is kept on one line (#3785).
+
+    Args:
+        text: A skipped file's path or reason label.
+
+    Returns:
+        The text on one line, with no HTML comment delimiter left whole.
+    """
+    flat = " ".join(sanitize_comment_text(text, limit=300).splitlines())
+    return flat.replace("<!--", "<\u200b!--").replace("-->", "--\u200b>")
+
+
 def no_changes_banner(*, skipped_files: Sequence[SkippedFile], open_p1: int) -> str:
     """Render the sticky banner for a round that reviewed nothing.
 
@@ -96,8 +116,7 @@ def no_changes_banner(*, skipped_files: Sequence[SkippedFile], open_p1: int) -> 
     if skipped_files:
         lines.extend([">", "> Files left out of the review:"])
         lines.extend(
-            f"> - `{sanitize_comment_text(item.path, limit=300)}` — "
-            f"{sanitize_comment_text(item.label, limit=300)}"
+            f"> - `{_shown(item.path)}` — {_shown(item.label)}"
             for item in skipped_files[:MAX_LISTED_SKIPS]
         )
         hidden = len(skipped_files) - MAX_LISTED_SKIPS
@@ -127,6 +146,23 @@ def no_changes_notice(*, skipped_files: Sequence[SkippedFile]) -> str:
             STICKY_FOOTER_NEUTRAL,
         ],
     )
+
+
+def has_no_changes_header(body: str) -> bool:
+    """Tell whether a skipped round with no board wrote this comment.
+
+    No review ran for such a comment, so no lintro ever stored review state
+    in it: whatever its skipped paths spell is not state (#3785). The check
+    reads the header alone, which no file in the pull request can shape,
+    where :func:`is_no_changes_notice` also judges the layout below it.
+
+    Args:
+        body: Existing sticky body.
+
+    Returns:
+        Whether the comment opens with the skip notice's header.
+    """
+    return body.startswith(_NOTICE_HEADER)
 
 
 def is_no_changes_notice(body: str) -> bool:

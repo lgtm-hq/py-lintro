@@ -731,10 +731,12 @@ is never silent:
   files: it fits the same diff to the same ceiling and defers them again. The sticky
   comment, the terminal and the CI check all give the same way out: raise
   `ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`;
-- a round that also stopped early (the cost cap, the PR budget) keeps its stop reason.
-  The sticky comment and the CI check then say both things: the next round resumes only
-  the files within the ceiling, and the deferred ones still need the ceiling raised or
-  the diff narrowed.
+- a round that also stopped early (the cost cap, the PR budget) keeps its stop reason,
+  and the sticky comment and the CI check then say both things. After a cost-cap stop
+  the next round resumes only the files within the ceiling. After a PR-budget stop no
+  round resumes until `ai.review_pr_budget_usd` is raised, because that budget counts
+  every round of the pull request. Either way the deferred files still need the ceiling
+  raised or the diff narrowed.
 
 The ceiling counts bytes as the agent CLI receives them. A diff holding a byte that is
 not UTF-8 (a Latin-1 source file) is measured and sent with that byte intact, never
