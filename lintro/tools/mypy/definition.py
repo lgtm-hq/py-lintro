@@ -16,10 +16,12 @@ from typing import Any
 
 from loguru import logger
 
+from lintro.enums.cache_state import CacheState
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
+from lintro.models.core.run_facts import cache_state_for_dir
 from lintro.models.core.tool_outcome import Checked, NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.mypy.mypy_parser import parse_mypy_output
@@ -356,6 +358,27 @@ class MypyPlugin(BaseToolPlugin):
                     effective_excludes.append(glob_pattern)
 
         return effective_excludes
+
+    def _cache_state(self, cwd: str) -> CacheState:
+        """Report whether mypy's incremental cache was populated before the run.
+
+        Only a ``cache_dir`` option is read: lintro passes it as
+        ``--cache-dir``, so that is the directory mypy uses. Without it mypy
+        picks the directory from its own configuration, which lintro does not
+        resolve, and the state stays unknown.
+
+        Args:
+            cwd: Directory execution preparation resolved. Mypy runs from the
+                invocation directory instead, which a relative ``cache_dir``
+                is resolved against.
+
+        Returns:
+            The state of the configured cache directory, or ``UNKNOWN``.
+        """
+        cache_dir = self.options.get("cache_dir")
+        if not cache_dir:
+            return CacheState.UNKNOWN
+        return cache_state_for_dir(Path.cwd() / str(cache_dir))
 
     def doc_url(self, code: str) -> str | None:
         """Return mypy documentation URL for the given error code.

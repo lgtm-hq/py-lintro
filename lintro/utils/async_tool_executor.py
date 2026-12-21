@@ -20,6 +20,7 @@ from loguru import logger
 
 from lintro.exceptions.errors import UnsafeCommandError
 from lintro.models.core.tool_result import ToolResult
+from lintro.utils.execution.run_facts import with_run_facts
 from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
 from lintro.utils.wait_cancel import run_cancellable
@@ -252,10 +253,13 @@ class AsyncToolExecutor:
         # Recorded only once the result is known (#3578). A raised or
         # cancelled run never resumes here, so it records nothing.
         result = finish_incremental_run(tool, result, record=action == Action.CHECK)
-        return replace(
-            result,
-            duration_seconds=clock.duration_seconds,
-            started_at=clock.started_at,
+        return with_run_facts(
+            tool,
+            replace(
+                result,
+                duration_seconds=clock.duration_seconds,
+                started_at=clock.started_at,
+            ),
         )
 
     async def run_tools_parallel(
@@ -401,10 +405,9 @@ class AsyncToolExecutor:
                     execution_failed=isinstance(exc, NpxIntegrityError),
                 )
                 # A refused command is an execution failure, not a crash (#3486).
-                return failed_name, mark_refused_command(
+                return failed_name, with_run_facts(
                     tool,
-                    failed,
-                    fix=action == Action.FIX,
+                    mark_refused_command(tool, failed, fix=action == Action.FIX),
                 )
             if on_result:
                 on_result(name, result)

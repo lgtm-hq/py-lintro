@@ -1242,6 +1242,30 @@ def get_tool_snapshot(
     raise RuntimeError(f"Probe returned no snapshot for {name}")
 
 
+def cached_tool_version(
+    tool_name: str,
+    *,
+    cache_root: Path | None = None,
+) -> str | None:
+    """Return the version already probed for a tool in this process.
+
+    Reads the in-memory snapshots only, so it never spawns a probe.
+
+    Args:
+        tool_name: Tool name (case-insensitive).
+        cache_root: Cache root the tool was probed under.
+
+    Returns:
+        The probed version, or ``None`` when no snapshot is held or the
+        version was unreadable.
+    """
+    cache_file = _cache_file_path(cache_root=cache_root)
+    with _cache_lock:
+        snapshots = dict(_memory_caches.get(cache_file, {}))
+    snapshot = lookup_snapshot(snapshots, tool_name.lower())
+    return snapshot.version if snapshot is not None else None
+
+
 def snapshot_to_unavailable_result(
     snapshot: ToolSnapshot,
     *,

@@ -28,6 +28,7 @@ from lintro.utils.option_paths import option_safe_paths
 from lintro.utils.planning import planning_session
 from lintro.utils.tool_snapshots import (
     ALLOW_VERSION_LAG_ENV,
+    cached_tool_version,
     snapshot_is_runnable,
 )
 
@@ -58,6 +59,8 @@ class PreparedExecution:
             this execution directory, keyed ``(tool, cwd)`` (#2043).
         incremental: Under ``--incremental``, the handed files and their
             fingerprints, recorded only after the tool has run (#3578).
+        tool_version: Version the version gate read for this execution
+            directory, or ``None`` when it read none.
     """
 
     files: list[str]
@@ -74,6 +77,7 @@ class PreparedExecution:
         compare=False,
         hash=False,
     )
+    tool_version: str | None = field(default=None, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         """Guard every relative path, however the execution was built."""
@@ -405,6 +409,8 @@ def prepare_execution(
         cwd=cwd,
         timeout=timeout,
         resolved_commands=resolved_commands,
+        # Read from the gate's own probe; nothing is probed again.
+        tool_version=cached_tool_version(definition.name, cache_root=Path(cwd)),
         # Every run of a cacheable tool is tracked, narrowed or not: a full
         # check must be able to remove a stale clean entry (#3578).
         incremental=(

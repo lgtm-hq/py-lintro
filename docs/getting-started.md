@@ -607,6 +607,13 @@ the same detected/remaining merge as JSON `results[]`. In JSON mode the profile 
 additively under a top-level `profile` key (`cumulative_tool_duration`, `tools[]`,
 `suggestions[]`) and the existing `results`/`summary` schema is unchanged.
 
+The `profile` key also carries `observations[]`: one entry per tool with its version,
+`duration_ms`, timeout budget, percentage of that budget, file count, outcome and cache
+state. A tool that used 80% or more of its timeout is named in a
+`Timeout budget warning:` line and in `summary.timeout_budget_warnings`, with or without
+`--profile`. The warning only reports; no timeout is changed and nothing is retried. See
+[Run Observations and Timeout-Budget Warnings](configuration.md#run-observations-and-timeout-budget-warnings).
+
 ## Tips and Tricks
 
 ### 1. Use Grid Formatting

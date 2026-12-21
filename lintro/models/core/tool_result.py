@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from lintro.enums.capability import Cap
 from lintro.enums.probe_failure import ProbeFailure
+from lintro.models.core.run_facts import RunFacts
 from lintro.models.core.tool_outcome import ToolOutcome, outcome_from_result
 from lintro.models.core.unit_coverage import UnitCoverage
 
@@ -225,6 +226,11 @@ class ToolResult:
         default_factory=frozenset,
         kw_only=True,
     )
+
+    # What the executor knew about the run besides its verdict: configured
+    # timeout, tool version, file count and cache state. Read only by the
+    # timing observations; ``None`` on a result no executor produced.
+    run_facts: RunFacts | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_outcome(cls, outcome: ToolOutcome, **payload: Any) -> ToolResult:

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
     from lintro.models.core.run_artifact import RunArtifact
     from lintro.models.core.tool_result import ToolResult
-    from lintro.profiling.models import ProfileData
+    from lintro.profiling.models import ProfileData, TimingSummary
     from lintro.utils.execution.run_context import RunContext
 
 __all__ = [
@@ -59,9 +59,19 @@ def _safe_profile_data(results: list[ToolResult]) -> ProfileData | None:
         The profile payload, or None when it could not be built.
     """
     from lintro.profiling.report import build_profile_data
+    from lintro.utils.run_observations import (
+        OBSERVATIONS_VERSION,
+        build_budget_warnings,
+        build_observations,
+    )
 
     try:
-        return build_profile_data(results)
+        profile = build_profile_data(results)
+        # Added after the existing keys, which stay as they were.
+        profile["observations_version"] = OBSERVATIONS_VERSION
+        profile["observations"] = build_observations(results)
+        profile["budget_warnings"] = build_budget_warnings(results)
+        return profile
     except Exception as exc:
         logger.warning(f"Skipping performance profile: {exc}")
         return None
@@ -77,12 +87,55 @@ def _safe_profile_report(results: list[ToolResult]) -> str:
         The rendered report, or an empty string when it could not be built.
     """
     from lintro.profiling.report import render_profile_report
+    from lintro.utils.run_observations import render_budget_warning_lines
 
     try:
-        return render_profile_report(results)
+        report = render_profile_report(results)
+        warning_lines = render_budget_warning_lines(results)
+        if report and warning_lines:
+            report = "\n".join([report, "", *warning_lines])
+        return report
     except Exception as exc:
         logger.warning(f"Skipping performance profile: {exc}")
         return ""
+
+
+def build_run_timing_summary(results: list[ToolResult]) -> TimingSummary:
+    """Build the always-on timing block for the JSON report summary.
+
+    Args:
+        results: Tool results from a run.
+
+    Returns:
+        The timing summary with ``timeout_budget_warnings`` added after its
+        existing keys: an empty list when no run reached the warning share
+        of its timeout budget.
+    """
+    from lintro.profiling.report import build_timing_summary
+    from lintro.utils.run_observations import build_budget_warnings
+
+    summary = build_timing_summary(results)
+    summary["timeout_budget_warnings"] = build_budget_warnings(results)
+    return summary
+
+
+def _safe_budget_warning_lines(results: list[ToolResult]) -> list[str]:
+    """Render the timeout-budget warnings without letting a failure reach the run.
+
+    Args:
+        results: Tool results to read.
+
+    Returns:
+        One line per tool run at or above the warning share of its timeout
+        budget, or an empty list when they could not be built.
+    """
+    from lintro.utils.run_observations import render_budget_warning_lines
+
+    try:
+        return render_budget_warning_lines(results)
+    except Exception as exc:
+        logger.warning(f"Skipping timeout budget warnings: {exc}")
+        return []
 
 
 def _write_stdout_verbatim(payload: str) -> None:
@@ -344,7 +397,6 @@ def _write_artifacts(
     from pathlib import Path
 
     from lintro.enums.output_format import OutputFormat, normalize_output_format
-    from lintro.profiling.report import build_timing_summary
     from lintro.utils.output.file_writer import JsonReportExtras, write_output_file
 
     artifacts: list[str] = [a.lower() for a in lintro_config.execution.artifacts]
@@ -393,7 +445,7 @@ def _write_artifacts(
                         profile_data=profile_data,
                         severity_counts=severity_counts,
                         severity_delta=severity_delta,
-                        timing_summary=build_timing_summary(all_results),
+                        timing_summary=build_run_timing_summary(all_results),
                     )
                     if fmt == OutputFormat.JSON
                     else None
@@ -468,9 +520,8 @@ def _render_stdout_document(
             severity_counts=artifact.severity_counts,
             severity_delta=artifact.severity_delta,
         )
-        from lintro.profiling.report import build_timing_summary
 
-        json_data["summary"].update(build_timing_summary(all_results))
+        json_data["summary"].update(build_run_timing_summary(all_results))
         if artifact.config_diagnostics:
             json_data["diagnostics"] = artifact.config_diagnostics
         if ctx.profile:
@@ -576,6 +627,10 @@ def _render_console_summary(artifact: RunArtifact, *, ctx: RunContext) -> None:
         if profile_report:
             logger.console_output(text="")
             logger.console_output(text=profile_report)
+    else:
+        # The profile report carries these lines itself.
+        for warning_line in _safe_budget_warning_lines(artifact.tool_results):
+            logger.console_output(text=warning_line, color="yellow")
 
     # Dry-run summary: state clearly what a real fmt run would fix.
     if artifact.dry_run_preview:
@@ -715,7 +770,6 @@ def _write_run_files(
                     notifications=execution_notifications(all_results),
                 )
             else:
-                from lintro.profiling.report import build_timing_summary
 
                 file_profile = None
                 if ctx.profile and fmt == OutputFormat.JSON:
@@ -732,7 +786,7 @@ def _write_run_files(
                         profile_data=file_profile,
                         severity_counts=artifact.severity_counts,
                         severity_delta=artifact.severity_delta,
-                        timing_summary=build_timing_summary(all_results),
+                        timing_summary=build_run_timing_summary(all_results),
                     ),
                 )
         except (OSError, ValueError, TypeError) as e:

@@ -63,6 +63,23 @@ class SnapshotProvider(Protocol):
         """
         ...
 
+    def cached_tool_version(
+        self,
+        tool_name: str,
+        *,
+        cache_root: Path | None = None,
+    ) -> str | None:
+        """Read a version already probed in this process, without probing.
+
+        Args:
+            tool_name: Registered name to look up.
+            cache_root: Execution and cache directory.
+
+        Returns:
+            The probed version, or None when none is held.
+        """
+        ...
+
     def clear_snapshot_cache(
         self,
         *,
@@ -207,6 +224,23 @@ def get_tool_snapshot(
         force=force,
         cache_root=cache_root,
     )
+
+
+def cached_tool_version(
+    tool_name: str,
+    *,
+    cache_root: Path | None = None,
+) -> str | None:
+    """Read a version the shared provider already probed, without probing.
+
+    Args:
+        tool_name: Registered name to look up.
+        cache_root: Execution and cache directory.
+
+    Returns:
+        The probed version, or None when none is held.
+    """
+    return _get_provider().cached_tool_version(tool_name, cache_root=cache_root)
 
 
 def clear_snapshot_cache(
