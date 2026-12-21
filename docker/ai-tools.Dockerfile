@@ -33,7 +33,7 @@ FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:68e3b03333b78844c930314a2aaa0d20
 # agent CLI only as a tarball behind https://cursor.com/install, with no
 # registry or release feed to query -- so it is bumped by hand; the weekly
 # rebuild keeps everything around it fresh regardless.
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=26.15.1
 ARG CLAUDE_CODE_VERSION=2.1.318
 ARG CODEX_VERSION=0.159.2
 ARG CURSOR_AGENT_VERSION=2026.07.23-e383d2b
