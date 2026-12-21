@@ -10,8 +10,10 @@ import time
 
 try:
     from github_api import gh_json as _gh_json
+    from tools_image_paths import is_consumer_only, pull_request_files
 except ModuleNotFoundError:
     from scripts.ci.github_api import gh_json as _gh_json
+    from scripts.ci.tools_image_paths import is_consumer_only, pull_request_files
 
 DEFAULT_ATTEMPTS = 6
 DEFAULT_DELAY_SECONDS = 10
@@ -71,8 +73,51 @@ def resolve_pr(
     raise RuntimeError(f"expected one open PR for {branch!r}, found 0")
 
 
+def is_consumer_only_pr(*, repository: str, pr_number: int) -> bool:
+    """Return whether the PR's own diff only changes consumer image pins.
+
+    The push that triggers the candidate workflow can include ``main``'s own
+    tool-version changes after a Renovate rebase. The PR's file list is
+    computed against its merge base, so it shows what the PR itself changes.
+
+    Any doubt means "build": an API error, an empty list, or a list whose
+    length disagrees with the PR's ``changed_files`` count (a truncated
+    lookup) never classifies a PR as consumer-only.
+
+    Args:
+        repository: ``owner/name`` repository slug.
+        pr_number: Open Renovate pull-request number.
+
+    Returns:
+        ``True`` only when the complete file list is consumer-only.
+    """
+    try:
+        paths = pull_request_files(
+            repository=repository,
+            pr_number=pr_number,
+            gh_json=_gh_json,
+        )
+        if not is_consumer_only(paths):
+            return False
+        pr = _gh_json(f"repos/{repository}/pulls/{pr_number}")
+    except (RuntimeError, ValueError) as exc:
+        print(
+            f"PR #{pr_number} file lookup failed; building a candidate: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    changed_files = pr.get("changed_files") if isinstance(pr, dict) else None
+    if type(changed_files) is not int or changed_files != len(paths):
+        print(
+            f"PR #{pr_number} file list is incomplete; building a candidate",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 def main() -> int:
-    """Resolve and export the candidate tag."""
+    """Resolve and export the candidate tag and consumer-only classification."""
     try:
         repository = os.environ["GITHUB_REPOSITORY"]
         branch = os.environ["GITHUB_REF_NAME"]
@@ -91,14 +136,20 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
+    consumer_only = is_consumer_only_pr(repository=repository, pr_number=number)
     short_sha = sha[:12]
     tag = f"tools-candidate-pr{number}-{short_sha}"
     print(f"Resolved Renovate PR #{number}; candidate tag: {tag}")
+    if consumer_only:
+        print("PR only changes consumer image pins; skipping the candidate build")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as output_file:
             output_file.write(f"pr-number={number}\n")
             output_file.write(f"candidate-tag={tag}\n")
+            output_file.write(
+                f"consumer-only={'true' if consumer_only else 'false'}\n",
+            )
     return 0
 
 
