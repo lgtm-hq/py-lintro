@@ -110,10 +110,22 @@ def _incomplete_banner(*, result: ReviewResult, verdict: ReviewVerdict) -> str:
         "check stays ❌ until every file is covered at HEAD; the next round "
         "resumes with the unreviewed files first."
     )
-    if not result.metadata.partial and any(
+    deferred = any(
         item.reason is CoverageDegradationReason.DIFF_BUDGET_DEFERRED
         for item in result.metadata.coverage_degradations
-    ):
+    )
+    if deferred and result.metadata.partial:
+        # Both: the stop resumes, but only for the files within the
+        # ceiling. The deferred ones need the ceiling changed (#3785).
+        why = (
+            f"{cap_text} stopped this round after {counts.reviewed} files, "
+            "and the diff is over `ai.cli_max_diff_bytes`. The check stays "
+            "❌ until every file is covered at HEAD; the next round resumes "
+            "with the unreviewed files that fit `ai.cli_max_diff_bytes`. The "
+            "files deferred over it stay deferred: raise "
+            "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`."
+        )
+    elif deferred:
         # Not a cost stop, and a rerun defers the same files (#3785).
         why = (
             "The diff is over `ai.cli_max_diff_bytes`, so only the "

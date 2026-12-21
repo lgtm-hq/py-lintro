@@ -7,14 +7,17 @@ from typing import Any
 
 from lintro.ai.review.enums.file_skip_reason import FileSkipReason
 from lintro.ai.review.exceptions import ReviewContextError
+from lintro.ai.review.github_constants import STICKY_FOOTER_NEUTRAL, STICKY_MARKER
 from lintro.ai.review.models.skipped_file import SkippedFile
 from lintro.ai.review.sanitize import sanitize_comment_text
 
 __all__ = [
     "MAX_LISTED_SKIPS",
     "NO_CHANGES_DETAIL",
+    "is_no_changes_notice",
     "left_out_by_default",
     "no_changes_banner",
+    "no_changes_notice",
     "no_changes_payload",
 ]
 
@@ -22,6 +25,9 @@ NO_CHANGES_DETAIL = "No reviewable changes, no review ran."
 
 #: How many skipped files the sticky banner names before it counts the rest.
 MAX_LISTED_SKIPS = 20
+
+#: What opens the comment of a skipped round that has no board to stamp.
+_NOTICE_HEADER = f"{STICKY_MARKER}\n## 🔎 Lintro Review — no review ran"
 
 
 def left_out_by_default(error: ReviewContextError) -> bool:
@@ -98,3 +104,50 @@ def no_changes_banner(*, skipped_files: Sequence[SkippedFile], open_p1: int) -> 
         if hidden > 0:
             lines.append(f"> - … and {hidden} more")
     return "\n".join(lines)
+
+
+def no_changes_notice(*, skipped_files: Sequence[SkippedFile]) -> str:
+    """Render the comment of a skipped round that has no board to stamp.
+
+    A first round of only generated files has no earlier board to carry the
+    banner, and saying nothing would leave the pull request with no sign
+    that files went unread (#3785). The notice takes the sticky's marker, so
+    the first real round rewrites it into the board.
+
+    Args:
+        skipped_files: Files left out before the selection came up empty.
+
+    Returns:
+        The comment body: a header, the skip banner and the neutral footer.
+    """
+    return "\n\n".join(
+        [
+            _NOTICE_HEADER,
+            no_changes_banner(skipped_files=skipped_files, open_p1=0),
+            STICKY_FOOTER_NEUTRAL,
+        ],
+    )
+
+
+def is_no_changes_notice(body: str) -> bool:
+    """Recognize only the complete skip-notice layout, never a board.
+
+    Args:
+        body: Existing sticky body.
+
+    Returns:
+        Whether the comment is a notice :func:`no_changes_notice` rendered,
+        with or without a delivery stamp after it. Any other layout is
+        treated as a board, which a skipped round never replaces.
+    """
+    sections = body.split("\n\n")
+    if len(sections) == 4 and sections[-1].startswith("<!-- "):
+        sections.pop()  # The hidden delivery stamp of a result-file run.
+    if len(sections) != 3 or sections[0] != _NOTICE_HEADER:
+        return False
+    banner = sections[1].split("\n")
+    return (
+        banner[0] == f"> {NO_CHANGES_DETAIL}"
+        and all(line.startswith(">") for line in banner)
+        and sections[2] == STICKY_FOOTER_NEUTRAL
+    )

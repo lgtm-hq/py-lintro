@@ -23,7 +23,6 @@ everything under ``.github/`` and agent configuration are always reviewed.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,7 +35,7 @@ from lintro.ai.review.agent_config_paths import (
 from lintro.ai.review.context.git_ops import _run_git
 from lintro.ai.review.enums.changed_file_status import ChangedFileStatus
 from lintro.ai.review.exceptions import ReviewContextError
-from lintro.ai.review.glob_utils import _double_star_segments_match
+from lintro.ai.review.git_wildmatch import compile_wildmatch, wildmatch_bytes
 from lintro.ai.review.models.changed_file import ChangedFile
 from lintro.ai.review.vocab import is_lockfile_path
 
@@ -143,13 +142,14 @@ class _AttributeRule:
     """One ``.gitattributes`` line that sets or unsets ``linguist-generated``.
 
     Attributes:
-        pattern: The path pattern, without a leading slash.
+        matcher: The path pattern, compiled as git's ``wildmatch`` reads it
+            (:mod:`lintro.ai.review.git_wildmatch`).
         anchored: Whether the pattern matches from the attributes file's
             directory (it had a slash) rather than a file name at any depth.
         value: True when the line sets the attribute.
     """
 
-    pattern: str
+    matcher: re.Pattern[bytes]
     anchored: bool
     value: bool
 
@@ -162,9 +162,8 @@ class _AttributeRule:
         Returns:
             True when the pattern matches as git matches it.
         """
-        if not self.anchored:
-            return fnmatch.fnmatchcase(PurePosixPath(relative).name, self.pattern)
-        return _double_star_segments_match(path=relative, pattern=self.pattern)
+        subject = relative if self.anchored else PurePosixPath(relative).name
+        return self.matcher.fullmatch(wildmatch_bytes(subject)) is not None
 
 
 def _attribute_rules(*, text: str) -> tuple[_AttributeRule, ...] | None:
@@ -176,7 +175,8 @@ def _attribute_rules(*, text: str) -> tuple[_AttributeRule, ...] | None:
     Returns:
         The rules in file order, or ``None`` when the file states the
         attribute in a form this parser does not follow (a macro, a quoted
-        or escaped pattern): its rules are then unknown, not absent.
+        or escaped pattern, a bracket git itself cannot read): its rules are
+        then unknown, not absent.
     """
     rules: list[_AttributeRule] = []
     for raw in text.splitlines():
@@ -192,9 +192,16 @@ def _attribute_rules(*, text: str) -> tuple[_AttributeRule, ...] | None:
             continue
         if pattern.startswith(("[attr]", '"')) or "\\" in pattern:
             return None
+        if pattern.startswith("!") or pattern.endswith("/"):
+            # Git drops a negative pattern from an attributes file, and a
+            # trailing slash names a directory: neither applies to a file.
+            continue
+        matcher = compile_wildmatch(pattern=pattern.removeprefix("/"))
+        if matcher is None:
+            return None
         rules.append(
             _AttributeRule(
-                pattern=pattern.lstrip("/"),
+                matcher=matcher,
                 # A slash anywhere ties the pattern to the file's directory:
                 # ``/client.py`` is the root file, never ``src/client.py``.
                 anchored="/" in pattern,
@@ -215,7 +222,9 @@ def generated_attribute_paths(
     ``.gitattributes`` in its own directory first, then from each parent up
     to the root, and inside one file a later line overrides an earlier one.
     So a nested ``-linguist-generated`` keeps a hand-written file in the
-    review whatever the root says.
+    review whatever the root says. Patterns are matched as git matches them
+    (:mod:`lintro.ai.review.git_wildmatch`), POSIX character classes
+    included, so a rule git applies is never one the review misses.
 
     Args:
         attributes: Content of each ``.gitattributes`` at the base, keyed by

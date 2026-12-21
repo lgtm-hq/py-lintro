@@ -43,12 +43,13 @@ from lintro.ai.review.lifecycle.notices import (
     stamp_delivery,
     verified_author,
 )
+from lintro.ai.review.lifecycle.skip_notice import post_skip_notice
 from lintro.ai.review.lifecycle.state import resolve_prior_state
 from lintro.ai.review.models.convergence_decision import ConvergenceDecision
 from lintro.ai.review.models.review_metadata import ReviewMetadata
 from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.skipped_file import SkippedFile
-from lintro.ai.review.no_changes import no_changes_banner
+from lintro.ai.review.no_changes import no_changes_banner, no_changes_notice
 from lintro.ai.review.sticky import parse_sticky_state, render_state_sticky
 
 __all__ = [
@@ -366,6 +367,11 @@ def post_review_no_changes_to_github(
     records the stored board still carries. No record is resolved: the board
     is re-rendered from the stored state as the last real round left it.
 
+    A first round has no board to stamp. The files it left out are then
+    named in a short notice of their own, so a pull request of only
+    ``uv.lock`` still says on GitHub what was skipped and why. A board whose
+    state cannot be recovered is never replaced by that notice.
+
     Args:
         pr_number: Pull request number.
         repo: Repository slug.
@@ -374,7 +380,8 @@ def post_review_no_changes_to_github(
         skipped_files: Files left out before the selection came up empty.
 
     Returns:
-        Whether a recoverable board was successfully re-rendered.
+        Whether the disclosure was posted: over a recoverable board, or as
+        the notice of a round with no board.
     """
     return _post_skipped_review(
         banner=lambda state: no_changes_banner(
@@ -385,6 +392,7 @@ def post_review_no_changes_to_github(
         repo=repo,
         reporter=reporter,
         prior_state=prior_state,
+        notice=no_changes_notice(skipped_files=skipped_files) if skipped_files else "",
     )
 
 
@@ -395,6 +403,7 @@ def _post_skipped_review(
     repo: str | None,
     reporter: GitHubPRReporter | None,
     prior_state: ReviewState | None,
+    notice: str = "",
 ) -> bool:
     """Re-render a recoverable board with a skip banner, preserving its state.
 
@@ -404,9 +413,11 @@ def _post_skipped_review(
         repo: Repository slug.
         reporter: Optional GitHub reporter.
         prior_state: Stored state recovered by the caller.
+        notice: The whole comment to post when no board can be re-rendered
+            and none would be lost; empty posts nothing then.
 
     Returns:
-        Whether a board was recovered and posted.
+        Whether a board was recovered and posted, or the notice was.
     """
     gh_reporter = reporter or GitHubPRReporter(pr_number=pr_number, repo=repo)
     if not gh_reporter.is_available():
@@ -420,8 +431,16 @@ def _post_skipped_review(
     if not any(not run.coverage.checkpoint for run in state.runs):
         # Nothing recoverable to re-render: overwriting the live board with
         # the empty-state page would erase the findings a reviewer is still
-        # working from, so leave the sticky untouched and say so.
+        # working from. A first round has no board to lose and gets the
+        # notice; otherwise leave the sticky untouched and say so.
+        noticed = post_skip_notice(
+            reporter=gh_reporter,
+            existing=existing,
+            notice=notice,
+        )
         _clear_after_skip(reporter=gh_reporter)
+        if noticed is not None:
+            return noticed
         logger.warning(
             "No prior review state is recoverable — leaving the sticky "
             "untouched instead of stamping a skipped round over it",

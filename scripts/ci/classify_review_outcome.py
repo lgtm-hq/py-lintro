@@ -968,6 +968,28 @@ DIFF_BUDGET_EXPLANATION: Final[str] = (
     "check; an unfinished review does not."
 )
 
+#: The same, for a round that also stopped early. The stop does resume, but
+#: only for the files within the ceiling: the deferred ones need the change.
+STOPPED_AND_DEFERRED_EXPLANATION: Final[str] = (
+    "A review was produced, but the round stopped early and the diff is "
+    "over `ai.cli_max_diff_bytes`. The next round resumes with the "
+    "unreviewed files that fit the ceiling. The files deferred over it stay "
+    f"deferred on every rerun: {DIFF_BUDGET_GUIDANCE} to review them. P1 "
+    "findings still pass this check; an unfinished review does not."
+)
+
+#: What a PR-budget stop adds when files were also deferred over the ceiling:
+#: raising the budget alone never reaches them.
+PR_BUDGET_AND_DEFERRED_EXPLANATION: Final[str] = (
+    "A review was produced, but the PR's review budget "
+    "(`ai.review_pr_budget_usd`) ran out before every file was covered at "
+    "HEAD, and the diff is over `ai.cli_max_diff_bytes`. Findings so far "
+    "are posted and coverage is saved. Later rounds stop at the same "
+    "budget: raise the `LINTRO_AI_REVIEW_PR_BUDGET_USD` Actions variable to "
+    "review the files within the ceiling. The files deferred over it stay "
+    f"deferred whatever the budget: {DIFF_BUDGET_GUIDANCE} to review them."
+)
+
 
 def _incomplete_report(
     *,
@@ -983,12 +1005,15 @@ def _incomplete_report(
     Returns:
         Report that reddens the check and says what completes the review:
         the next round for a stopped one, a larger ceiling or a narrower
-        diff for one that deferred files over ``ai.cli_max_diff_bytes``.
+        diff for one that deferred files over ``ai.cli_max_diff_bytes``, and
+        both for a round that stopped and deferred, because the next round
+        resumes only the files within the ceiling.
     """
     covered = coverage.get("covered_at_head", 0)
     eligible = coverage.get("eligible", 0)
     stopped_reason = str(coverage.get("stopped_reason") or "")
-    if coverage.get("diff_budget_deferred") and not stopped_reason:
+    deferred = bool(coverage.get("diff_budget_deferred"))
+    if deferred and not stopped_reason:
         # No promise of a resume: the next round fits the same diff to the
         # same ceiling and defers the same files (#3785).
         return OutcomeReport(
@@ -1015,11 +1040,38 @@ def _incomplete_report(
                     "PR review budget reached — "
                     f"{covered}/{eligible} files covered at HEAD; "
                     "raise LINTRO_AI_REVIEW_PR_BUDGET_USD to review the rest"
+                    + (
+                        " within ai.cli_max_diff_bytes, and "
+                        f"{DIFF_BUDGET_GUIDANCE} to review the deferred files"
+                        if deferred
+                        else ""
+                    )
                 ),
             ),
             detail=stopped_reason,
             exit_code=1,
             transport=transport,
+            explanation=PR_BUDGET_AND_DEFERRED_EXPLANATION if deferred else "",
+        )
+    if deferred:
+        # The stop resumes, the deferral does not: the next round fits the
+        # same diff to the same ceiling, so both are said and the stop
+        # reason is kept (#3785).
+        return OutcomeReport(
+            outcome=ReviewOutcome.INCOMPLETE,
+            headline=_with_transport(
+                transport=transport,
+                headline=(
+                    "review incomplete — "
+                    f"{covered}/{eligible} files covered at HEAD; next round "
+                    "resumes only the files within ai.cli_max_diff_bytes, "
+                    f"{DIFF_BUDGET_GUIDANCE} to review the deferred files"
+                ),
+            ),
+            detail=stopped_reason,
+            exit_code=1,
+            transport=transport,
+            explanation=STOPPED_AND_DEFERRED_EXPLANATION,
         )
     return OutcomeReport(
         outcome=ReviewOutcome.INCOMPLETE,

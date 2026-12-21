@@ -9,6 +9,7 @@ recorded coverage degradation and the verdict is withheld.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -350,6 +351,37 @@ async def test_a_partial_review_withholds_the_verdict_and_names_the_gap(
         "deferred bytes: docs ",
     )
     assert_that(board).does_not_contain("cost cap")
+
+
+async def test_a_cost_stop_over_a_deferral_says_what_the_next_round_can_resume(
+    tmp_path: Path,
+) -> None:
+    """The stop resumes only the files that fit; the rest need the ceiling."""
+    scoped = scope_review_diff(context=_context(_HAND_AUTHORED), ai_config=_CLI)
+    result = await _review(scoped, tmp_path)
+    stopped = replace(
+        result,
+        metadata=replace(
+            result.metadata,
+            partial=True,
+            stopped_reason="cost cap ($5.00) reached",
+            max_cost_usd=5.0,
+        ),
+    )
+
+    board = build_sticky_comment(
+        request=StickyRequest(result=stopped, prior_state=None, head_sha="head"),
+    )
+
+    assert_that(board).contains(
+        "Verdict withheld — 2 of 8 files not yet reviewed.",
+        "`$5.00` stopped this round after ",
+        "the next round resumes with the unreviewed files that fit "
+        "`ai.cli_max_diff_bytes`.",
+        "The files deferred over it stay deferred: raise "
+        "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`.",
+    )
+    assert_that(board).does_not_contain("resumes with the unreviewed files first")
 
 
 async def test_generated_skips_are_totalled_on_the_review_surfaces(

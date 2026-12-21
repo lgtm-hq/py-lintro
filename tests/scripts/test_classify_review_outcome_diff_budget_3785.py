@@ -2,8 +2,9 @@
 
 A cost stop resumes on the next round; a deferral does not, because the next
 round fits the same diff to the same ceiling. So the classifier gives the
-deferral the sticky comment's guidance instead of a promise to resume, and a
-skip of only generated files names the open P1 an earlier round left.
+deferral the sticky comment's guidance instead of a promise to resume, a
+round that both stopped and deferred gets the stop reason and the guidance,
+and a skip of only generated files names the open P1 an earlier round left.
 """
 
 from __future__ import annotations
@@ -124,16 +125,15 @@ def test_a_deferral_is_red_with_the_ceiling_guidance(
     [
         ([], "cost cap ($5.00) reached"),
         (["output_exhaustion_retried"], ""),
-        (["diff_budget_deferred"], "cost cap ($5.00) reached"),
     ],
-    ids=["cost-stop", "other-degradation", "deferral-and-cost-stop"],
+    ids=["cost-stop", "other-degradation"],
 )
-def test_a_stopped_round_still_resumes(
+def test_a_stopped_round_without_a_deferral_still_resumes(
     classifier: ModuleType,
     reasons: list[str],
     stopped_reason: str,
 ) -> None:
-    """Only a pure deferral gets the ceiling guidance; a stop resumes as before."""
+    """With every file within the ceiling, the next round covers the rest."""
     report = classifier.classify(
         status=0,
         output=_envelope(reasons=reasons, stopped_reason=stopped_reason),
@@ -143,6 +143,74 @@ def test_a_stopped_round_still_resumes(
     assert_that(report.exit_code).is_equal_to(1)
     assert_that(report.headline).contains("next round resumes")
     assert_that(report.headline).does_not_contain("ai.cli_max_diff_bytes")
+    assert_that(classifier.render_summary(report=report)).contains(
+        "The next round resumes with unreviewed files first.",
+    )
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_a_cost_stop_with_a_deferral_keeps_its_reason_and_the_ceiling_guidance(
+    classifier: ModuleType,
+    status: int,
+) -> None:
+    """The stop resumes only what fits; the deferred files need the ceiling."""
+    stopped_reason = "cost cap ($5.00) reached"
+
+    report = classifier.classify(
+        status=status,
+        output=_envelope(
+            reasons=["diff_budget_deferred"],
+            stopped_reason=stopped_reason,
+        ),
+    )
+
+    assert_that(report.outcome).is_equal_to(classifier.ReviewOutcome.INCOMPLETE)
+    assert_that(report.exit_code).is_equal_to(1)
+    assert_that(report.detail).is_equal_to(stopped_reason)
+    assert_that(report.headline).is_equal_to(
+        "[cli] review incomplete — 1/2 files covered at HEAD; next round "
+        "resumes only the files within ai.cli_max_diff_bytes, "
+        f"{DIFF_BUDGET_GUIDANCE} to review the deferred files",
+    )
+    summary = classifier.render_summary(report=report)
+    assert_that(summary).contains(
+        "The next round resumes with the unreviewed files that fit the ceiling.",
+        "The files deferred over it stay deferred on every rerun: "
+        f"{DIFF_BUDGET_GUIDANCE} to review them.",
+        f"> {stopped_reason}",
+    )
+    assert_that(summary).does_not_contain(
+        "The next round resumes with unreviewed files first.",
+    )
+
+
+def test_a_budget_stop_with_a_deferral_names_both_remedies(
+    classifier: ModuleType,
+) -> None:
+    """Raising the budget reaches the files that fit, never the deferred ones."""
+    stopped_reason = f"{classifier.PR_BUDGET_REASON_PREFIX} ($2.00) reached"
+
+    report = classifier.classify(
+        status=0,
+        output=_envelope(
+            reasons=["diff_budget_deferred"],
+            stopped_reason=stopped_reason,
+        ),
+    )
+
+    assert_that(report.outcome).is_equal_to(classifier.ReviewOutcome.PR_BUDGET)
+    assert_that(report.exit_code).is_equal_to(1)
+    assert_that(report.detail).is_equal_to(stopped_reason)
+    assert_that(report.headline).contains(
+        "PR review budget reached — 1/2 files covered at HEAD",
+        "raise LINTRO_AI_REVIEW_PR_BUDGET_USD to review the rest within "
+        f"ai.cli_max_diff_bytes, and {DIFF_BUDGET_GUIDANCE} to review the "
+        "deferred files",
+    )
+    assert_that(classifier.render_summary(report=report)).contains(
+        "`LINTRO_AI_REVIEW_PR_BUDGET_USD`",
+        f"deferred whatever the budget: {DIFF_BUDGET_GUIDANCE} to review them.",
+    )
 
 
 def _skip_output(*, open_p1: int) -> str:
