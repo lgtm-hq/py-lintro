@@ -434,7 +434,8 @@ async def test_a_spent_pr_budget_over_a_deferral_promises_no_resume(
         "The files deferred over it stay deferred whatever the budget: raise "
         "`ai.cli_max_diff_bytes` or narrow with `ai.exclude_paths`.",
     )
-    assert_that(board).does_not_contain("`$5.00` stopped", "the next round resumes")
+    assert_that(board).does_not_contain("`$5.00` stopped")
+    assert_that(board).does_not_contain("the next round resumes")
 
 
 async def test_a_spent_pr_budget_within_the_ceiling_asks_only_for_the_budget(
@@ -457,10 +458,8 @@ async def test_a_spent_pr_budget_within_the_ceiling_asks_only_for_the_budget(
         "raise `ai.review_pr_budget_usd` (`LINTRO_AI_REVIEW_PR_BUDGET_USD`) to "
         "review the rest.",
     )
-    assert_that(board).does_not_contain(
-        "the next round resumes",
-        "ai.cli_max_diff_bytes",
-    )
+    assert_that(board).does_not_contain("the next round resumes")
+    assert_that(board).does_not_contain("ai.cli_max_diff_bytes")
 
 
 async def test_generated_skips_are_totalled_on_the_review_surfaces(
