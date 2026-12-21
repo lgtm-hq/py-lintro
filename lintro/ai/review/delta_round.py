@@ -10,6 +10,9 @@ A full round narrows nothing, but its prior open findings still move with
 their files (#3413): each is placed at this round's head through the same
 git mapping, so a finding whose file was renamed pairs under its new path,
 keeping its key and its thread, whatever scope the round read.
+
+Either way the round records which prior open findings' anchored lines
+changed since they were placed (#3836): only those may resolve on absence.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from lintro.ai.review.anchor_evidence import changed_anchors
 from lintro.ai.review.base_move_hold import hold_across_base_moves
 from lintro.ai.review.delta import apply_delta_hunks, delta_hunks
 from lintro.ai.review.delta_lines import map_open_findings, pr_renames
@@ -57,9 +61,17 @@ def narrow_round(
     Returns:
         The chunks (narrowed where a delta applied), the plan (full with
         :attr:`DeltaReason.DELTA_FAILED` when git could not compute the
-        range), and the resume plan carrying the ranges read and the
-        relocated finding locations.
+        range), and the resume plan carrying the ranges read, the relocated
+        finding locations and the findings whose anchor changed.
     """
+    resume = replace(
+        resume,
+        changed_anchors=changed_anchors(
+            prior=prior,
+            context=context,
+            repo_root=repo_root,
+        ),
+    )
     if not delta.is_delta:
         return (
             chunks,

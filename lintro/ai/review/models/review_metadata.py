@@ -118,6 +118,12 @@ class ReviewMetadata:
             ``fixed`` / ``present`` / ``unknown`` answer, and the in-diff
             location a ``present`` answer moved it to. The matcher resolves
             such a finding only on ``fixed``.
+        changed_anchors (tuple[str, ...] | None): Keys of the prior open
+            findings whose anchored line git saw edited or removed since the
+            head that last placed them (#3836). An in-place finding no report
+            matched resolves only when listed; any other is carried open and
+            unverified. ``None`` when the round did not compute it (not a
+            pull request, fixtures), which keeps resolve-on-absence.
         moved_verification (MovedVerificationSummary | None): Counts for those
             findings: verified fixed, verified present, held. ``None`` when
             the round had none or never reached the completed path.
@@ -235,6 +241,7 @@ class ReviewMetadata:
         default_factory=tuple,
     )
     moved_verdicts: tuple[MovedVerdictEntry, ...] = field(default_factory=tuple)
+    changed_anchors: tuple[str, ...] | None = None
     moved_verification: MovedVerificationSummary | None = None
     custom_agents_run: int = 0
     custom_agents_skipped: int = 0

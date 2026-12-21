@@ -32,6 +32,7 @@ from lintro.ai.review.models.run_identity import RunIdentity
 from lintro.ai.review.models.run_outcome import RunOutcome
 from lintro.ai.review.models.run_record import RunRecord
 from lintro.ai.review.models.run_usage import RunUsage
+from lintro.ai.review.moved_candidates import placements
 from lintro.ai.review.resume import records_for_reviewed
 from lintro.ai.review.reuse_gate import inherit_model_evidence
 from lintro.ai.review.sensitivity import filter_findings_by_policy
@@ -182,7 +183,12 @@ def write_incremental_coverage_part(
             reviewed_paths=actually_reviewed,
             # A delta round (#2627) resolves only what it re-read, mid-run too.
             reviewed_ranges=ranges_by_path(reviewed_ranges=resume.reviewed_ranges),
-            relocations=relocations_by_key(relocations=resume.relocations),
+            # Silence resolves only a changed anchor, mid-run too (#3836).
+            relocations=placements(
+                relocations=relocations_by_key(relocations=resume.relocations),
+                verdicts=(),
+                changed_anchors=resume.changed_anchors,
+            ),
         ),
         merge_base=resume.merge_base,
     )

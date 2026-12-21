@@ -1056,14 +1056,15 @@ def test_a_fixed_answer_over_a_cut_diff_holds(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("force_full", _MODES)
-def test_an_in_place_finding_resolves_without_the_check(
+def test_an_in_place_finding_on_an_untouched_line_is_carried_without_the_check(
     tmp_path: Path,
     force_full: bool,
 ) -> None:
-    """X on an untouched line, no longer reported, resolves as before.
+    """X on an untouched line, no longer reported, stays open (#3836).
 
-    Its line maps exactly to the new head (the fix lands elsewhere in the
-    file), so the round needs no extra call.
+    Its line maps exactly to the new head (the commit lands elsewhere in the
+    file), so silence is no evidence of a fix: X is carried, not re-verified,
+    and the round needs no extra call.
 
     Args:
         tmp_path: Pytest temp dir.
@@ -1085,7 +1086,9 @@ def test_an_in_place_finding_resolves_without_the_check(
         moved=moved_answer(still_present="true"),
     )
 
-    assert_that(round_.counts).is_equal_to((0, 0, 1))
-    assert_that(round_.resolved_threads).is_equal_to((f"T{_THREAD}",))
+    assert_that(round_.counts).is_equal_to((1, 0, 0))
+    assert_that(round_.resolved_threads).is_empty()
+    assert_that(round_.match.carried[0].unverified).is_true()
+    assert_that(round_.result.metadata.changed_anchors).is_empty()
     assert_that(round_.result.metadata.moved_verification).is_none()
     assert_that(round_.sticky).does_not_contain("Re-verified")

@@ -940,6 +940,17 @@ moved out and the path was refilled; or when the finding has no recorded head. S
 finding is not in place (`"unplaced"` in `relocated_findings`) and also waits for a
 `false` answer.
 
+**Silence alone never resolves a finding in place.** A reviewer that does not report a
+finding again has not shown it is fixed: re-reads are stochastic, and the same model on
+the same code can omit a real defect it reported before. On a pull request, a finding in
+place resolves on absence only when git shows its anchor changed: its line was edited or
+removed between the head that last placed it and this round's head (for a file-level
+finding, any change to the file). The keys with that evidence are listed as
+`changed_anchors` on the JSON result metadata. Every other unreported finding stays open
+as **⏸ not re-verified**: on a re-run at the same head, on a round with no repository to
+compare against, when git cannot reach the finding's head, when only lines above it
+moved, and when the only new commits touch other files.
+
 **Findings on deleted files are held until verified.** Before this check, a finding on a
 file the pull request deleted resolved with no call. Now it closes only on a `false`
 answer. While the check is off, out of budget, or answering off-schema, such a finding

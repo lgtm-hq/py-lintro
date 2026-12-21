@@ -5,7 +5,8 @@ on a delta round live here so the matcher stays within its size: which
 prior open finding is carried because the round read its file but not its
 line, and which record key each current finding was assigned so the JSON
 surface can carry it as ``finding_id``. The merge-base stamp the persisting
-callers put on each reported record (#3467) lives here too.
+callers put on each reported record (#3467) lives here too, as does the rule
+that silence resolves only a finding whose anchor changed (#3836).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from lintro.ai.review.models.delta_plan import (
     LOCATION_HOLDS,
     LOCATION_UNCHECKED,
 )
-from lintro.ai.review.moved_candidates import verified_location
+from lintro.ai.review.moved_candidates import Placements, verified_location
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -35,6 +36,7 @@ __all__ = [
     "_finding_positions",
     "_held_location",
     "_line_unread",
+    "_no_fix_evidence",
     "_relocate",
     "stamp_sightings",
 ]
@@ -192,6 +194,40 @@ def _carry_absent(
     if carry and not held:
         unverified_carries.add(record.key)
     return carry
+
+
+def _no_fix_evidence(
+    *,
+    key: str,
+    relocations: Mapping[str, tuple[str, int, str]] | None,
+    unverified_carries: set[str],
+) -> bool:
+    """Tell whether an absent in-place record lacks evidence of a fix (#3836).
+
+    A reviewer that does not re-report a finding has not shown it fixed. When
+    the round compared anchors, only a record whose anchored line changed
+    since it was placed may resolve on absence; any other is carried open
+    and unverified ("not re-observed"), on a re-run at the same head, on a
+    round without a tree, and on a line nobody touched alike.
+
+    Args:
+        key: The record's key.
+        relocations: The round's relocations; a :class:`Placements` carries
+            the anchor evidence.
+        unverified_carries: Receives the key when the record is carried.
+
+    Returns:
+        True to carry the record rather than resolve it. False when the
+        round did not compute anchor evidence (legacy resolve-on-absence)
+        or the record's anchor changed.
+    """
+    changed = (
+        relocations.changed_anchors if isinstance(relocations, Placements) else None
+    )
+    if changed is None or key in changed:
+        return False
+    unverified_carries.add(key)
+    return True
 
 
 def _line_unread(
