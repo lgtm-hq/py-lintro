@@ -460,3 +460,62 @@ def test_validate_reports_a_plugin_that_cannot_check_its_options(
     assert_that(payload["warnings"]).extracting("location").contains(
         "tools.ruff.time_out",
     )
+
+
+# Synthetic credentials, assembled at runtime so no literal looks like one.
+_USER = "dummy" + "user"
+_PASSWORD = "-".join(["not", "a", "real", "pass"])
+_SIGNATURE = "sig" + "=" + "sample" + "key"
+_SECRET_URL = (
+    f"https://{_USER}:{_PASSWORD}@rules.example.test/hidden-team-path/r.yml"
+    f"?{_SIGNATURE}"
+)
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_validate_redacts_a_url_in_a_plugin_option_error(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    as_json: bool,
+) -> None:
+    """A plugin error that echoes a signed URL does not print its secrets.
+
+    Args:
+        cli_runner: Click test runner instance.
+        tmp_path: Isolated project directory.
+        monkeypatch: Working-directory and plugin option-application control.
+        as_json: Whether to ask for the JSON report.
+    """
+    from typing import Any
+
+    from lintro.tools.semgrep.definition import SemgrepPlugin
+
+    real_set_options = SemgrepPlugin.set_options
+
+    def failing_set_options(self: SemgrepPlugin, **kwargs: Any) -> None:
+        if "config" in kwargs:
+            raise OSError(f"cannot read {kwargs['config']}")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(SemgrepPlugin, "set_options", failing_set_options)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".lintro-config.yaml").write_text(
+        f"tools:\n  semgrep:\n    config: '{_SECRET_URL}'\n",
+        encoding="utf-8",
+    )
+
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", *(["--json"] if as_json else [])],
+    )
+
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(1)
+    assert_that(result.output).contains("rules.example.test")
+    if as_json:
+        payload = json.loads(result.stdout)
+        assert_that(payload["errors"]).extracting("code").contains(
+            str(ValidationCode.OPTION_PROBE_FAILED),
+        )
+    for secret in (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path"):
+        assert_that(result.output).does_not_contain(secret)

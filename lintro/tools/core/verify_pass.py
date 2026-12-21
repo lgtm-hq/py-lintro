@@ -108,6 +108,7 @@ from lintro.utils.refused_command import (
     mark_refused_command,
     refused_command_failure,
 )
+from lintro.utils.url_redaction import redact_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -713,15 +714,16 @@ def _could_not_run(name: str, exc: Exception) -> VerifyOutcome:
     Returns:
         VerifyOutcome: An unknown residual naming the error.
     """
-    logger.warning(
-        f"Verify pass for {name} could not run: {type(exc).__name__}: {exc}",
-    )
+    # The error may echo a configured URL, so credentials are cut before it
+    # reaches the log or the report.
+    detail = f"{type(exc).__name__}: {redact_text(str(exc))}"
+    logger.warning(f"Verify pass for {name} could not run: {detail}")
     logger.opt(exception=exc).debug(f"Verify pass failed for {name}")
     return VerifyOutcome(
         tool=name,
         result=None,
         status=VerifyStatus.UNKNOWN,
-        unknown_reason=CRASHED_REASON.format(error=f"{type(exc).__name__}: {exc}"),
+        unknown_reason=CRASHED_REASON.format(error=detail),
     )
 
 

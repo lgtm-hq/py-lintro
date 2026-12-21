@@ -46,6 +46,7 @@ from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.config import STRUCTURAL_SECTIONS, _find_pyproject
 from lintro.utils.run_options import DEPRECATED_KEYS, RETIRED_TOOL_KEYS
 from lintro.utils.run_options import suggest as _suggest
+from lintro.utils.url_redaction import redact_text
 from lintro.utils.yaml_loader import safe_load
 
 # Recognized top-level sections in .lintro-config.yaml. Derived from the real
@@ -938,7 +939,10 @@ def validate_config_file(
             ValidationMessage(
                 code=ValidationCode.OPTION_PROBE_FAILED,
                 location="tools",
-                message=f"could not check tool options: {type(exc).__name__}: {exc}",
+                message=(
+                    "could not check tool options: "
+                    f"{type(exc).__name__}: {redact_text(str(exc))}"
+                ),
             ),
         )
         return result

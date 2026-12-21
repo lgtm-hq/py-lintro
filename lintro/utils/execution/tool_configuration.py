@@ -38,6 +38,7 @@ from lintro.utils.run_options import (
 )
 from lintro.utils.unified_config import UnifiedConfigManager, is_tool_injectable
 from lintro.utils.unified_config_manager import _explicit_toml_options
+from lintro.utils.url_redaction import redact_text
 
 #: Errors a plugin raises while applying options that are not validation
 #: failures (e.g. plugin I/O). A run reports them as that tool's failure, so
@@ -226,7 +227,7 @@ def tool_option_diagnostics(
                     "location": f"tools.{registered}",
                     "message": (
                         f"could not check {registered}'s options: "
-                        f"{type(exc).__name__}: {exc}"
+                        f"{type(exc).__name__}: {redact_text(str(exc))}"
                     ),
                 },
             )

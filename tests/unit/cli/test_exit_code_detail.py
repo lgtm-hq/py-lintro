@@ -715,3 +715,66 @@ def test_plugin_option_error_survives_the_verify_pass(
     assert_that(result.exit_code).described_as(result.output).is_equal_to(
         3 if detail else 1,
     )
+
+
+# Synthetic credentials, assembled at runtime so no literal looks like one.
+_USER = "dummy" + "user"
+_PASSWORD = "-".join(["not", "a", "real", "pass"])
+_SIGNATURE = "sig" + "=" + "sample" + "key"
+_SECRET_URL = (
+    f"https://{_USER}:{_PASSWORD}@rules.example.test/hidden-team-path/r.yml"
+    f"?{_SIGNATURE}"
+)
+
+
+def test_verify_configure_error_redacts_a_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A verify-pass configure error that echoes a signed URL stays redacted.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Verify-pass configuration control.
+    """
+    from lintro.enums.action import Action
+    from lintro.utils.execution.tool_configuration import (
+        configure_tool_for_execution as real_configure,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+
+    def failing_configure(**kwargs: Any) -> Any:
+        if kwargs["action"] == Action.CHECK and kwargs["tool_name"] == "ruff":
+            raise AttributeError(f"cannot load rules from {_SECRET_URL}")
+        return real_configure(**kwargs)
+
+    monkeypatch.setattr(
+        "lintro.utils.tool_executor.configure_tool_for_execution",
+        failing_configure,
+    )
+    target = tmp_path / "a.py"
+    target.write_text("x=1\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "fmt",
+            "--yes",
+            "--no-art",
+            "--tools",
+            "ruff,black",
+            "--exit-code-detail",
+            "--output-format",
+            "json",
+            str(target),
+        ],
+    )
+
+    assert_that(target.read_text()).is_equal_to("x = 1\n")
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(3)
+    assert_that(result.output).contains("rules.example.test")
+    for secret in (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path"):
+        assert_that(result.output).does_not_contain(secret)
