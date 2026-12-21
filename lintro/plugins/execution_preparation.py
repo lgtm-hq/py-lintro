@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from loguru import logger
 
 from lintro.config.lintro_config import LintroConfig
 from lintro.enums.tool_type import ToolType
+from lintro.models.core.run_facts import RunFacts
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.file_discovery import (
@@ -387,11 +388,6 @@ def prepare_execution(
             resolved_commands=resolved_commands,
         )
     )
-    if version_result is not None:
-        return version_result
-
-    rel_files = [os.path.relpath(os.path.abspath(f), cwd) for f in files]
-
     # Get timeout (keep as float to preserve precision)
     timeout_value = merged_options.get("timeout")
     timeout = get_effective_timeout(
@@ -399,6 +395,22 @@ def prepare_execution(
         merged_options,
         definition.default_timeout,
     )
+
+    if version_result is not None:
+        # A refused tool still reports the version the gate read. Without a
+        # read version the result is left for the executor to describe.
+        refused_version = cached_tool_version(definition.name, cache_root=Path(cwd))
+        if refused_version is None or version_result.run_facts is not None:
+            return version_result
+        return replace(
+            version_result,
+            run_facts=RunFacts(
+                timeout_budget_seconds=timeout,
+                tool_version=refused_version,
+            ),
+        )
+
+    rel_files = [os.path.relpath(os.path.abspath(f), cwd) for f in files]
 
     logger.debug(
         f"Prepared execution: {len(files)} files, cwd={cwd}, timeout={timeout}s",

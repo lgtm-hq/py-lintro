@@ -21,6 +21,8 @@ from lintro.tools.core import snapshots
 from lintro.tools.mypy.definition import MypyPlugin
 from lintro.utils.async_tool_executor import AsyncToolExecutor
 from lintro.utils.execution.run_facts import with_run_facts
+from lintro.utils.run_observations import build_observation
+from lintro.utils.tool_snapshots import below_minimum_result
 
 _RESULT = ToolResult(name="fake", success=True, duration_seconds=1.0)
 
@@ -254,6 +256,117 @@ def test_mypy_reads_the_state_of_its_configured_cache_dir(
     _prepare(plugin, tmp_path, monkeypatch)
 
     assert_that(plugin.run_facts).has_cache_state(expected)
+
+
+def test_mypy_reads_a_home_relative_cache_dir_where_mypy_uses_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``~`` cache directory is expanded the way the mypy command expands it.
+
+    The command passes ``cache_dir`` through ``option_path_value``, so mypy
+    writes below the home directory. Reading a literal ``~`` directory below
+    the working directory would report a populated cache as cold.
+
+    Args:
+        tmp_path: Temporary directory holding the project and the home.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    project.mkdir()
+    cache = home / ".cache" / "mypy" / "3.13"
+    cache.mkdir(parents=True)
+    (cache / "a.meta.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    plugin = MypyPlugin()
+    plugin.set_options(cache_dir="~/.cache/mypy")
+
+    _prepare(plugin, project, monkeypatch)
+
+    assert_that(plugin._build_command(files=["a.py"])).contains(
+        str(home / ".cache" / "mypy"),
+    )
+    assert_that(plugin.run_facts).has_cache_state(CacheState.WARM)
+    assert_that((project / "~").exists()).is_false()
+
+
+def test_version_refused_tool_keeps_the_version_the_gate_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool refused for its version still reports that version.
+
+    The gate read the installed version before refusing it, so the
+    observation of the refused run carries it next to the configured timeout.
+
+    Args:
+        tmp_path: Temporary project directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    refused = below_minimum_result(
+        name="mypy",
+        reason="mypy 1.0.0 is below minimum 1.19.0",
+        detail="mypy 1.0.0 is below minimum 1.19.0.",
+        strict=False,
+    )
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        lambda *args, **kwargs: refused,
+    )
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.cached_tool_version",
+        lambda *args, **kwargs: "1.0.0",
+    )
+    plugin = MypyPlugin()
+    plugin.set_options(timeout=75)
+
+    prepared = plugin.prepare([str(tmp_path)], {})
+
+    assert_that(prepared).is_instance_of(ToolResult)
+    result = with_run_facts(plugin, cast(ToolResult, prepared))
+    assert_that(result.run_facts).is_equal_to(
+        RunFacts(timeout_budget_seconds=75.0, tool_version="1.0.0"),
+    )
+    observation = build_observation(result)
+    assert_that(observation["version"]).is_equal_to("1.0.0")
+    assert_that(observation["timeout_budget_s"]).is_equal_to(75.0)
+    assert_that(observation["outcome"]).is_equal_to("skipped")
+
+
+def test_refusal_without_a_read_version_carries_no_facts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing tool has no version, so its early result is left as it was.
+
+    Args:
+        tmp_path: Temporary project directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    refused = below_minimum_result(
+        name="mypy",
+        reason="mypy not found",
+        detail="mypy not found.",
+        strict=False,
+    )
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        lambda *args, **kwargs: refused,
+    )
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.cached_tool_version",
+        lambda *args, **kwargs: None,
+    )
+
+    prepared = MypyPlugin().prepare([str(tmp_path)], {})
+
+    assert_that(prepared).is_same_as(refused)
 
 
 def test_mypy_cache_state_is_unknown_without_a_configured_cache_dir(

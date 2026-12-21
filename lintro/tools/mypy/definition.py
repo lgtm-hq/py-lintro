@@ -363,9 +363,11 @@ class MypyPlugin(BaseToolPlugin):
         """Report whether mypy's incremental cache was populated before the run.
 
         Only a ``cache_dir`` option is read: lintro passes it as
-        ``--cache-dir``, so that is the directory mypy uses. Without it mypy
-        picks the directory from its own configuration, which lintro does not
-        resolve, and the state stays unknown.
+        ``--cache-dir``, so that is the directory mypy uses. The value goes
+        through ``option_path_value`` exactly as the command's does, so a
+        ``~`` path is read in the home directory mypy writes to. Without the
+        option mypy picks the directory from its own configuration, which
+        lintro does not resolve, and the state stays unknown.
 
         Args:
             cwd: Directory execution preparation resolved. Mypy runs from the
@@ -378,7 +380,7 @@ class MypyPlugin(BaseToolPlugin):
         cache_dir = self.options.get("cache_dir")
         if not cache_dir:
             return CacheState.UNKNOWN
-        return cache_state_for_dir(Path.cwd() / str(cache_dir))
+        return cache_state_for_dir(Path.cwd() / option_path_value(str(cache_dir)))
 
     def doc_url(self, code: str) -> str | None:
         """Return mypy documentation URL for the given error code.
