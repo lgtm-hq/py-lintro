@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from lintro.models.core.run_facts import cache_state_for_dir
 from lintro.models.core.tool_outcome import Checked, NoFiles, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.mypy.mypy_parser import parse_mypy_output
-from lintro.plugins.base import BaseToolPlugin
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
@@ -33,11 +34,16 @@ from lintro.tools.core.option_validators import (
     OptionSchema,
     validate_option_types,
 )
+from lintro.tools.mypy.config_discovery import find_mypy_config
 from lintro.utils.config import load_mypy_config
+from lintro.utils.native_cache import NativeCache
 from lintro.utils.option_paths import option_path_value, option_safe_paths
 
 # Constants for Mypy configuration
 MYPY_DEFAULT_TIMEOUT: int = 60
+# Environment variable mypy reads its cache directory from. It overrides the
+# ``cache_dir`` of a config file.
+MYPY_CACHE_ENV: str = "MYPY_CACHE_DIR"
 MYPY_FILE_PATTERNS: list[str] = ["*.py", "*.pyi"]
 
 # mypy prints this diagnostic (to stderr, not as JSON) and exits non-zero when
@@ -130,6 +136,8 @@ class MypyPlugin(BaseToolPlugin):
     # Internal state for config
     _config_data: dict[str, Any] | None = None
     _config_path: Path | None = None
+    # Options given to the ``check`` in progress, ``None`` outside one
+    _run_options: Mapping[str, object] | None = None
 
     @property
     def definition(self) -> ToolDefinition:
@@ -303,10 +311,9 @@ class MypyPlugin(BaseToolPlugin):
             cmd.extend(
                 ["--config-file", option_path_value(str(self.options["config_file"]))],
             )
-        if self.options.get("cache_dir"):
-            cmd.extend(
-                ["--cache-dir", option_path_value(str(self.options["cache_dir"]))],
-            )
+        cache_dir = self._cache_dir_option()
+        if cache_dir:
+            cmd.extend(["--cache-dir", option_path_value(cache_dir)])
 
         # Add raw regex excludes first (from config, preserves fidelity)
         if exclude_regexes:
@@ -359,15 +366,31 @@ class MypyPlugin(BaseToolPlugin):
 
         return effective_excludes
 
+    def _cache_dir_option(self) -> str | None:
+        """Read the ``cache_dir`` option the run in progress uses.
+
+        A value given to ``check`` for one run wins over the configured
+        option, as it does for every other option of the run. Routing, the
+        reported cache state and ``--cache-dir`` all read it here, so the
+        three never disagree about where mypy's cache is.
+
+        Returns:
+            The directory, or ``None`` when the option names none.
+        """
+        value = {**self.options, **(self._run_options or {})}.get("cache_dir")
+        return str(value) if value else None
+
     def _cache_state(self, cwd: str) -> CacheState:
         """Report whether mypy's incremental cache was populated before the run.
 
-        Only a ``cache_dir`` option is read: lintro passes it as
+        A ``cache_dir`` option is read first: lintro passes it as
         ``--cache-dir``, so that is the directory mypy uses. The value goes
         through ``option_path_value`` exactly as the command's does, so a
         ``~`` path is read in the home directory mypy writes to. Without the
-        option mypy picks the directory from its own configuration, which
-        lintro does not resolve, and the state stays unknown.
+        option, the directory the unified cache root routes this run to is
+        read. Otherwise mypy picks the directory from its own
+        configuration, which lintro does not resolve, and the state stays
+        unknown.
 
         Args:
             cwd: Directory execution preparation resolved. Mypy runs from the
@@ -375,12 +398,58 @@ class MypyPlugin(BaseToolPlugin):
                 is resolved against.
 
         Returns:
-            The state of the configured cache directory, or ``UNKNOWN``.
+            The state of the configured or routed cache directory, or
+            ``UNKNOWN``.
         """
-        cache_dir = self.options.get("cache_dir")
+        cache_dir = self._cache_dir_option()
         if not cache_dir:
-            return CacheState.UNKNOWN
-        return cache_state_for_dir(Path.cwd() / option_path_value(str(cache_dir)))
+            return super()._cache_state(cwd)
+        return cache_state_for_dir(Path.cwd() / option_path_value(cache_dir))
+
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache | None:
+        """Describe mypy's incremental cache for the unified cache root.
+
+        ``MYPY_CACHE_DIR`` and the ``cache_dir`` option are the user's own
+        setting and are settled first, before any config file is opened. The
+        option counts whether it was configured or given to this ``check``.
+
+        ``MYPY_CACHE_DIR`` overrides mypy's config file, so a ``cache_dir``
+        in the one config mypy reads counts as the user's own setting too.
+        With a config lintro loaded, mypy is given that file. Without one
+        mypy looks itself and takes the first file it can use: upwards from
+        the working directory, then in the user's config directories.
+
+        Args:
+            prepared: The prepared execution.
+
+        Returns:
+            The cache description, keyed on the config file mypy reads.
+            ``None`` when that file cannot be read: the cache then stays
+            where mypy puts it.
+        """
+        if MYPY_CACHE_ENV in os.environ or self._cache_dir_option():
+            return NativeCache(
+                env_var=MYPY_CACHE_ENV,
+                overridden=True,
+                python_hosted=True,
+            )
+        config_path = self._config_path
+        settings: Mapping[str, object] = self._config_data or {}
+        if config_path is None:
+            try:
+                found = find_mypy_config(Path.cwd())
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    f"[mypy] Cannot read the mypy config: {exc}; default cache kept",
+                )
+                return None
+            config_path, settings = found if found is not None else (None, {})
+        return NativeCache(
+            env_var=MYPY_CACHE_ENV,
+            overridden="cache_dir" in settings,
+            config_files=(config_path,) if config_path is not None else (),
+            python_hosted=True,
+        )
 
     def doc_url(self, code: str) -> str | None:
         """Return mypy documentation URL for the given error code.
@@ -400,6 +469,24 @@ class MypyPlugin(BaseToolPlugin):
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check files with Mypy.
+
+        Args:
+            paths: List of file or directory paths to check.
+            options: Runtime options that override defaults.
+
+        Returns:
+            ToolResult with check results.
+        """
+        # Kept for the length of the run: the cache hooks and the command
+        # builder are reached without the options this call was given.
+        self._run_options = dict(options)
+        try:
+            return self._check(paths, options)
+        finally:
+            self._run_options = None
+
+    def _check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
+        """Run the check :meth:`check` was asked for.
 
         Args:
             paths: List of file or directory paths to check.

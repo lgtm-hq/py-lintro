@@ -1,15 +1,19 @@
 """Format command implementation using simplified Loguru-based approach."""
 
+from pathlib import Path
+
 import click
 
 from lintro.api import core as api
 from lintro.api.pipeline import run_lint_with_ai
+from lintro.cli_utils.cache_dir_option import cache_dir_option
 from lintro.cli_utils.diff_option import validate_diff_base_ref
 from lintro.cli_utils.order_explain import emit_order_explanation
 from lintro.cli_utils.strict_option import strict_missing_tools_option
 from lintro.config.run_overrides import strict_missing_tools_override
 from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.git_diff import DIFF_DEFAULT_SENTINEL
+from lintro.utils.native_cache import cache_root_override
 from lintro.utils.tool_options import parse_tool_options
 
 # Constants
@@ -128,6 +132,7 @@ DEFAULT_ACTION: str = "fmt"
     help="Auto-install Node.js dependencies if node_modules is missing",
 )
 @strict_missing_tools_option
+@cache_dir_option
 @click.option(
     "--yes",
     "-y",
@@ -139,9 +144,12 @@ DEFAULT_ACTION: str = "fmt"
     is_flag=True,
     default=False,
     help=(
-        "Preview what would be fixed without modifying any files. Lists the "
-        "issues each tool would fix and a summary count. Exits 0 when nothing "
-        "would be fixed and 1 when fixes are available (useful for CI checks)."
+        "Preview what would be fixed without modifying any of the files being "
+        "formatted. Lists the issues each tool would fix and a summary count. "
+        "Exits 0 when nothing would be fixed and 1 when fixes are available "
+        "(useful for CI checks). The tools still run their checks, so they "
+        "write their own caches: with --cache-dir or LINTRO_CACHE_DIR, Ruff "
+        "can fill its directory under that root."
     ),
 )
 @click.option(
@@ -181,6 +189,7 @@ def format_command(
     debug: bool,
     auto_install: bool,
     strict_missing_tools: bool | None,
+    cache_dir: Path | None,
     yes: bool,
     dry_run: bool,
     no_art: bool,
@@ -218,8 +227,11 @@ def format_command(
         auto_install: bool: Whether to auto-install Node.js deps if missing.
         strict_missing_tools: bool | None: Override
             ``execution.strict_missing_tools`` for this run; None keeps config.
+        cache_dir: Path | None: Validated root for the tools' own caches,
+            from ``--cache-dir`` or ``LINTRO_CACHE_DIR``; None routes none.
         yes: bool: Skip confirmation prompt and proceed immediately.
-        dry_run: bool: Preview would-be fixes without modifying any files.
+        dry_run: bool: Preview would-be fixes without modifying the files being
+            formatted. The tools' own caches may still be written.
         no_art: bool: Suppress the decorative ASCII art printed after the run.
         profile: bool: Whether to emit a per-tool performance profile.
         explain_order: bool: Print the derived execution order
@@ -251,7 +263,10 @@ def format_command(
 
     # Run the AI-aware pipeline: execute, AI-enhance, render.
     try:
-        with strict_missing_tools_override(strict_missing_tools):
+        with (
+            strict_missing_tools_override(strict_missing_tools),
+            cache_root_override(cache_dir),
+        ):
             exit_code: int = run_lint_with_ai(
                 action=DEFAULT_ACTION,
                 paths=normalized_paths,

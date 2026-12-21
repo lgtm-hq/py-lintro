@@ -990,9 +990,12 @@ Each observation has these keys:
 | `cache_state`      | `cold`, `warm` or `unknown`: whether the tool's own cache held entries when the run started.                                      |
 
 `cache_state` is `unknown` unless lintro knows which directory the tool uses and looked
-at it before the run. Today that is mypy with the `cache_dir` option set: a missing or
-empty directory is `cold`, one with entries is `warm`. Lintro never assumes a state, so
-every other tool, and mypy without `cache_dir`, reports `unknown`.
+at it before the run. That is mypy with the `cache_dir` option set, and mypy, ruff and
+pylint when
+[`--cache-dir` or `LINTRO_CACHE_DIR`](#unified-tool-cache-directory---cache-dir) routes
+their cache: a missing or empty directory is `cold`, one with entries is `warm`. Lintro
+never assumes a state, so every other tool, and a tool whose own cache setting kept it
+off the unified root, reports `unknown`.
 
 Lintro opens the directory once, without following a symlink, and reads that handle. A
 `cache_dir` that is a symlink, is not a directory, or cannot be opened or listed (for
@@ -1226,6 +1229,124 @@ it holds for the CLI and the Python API (`incremental=True`) alike. `lintro watc
 the MCP server use the same executor but never run incrementally. Calling a plugin's
 `check` directly, outside that executor, reads the record but never adds to it.
 
+#### Unified Tool Cache Directory (`--cache-dir`)
+
+`lintro check` and `lintro format` accept `--cache-dir <path>`, and every entry point
+reads `LINTRO_CACHE_DIR`. Either names one root under which lintro points the tools' own
+caches. The flag wins over the variable. Without either, each tool keeps its cache where
+it always did.
+
+```bash
+# One root for the tools' caches, for this run
+lintro check --cache-dir ~/.cache/lintro-tools
+
+# The same for every run, for example in CI
+export LINTRO_CACHE_DIR="$RUNNER_TEMP/lintro-tools"
+```
+
+Each routed tool gets its own directory, `<root>/<tool>/<fingerprint>/`:
+
+```text
+~/.cache/lintro-tools/
+├── mypy/3f1c9a7e52b0d864/
+├── pylint/9127788eaeeaeba3/
+└── ruff/aefc7bdcb7eae87a/
+```
+
+The fingerprint is the first 16 hex characters of a SHA-256 over:
+
+- the platform and architecture (`sys.platform`, `platform.machine()`);
+- for a tool that runs on Python (mypy, pylint), the `major.minor` of the Python lintro
+  runs on;
+- the tool version lintro read before the run;
+- the tool's effective configuration: the config files it reads for the run, and the
+  rule options and enforced settings lintro passes. A `pyproject.toml` counts only its
+  `[tool.<name>]` table, so an unrelated edit, such as a new `[project].version`, keeps
+  the cache. Run options such as `timeout`, and the scope lintro hands the tool
+  (`--diff`, `--incremental`, excludes), are not part of it;
+- for Ruff, the `[project].requires-python` it infers its target version from. Ruff
+  settles this per config file: a `pyproject.toml` with no `target-version` of its own
+  uses its own `requires-python`, even when it extends a config that names one. A
+  per-user `target-version` never hides the `requires-python` of the project Ruff runs
+  in.
+
+A run that differs in any of these gets a new, empty directory. The old one stays where
+it is and that configuration never reads it again. Lintro does not prune the root.
+
+| Tool    | Routed through   | Left alone when the user set                                              |
+| ------- | ---------------- | ------------------------------------------------------------------------- |
+| mypy    | `MYPY_CACHE_DIR` | `MYPY_CACHE_DIR`, the `cache_dir` option, or `cache_dir` in a mypy config |
+| ruff    | `RUFF_CACHE_DIR` | `RUFF_CACHE_DIR`, or `cache-dir` in a Ruff config                         |
+| pylint  | `PYLINTHOME`     | `PYLINTHOME` (pylint has no option or config key for the directory)       |
+| semgrep | not routed       | n/a                                                                       |
+
+A cache location you gave the tool itself always wins: lintro then sets nothing for that
+tool. A tool's own variable counts when it is set at all, even to an empty value.
+
+`MYPY_CACHE_DIR` and `RUFF_CACHE_DIR` override the tool's config file, so lintro reads
+the config files a run uses before it sets either. The same files are the ones the
+fingerprint hashes:
+
+- **mypy** reads one config file. `MYPY_CACHE_DIR` and the `cache_dir` option are
+  settled first, without opening any file. Otherwise the file is the config lintro loads
+  and passes as `--config-file`. Without one, it is the first file mypy itself would
+  take: `mypy.ini`, `.mypy.ini`, `pyproject.toml` or `setup.cfg` in the working
+  directory, then in each parent up to the repository root, then the per-user
+  `mypy/config` and `~/.mypy.ini`. A `pyproject.toml` or `setup.cfg` without mypy
+  settings is passed over, and a file behind the chosen one is never opened. If the
+  chosen file cannot be read, or is not UTF-8, lintro logs a warning and mypy keeps its
+  default cache for that run.
+- **Ruff** reads a config per file: the closest `.ruff.toml`, `ruff.toml` or
+  `pyproject.toml` with a `[tool.ruff]` table at or above each file it is handed, which
+  can sit below the directory Ruff runs in. Lintro resolves that config for every file,
+  follows `extend` from each one, and leaves Ruff alone when any of them names a
+  `cache-dir`. The per-user config counts only for a file no project config covers,
+  which is when Ruff reads it. It is one file: the first of `.ruff.toml`, `ruff.toml`
+  and `pyproject.toml` in `ruff/` under `$XDG_CONFIG_HOME` (`~/.config` when that is
+  unset or not an absolute path), or under `%APPDATA%` on Windows. A file a sibling
+  shadows, or one in another directory, changes nothing.
+- **pylint** is given one rcfile, the closest one at or above the paths you pass. Lintro
+  resolves it once and uses that file both as `--rcfile` and in the fingerprint.
+
+Semgrep is not routed because it keeps no scan cache: the only cache path it reads,
+`SEMGREP_VERSION_CACHE_PATH`, holds its update check, not results. Every tool not in the
+table is unaffected by the root as well.
+
+Lintro refuses an unusable root. `lintro check` and `lintro format` exit `2` with a
+message naming `--cache-dir` or `LINTRO_CACHE_DIR` when the value is empty, contains a
+null byte, starts with a `~` that cannot be expanded, is the filesystem root, names
+something that is not a directory, or cannot be looked up at all, for example below a
+directory you may not search. Other entry points (the Python API, `lintro watch`, the
+MCP server) log a warning and leave the tools on their default caches. A leading `~` is
+expanded; `./~/x` is a project path. A relative root is resolved once against the
+directory lintro was started in.
+
+A cache only ever saves time:
+
+- Lintro reads no result from these directories. Each tool validates its own entries,
+  and `--no-cache` does not clear them.
+- A tool without a readable version is not routed, because there is no key to separate
+  its caches on.
+- Lintro creates `<root>/<tool>` and `<root>/<tool>/<fingerprint>` itself, private to
+  the user, just before the tool starts. If either already exists as a symlink or a
+  file, lintro does not follow it and the tool keeps its default cache.
+- Lintro does not decide who may write to the root. Use a directory only you, or one CI
+  job, can write to. Saving and restoring it between runs, and deciding which runs may
+  share it, is up to the CI.
+
+Keep the root outside the paths lintro checks, or under an excluded directory such as
+`.lintro-cache/`, so that the cache files are not linted.
+
+`lintro format --dry-run` leaves the files being formatted alone, but it still runs the
+tools' checks. Ruff therefore writes its cache during a dry run, into its directory
+under the root when one is set.
+
+With `--profile`, `cache_state` is read off the routed directory: `cold` on the first
+run of a fingerprint, `warm` afterwards. When a tool ends up not using that directory,
+because it could not be created safely just before the tool started, the state is
+`unknown`. See
+[Run Observations and Timeout-Budget Warnings](#run-observations-and-timeout-budget-warnings).
+
 #### Node.js Dependency Options
 
 ```bash
@@ -1324,6 +1445,9 @@ export LINTRO_VERSION_TIMEOUT=60
 # execution.profile. 1/true/yes/on enable it, 0/false/no/off disable it.
 export LINTRO_PROFILE=1
 
+# Root for the tools' own caches (mypy, ruff, pylint); --cache-dir wins.
+export LINTRO_CACHE_DIR=~/.cache/lintro-tools
+
 # Force Docker install-context detection (set to 1)
 export LINTRO_DOCKER=1
 
@@ -1350,6 +1474,7 @@ export LINTRO_AI_PROVIDERS__CURSOR__TRUST_WORKSPACE=false # one ai.providers.<na
 | `LINTRO_LOG_DIR`                           | Base directory for run logs and artifacts                                                                                                                                                                                                       | `.lintro` |
 | `LINTRO_VERSION_TIMEOUT`                   | Timeout in seconds for tool version checks (must be `>= 1`)                                                                                                                                                                                     | `30`      |
 | `LINTRO_PROFILE`                           | Render the per-tool performance profile (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). Overrides `execution.profile`; `--profile` still wins. An unrecognised value is ignored with a warning                                               | -         |
+| `LINTRO_CACHE_DIR`                         | Root under which mypy, ruff and pylint keep their own caches, as `<root>/<tool>/<fingerprint>/`. `--cache-dir` wins; an empty or unsafe value is refused. See [Unified Tool Cache Directory](#unified-tool-cache-directory---cache-dir)         | -         |
 | `LINTRO_DOCKER`                            | Force Docker install-context detection when set to `1`                                                                                                                                                                                          | -         |
 | `LINTRO_CONFIG`                            | Shown in the `lintro` environment report; informational only                                                                                                                                                                                    | -         |
 | `LINTRO_ENABLE_EXTERNAL_PLUGINS`           | Opt in to loading external (third-party) plugins (`1`/`0`)                                                                                                                                                                                      | `0`       |

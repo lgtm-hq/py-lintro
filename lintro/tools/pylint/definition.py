@@ -39,6 +39,7 @@ from lintro.tools.core.incomplete_run import (
 )
 from lintro.tools.pylint.completeness import incomplete_reason, unreadable_paths
 from lintro.utils.duplicate_code import resolve_duplicate_code_baseline
+from lintro.utils.native_cache import NativeCache, native_config_files
 from lintro.utils.option_paths import option_safe_path
 
 # Constants for pylint configuration.
@@ -273,6 +274,10 @@ class PylintPlugin(BaseToolPlugin):
     cross-module checkers such as ``duplicate-code`` can see the whole set.
     """
 
+    # The rcfile of the current run. ``check`` resolves it once, so the cache
+    # key hashes the very file pylint is handed as ``--rcfile`` (#3830).
+    _config_path: Path | None = None
+
     @property
     def definition(self) -> ToolDefinition:
         """Return the tool definition.
@@ -363,6 +368,31 @@ class PylintPlugin(BaseToolPlugin):
         prefixes = (_normalize_include_prefix(value) for value in values)
         return tuple(prefix for prefix in prefixes if prefix)
 
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache:
+        """Describe pylint's persistent stats for the unified cache root.
+
+        ``PYLINTHOME`` is the only way to move them: pylint has no option
+        or config key for the directory.
+
+        Args:
+            prepared: The prepared execution.
+
+        Returns:
+            The cache description, keyed on the rcfile this run passes to
+            pylint. That file can sit below the run directory. Without one
+            pylint looks itself, and the config files at and above the run
+            directory are keyed on.
+        """
+        if self._config_path is not None:
+            files: tuple[Path, ...] = (self._config_path,)
+        else:
+            files = native_config_files(Path(prepared.cwd), PYLINT_CONFIG_FILES)
+        return NativeCache(
+            env_var="PYLINTHOME",
+            config_files=files,
+            python_hosted=True,
+        )
+
     def _build_check_command(
         self,
         files: list[str],
@@ -430,6 +460,9 @@ class PylintPlugin(BaseToolPlugin):
         Returns:
             ToolResult with one issue per pylint message.
         """
+        # Resolved before preparation and never again: preparation keys the
+        # routed cache on this file and the command below passes the same one.
+        self._config_path = find_pylint_config(paths)
         ctx = self.prepare(paths=paths, options=options)
         if isinstance(ctx, ToolResult):
             return ctx
@@ -445,8 +478,7 @@ class PylintPlugin(BaseToolPlugin):
                 output=PYLINT_NO_INCLUDED_FILES,
             )
 
-        config_path = find_pylint_config(paths)
-        cmd = self._build_check_command(files=files, config_path=config_path)
+        cmd = self._build_check_command(files=files, config_path=self._config_path)
         logger.debug(
             f"[pylint] Running: {' '.join(cmd[:8])}... ({len(files)} files)",
         )

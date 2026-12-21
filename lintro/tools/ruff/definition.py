@@ -23,7 +23,7 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.ruff.ruff_format_issue import RuffFormatIssue
 from lintro.parsers.ruff.ruff_issue import RuffIssue
-from lintro.plugins.base import BaseToolPlugin
+from lintro.plugins.base import BaseToolPlugin, PreparedExecution
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.line_length_resolution import (
@@ -36,7 +36,9 @@ from lintro.tools.core.option_validators import (
     validate_positive_int,
     validate_str,
 )
+from lintro.tools.ruff.native_config import ruff_run_configs
 from lintro.utils.config import load_ruff_config
+from lintro.utils.native_cache import NativeCache
 from lintro.utils.path_utils import load_lintro_ignore
 
 # Constants for Ruff configuration
@@ -280,6 +282,30 @@ class RuffPlugin(BaseToolPlugin):
         if name:
             return DocUrlTemplate.RUFF.format(code=name)
         return None
+
+    def _native_cache(self, prepared: PreparedExecution) -> NativeCache:
+        """Describe Ruff's cache for the unified cache root.
+
+        ``RUFF_CACHE_DIR`` overrides Ruff's config files, and Ruff reads the
+        closest config of every file it is handed. A ``cache-dir`` in any of
+        those configs, or in one they ``extend``, therefore counts as the
+        user's own setting. Where no ``target-version`` settles a config's
+        target, Ruff infers it from ``requires-python``, so that value is
+        keyed on too.
+
+        Args:
+            prepared: The prepared execution.
+
+        Returns:
+            The cache description, keyed on the configs of the run's files.
+        """
+        configs = ruff_run_configs(prepared.files, prepared.cwd)
+        return NativeCache(
+            env_var="RUFF_CACHE_DIR",
+            overridden=configs.sets_cache_dir,
+            config_files=configs.files,
+            keyed=configs.inferred_targets,
+        )
 
     def plan_check(self, paths: list[str]) -> CheckPlan | ToolResult | None:
         """Return the commands :meth:`check` runs, from the same builder.
