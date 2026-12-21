@@ -65,6 +65,12 @@ class ResumePlan:
             unknown; the checkpoints stamp it on the findings they persist
             (``FindingRecord.placement_merge_base``, #3467) as the final
             round does.
+        changed_anchors: Keys of the prior open findings whose anchored line
+            changed since the head that last placed them
+            (:func:`~lintro.ai.review.anchor_evidence.changed_anchors`,
+            #3836); only those may resolve on absence. ``None`` keeps
+            resolve-on-absence (not a pull request, or a plan built before
+            the round was narrowed).
     """
 
     classified: tuple[ClassifiedFile, ...]
@@ -75,6 +81,7 @@ class ResumePlan:
     coverage: tuple[CoverageRecord, ...] = ()
     relocations: tuple[tuple[str, str, int, str], ...] = ()
     merge_base: str = ""
+    changed_anchors: tuple[str, ...] | None = None
 
     def counts(self, *, reviewed_now: Sequence[str]) -> CoverageCounts:
         """Return counters after the provider finished *reviewed_now*."""

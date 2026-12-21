@@ -68,14 +68,15 @@ def matcher_relocations(
 
     Returns:
         ``{key: (path, line, line_sha)}`` carrying the round's moved-finding
-        verdicts (#3466), or ``None`` when the round mapped and verified
-        nothing.
+        verdicts (#3466) and anchor evidence (#3836), or ``None`` when the
+        round mapped, verified and compared nothing.
     """
     return placements(
         relocations=relocations_by_key(
             relocations=result.metadata.relocated_findings,
         ),
         verdicts=result.metadata.moved_verdicts,
+        changed_anchors=result.metadata.changed_anchors,
     )
 
 

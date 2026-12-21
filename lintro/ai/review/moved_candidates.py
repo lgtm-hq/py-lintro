@@ -58,59 +58,76 @@ class Placements(dict[str, Relocation]):
 
     A plain ``{key: (path, line, line_sha)}`` mapping, so every matcher call
     site keeps passing it unchanged, carrying the verdicts as
-    :attr:`verdicts`.
+    :attr:`verdicts` and the anchor evidence as :attr:`changed_anchors`.
 
     Attributes:
         verdicts: ``{key: (verdict, path, line, line_sha)}``; the location is
             set only for a :attr:`MovedVerdict.PRESENT` answer the round
             moved the finding to.
+        changed_anchors: Keys of the prior open findings whose anchored line
+            changed since they were placed (#3836), or ``None`` when the
+            round did not compute it.
     """
 
-    __slots__ = ("verdicts",)
+    __slots__ = ("changed_anchors", "verdicts")
 
     verdicts: dict[str, tuple[MovedVerdict, str, int, str]]
+    changed_anchors: frozenset[str] | None
 
     def __init__(
         self,
         items: Mapping[str, Relocation],
         *,
         verdicts: Mapping[str, tuple[MovedVerdict, str, int, str]],
+        changed_anchors: Iterable[str] | None = None,
     ) -> None:
-        """Hold the relocations and the verdicts.
+        """Hold the relocations, the verdicts and the anchor evidence.
 
         Args:
             items: ``{key: (path, line, line_sha)}``.
             verdicts: ``{key: (verdict, path, line, line_sha)}``.
+            changed_anchors: Keys whose anchor changed, or ``None``.
         """
         super().__init__(items)
         self.verdicts = dict(verdicts)
+        self.changed_anchors = (
+            None if changed_anchors is None else frozenset(changed_anchors)
+        )
 
 
 def placements(
     *,
     relocations: Mapping[str, Relocation] | None,
     verdicts: Iterable[MovedVerdictEntry],
+    changed_anchors: Iterable[str] | None = None,
 ) -> Mapping[str, Relocation] | None:
-    """Attach a round's recorded verdicts to its relocations.
+    """Attach a round's recorded verdicts and anchor evidence to its relocations.
 
     Args:
         relocations: ``{key: (path, line, line_sha)}``, or ``None``.
         verdicts: The ``(key, verdict, path, line, line_sha)`` entries the
             round recorded.
+        changed_anchors: Keys of the prior open findings whose anchor
+            changed (#3836), or ``None`` when the round did not compute it.
 
     Returns:
-        ``relocations`` unchanged when there are no verdicts, else a
-        :class:`Placements` (even when nothing was relocated: a deleted
-        file's finding has a verdict and no relocation).
+        ``relocations`` unchanged when there are no verdicts and no anchor
+        evidence, else a :class:`Placements` (even when nothing was
+        relocated: a deleted file's finding has a verdict and no relocation,
+        and an empty evidence set still holds every in-place finding).
     """
     known = {
         key: (MovedVerdict(verdict), path, line, sha)
         for key, verdict, path, line, sha in verdicts
         if verdict in _VERDICTS
     }
-    if not known:
+    if not known and changed_anchors is None:
         return relocations
-    return Placements(relocations or {}, verdicts=known)
+    return Placements(
+        relocations or {},
+        verdicts=known,
+        changed_anchors=changed_anchors,
+    )
 
 
 def needs_verification(

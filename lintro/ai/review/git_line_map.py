@@ -4,8 +4,9 @@
 head; these are the git primitives it uses. Every diff here pins its format
 so user configuration cannot change the coordinates: literal pathspecs (a
 path such as ``odd[1].py`` is never a glob), no text conversion or external
-driver, no colour, no relative paths and fixed ``a/``/``b/`` prefixes, and
-only the section whose headers name the intended file is read.
+driver, no hunks joined across unchanged lines, no colour, no relative
+paths and fixed ``a/``/``b/`` prefixes, and only the section whose headers
+name the intended file is read.
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ PINNED_DIFF_FLAGS: tuple[str, ...] = (
     "--no-ext-diff",
     "--no-textconv",
     "--no-relative",
+    # ``diff.interHunkContext`` would join hunks across unchanged lines, so a
+    # line between two edits would read as edited itself (#3836).
+    "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )

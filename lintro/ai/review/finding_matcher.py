@@ -29,6 +29,7 @@ from lintro.ai.review.finding_carry import (
     _carry_absent,
     _finding_positions,
     _held_location,
+    _no_fix_evidence,
     _relocate,
 )
 from lintro.ai.review.finding_identity import (
@@ -264,8 +265,9 @@ def match_findings(
     """Match this round's findings against the previously persisted state.
 
     Every current finding is classified as ``new``, ``carried``, or
-    ``regressed``; every prior open finding absent from this round is marked
-    ``resolved`` and stamped with the head sha and round that resolved it.
+    ``regressed``; a prior open finding absent from this round is marked
+    ``resolved`` and stamped with the head sha and round that resolved it
+    only on evidence of a fix — silence alone is none (#3836).
 
     Resolution is pattern-level (#1925): a finding reported at several
     occurrences resolves only when the whole pattern stops being reported.
@@ -319,7 +321,8 @@ def match_findings(
             held location (``LOCATION_HOLDS``) keeps the record in place. An
             absent record not in place resolves only on the moved-finding
             check's "fixed" verdict carried here (#3466,
-            :class:`~lintro.ai.review.moved_candidates.Placements`).
+            :class:`~lintro.ai.review.moved_candidates.Placements`), and one
+            in place only when its anchor changed (#3836, same mapping).
 
     Returns:
         The per-round transitions plus the merged record set to persist.
@@ -449,15 +452,22 @@ def match_findings(
             carried.append(kept)
             outcomes[kept.key] = FindingMatchOutcome.CARRIED
             continue
-        if verdict is None and _carry_absent(
-            record=record,
-            held=held,
-            location_hold=_held_location(key=record.key, relocations=relocations),
-            reviewed_paths=reviewed_paths,
-            departed_paths=departed_paths,
-            reviewed_ranges=reviewed_ranges,
-            range_carries=range_carries,
-            unverified_carries=unverified_carries,
+        if verdict is None and (
+            _carry_absent(
+                record=record,
+                held=held,
+                location_hold=_held_location(key=record.key, relocations=relocations),
+                reviewed_paths=reviewed_paths,
+                departed_paths=departed_paths,
+                reviewed_ranges=reviewed_ranges,
+                range_carries=range_carries,
+                unverified_carries=unverified_carries,
+            )
+            or _no_fix_evidence(
+                key=record.key,
+                relocations=relocations,
+                unverified_carries=unverified_carries,
+            )
         ):
             # Only a carry nothing re-judged is labelled; one a note or a
             # merged duplicate re-asserted this round was re-verified (#3403).

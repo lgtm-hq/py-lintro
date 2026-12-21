@@ -273,6 +273,7 @@ def assemble_review_result(
         reviewed_ranges=plan.reviewed_ranges,
         relocated_findings=plan.resume.relocations,
         moved_verdicts=outcome.moved.verdicts if outcome.moved is not None else (),
+        changed_anchors=plan.resume.changed_anchors,
         moved_verification=(
             outcome.moved.summary if outcome.moved is not None else None
         ),
