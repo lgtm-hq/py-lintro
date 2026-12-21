@@ -572,3 +572,60 @@ def test_config_option_and_module_read_errors_follow_the_contract(
     assert_that(result.exit_code).described_as(result.output).is_equal_to(
         expected if detail else min(expected, 1),
     )
+
+
+@pytest.mark.parametrize("detail", [False, True], ids=["default", "detailed"])
+@pytest.mark.parametrize("command", list(_COMMANDS))
+def test_plugin_io_error_while_applying_options_is_a_tool_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    detail: bool,
+) -> None:
+    """An I/O error applying a valid option is a handled tool failure.
+
+    Option preflight only turns validation errors into usage errors. An
+    ``OSError`` from a plugin's ``set_options`` reaches the run, which
+    reports that tool as failed: exit 3 under the detailed contract and the
+    legacy 1 without it, never an escaped traceback.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Plugin option-application control.
+        command: ``chk``, ``fmt`` or ``fmt --dry-run``.
+        detail: Whether to opt into detailed exits.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    real_set_options = RuffPlugin.set_options
+
+    def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
+        if "timeout" in kwargs:
+            raise OSError("plugin storage unavailable")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "clean.py").write_text("x = 1\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+    args = [
+        *_COMMANDS[command],
+        "--no-art",
+        "--tools",
+        "ruff",
+        "--tool-options",
+        "ruff:timeout=30",
+    ]
+    if detail:
+        args.append("--exit-code-detail")
+
+    result = CliRunner().invoke(cli, [*args, str(root)])
+
+    assert_that(result.exception).described_as(result.output).is_instance_of(
+        SystemExit,
+    )
+    assert_that(result.output).contains("plugin storage unavailable")
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(
+        3 if detail else 1,
+    )

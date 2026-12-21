@@ -431,6 +431,10 @@ def validate_tool_options(
             raise ToolOptionError(
                 f"Error: invalid options for {tool_name}: {exc}",
             ) from exc
+        except (KeyError, OSError, RuntimeError, AttributeError):
+            # Not a validation failure (e.g. plugin I/O): the run applies the
+            # options again and reports the tool as failed.
+            continue
 
 
 def configure_tool_for_execution(
