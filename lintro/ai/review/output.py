@@ -266,7 +266,9 @@ def review_result_to_dict(*, result: ReviewResult) -> dict[str, Any]:
     made it eligible for an inline thread; each carries ``posted_inline``
     (eligibility) and ``inline_delivered`` (what posting actually delivered,
     #3426) so neither the gate nor a failed post is a silent omission.
-    ``readiness_verdict`` is derived from the inline subset only.
+    ``readiness_verdict`` is derived from the inline subset, from any P1
+    defect claim whatever its routing, and from the open records carried
+    from earlier rounds (#3836).
 
     ``cross_chunk_contradictions`` (#2265) reports how many findings the
     cross-chunk guard tagged for claiming a changed file was never touched

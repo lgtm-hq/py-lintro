@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from lintro.ai.review.enums.finding_status import FindingStatus
 from lintro.ai.review.finding_matcher import match_findings
 from lintro.ai.review.models.finding_record import FindingRecord
 from lintro.ai.review.models.review_result import ReviewResult
@@ -139,7 +140,10 @@ def stamp_finding_ids(
         departed_paths: Paths that left the diff.
 
     Returns:
-        The result with ``finding_id`` set on every finding.
+        The result with ``finding_id`` set on every finding and
+        ``open_record_severities`` set from the same match, so the JSON
+        verdict and the exit code count the open records the sticky counts,
+        including the ones this round carried without re-reporting (#3836).
     """
     match = match_findings(
         previous=prior_state,
@@ -156,6 +160,11 @@ def stamp_finding_ids(
         findings=tuple(
             replace(finding, finding_id=key)
             for finding, key in zip(result.findings, match.finding_ids, strict=True)
+        ),
+        open_record_severities=tuple(
+            record.severity
+            for record in match.records
+            if record.status is FindingStatus.OPEN and not record.is_question
         ),
     )
 

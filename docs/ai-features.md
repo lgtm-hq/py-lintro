@@ -400,12 +400,14 @@ findings that clear the posting policy; the rest become _notes_:
   `medium`), and `kind: finding` unless `ai.review_post_questions_inline` is `true`, in
   which case questions that clear the same floor open threads too. These open threads,
   count in the review body's header, feed the derived verdict, and are tracked across
-  rounds.
-- **Notes** — everything else: `low` confidence findings, P3 findings whose `category`
-  is listed in `ai.review_note_categories` (default `[code-smell]`, whatever their
-  confidence), and questions unless `ai.review_post_questions_inline` is `true`. Notes
-  render in the sticky comment under a collapsed **💬 Notes and questions (N)** block,
-  each linked to its `file:line` at the reviewed commit. They open no thread, are
+  rounds. A P1 `kind: finding` entry is always inline, whatever its confidence: a note
+  opens no record, so a P1 routed there would drop out of the verdict while the claim
+  still stood.
+- **Notes** — everything else: `low` confidence P2 and P3 findings, P3 findings whose
+  `category` is listed in `ai.review_note_categories` (default `[code-smell]`, whatever
+  their confidence), and questions unless `ai.review_post_questions_inline` is `true`.
+  Notes render in the sticky comment under a collapsed **💬 Notes and questions (N)**
+  block, each linked to its `file:line` at the reviewed commit. They open no thread, are
   excluded from the verdict, the severity tiles, the open-findings table and the fix
   prompts, and open no record of their own. Notes are round-scoped, like the summary and
   the reasoning block: nothing persists them, so a sticky comment re-rendered from state
@@ -437,10 +439,18 @@ attempted, so findings report `false` there, not `null`, unless their inline rev
 already confirmed. The terminal verdict, the JSON `readiness_verdict`, and the exit code
 are derived from tracked records rather than from what posted inline: a P3 opens a
 record and moves the verdict to `nits only` even though it renders in the sticky, while
-a finding routed to notes opens no record and never moves it — so a P1 routed to notes
-does not fail the process. With the default floor that means a `low` confidence P1; with
-`review_inline_min_confidence: low` no confidence is below the floor, so every P1
-finding blocks again.
+a finding routed to notes opens no record and never moves it.
+
+A P1 is never one of those notes. A P1 `kind: finding` entry opens a record and reads
+`blocked` at any confidence, including when its inline comment could not be anchored or
+was refused. An open P1 record from an earlier round blocks the same way when the
+current round did not report it again — carried on an unread file, or held as
+`⏸ not re-verified` — so the sticky heading, the JSON `readiness_verdict` and the exit
+code agree, and none of them reads `ready` above an open P1. The record stops blocking
+once it resolves: the anchor changed and the finding is gone, or the moved-finding check
+answered "fixed". A P1 the verification pass refutes in the round that reported it is
+dropped before any record opens. A P1 `kind: question` entry is still a question and
+never blocks.
 
 The same holds for category routing: a P3 in a routed category (default `code-smell`)
 opens no record and does not move the verdict, so a PR whose only nits are `code-smell`
@@ -459,11 +469,12 @@ ai:
 ```
 
 Set `review_inline_min_confidence: low` to restore posting every `kind: finding` entry
-inline. Questions stay in the notes block regardless of the floor — set
-`review_post_questions_inline: true` to open threads for them too. The keys are
-independent; making every entry eligible for a thread again takes all three (an empty
-`review_note_categories`), and even then P3 findings stay in the sticky comment under
-the [posting tiers](#posting-tiers-p1p2-inline-p3-in-the-sticky).
+inline; P1 findings are posted inline at every setting. Questions stay in the notes
+block regardless of the floor — set `review_post_questions_inline: true` to open threads
+for them too. The keys are independent; making every entry eligible for a thread again
+takes all three (an empty `review_note_categories`), and even then P3 findings stay in
+the sticky comment under the
+[posting tiers](#posting-tiers-p1p2-inline-p3-in-the-sticky).
 
 `review_note_categories` routes a category's P3 findings to the notes block; a P1 or P2
 in a routed category still goes through the confidence floor and opens a thread, so the
@@ -1337,9 +1348,12 @@ otherwise flip that verdict run-to-run: borderline findings must be P3, and ever
 finding `description` must name the rubric boundary it used.
 
 Only findings that open a tracked record count (see "Confidence gate on inline
-posting"): a `low` confidence finding routed to notes, or an open question, never moves
+posting"): a `low` confidence P2 or P3 routed to notes, or an open question, never moves
 the verdict. A P3 opens a record even though the posting tier renders it in the sticky
-instead of inline, so it still moves the verdict to `nits only`.
+instead of inline, so it still moves the verdict to `nits only`. A P1 finding always
+opens a record, and every open record counts, including one carried from an earlier
+round that this round did not report again: the verdict is never `ready` while a P1 is
+open.
 
 Two mechanical evidence gates run at parse time so the verdict reads gated severities,
 never the model's unaided claim, and both record their rewrite on the finding

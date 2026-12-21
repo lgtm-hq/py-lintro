@@ -1038,7 +1038,7 @@ def test_review_payload_applies_the_posting_policy_and_keeps_every_finding(
     low = dataclass_replace(
         high,
         title="Possibly unreachable branch",
-        severity=Severity.P1,
+        severity=Severity.P3,
         confidence="low",
     )
     stub_ai(result=dataclass_replace(base, findings=(high, low)))
@@ -1048,7 +1048,7 @@ def test_review_payload_applies_the_posting_policy_and_keeps_every_finding(
     assert_that(payload["findings"]).is_length(2)
     assert_that(payload["findings"][0]["posted_inline"]).is_true()
     assert_that(payload["findings"][1]["posted_inline"]).is_false()
-    # The gated P1 is routed to notes, so only the inline P2 decides the verdict.
+    # The gated P3 is routed to notes, so only the inline P2 decides the verdict.
     assert_that(payload["readiness_verdict"]).is_equal_to("changes_requested")
 
 

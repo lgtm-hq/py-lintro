@@ -181,5 +181,6 @@
   "awaiting_paths": [],
   "awaiting_reasons": [],
   "pending_invalidations": [],
-  "consumed_flags": []
+  "consumed_flags": [],
+  "open_record_severities": []
 }

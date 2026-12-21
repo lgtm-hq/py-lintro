@@ -75,7 +75,7 @@ def _mixed_findings() -> tuple[ReviewFinding, ...]:
     """
     return (
         _finding(title="high", confidence="high", line=1),
-        _finding(title="low", confidence="low", line=2, severity=Severity.P1),
+        _finding(title="low", confidence="low", line=2),
         _finding(
             title="question",
             confidence="high",
@@ -266,11 +266,11 @@ def test_config_rejects_an_unknown_confidence_floor() -> None:
 # --- verdict -----------------------------------------------------------------
 
 
-def test_verdict_ignores_a_low_confidence_p1_routed_to_notes() -> None:
-    """A gated P1 cannot block: the verdict is derived from the inline subset."""
+def test_verdict_ignores_a_low_confidence_p2_routed_to_notes() -> None:
+    """A gated P2 cannot move the verdict: only the inline P3 decides it."""
     marked = apply_posting_policy(
         findings=(
-            _finding(severity=Severity.P1, confidence="low"),
+            _finding(severity=Severity.P2, confidence="low"),
             _finding(severity=Severity.P3, confidence="high"),
         ),
         policy=PostingPolicy(),
@@ -281,14 +281,14 @@ def test_verdict_ignores_a_low_confidence_p1_routed_to_notes() -> None:
     )
 
 
-def test_exit_gate_agrees_with_the_verdict_on_a_gated_p1(
+def test_exit_gate_agrees_with_the_verdict_on_a_gated_p2(
     sample_review_result: ReviewResult,
 ) -> None:
     """``has_p1_findings`` and ``readiness_verdict`` read the same subset."""
     result = replace(
         sample_review_result,
         findings=apply_posting_policy(
-            findings=(_finding(severity=Severity.P1, confidence="low"),),
+            findings=(_finding(severity=Severity.P2, confidence="low"),),
             policy=PostingPolicy(),
         ),
     )
@@ -342,7 +342,7 @@ def test_sticky_renders_a_collapsed_notes_block_with_file_links(
     assert_that(body).contains(
         "[`src/app.py:2`](https://github.com/lgtm-hq/py-lintro/blob/abc123def456/src/app.py#L2)",
     )
-    assert_that(body).contains("🔴 P1 · low confidence — **low**")
+    assert_that(body).contains("🟠 P2 · low confidence — **low**")
     assert_that(body).contains("❓ question — **question**")
     # The notes never reach the open-findings table or the tiles.
     assert_that(body).contains("· 2 open · ")
@@ -489,7 +489,7 @@ def _state_after(match: FindingMatchResult, *, posted: bool = True) -> ReviewSta
 
 def test_a_prior_inline_record_stays_open_when_re_reported_as_a_note() -> None:
     """Dropping below the floor is not a fix: the thread is carried, not resolved."""
-    blocker = _finding(severity=Severity.P1, confidence="high")
+    blocker = _finding(confidence="high")
 
     round_one = _round(previous=None, finding=blocker, round_number=1)
     round_two = _round(
@@ -513,7 +513,7 @@ def test_a_prior_inline_record_stays_open_when_re_reported_as_a_note() -> None:
 
 def test_a_note_that_recovers_confidence_is_carried_not_new() -> None:
     """Round 3 at high confidence matches the still-open record from round 1."""
-    blocker = _finding(severity=Severity.P1, confidence="high")
+    blocker = _finding(confidence="high")
     round_one = _round(previous=None, finding=blocker, round_number=1)
     round_two = _round(
         previous=_state_after(round_one),
@@ -535,7 +535,7 @@ def test_a_note_that_recovers_confidence_is_carried_not_new() -> None:
 
 def test_a_prior_record_resolves_only_when_its_fingerprint_is_absent() -> None:
     """The carry is fingerprint-scoped: an unrelated note resolves nothing."""
-    blocker = _finding(severity=Severity.P1, confidence="high")
+    blocker = _finding(confidence="high")
     round_one = _round(previous=None, finding=blocker, round_number=1)
 
     round_two = _round(
@@ -553,7 +553,7 @@ def test_sticky_tags_a_note_that_kept_a_prior_thread_open(
     sample_review_result: ReviewResult,
 ) -> None:
     """The reader learns why round 2's thread was not resolved."""
-    blocker = _finding(severity=Severity.P1, confidence="high", title="Kept open")
+    blocker = _finding(confidence="high", title="Kept open")
     round_one = _round(previous=None, finding=blocker, round_number=1)
     (note,) = apply_posting_policy(
         findings=(replace(blocker, confidence="low"),),
@@ -687,7 +687,7 @@ def test_only_the_sibling_a_note_re_asserts_is_carried() -> None:
     Fingerprint membership would carry both, leaving the sibling that stopped
     being reported open forever.
     """
-    first = _finding(severity=Severity.P1, confidence="high", line=12)
+    first = _finding(confidence="high", line=12)
     second = replace(first, line=90)
     round_one = match_findings(
         previous=None,
@@ -751,7 +751,7 @@ def test_a_note_matching_an_unposted_record_is_not_tagged(
     sample_review_result: ReviewResult,
 ) -> None:
     """Only a thread that was actually opened can be the thread still open."""
-    blocker = _finding(severity=Severity.P1, confidence="high", title="No thread")
+    blocker = _finding(confidence="high", title="No thread")
     round_one = _round(previous=None, finding=blocker, round_number=1)
     (note,) = apply_posting_policy(
         findings=(replace(blocker, confidence="low"),),
@@ -824,12 +824,11 @@ def test_an_oversized_notes_block_is_pruned_rather_than_truncated(
 def test_a_demoted_p1_still_counts_as_blocking_for_a_converged_skip(
     sample_review_result: ReviewResult,
 ) -> None:
-    """The skip's exit tracks open threads, not the demotion round's gate.
+    """The skip's exit and the round's own gate agree on a P1 losing confidence.
 
-    The demotion round exits 0 because ``has_p1_findings`` ignores notes, but
-    its record is carried open so the thread stays — and a converged skip after
-    it reports that thread. Documented on ``_finish_converged_review``; locked
-    here so a later change has to change the contract deliberately.
+    A P1 defect claim is posted inline at any confidence (#3836), so the round
+    that reports it at ``low`` still exits 1, its record stays open, and a
+    converged skip after it reports the same thread.
     """
     blocker = _finding(severity=Severity.P1, confidence="high")
     round_one = _round(previous=None, finding=blocker, round_number=1)
@@ -845,7 +844,7 @@ def test_a_demoted_p1_still_counts_as_blocking_for_a_converged_skip(
         sample_review_result,
         findings=apply_posting_policy(findings=(demoted,), policy=PostingPolicy()),
     )
-    assert_that(result.has_p1_findings).is_false()
+    assert_that(result.has_p1_findings).is_true()
     assert_that(round_one.records).is_length(1)
     assert_that(count_blocking_findings(findings=round_two.records)).is_equal_to(1)
 

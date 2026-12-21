@@ -430,7 +430,8 @@ class AIConfig(BaseModel):
             "posted as an inline PR thread (#2572). Findings below it are "
             "kept in JSON and MCP output but routed to the sticky comment's "
             "collapsed 'Notes and questions' block, where they never affect "
-            "the derived verdict. One of 'low', 'medium', 'high'."
+            "the derived verdict. A P1 finding is exempt: it is posted inline "
+            "and blocks at any confidence. One of 'low', 'medium', 'high'."
         ),
     )
     review_post_questions_inline: bool = Field(
