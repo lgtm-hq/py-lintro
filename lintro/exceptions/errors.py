@@ -36,6 +36,16 @@ class ConfigurationError(LintroError, ValueError):
     """
 
 
+class ToolOptionError(ConfigurationError):
+    """Raised when a tool's lintro options fail validation before it runs.
+
+    Covers a ``--tool-options`` value or a ``[tool.lintro.<tool>]`` entry that
+    lintro rejects, such as a non-integer ``line_length``. The user's input is
+    wrong, so under the detailed exit-code contract the run is a usage error
+    (2), not a tool crash (3).
+    """
+
+
 class ToolSelectionError(LintroError, ValueError):
     """Raised when the requested tool selection is not a valid invocation.
 

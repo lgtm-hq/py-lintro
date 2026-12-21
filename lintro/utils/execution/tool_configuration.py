@@ -18,7 +18,7 @@ from lintro.config.config_loader import get_config, known_config_tool_names
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
 from lintro.enums.tools_value import ToolsValue
-from lintro.exceptions.errors import ToolSelectionError
+from lintro.exceptions.errors import ToolOptionError, ToolSelectionError
 from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
 from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
@@ -336,6 +336,103 @@ def _get_disabled_reason(config: LintroConfig, tool_name: str) -> str:
     return "disabled"
 
 
+def _apply_lintro_options(
+    *,
+    tool: BaseToolPlugin,
+    tool_name: str,
+    config_manager: UnifiedConfigManager,
+    tool_option_dict: Mapping[str, Mapping[str, object]],
+    lintro_config: LintroConfig,
+    provenance: OptionProvenance | None = None,
+) -> tuple[dict[str, object], frozenset[str]]:
+    """Apply ``--tool-options`` and the lintro config's options to *tool*.
+
+    Args:
+        tool: Per-invocation tool copy to configure.
+        tool_name: Name of the tool.
+        config_manager: Unified config manager.
+        tool_option_dict: Parsed tool options from CLI.
+        lintro_config: Loaded lintro configuration.
+        provenance: Recorder for where each applied value came from.
+
+    Returns:
+        The CLI overrides that were applied and the keys the user passed.
+    """
+    cli_overrides: dict[str, object] = {}
+    for option_key in _ordered_tool_keys(tool_name):
+        overrides = tool_option_dict.get(option_key)
+        if overrides:
+            cli_overrides.update(overrides)
+    user_cli = frozenset(cli_overrides)
+
+    tool_cfg = lintro_config.get_tool_config(tool_name)
+    if tool_name == ToolName.SEMGREP.value:
+        cli_overrides.setdefault(
+            "rule_packs",
+            tool_cfg.rule_packs,
+        )
+    config_manager.apply_config_to_tool(
+        tool=tool,
+        cli_overrides=cli_overrides if cli_overrides else None,
+        yaml_options=tool_cfg.plugin_options,
+        global_options=tool_cfg.global_options,
+        toml_options=(
+            lintro_config._toml_options
+            if lintro_config._toml_options is not None
+            else lintro_config._discovered_toml_options
+        ),
+        native_line_length=(
+            lintro_config._native_line_length
+            or lintro_config._discovered_toml_options is not None
+        ),
+        provenance=provenance,
+    )
+    return cli_overrides, user_cli
+
+
+def validate_tool_options(
+    *,
+    tools_to_run: Sequence[str],
+    config_manager: UnifiedConfigManager,
+    tool_option_dict: Mapping[str, Mapping[str, object]],
+    lintro_config: LintroConfig,
+) -> None:
+    """Reject invalid lintro tool options before any tool runs.
+
+    Applies each tool's ``--tool-options`` and configured options to a
+    throwaway copy, so a bad value is reported as invalid input rather than
+    as a tool that crashed. Failures unrelated to the options are left for
+    the run itself to report.
+
+    Args:
+        tools_to_run: Names of the tools the run will execute.
+        config_manager: Unified config manager.
+        tool_option_dict: Parsed tool options from CLI.
+        lintro_config: Loaded lintro configuration.
+
+    Raises:
+        ToolOptionError: A tool's options failed lintro's validation.
+    """
+    for tool_name in tools_to_run:
+        try:
+            tool = tool_manager.get_tool(tool_name).copy_for_execution()
+            tool.reset_options()
+        except (KeyError, OSError, ValueError, RuntimeError, TypeError):
+            continue
+        try:
+            _apply_lintro_options(
+                tool=tool,
+                tool_name=tool_name,
+                config_manager=config_manager,
+                tool_option_dict=tool_option_dict,
+                lintro_config=lintro_config,
+            )
+        except (ValueError, TypeError) as exc:
+            raise ToolOptionError(
+                f"Error: invalid options for {tool_name}: {exc}",
+            ) from exc
+
+
 def configure_tool_for_execution(
     tool: BaseToolPlugin,
     tool_name: str,
@@ -397,39 +494,17 @@ def configure_tool_for_execution(
     # reflects the template's baseline state).
     tool.reset_options()
 
-    # Build CLI overrides from --tool-options
-    cli_overrides: dict[str, object] = {}
-    for option_key in _ordered_tool_keys(tool_name):
-        overrides = tool_option_dict.get(option_key)
-        if overrides:
-            cli_overrides.update(overrides)
-    user_cli = frozenset(cli_overrides)
-
-    # Apply unified config with CLI overrides
     if lintro_config is None:
         lintro_config = get_config()
-    tool_cfg = lintro_config.get_tool_config(tool_name)
-    if tool_name == ToolName.SEMGREP.value:
-        cli_overrides.setdefault(
-            "rule_packs",
-            tool_cfg.rule_packs,
-        )
-    config_manager.apply_config_to_tool(
+    cli_overrides, user_cli = _apply_lintro_options(
         tool=tool,
-        cli_overrides=cli_overrides if cli_overrides else None,
-        yaml_options=tool_cfg.plugin_options,
-        global_options=tool_cfg.global_options,
-        toml_options=(
-            lintro_config._toml_options
-            if lintro_config._toml_options is not None
-            else lintro_config._discovered_toml_options
-        ),
-        native_line_length=(
-            lintro_config._native_line_length
-            or lintro_config._discovered_toml_options is not None
-        ),
+        tool_name=tool_name,
+        config_manager=config_manager,
+        tool_option_dict=tool_option_dict,
+        lintro_config=lintro_config,
         provenance=provenance,
     )
+    tool_cfg = lintro_config.get_tool_config(tool_name)
 
     # Set common options
     if exclude:

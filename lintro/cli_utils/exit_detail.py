@@ -26,7 +26,7 @@ def _resolve_exit_code_detail(flag: bool | None) -> bool:
         return flag
     try:
         return get_config().execution.exit_code_detail is True
-    except (ConfigurationError, yaml.YAMLError):
+    except (ConfigurationError, yaml.YAMLError, OSError):
         return False
 
 
@@ -40,6 +40,24 @@ def usage_code(flag: bool | None) -> int:
         The command's exit code for invalid input.
     """
     return usage_error_exit_code(detail=_resolve_exit_code_detail(flag))
+
+
+def _load_lintro_config() -> None:
+    """Load the lintro config before the run, naming a file that cannot be read.
+
+    A missing ``LINTRO_GLOBAL_CONFIG`` target or an unreadable config file
+    raises ``OSError`` from the loader. Only this load is translated, so an
+    I/O error later in the run keeps its own type and handling.
+
+    Raises:
+        ConfigurationError: The lintro config file could not be read.
+    """
+    try:
+        get_config()
+    except OSError as exc:
+        raise ConfigurationError(
+            f"Error: cannot read the lintro configuration: {exc}",
+        ) from exc
 
 
 @contextmanager
@@ -57,6 +75,7 @@ def handle_run_errors(exit_code_detail: bool | None) -> Iterator[None]:
         yaml.YAMLError: Invalid YAML under the original contract.
     """
     try:
+        _load_lintro_config()
         yield
     except ConfigurationError as exc:
         # The lintro config, or a baseline file the user named, could not be

@@ -6,6 +6,7 @@ The outcome model, exit-code resolution and renderers run as shipped.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, NoReturn
 from unittest.mock import Mock
 
 import pytest
@@ -15,12 +16,13 @@ from click.testing import CliRunner, Result
 
 from lintro.ai.hook import AIPostExecutionHook
 from lintro.cli import cli
+from lintro.config import config_loader
 from lintro.config.config_loader import get_config
 from lintro.enums.probe_failure import ProbeFailure
 from lintro.models.core.tool_result import ToolResult
 from lintro.models.core.tool_snapshot import ToolSnapshot
 from lintro.tools.ruff.definition import RuffPlugin
-from lintro.utils import tool_snapshots
+from lintro.utils import module_size, tool_snapshots
 
 
 def _missing(name: str, **kwargs: object) -> ToolSnapshot:
@@ -457,3 +459,116 @@ def test_format_exit_codes(
         assert_that(source.read_text()).is_equal_to("x = 1\n")
     if case == "yaml" and not detail:
         assert_that(result.exception).is_instance_of(yaml.YAMLError)
+
+
+_COMMANDS: dict[str, tuple[str, ...]] = {
+    "chk": ("chk",),
+    "fmt": ("fmt", "--yes"),
+    "dry-run": ("fmt", "--yes", "--dry-run"),
+}
+
+
+def _deny_module_reads(file: str, *args: Any, **kwargs: Any) -> Any:
+    """Fail module-size reads of ``unreadable.py`` the way a mode-000 file does.
+
+    Args:
+        file: Path the module-size gate opens.
+        *args: Positional ``open`` arguments.
+        **kwargs: Keyword ``open`` arguments.
+
+    Returns:
+        The real file handle for every other module.
+
+    Raises:
+        PermissionError: For ``unreadable.py``.
+    """
+    if Path(file).name == "unreadable.py":
+        raise PermissionError(13, "Permission denied", file)
+    return open(file, *args, **kwargs)
+
+
+def _deny_config_reads(path: Path) -> NoReturn:
+    """Fail every lintro YAML read the way an unreadable file does.
+
+    Args:
+        path: Config file being loaded.
+
+    Raises:
+        PermissionError: Always.
+    """
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+@pytest.mark.parametrize("detail", [False, True], ids=["default", "detailed"])
+@pytest.mark.parametrize("command", list(_COMMANDS))
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("missing-global-config", 2),
+        ("unreadable-config", 2),
+        ("cli-tool-option", 2),
+        ("pyproject-tool-option", 2),
+        ("unreadable-module", 3),
+        ("oversized-module", 0),
+    ],
+)
+def test_config_option_and_module_read_errors_follow_the_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    expected: int,
+    command: str,
+    detail: bool,
+) -> None:
+    """Bad lintro input is a usage error; an unmeasured module has no verdict.
+
+    A missing or unreadable lintro config and an invalid lintro tool option
+    exit 2 under the detailed contract, an unreadable module exits 3, and an
+    oversized but readable module only warns. Without the flag each failure
+    keeps the legacy 1, and no case escapes as a traceback.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Environment and file-read control.
+        case: Invalid input or module-size scenario.
+        expected: Exit code under the detailed contract.
+        command: ``chk``, ``fmt`` or ``fmt --dry-run``.
+        detail: Whether to opt into detailed exits.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    pyproject = "[tool.ruff]\n"
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "clean.py").write_text("x = 1\n")
+    args = [*_COMMANDS[command], "--no-art", "--tools", "ruff"]
+    if detail:
+        args.append("--exit-code-detail")
+    if case == "missing-global-config":
+        monkeypatch.setenv("LINTRO_GLOBAL_CONFIG", str(tmp_path / "missing.yaml"))
+    if case == "unreadable-config":
+        (tmp_path / ".lintro-config.yaml").write_text("execution: {}\n")
+        monkeypatch.setattr(config_loader, "_load_yaml_file", _deny_config_reads)
+    if case == "cli-tool-option":
+        args.extend(["--tool-options", "ruff:line_length=bad"])
+    if case == "pyproject-tool-option":
+        pyproject += '[tool.lintro.ruff]\nline_length = "bad"\n'
+    if case == "unreadable-module":
+        (root / "unreadable.py").write_text("y = 2\n")
+        monkeypatch.setattr(module_size, "open", _deny_module_reads, raising=False)
+    if case == "oversized-module":
+        pyproject += "[tool.lintro.module_size]\nthreshold = 1\n"
+        (root / "clean.py").write_text("x = 1\ny = 2\n")
+    (tmp_path / "pyproject.toml").write_text(pyproject)
+
+    result = CliRunner().invoke(cli, [*args, str(root)])
+
+    # A clean exit carries no exception; every other exit is a SystemExit,
+    # never an escaped traceback.
+    assert_that(type(result.exception)).described_as(result.output).is_in(
+        SystemExit,
+        type(None),
+    )
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(
+        expected if detail else min(expected, 1),
+    )

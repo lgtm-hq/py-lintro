@@ -50,11 +50,15 @@ verdict (`3`).
 - `2`: an unknown option or option value (Click reports these); a `--tools` value lintro
   rejects (an unknown tool, an advisory tool such as an AI finder, or `pytest`, which
   belongs to `lintro test`); a `.lintro-config.yaml` or `ai:` section that fails
-  validation; a file the user named that cannot be loaded, such as the `--baseline` file
-  or the one the `baseline:` config key names.
+  validation; a lintro config file that is missing or cannot be read, including a
+  `LINTRO_GLOBAL_CONFIG` path that does not exist; a tool option lintro rejects, from
+  `--tool-options` or `[tool.lintro.<tool>]` (for example a `line_length` that is not a
+  positive integer); a file the user named that cannot be loaded, such as the
+  `--baseline` file or the one the `baseline:` config key names.
 - `3`: a tool that crashed, timed out or could not load its own configuration file; an
-  unavailable tool under strict mode; a `--diff` base that cannot be resolved, including
-  a mistyped ref, because without a base no file set and so no verdict is possible.
+  unavailable tool under strict mode; a module the module-size gate could not read; a
+  `--diff` base that cannot be resolved, including a mistyped ref, because without a
+  base no file set and so no verdict is possible.
 
 A tool has **no usable verdict** when its result fails the run and one of these holds:
 
@@ -90,12 +94,15 @@ plugins leave at its default.
   default and `2` under the detailed contract. A `--diff` base that cannot be resolved
   exits `1` by default and `3` under the detailed contract. Declining the confirmation
   prompt still exits `0`.
-- **Lintro configuration errors.** A `.lintro-config.yaml` that cannot be parsed, or a
-  baseline file that cannot be loaded, exits `1` by default and `2` under the detailed
-  contract. Which contract applies: the `--exit-code-detail` / `--no-exit-code-detail`
-  flag when given; otherwise `execution.exit_code_detail` when the config loaded (so a
-  configured `true` covers an unloadable baseline); otherwise the default, because a
-  config that failed to load cannot turn the detailed contract on.
+- **Lintro configuration errors.** A `.lintro-config.yaml` that cannot be parsed or
+  read, a missing `LINTRO_GLOBAL_CONFIG` file, or a baseline file that cannot be loaded,
+  exits `1` by default and `2` under the detailed contract. A rejected lintro tool
+  option stops the run before any tool starts under the detailed contract and exits `2`;
+  by default it is reported as that tool's failure and exits `1`. Which contract
+  applies: the `--exit-code-detail` / `--no-exit-code-detail` flag when given; otherwise
+  `execution.exit_code_detail` when the config loaded (so a configured `true` covers an
+  unloadable baseline); otherwise the default, because a config that failed to load
+  cannot turn the detailed contract on.
 - **commitlint's stdin mode.** With `commitlint:message_from=stdin`, a message that
   breaks an error-level rule exits `1`, and one with only warnings exits `0`. A missing
   or unloadable commitlint config, a rule that throws, or a commitlint that is not
@@ -125,8 +132,8 @@ applies only to `check`, so format runs require the flag.
 | `2`  | Invalid arguments, lintro config or baseline | Same              |
 | `3`  | No usable verdict                            | Same              |
 
-A crash, timeout or unavailable tool under `--strict-missing-tools` takes precedence
-over findings. Without the flag these failures still exit `1`.
+A crash, timeout, unreadable module or unavailable tool under `--strict-missing-tools`
+takes precedence over findings. Without the flag these failures still exit `1`.
 
 ## `lintro review` is different
 

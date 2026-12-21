@@ -73,6 +73,7 @@ from lintro.utils.execution.tool_configuration import (
     get_tools_to_run,
     resolve_run_formatting,
     tool_option_diagnostics,
+    validate_tool_options,
 )
 from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
@@ -890,6 +891,17 @@ def execute_run(
         resolved_diff_base = diff_scope.base
 
     lintro_config = ctx.lintro_config
+
+    # Under the detailed contract a rejected lintro option is invalid input
+    # (2), so it stops the run before any tool starts instead of reading as a
+    # crash (3). The 0/1 contract keeps reporting it as that tool's failure.
+    if ctx.exit_code_detail:
+        validate_tool_options(
+            tools_to_run=tools_to_run,
+            config_manager=config_manager,
+            tool_option_dict=tool_option_dict,
+            lintro_config=lintro_config,
+        )
 
     effective_auto_install = resolve_auto_install(
         auto_install,
