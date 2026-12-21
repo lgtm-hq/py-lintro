@@ -947,12 +947,12 @@ place resolves on absence only when git shows its anchor changed: its line was e
 removed between the head the previous round reviewed and this round's head (for a
 file-level finding, any change to the file). An edit an earlier round already saw is no
 fresh evidence: if a round carried the finding without placing it (a round with no
-repository, say) and its line was edited before that round, the finding stays open
-until it is re-reported or judged fixed. Git diffs pin `--inter-hunk-context=0`, so a
-`diff.interHunkContext` setting cannot join edits on both sides of an unchanged line into
-one hunk. The keys with that evidence are listed as `changed_anchors` on the JSON result
-metadata. Every other unreported finding stays open as **⏸ not re-verified**: on a
-re-run at the same head, on a round with no repository to compare against, when git
+repository, say) and its line was edited before that round, the finding stays open until
+it is re-reported or judged fixed. Git diffs pin `--inter-hunk-context=0`, so a
+`diff.interHunkContext` setting cannot join edits on both sides of an unchanged line
+into one hunk. The keys with that evidence are listed as `changed_anchors` on the JSON
+result metadata. Every other unreported finding stays open as **⏸ not re-verified**: on
+a re-run at the same head, on a round with no repository to compare against, when git
 cannot reach the finding's head, when only lines above it moved, and when the only new
 commits touch other files.
 
