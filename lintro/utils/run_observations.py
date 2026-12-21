@@ -22,10 +22,11 @@ if TYPE_CHECKING:
 # Version of the observation entry schema. Adding a key does not change it.
 OBSERVATIONS_VERSION: int = 1
 
-# Percentage of the timeout budget at which a run is reported.
+# Percentage of the timeout budget at which a run is reported. The measured
+# seconds are compared with it, never the rounded ``pct_of_budget``.
 BUDGET_WARNING_PCT: float = 80.0
 
-# Decimal places of ``pct_of_budget``.
+# Decimal places of ``pct_of_budget``, which is rounded for display only.
 _PCT_PRECISION: int = 1
 
 # Outcome of a run that hit its deadline; any other is the result's status.
@@ -44,13 +45,54 @@ def pct_of_budget(
 
     Returns:
         The percentage to one decimal place, or ``None`` without a duration
-        or without a positive budget.
+        or without a positive budget. It is rounded for display: use
+        :func:`reaches_budget_warning` to decide whether a run is reported.
     """
     if duration_seconds is None or timeout_budget_seconds is None:
         return None
     if timeout_budget_seconds <= 0:
         return None
     return round(duration_seconds / timeout_budget_seconds * 100, _PCT_PRECISION)
+
+
+def reaches_budget_warning(
+    duration_seconds: float | None,
+    timeout_budget_seconds: float | None,
+) -> bool:
+    """Tell whether a duration is at least the warning share of a budget.
+
+    The measured seconds are compared, before any rounding. 47.976 seconds of
+    a 60 second budget is 79.96%: it displays as ``80.0`` and is not reported.
+
+    Args:
+        duration_seconds: Elapsed seconds, or ``None`` when not measured.
+        timeout_budget_seconds: Configured timeout in seconds, or ``None``.
+
+    Returns:
+        ``True`` at or above the share, ``False`` below it, without a
+        duration or without a positive budget.
+    """
+    if duration_seconds is None or timeout_budget_seconds is None:
+        return False
+    if timeout_budget_seconds <= 0:
+        return False
+    # Cross-multiplied so a whole-second boundary needs no division.
+    return duration_seconds * 100 >= timeout_budget_seconds * BUDGET_WARNING_PCT
+
+
+def _timeout_budget(result: ToolResult) -> float | None:
+    """Read the configured timeout recorded on a result.
+
+    Args:
+        result: A finished tool result.
+
+    Returns:
+        The timeout in seconds, or ``None`` when none was recorded.
+    """
+    facts = result.run_facts
+    if facts is None or facts.timeout_budget_seconds is None:
+        return None
+    return float(facts.timeout_budget_seconds)
 
 
 def build_observation(result: ToolResult) -> ToolObservation:
@@ -65,11 +107,7 @@ def build_observation(result: ToolResult) -> ToolObservation:
     """
     facts = result.run_facts
     duration = result.measured_duration_seconds
-    budget = (
-        float(facts.timeout_budget_seconds)
-        if facts is not None and facts.timeout_budget_seconds is not None
-        else None
-    )
+    budget = _timeout_budget(result)
     timed_out = isinstance(result.outcome.execution, TimedOut)
     return {
         "tool": result.name,
@@ -102,8 +140,9 @@ def build_observations(results: list[ToolResult]) -> list[ToolObservation]:
 def build_budget_warnings(results: list[ToolResult]) -> list[BudgetWarning]:
     """List the runs that used at least the warning share of their budget.
 
-    The reported ``pct_of_budget`` is what is compared, so a warning and the
-    observation of the same run never disagree.
+    The measured seconds decide, not the rounded values a warning displays.
+    A run just under the share can therefore show ``pct_of_budget`` 80.0 in
+    its observation and have no warning.
 
     Args:
         results: Finished tool results from a run.
@@ -112,13 +151,17 @@ def build_budget_warnings(results: list[ToolResult]) -> list[BudgetWarning]:
         One warning per such run, in the order given.
     """
     warnings: list[BudgetWarning] = []
-    for observation in build_observations(results):
+    for result in results:
+        if not reaches_budget_warning(
+            result.measured_duration_seconds,
+            _timeout_budget(result),
+        ):
+            continue
+        observation = build_observation(result)
         pct = observation["pct_of_budget"]
         duration_ms = observation["duration_ms"]
         budget = observation["timeout_budget_s"]
         if pct is None or duration_ms is None or budget is None:
-            continue
-        if pct < BUDGET_WARNING_PCT:
             continue
         tool = observation["tool"]
         warnings.append(

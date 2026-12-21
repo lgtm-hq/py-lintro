@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from lintro.utils.run_observations import (
     build_observation,
     build_observations,
     pct_of_budget,
+    reaches_budget_warning,
     render_budget_warning_lines,
 )
 
@@ -268,6 +271,149 @@ def test_cache_state_for_dir_reads_only_what_is_on_disk(tmp_path: Path) -> None:
     assert_that(cache_state_for_dir(a_file)).is_equal_to(CacheState.UNKNOWN)
 
 
+def test_cache_state_for_dir_does_not_follow_a_symlink(tmp_path: Path) -> None:
+    """A symlink to a populated directory is unknown, never warm.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    populated = tmp_path / "populated"
+    populated.mkdir()
+    (populated / "entry.json").write_text("{}", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(populated, target_is_directory=True)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "absent", target_is_directory=True)
+
+    assert_that(cache_state_for_dir(populated)).is_equal_to(CacheState.WARM)
+    assert_that(cache_state_for_dir(link)).is_equal_to(CacheState.UNKNOWN)
+    assert_that(cache_state_for_dir(dangling)).is_equal_to(CacheState.UNKNOWN)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="permission bits do not deny root, and need POSIX",
+)
+def test_cache_state_for_dir_under_an_inaccessible_parent_is_unknown(
+    tmp_path: Path,
+) -> None:
+    """A populated cache whose parent denies lookup is unknown, not cold.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    parent = tmp_path / "parent"
+    cache = parent / "cache"
+    cache.mkdir(parents=True)
+    (cache / "entry.json").write_text("{}", encoding="utf-8")
+    parent.chmod(0o000)
+    try:
+        state = cache_state_for_dir(cache)
+    finally:
+        parent.chmod(0o700)
+
+    assert_that(state).is_equal_to(CacheState.UNKNOWN)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="permission bits do not deny root, and need POSIX",
+)
+def test_cache_state_for_an_unreadable_directory_is_unknown(tmp_path: Path) -> None:
+    """A populated cache that cannot be opened for reading is unknown.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "entry.json").write_text("{}", encoding="utf-8")
+    cache.chmod(0o000)
+    try:
+        state = cache_state_for_dir(cache)
+    finally:
+        cache.chmod(0o700)
+
+    assert_that(state).is_equal_to(CacheState.UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (FileNotFoundError(errno.ENOENT, "missing"), CacheState.COLD),
+        (PermissionError(errno.EACCES, "denied"), CacheState.UNKNOWN),
+        (PermissionError(errno.EPERM, "not permitted"), CacheState.UNKNOWN),
+        (OSError(errno.ELOOP, "symlink"), CacheState.UNKNOWN),
+        (NotADirectoryError(errno.ENOTDIR, "not a directory"), CacheState.UNKNOWN),
+        (OSError(errno.EIO, "io error"), CacheState.UNKNOWN),
+    ],
+    ids=["enoent", "eacces", "eperm", "eloop", "enotdir", "eio"],
+)
+def test_cache_state_for_dir_classifies_a_failed_open(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    error: OSError,
+    expected: CacheState,
+) -> None:
+    """Only a missing directory is cold; every other failed open is unknown.
+
+    Args:
+        monkeypatch: Replaces the directory open.
+        tmp_path: Temporary directory.
+        error: What opening the directory raises.
+        expected: The state that must be reported.
+    """
+
+    def _fail(*args: object, **kwargs: object) -> int:
+        raise error
+
+    monkeypatch.setattr(os, "open", _fail)
+
+    assert_that(cache_state_for_dir(tmp_path / "cache")).is_equal_to(expected)
+
+
+def test_cache_state_for_dir_opens_once_without_following_and_closes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The directory is opened once, no-follow, and its handle is closed.
+
+    Args:
+        monkeypatch: Records the directory open and close.
+        tmp_path: Temporary directory.
+    """
+    populated = tmp_path / "populated"
+    populated.mkdir()
+    (populated / "entry.json").write_text("{}", encoding="utf-8")
+    opened: list[tuple[int, int]] = []
+    closed: list[int] = []
+    real_open = os.open
+    real_close = os.close
+
+    def _open(path: str | Path, flags: int, *args: object) -> int:
+        fd = real_open(path, flags)
+        opened.append((fd, flags))
+        return fd
+
+    def _close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "open", _open)
+    monkeypatch.setattr(os, "close", _close)
+
+    state = cache_state_for_dir(populated)
+    monkeypatch.undo()
+
+    assert_that(state).is_equal_to(CacheState.WARM)
+    assert_that(opened).is_length(1)
+    fd, flags = opened[0]
+    for flag in ("O_DIRECTORY", "O_NOFOLLOW"):
+        wanted = getattr(os, flag, 0)
+        assert_that(flags & wanted).is_equal_to(wanted)
+    assert_that(closed).contains(fd)
+
+
 def test_no_warning_at_79_9_percent() -> None:
     """A run at 79.9% of its budget is not reported."""
     result = _ran(seconds=47.94, budget=60.0)
@@ -275,6 +421,53 @@ def test_no_warning_at_79_9_percent() -> None:
     assert_that(build_observation(result)["pct_of_budget"]).is_equal_to(79.9)
     assert_that(build_budget_warnings([result])).is_empty()
     assert_that(render_budget_warning_lines([result])).is_empty()
+
+
+def test_no_warning_just_below_80_percent_that_rounds_to_80() -> None:
+    """47.976s of 60s is 79.96%: it displays as 80.0 and is not reported.
+
+    The measured seconds are compared, not the rounded percentage, so 48.0s
+    of the same budget is the first duration that is reported.
+    """
+    below = _ran(seconds=47.976, budget=60.0)
+    at = _ran(seconds=48.0, budget=60.0)
+
+    assert_that(build_observation(below)["pct_of_budget"]).is_equal_to(80.0)
+    assert_that(reaches_budget_warning(47.976, 60.0)).is_false()
+    assert_that(build_budget_warnings([below])).is_empty()
+    assert_that(render_budget_warning_lines([below])).is_empty()
+
+    assert_that(reaches_budget_warning(48.0, 60.0)).is_true()
+    assert_that(build_budget_warnings([at])).is_length(1)
+    assert_that(render_budget_warning_lines([at])).is_length(1)
+    assert_that([w["tool"] for w in build_budget_warnings([below, at])]).is_equal_to(
+        ["mypy"],
+    )
+
+
+def test_no_warning_when_only_the_rounded_milliseconds_reach_80_percent() -> None:
+    """47.9996s rounds to 48000 ms, which is not what is compared."""
+    result = _ran(seconds=47.9996, budget=60.0)
+
+    assert_that(build_observation(result)["duration_ms"]).is_equal_to(48000)
+    assert_that(build_budget_warnings([result])).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "budget"),
+    [(None, 60.0), (48.0, None), (48.0, 0.0), (48.0, -1.0)],
+)
+def test_no_warning_share_without_a_duration_or_a_positive_budget(
+    seconds: float | None,
+    budget: float | None,
+) -> None:
+    """Nothing is reported without both a duration and a positive budget.
+
+    Args:
+        seconds: Measured duration, or ``None``.
+        budget: Configured timeout, or ``None``.
+    """
+    assert_that(reaches_budget_warning(seconds, budget)).is_false()
 
 
 def test_warning_at_exactly_80_percent() -> None:

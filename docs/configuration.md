@@ -994,6 +994,11 @@ at it before the run. Today that is mypy with the `cache_dir` option set: a miss
 empty directory is `cold`, one with entries is `warm`. Lintro never assumes a state, so
 every other tool, and mypy without `cache_dir`, reports `unknown`.
 
+Lintro opens the directory once, without following a symlink, and reads that handle. A
+`cache_dir` that is a symlink, is not a directory, or cannot be opened or listed (for
+example under a parent that denies access) is `unknown`, never `cold` or `warm`. Only a
+path that does not exist is treated as missing.
+
 `timeout_budget_s` is the timeout of one tool command. A tool that runs several commands
 in one run (batches, or a fix followed by its verification check) can report a
 `pct_of_budget` above 100 without having timed out.
@@ -1027,7 +1032,11 @@ in one run (batches, or a fix followed by its verification check) can report a
 }
 ```
 
-A run whose `pct_of_budget` is 80.0 or more is reported, with or without `--profile`:
+A run that used at least 80% of its timeout budget is reported, with or without
+`--profile`. The measured duration is compared with the budget before anything is
+rounded; `duration_ms` and `pct_of_budget` are rounded for display only. A run of 47.976
+seconds against a 60 second budget used 79.96%: its observation shows
+`"pct_of_budget": 80.0` and it has no warning, while a run of 48 seconds has one.
 
 - `summary.timeout_budget_warnings` in every JSON report holds the same objects as
   `profile.budget_warnings`. It is an empty list when no run reached 80%.
