@@ -54,6 +54,7 @@ from lintro.utils.execution.run_aggregation import (
     sequential_totals,
 )
 from lintro.utils.execution.run_context import RunContext
+from lintro.utils.execution.run_facts import with_run_facts
 from lintro.utils.execution.run_preflight import (
     collect_per_tool_auto_install,
     confirm_pre_execution,
@@ -372,6 +373,8 @@ def _execute_tools_sequential(
         attempt_started_at = datetime.datetime.now(datetime.UTC)
         # The instance that ran, read for a refused command after the run.
         attempted: object = None
+        # The configured copy, whose timeout and prepared run are reported.
+        configured: object = None
         try:
             tool = tool_manager.get_tool(tool_name)
             attempted = tool
@@ -401,6 +404,7 @@ def _execute_tools_sequential(
                 diff_base=diff_base,
             )
             attempted = tool
+            configured = tool
 
             # Execute the tool
             started = time.monotonic()
@@ -485,6 +489,7 @@ def _execute_tools_sequential(
         # A command lintro refused to spawn is an execution failure, however
         # the plugin reported it or whether it escaped as an exception (#3486).
         result = mark_refused_command(attempted, result, fix=ctx.action == Action.FIX)
+        result = with_run_facts(configured, result)
         all_results.append(result)
         # Report normalized failures too. Caller callbacks remain outside the
         # plugin exception boundary so renderer errors propagate unchanged.

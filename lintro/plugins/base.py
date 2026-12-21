@@ -31,7 +31,9 @@ import click
 from loguru import logger
 
 from lintro.config.lintro_config import LintroConfig
+from lintro.enums.cache_state import CacheState
 from lintro.exceptions.errors import UnsafeCommandError
+from lintro.models.core.run_facts import RunFacts
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.execution_preparation import (
     DEFAULT_TIMEOUT,
@@ -145,6 +147,8 @@ class BaseToolPlugin(ABC):
         exclude_patterns: Patterns to exclude from file discovery.
         include_venv: Whether to include virtual environment files.
         command_refusal: First command this instance refused to spawn, or None.
+        run_facts: Timeout, version, file count and cache state of this
+            instance's prepared run, or None before preparation.
         incremental_pending: Files ``--incremental`` handed this instance,
             not yet recorded as checked.
         incremental_checked: Discovered paths stated as handed to the tool
@@ -158,6 +162,14 @@ class BaseToolPlugin(ABC):
     #: executor reads it after the run, so a refusal is reported as an
     #: execution failure however the plugin handled the ``ValueError``.
     command_refusal: UnsafeCommandError | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    #: Timeout, version and file count of this instance's prepared run, for
+    #: the timing observations. The executor copies it onto the result.
+    run_facts: RunFacts | None = field(
         default=None,
         init=False,
         repr=False,
@@ -274,6 +286,7 @@ class BaseToolPlugin(ABC):
         clone.include_venv = self.include_venv
         clone.command_refusal = None
         clone.incremental_pending = []
+        clone.run_facts = None
         clone.incremental_checked = set()
         clone._isolate_execution_state()
         return clone
@@ -729,6 +742,12 @@ class BaseToolPlugin(ABC):
             return ExecutionContext(early_result=result)
         if result.incremental is not None:
             self.incremental_pending.append(result.incremental)
+        self.run_facts = RunFacts(
+            timeout_budget_seconds=result.timeout,
+            tool_version=result.tool_version,
+            file_count=len(result.files),
+            cache_state=self._cache_state(result.cwd),
+        )
 
         logger.debug(
             f"[{self.name}] Ready: {len(result.files)} files, "
@@ -742,6 +761,19 @@ class BaseToolPlugin(ABC):
             timeout=result.timeout,
             resolved_commands=dict(result.resolved_commands),
         )
+
+    def _cache_state(self, cwd: str) -> CacheState:
+        """Report the state of this tool's own cache before it runs.
+
+        Override only where lintro knows which directory the tool will use.
+
+        Args:
+            cwd: Directory the tool will execute in.
+
+        Returns:
+            ``UNKNOWN``: a state is never assumed.
+        """
+        return CacheState.UNKNOWN
 
     def prepare(
         self,

@@ -962,7 +962,94 @@ summary table has a `Duration (s)` column, `-` for such a tool; and
 `--output-format github` ends with one line such as `Slowest tools: pydoclint 92.00s`.
 When `GITHUB_STEP_SUMMARY` is set, that line is also appended to the job summary file,
 after anything earlier steps wrote; if the file cannot be written lintro logs a warning
-and the run continues. `--profile` output is unchanged.
+and the run continues. The `--profile` keys `cumulative_tool_duration`, `tools` and
+`suggestions` are unchanged.
+
+### Run Observations and Timeout-Budget Warnings
+
+With `--profile`, the JSON `profile` block also lists one observation per tool result.
+The three keys are added after the existing ones, so a consumer that reads `tools` or
+`suggestions` is unaffected.
+
+- `observations_version` — `1`. It changes only if a key below is removed or changes
+  meaning; new keys may be added without a version change.
+- `observations` — one object per entry of `results[]`, in the same order.
+- `budget_warnings` — the runs that used at least 80% of their timeout budget.
+
+Each observation has these keys:
+
+| Key                | Value                                                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `tool`             | Tool name, as in `results[]`.                                                                                                     |
+| `version`          | Version lintro read when it checked the tool before the run, or `null`.                                                           |
+| `duration_ms`      | Elapsed milliseconds, as an integer. `null` for a tool that did not run or was not timed.                                         |
+| `timeout_budget_s` | The tool's configured `timeout` in seconds, or `null` when lintro could not read one.                                             |
+| `pct_of_budget`    | `duration_ms` as a percentage of `timeout_budget_s`, to one decimal. `null` without a duration or without a budget above zero.    |
+| `file_count`       | Number of files lintro handed the tool, or `null` for a tool that selects its own targets.                                        |
+| `outcome`          | `timed_out` for a run that hit its deadline, otherwise the `status` of the same tool in `results[]` (`ok`, `failed`, `skipped`…). |
+| `cache_state`      | `cold`, `warm` or `unknown`: whether the tool's own cache held entries when the run started.                                      |
+
+`cache_state` is `unknown` unless lintro knows which directory the tool uses and looked
+at it before the run. Today that is mypy with the `cache_dir` option set: a missing or
+empty directory is `cold`, one with entries is `warm`. Lintro never assumes a state, so
+every other tool, and mypy without `cache_dir`, reports `unknown`.
+
+Lintro opens the directory once, without following a symlink, and reads that handle. A
+`cache_dir` that is a symlink, is not a directory, or cannot be opened or listed (for
+example under a parent that denies access) is `unknown`, never `cold` or `warm`. Only a
+path that does not exist is treated as missing.
+
+`timeout_budget_s` is the timeout of one tool command. A tool that runs several commands
+in one run (batches, or a fix followed by its verification check) can report a
+`pct_of_budget` above 100 without having timed out.
+
+```json
+{
+  "profile": {
+    "observations_version": 1,
+    "observations": [
+      {
+        "tool": "mypy",
+        "version": "1.19.0",
+        "duration_ms": 51200,
+        "timeout_budget_s": 60.0,
+        "pct_of_budget": 85.3,
+        "file_count": 412,
+        "outcome": "ok",
+        "cache_state": "cold"
+      }
+    ],
+    "budget_warnings": [
+      {
+        "tool": "mypy",
+        "duration_ms": 51200,
+        "timeout_budget_s": 60.0,
+        "pct_of_budget": 85.3,
+        "message": "mypy took 51.20s, 85.3% of its 60s timeout budget"
+      }
+    ]
+  }
+}
+```
+
+A run that used at least 80% of its timeout budget is reported, with or without
+`--profile`. The measured duration is compared with the budget before anything is
+rounded; `duration_ms` and `pct_of_budget` are rounded for display only. A run of 47.976
+seconds against a 60 second budget used 79.96%: its observation shows
+`"pct_of_budget": 80.0` and it has no warning, while a run of 48 seconds has one.
+
+- `summary.timeout_budget_warnings` in every JSON report holds the same objects as
+  `profile.budget_warnings`. It is an empty list when no run reached 80%.
+- The console summary prints one line per run, and the `--profile` report ends with the
+  same lines:
+
+  ```text
+  Timeout budget warning: mypy took 51.20s, 85.3% of its 60s timeout budget
+  ```
+
+The warning is a report and nothing else. It is computed from that run alone, it does
+not change any timeout, it does not retry the tool, and it does not change the exit
+code. A tool that reaches its timeout still fails as before.
 
 ### A Skipped Tool In Every Format
 
