@@ -21,8 +21,9 @@ from assertpy import assert_that
 from lintro.ai.review.enums.finding_status import FindingStatus
 from lintro.ai.review.enums.review_checkout import ReviewCheckout
 from lintro.ai.review.models.review_context import ReviewContext
+from lintro.ai.review.models.review_state import ReviewState
 from tests.unit.ai.review import test_full_round_rename_3413 as harness
-from tests.unit.ai.review.scratch_repo_fixtures import commit, lines
+from tests.unit.ai.review.scratch_repo_fixtures import commit, git, lines
 
 _MODES = [
     pytest.param(False, id="delta"),
@@ -215,3 +216,147 @@ def test_a_genuinely_fixed_line_addresses_x(
     assert_that(round_.resolved_threads).is_equal_to((_THREAD,))
     (kept,) = round_.state.findings
     assert_that(kept.status).is_equal_to(FindingStatus.RESOLVED)
+
+
+def _no_tree_round(
+    *,
+    repo: Path,
+    base: str,
+    prior: ReviewState,
+    force_full: bool,
+) -> harness._Round:
+    """Run a silent round with no tree to compare against.
+
+    Args:
+        repo: The repository.
+        base: The base commit.
+        prior: State carried into the round.
+        force_full: ``--full``.
+
+    Returns:
+        The round.
+    """
+    with_tree = harness._git_context
+
+    def no_tree(*, repo: Path, base: str) -> ReviewContext:
+        return replace(
+            with_tree(repo=repo, base=base),
+            checkout=ReviewCheckout.NONE,
+        )
+
+    with patch.object(harness, "_git_context", no_tree):
+        return harness._round(
+            repo=repo,
+            base=base,
+            prior=prior,
+            reported=[],
+            force_full=force_full,
+        )
+
+
+@pytest.mark.parametrize("third_head", ["same", "other_file"])
+@pytest.mark.parametrize("force_full", _MODES)
+def test_an_edit_a_no_tree_round_already_saw_is_no_evidence_later(
+    tmp_path: Path,
+    force_full: bool,
+    third_head: str,
+) -> None:
+    """X's line was edited before a no-tree round; a later silent round is no fix.
+
+    The no-tree round carries X at its old head, so the edit still lies
+    between X's ``line_sha`` and every later head. It is no fresh evidence:
+    a rerun at the same head, or a head that only touched another file,
+    must not address X.
+
+    Args:
+        tmp_path: Pytest temp dir.
+        force_full: ``--full``.
+        third_head: ``same`` reruns at the no-tree head; ``other_file``
+            commits an unrelated file first.
+    """
+    repo, base, prior = harness._first_round(tmp_path)
+    _edit(repo, index=80, row="still_buggy_81 = 81\n")
+    second = _no_tree_round(repo=repo, base=base, prior=prior, force_full=force_full)
+    _assert_not_addressed(second)
+    if third_head == "other_file":
+        (repo / "b.py").write_text(lines(20, label="other"))
+        commit(repo, "unrelated change")
+
+    third = harness._round(
+        repo=repo,
+        base=base,
+        prior=second.state,
+        reported=[],
+        force_full=force_full,
+    )
+
+    assert_that(third.result.metadata.changed_anchors).is_equal_to(())
+    _assert_not_addressed(third)
+
+
+@pytest.mark.parametrize("force_full", _MODES)
+def test_a_fresh_edit_after_a_no_tree_round_addresses_x(
+    tmp_path: Path,
+    force_full: bool,
+) -> None:
+    """X's line is edited after a no-tree round that left it untouched.
+
+    Args:
+        tmp_path: Pytest temp dir.
+        force_full: ``--full``.
+    """
+    repo, base, prior = harness._first_round(tmp_path)
+    (x,) = prior.findings
+    _edit(repo, index=10, row="unrelated_11 = 11\n")
+    second = _no_tree_round(repo=repo, base=base, prior=prior, force_full=force_full)
+    _assert_not_addressed(second)
+    _edit(repo, index=80, row="fixed_81 = 81\n")
+
+    third = harness._round(
+        repo=repo,
+        base=base,
+        prior=second.state,
+        reported=[],
+        force_full=force_full,
+    )
+
+    assert_that(third.result.metadata.changed_anchors).is_equal_to((x.key,))
+    assert_that(third.counts).is_equal_to((0, 0, 1))
+    assert_that(third.resolved_threads).is_equal_to((_THREAD,))
+
+
+@pytest.mark.parametrize("context_lines", [1, 2])
+@pytest.mark.parametrize("force_full", _MODES)
+def test_edits_flanking_x_do_not_address_x_under_inter_hunk_context(
+    tmp_path: Path,
+    force_full: bool,
+    context_lines: int,
+) -> None:
+    """``diff.interHunkContext`` must not merge the hunks around X's line.
+
+    Lines 80 and 82 change, 81 does not. With the user's inter-hunk context
+    git would join both edits into one hunk that swallows line 81.
+
+    Args:
+        tmp_path: Pytest temp dir.
+        force_full: ``--full``.
+        context_lines: The configured ``diff.interHunkContext``.
+    """
+    repo, base, prior = harness._first_round(tmp_path)
+    git(repo, "config", "diff.interHunkContext", str(context_lines))
+    rows = (repo / "a.py").read_text().splitlines(keepends=True)
+    rows[79] = "edited_80 = 80\n"
+    rows[81] = "edited_82 = 82\n"
+    (repo / "a.py").write_text("".join(rows))
+    commit(repo, "edit around a.py:81")
+
+    round_ = harness._round(
+        repo=repo,
+        base=base,
+        prior=prior,
+        reported=[],
+        force_full=force_full,
+    )
+
+    assert_that(round_.result.metadata.changed_anchors).is_equal_to(())
+    _assert_not_addressed(round_)

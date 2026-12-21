@@ -80,7 +80,7 @@ def test_only_an_edited_or_removed_line_is_a_changed_anchor(
         hunks: The diff from the record's head to this one.
         expected: Whether the anchor changed.
     """
-    assert_that(anchor_changed(record=_record(line=line), hunks=hunks)).is_equal_to(
+    assert_that(anchor_changed(line=line, hunks=hunks)).is_equal_to(
         expected,
     )
 
@@ -132,7 +132,7 @@ def test_changed_anchors_lists_only_records_whose_line_changed(
     current = replace(edited, ordinal=3, line_sha=head)
 
     evidence = changed_anchors(
-        prior=ReviewState(findings=(edited, moved, current)),
+        prior=ReviewState(findings=(edited, moved, current), head_sha=first),
         context=_context(repo=repo, checkout=ReviewCheckout.HEAD),
         repo_root=str(repo),
     )
@@ -168,12 +168,77 @@ def test_changed_anchors_without_a_comparison(
     commit(repo, "first")
 
     evidence = changed_anchors(
-        prior=ReviewState(findings=(_record(line_sha=_NEXT),)),
+        prior=ReviewState(findings=(_record(line_sha=_NEXT),), head_sha=_NEXT),
         context=_context(repo=repo, checkout=checkout, pr=pr),
         repo_root=str(repo),
     )
 
     assert_that(evidence).is_equal_to(expected)
+
+
+def _edit_row(repo: Path, *, index: int, row: str) -> str:
+    """Replace one row of ``a.py`` and commit.
+
+    Args:
+        repo: The repository.
+        index: Zero-based row index.
+        row: The new row.
+
+    Returns:
+        The new commit.
+    """
+    rows = (repo / "a.py").read_text().splitlines(keepends=True)
+    rows[index] = row
+    (repo / "a.py").write_text("".join(rows))
+    return commit(repo, f"edit row {index}")
+
+
+@pytest.mark.parametrize(
+    ("prior_head", "expected_changed"),
+    [
+        pytest.param("", False, id="no-prior-head"),
+        pytest.param("head", False, id="rerun-at-the-prior-head"),
+        pytest.param("seen", False, id="edit-the-prior-round-saw"),
+        pytest.param("fresh", True, id="edit-after-the-prior-round"),
+    ],
+)
+def test_only_an_edit_since_the_prior_round_is_evidence(
+    tmp_path: Path,
+    prior_head: str,
+    expected_changed: bool,
+) -> None:
+    """X sits in an older head's coordinates; only a fresh edit counts.
+
+    ``first`` reports X at line 81. The previous round reviewed ``seen``
+    and carried X at ``first`` without placing it. In ``fresh`` ``seen``
+    touched only line 11 and the round's head edits line 81; otherwise
+    ``seen`` already edited line 81 and the head edits it again.
+
+    Args:
+        tmp_path: Pytest temp dir.
+        prior_head: Which commit the previous round reviewed.
+        expected_changed: Whether X is evidenced at the head.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.py").write_text(lines(300, label="case"))
+    first = commit(repo, "first")
+    if prior_head == "fresh":
+        seen = _edit_row(repo, index=10, row="unrelated_11 = 11\n")
+    else:
+        seen = _edit_row(repo, index=80, row="still_81 = 81\n")
+    head = _edit_row(repo, index=80, row="fixed_81 = 81\n")
+    record = _record(line_sha=first)
+    prior_sha = {"": "", "head": head}.get(prior_head, seen)
+
+    evidence = changed_anchors(
+        prior=ReviewState(findings=(record,), head_sha=prior_sha),
+        context=_context(repo=repo, checkout=ReviewCheckout.HEAD),
+        repo_root=str(repo),
+    )
+
+    assert_that(evidence).is_equal_to((record.key,) if expected_changed else ())
 
 
 @pytest.mark.parametrize(
