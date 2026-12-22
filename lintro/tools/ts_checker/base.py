@@ -148,6 +148,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
         base_tsconfig: Path,
         files: list[str],
         cwd: Path,
+        *,
+        exact_files: bool = False,
     ) -> Path:
         """Create a temporary tsconfig.json that extends the base config.
 
@@ -158,6 +160,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             base_tsconfig: Path to the original tsconfig.json to extend.
             files: List of file paths to include (relative to cwd).
             cwd: Working directory for resolving paths.
+            exact_files: Make *files* the exact root list, replacing any
+                inherited ``include`` and ``files``.
 
         Returns:
             Path to the temporary tsconfig.json file.
@@ -167,6 +171,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             base_tsconfig=base_tsconfig,
             files=files,
             cwd=cwd,
+            exact_files=exact_files,
         )
 
     def _build_command(

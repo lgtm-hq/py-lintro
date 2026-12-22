@@ -95,11 +95,18 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
   on JavaScript checking for a sibling package.
 - A tsconfig governs only files under its own directory. JavaScript outside every
   tsconfig directory is not checked, even when only one tsconfig is discovered.
-  TypeScript there is still checked.
-- A tsconfig with explicit scoping still runs natively, but a JavaScript file lintro
-  dropped is taken out of what it selects. A parent `include: ["**/*.js"]` cannot pull
-  back a child package that disables `checkJs`. Lintro asks `tsc --showConfig` for the
-  selected files only when such a file exists.
+  TypeScript there is still checked. When that one tsconfig has explicit scoping, the
+  TypeScript outside it runs as a separate project without a tsconfig.
+- A tsconfig with explicit scoping still runs natively, but JavaScript that a nested
+  tsconfig would not check is taken out of what it selects, whether that file was an
+  input or not. A parent `include` glob or `files` entry cannot pull back a child
+  package that disables `checkJs`, even when you check a single root file. Lintro asks
+  `tsc --showConfig` for the selected files only when such a nested tsconfig or dropped
+  file exists. If that call fails or times out, the project is reported as failed rather
+  than checked without the exclusion.
+- Temporary tsconfigs keep `incremental` build info in a private file that lintro
+  deletes with them, so no `.tsbuildinfo` is left behind and your own cache is not
+  touched.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.

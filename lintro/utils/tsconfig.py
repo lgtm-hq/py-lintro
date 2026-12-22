@@ -33,6 +33,7 @@ from lintro.utils.tsconfig_info import TsconfigInfo
 __all__ = [
     "TsconfigInfo",
     "create_temp_tsconfig",
+    "remove_temp_tsconfig",
     "discover_tsconfigs",
     "has_explicit_scoping",
     "parse_tsconfig",
@@ -624,6 +625,7 @@ def create_temp_tsconfig(
     *,
     prefix: str = ".lintro-tsc-",
     tool_label: str = "tsc",
+    exact_files: bool = False,
 ) -> Path:
     """Create a temporary tsconfig.json extending a base config.
 
@@ -634,12 +636,21 @@ def create_temp_tsconfig(
     Creates the temp file next to the base config when possible, falling
     back to the system temp directory for read-only filesystems.
 
+    When the base enables ``incremental`` or ``composite``, tsc writes build
+    info even with ``noEmit``. The temp config then points
+    ``tsBuildInfoFile`` at a private path next to itself, which
+    :func:`remove_temp_tsconfig` deletes, so no stray file is left and the
+    user's own build-info cache is not touched.
+
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
         files: File paths to include (relative to *cwd*).
         cwd: Working directory for resolving paths.
         prefix: Filename prefix for the temp file.
         tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
+        exact_files: List *files* as the exact root files (``files``) and
+            clear ``include``, so neither an inherited ``include`` nor an
+            inherited ``files`` list can add another root file.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -677,12 +688,19 @@ def create_temp_tsconfig(
     if resolved_roots is not None:
         compiler_options["typeRoots"] = resolved_roots
 
-    temp_config = {
-        "extends": str(abs_base),
-        "include": abs_files,
-        "exclude": [],
-        "compilerOptions": compiler_options,
-    }
+    temp_config: dict[str, Any] = {"extends": str(abs_base)}
+    if exact_files:
+        temp_config["files"] = abs_files
+        temp_config["include"] = []
+    else:
+        temp_config["include"] = abs_files
+    temp_config["exclude"] = []
+    temp_config["compilerOptions"] = compiler_options
+    effective_options = resolve_extends_chain(abs_base).compiler_options
+    writes_build_info = (
+        effective_options.get("incremental") is True
+        or effective_options.get("composite") is True
+    )
 
     # Create temp file next to the base tsconfig so TypeScript can resolve
     # types/typeRoots by walking up from the temp file to node_modules.
@@ -720,6 +738,9 @@ def create_temp_tsconfig(
             existing_type_roots.append(default_root)
         compiler_options["typeRoots"] = existing_type_roots
 
+    if writes_build_info:
+        compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
+
     try:
         with open(fd, "w", encoding="utf-8") as f:
             json.dump(temp_config, f, indent=2)
@@ -736,3 +757,36 @@ def create_temp_tsconfig(
         len(files),
     )
     return Path(temp_path)
+
+
+def _build_info_path(temp_tsconfig: Path) -> Path:
+    """Return the private build-info path of a temporary tsconfig.
+
+    Args:
+        temp_tsconfig: Temporary tsconfig created by
+            :func:`create_temp_tsconfig`.
+
+    Returns:
+        The ``.tsbuildinfo`` path next to it, sharing its unique name.
+    """
+    return temp_tsconfig.with_suffix(".tsbuildinfo")
+
+
+def remove_temp_tsconfig(temp_tsconfig: Path, *, tool_label: str = "tsc") -> None:
+    """Delete a temporary tsconfig and the private build info it names.
+
+    Args:
+        temp_tsconfig: Temporary tsconfig created by
+            :func:`create_temp_tsconfig`.
+        tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
+    """
+    for path in (temp_tsconfig, _build_info_path(temp_tsconfig)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(
+                "[{}] Failed to clean up temp file {}: {}",
+                tool_label,
+                path,
+                e,
+            )

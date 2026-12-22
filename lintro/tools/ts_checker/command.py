@@ -84,6 +84,8 @@ def _create_temp_tsconfig(
     base_tsconfig: Path,
     files: list[str],
     cwd: Path,
+    *,
+    exact_files: bool = False,
 ) -> Path:
     """Create a temporary tsconfig.json that extends the base config.
 
@@ -95,6 +97,8 @@ def _create_temp_tsconfig(
         base_tsconfig: Path to the original tsconfig.json to extend.
         files: List of file paths to include (relative to cwd).
         cwd: Working directory for resolving paths.
+        exact_files: Make *files* the exact root list, replacing any
+            inherited ``include`` and ``files``.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -105,6 +109,7 @@ def _create_temp_tsconfig(
         cwd,
         prefix=plugin._temp_config_prefix,
         tool_label=plugin._tool_label,
+        exact_files=exact_files,
     )
 
 

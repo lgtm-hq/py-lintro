@@ -9,8 +9,11 @@ package's setting never widens what a sibling package checks.
 from __future__ import annotations
 
 import json
+import subprocess  # nosec B404 - the tests patch tsc's subprocess runner
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from assertpy import assert_that
@@ -437,3 +440,209 @@ def test_scoped_parent_selecting_only_dropped_files_runs_no_tsc_for_it(
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
+
+
+#: A parent that checks JavaScript and a child that disables ``checkJs``.
+_CHILD_OPT_OUT = {
+    "compilerOptions": {"allowJs": True, "checkJs": False, "noEmit": True},
+}
+#: Clean and broken scripts with distinct globals, so one tsc run can load
+#: several of them without a redeclaration error.
+_OK_SCRIPT = "/** @type {number} */\nconst ok = 1;\nvoid ok;\n"
+_ROOT_BAD_SCRIPT = "/** @type {number} */\nconst rootBad = 'oops';\nvoid rootBad;\n"
+_CHILD_BAD_SCRIPT = "/** @type {number} */\nconst childBad = 'oops';\nvoid childBad;\n"
+
+
+def _write_child_opt_out(root: Path, parent: dict[str, Any]) -> None:
+    """Write a root tsconfig and a ``plain/`` child that disables checkJs.
+
+    Args:
+        root: Temporary project root.
+        parent: The root ``tsconfig.json`` content.
+    """
+    _write(root / "tsconfig.json", parent)
+    _write(root / "ok.js", _OK_SCRIPT)
+    _write(root / "plain" / "tsconfig.json", _CHILD_OPT_OUT)
+    _write(root / "plain" / "bad.js", _CHILD_BAD_SCRIPT)
+
+
+def test_scoped_lone_nested_config_still_checks_ungoverned_typescript(
+    tmp_path: Path,
+) -> None:
+    """A lone nested tsconfig with ``include`` does not hide TypeScript beside it.
+
+    The nested config's own glob decides what it checks, so TypeScript
+    outside its directory must run as its own ungoverned partition.
+
+    Args:
+        tmp_path: Temporary project root with no root tsconfig.
+    """
+    _write(
+        tmp_path / "typed" / "tsconfig.json",
+        {"compilerOptions": _CHECK_JS, "include": ["**/*.js"]},
+    )
+    _write(tmp_path / "typed" / "ok.js", _CLEAN_JS)
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+    _write(tmp_path / "plain" / "unchecked.ts", 'const e: number = "oops";\nvoid e;\n')
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(_issue_files(result)).is_equal_to(["unchecked.ts"])
+    assert_that(
+        [getattr(issue, "code", None) for issue in result.issues or []],
+    ).is_equal_to(["TS2322"])
+
+
+@pytest.mark.parametrize(
+    "scoping",
+    [
+        {"files": ["ok.js", "plain/bad.js"]},
+        {"include": ["*.js"], "files": ["plain/bad.js"]},
+    ],
+    ids=["files-only", "include-and-files"],
+)
+def test_parent_files_list_does_not_recheck_child_without_checkjs(
+    tmp_path: Path,
+    scoping: dict[str, Any],
+) -> None:
+    """A parent's explicit ``files`` cannot pull back a child that opts out.
+
+    Args:
+        tmp_path: Temporary project root.
+        scoping: The parent's ``files``/``include`` entries.
+    """
+    _write_child_opt_out(
+        tmp_path,
+        {"compilerOptions": {"checkJs": True, "noEmit": True}, **scoping},
+    )
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_true()
+
+
+def test_targeting_root_file_does_not_check_child_without_checkjs(
+    tmp_path: Path,
+) -> None:
+    """Checking one root file never type-checks a child that opts out.
+
+    The child's JavaScript is not an input, so only the parent's own
+    selection can bring it in; that selection is gated per tsconfig too.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write_child_opt_out(
+        tmp_path,
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["**/*.js"],
+        },
+    )
+
+    result = TscPlugin().check([str(tmp_path / "ok.js")], {})
+
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_true()
+
+
+def test_targeting_root_file_keeps_parent_javascript(tmp_path: Path) -> None:
+    """Gating the parent's selection still reports the parent's own JavaScript.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write_child_opt_out(
+        tmp_path,
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["**/*.js"],
+        },
+    )
+    _write(tmp_path / "root_bad.js", _ROOT_BAD_SCRIPT)
+
+    result = TscPlugin().check([str(tmp_path / "ok.js")], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["root_bad.js"])
+
+
+@pytest.mark.parametrize(
+    "incremental",
+    [{"incremental": True}, {"composite": True}],
+    ids=["incremental", "composite"],
+)
+def test_narrowed_project_leaves_no_build_info(
+    tmp_path: Path,
+    incremental: dict[str, Any],
+) -> None:
+    """An incremental parent leaves no lintro build-info file behind.
+
+    Args:
+        tmp_path: Temporary project root.
+        incremental: Compiler option that makes tsc write build info.
+    """
+    _write_child_opt_out(
+        tmp_path,
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True, **incremental},
+            "include": ["**/*.js"],
+        },
+    )
+
+    for _ in range(2):
+        result = TscPlugin().check([str(tmp_path)], {})
+        assert_that(_issue_files(result)).does_not_contain("bad.js")
+        assert_that(result.success).is_true()
+
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_empty()
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["timeout", "nonzero-exit", "invalid-json"],
+)
+def test_show_config_failure_does_not_check_child_without_checkjs(
+    tmp_path: Path,
+    failure: str,
+) -> None:
+    """When tsc cannot list a scoped parent's files, the run fails closed.
+
+    Running the parent un-narrowed would type-check the child that opts
+    out, so the selection failure is reported instead.
+
+    Args:
+        tmp_path: Temporary project root.
+        failure: How the ``--showConfig`` call fails.
+    """
+    _write_child_opt_out(
+        tmp_path,
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["**/*.js"],
+        },
+    )
+    plugin = TscPlugin()
+    original = plugin._run_subprocess_result
+
+    def run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "--showConfig" not in cmd:
+            return original(cmd, *args, **kwargs)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=1)
+        listed = original(cmd, *args, **kwargs)
+        if failure == "nonzero-exit":
+            return replace(listed, returncode=2)
+        return replace(listed, stdout="not json")
+
+    with patch.object(plugin, "_run_subprocess_result", side_effect=run):
+        result = plugin.check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_false()
+    assert_that(result.output or "").contains("--showConfig")
+    if failure == "timeout":
+        assert_that(result.timed_out).is_true()

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 from assertpy import assert_that
 
 from lintro.utils.tsconfig import (
@@ -12,6 +14,7 @@ from lintro.utils.tsconfig import (
     create_temp_tsconfig,
     has_explicit_scoping,
     partition_files,
+    remove_temp_tsconfig,
 )
 from tests.unit.utils.tsconfig_helpers import write_tsconfig
 
@@ -249,3 +252,73 @@ def test_create_temp_tsconfig_custom_prefix(tmp_path: Path) -> None:
         assert_that(temp.name).starts_with(".lintro-vue-tsc-")
     finally:
         temp.unlink(missing_ok=True)
+
+
+def test_create_temp_tsconfig_exact_files_replaces_inherited_selection(
+    tmp_path: Path,
+) -> None:
+    """Exact files become the root list and clear any inherited ``include``."""
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"include": ["**/*.js"], "files": ["ok.js", "plain/bad.js"]},
+    )
+    temp = create_temp_tsconfig(base, ["ok.js"], tmp_path, exact_files=True)
+    try:
+        content = json.loads(temp.read_text(encoding="utf-8"))
+        assert_that(content["files"]).is_equal_to(
+            [str((tmp_path / "ok.js").resolve())],
+        )
+        assert_that(content["include"]).is_equal_to([])
+    finally:
+        remove_temp_tsconfig(temp)
+
+
+@pytest.mark.parametrize(
+    ("compiler_options", "expect_build_info"),
+    [
+        ({"incremental": True}, True),
+        ({"composite": True}, True),
+        ({"incremental": False}, False),
+        ({}, False),
+    ],
+    ids=["incremental", "composite", "incremental-off", "default"],
+)
+def test_create_temp_tsconfig_keeps_build_info_private(
+    tmp_path: Path,
+    compiler_options: dict[str, Any],
+    expect_build_info: bool,
+) -> None:
+    """Incremental bases get a private ``tsBuildInfoFile`` next to the temp file."""
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": compiler_options},
+    )
+    temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        if expect_build_info:
+            assert_that(options["tsBuildInfoFile"]).is_equal_to(
+                str(temp.with_suffix(".tsbuildinfo")),
+            )
+        else:
+            assert_that(options).does_not_contain_key("tsBuildInfoFile")
+    finally:
+        remove_temp_tsconfig(temp)
+
+
+def test_remove_temp_tsconfig_deletes_only_its_own_files(tmp_path: Path) -> None:
+    """Cleanup removes the temp config and its build info, not user caches."""
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": {"incremental": True}},
+    )
+    user_cache = tmp_path / "tsconfig.tsbuildinfo"
+    user_cache.write_text("{}", encoding="utf-8")
+    temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
+    temp.with_suffix(".tsbuildinfo").write_text("{}", encoding="utf-8")
+
+    remove_temp_tsconfig(temp)
+
+    assert_that(temp.exists()).is_false()
+    assert_that(temp.with_suffix(".tsbuildinfo").exists()).is_false()
+    assert_that(user_cache.exists()).is_true()

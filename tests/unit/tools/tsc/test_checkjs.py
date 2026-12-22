@@ -9,6 +9,7 @@ resolvable, and the fallbacks of the scoped-tsconfig narrowing.
 from __future__ import annotations
 
 import json
+import subprocess  # nosec B404 - the tests simulate a tsc timeout
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -17,7 +18,10 @@ import pytest
 from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
-from lintro.tools.ts_checker.execution import _narrow_scoped_project
+from lintro.tools.ts_checker.execution import (
+    _narrow_scoped_project,
+    _SelectionError,
+)
 from lintro.tools.tsc.definition import TscPlugin
 from lintro.utils.tsconfig_info import TsconfigInfo
 
@@ -177,12 +181,14 @@ def test_narrowing_skips_show_config_without_javascript_loading(
     ],
     ids=["tsc-fails", "invalid-json", "no-files-list"],
 )
-def test_narrowing_falls_back_to_native_project(
+def test_narrowing_fails_closed_when_tsc_cannot_list_files(
     tsc_plugin: TscPlugin,
     tmp_path: Path,
     show_config: SubprocessResult,
 ) -> None:
-    """When tsc cannot list the files, the scoped tsconfig runs unchanged.
+    """When tsc cannot list the files, narrowing fails instead of running as-is.
+
+    Running the scoped tsconfig unchanged would check the dropped file.
 
     Args:
         tsc_plugin: The TscPlugin instance to test.
@@ -191,15 +197,129 @@ def test_narrowing_falls_back_to_native_project(
     """
     info = _scoped_info(tmp_path, {"checkJs": True})
 
-    with patch.object(tsc_plugin, "_run_subprocess_result", return_value=show_config):
-        narrowed = _narrow_scoped_project(
+    with (
+        patch.object(
+            tsc_plugin,
+            "_run_subprocess_result",
+            return_value=show_config,
+        ),
+        pytest.raises(_SelectionError) as raised,
+    ):
+        _narrow_scoped_project(
             tsc_plugin,
             info,
             dropped=frozenset({str(tmp_path / "bad.js")}),
             timeout=5,
         )
 
+    assert_that(raised.value.timed_out).is_false()
+    assert_that(raised.value.message).contains("--showConfig")
+    assert_that(raised.value.result(tsc_plugin).success).is_false()
+
+
+def test_narrowing_reports_a_show_config_timeout(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A ``--showConfig`` timeout surfaces as a timed-out result.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"checkJs": True})
+
+    with (
+        patch.object(
+            tsc_plugin,
+            "_run_subprocess_result",
+            side_effect=subprocess.TimeoutExpired(cmd=["tsc"], timeout=5),
+        ),
+        pytest.raises(_SelectionError) as raised,
+    ):
+        _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset({str(tmp_path / "bad.js")}),
+            timeout=5,
+        )
+
+    assert_that(raised.value.timed_out).is_true()
+    assert_that(raised.value.result(tsc_plugin).timed_out).is_true()
+
+
+def test_narrowing_skips_show_config_without_dropped_files_or_opt_outs(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """No dropped input and no nested opt-out leaves nothing to narrow.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"checkJs": True})
+    (tmp_path / "typed").mkdir()
+    (tmp_path / "typed" / "tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"checkJs": True}}),
+        encoding="utf-8",
+    )
+
+    with patch.object(tsc_plugin, "_run_subprocess_result") as run:
+        narrowed = _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset(),
+            timeout=5,
+        )
+
     assert_that(narrowed).is_none()
+    run.assert_not_called()
+
+
+def test_narrowing_drops_selected_javascript_of_nested_opt_out(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A selected file is gated by the deepest nested tsconfig containing it.
+
+    ``plain/`` disables checkJs, while ``plain/typed/`` inside it enables it
+    again, so only ``plain/bad.js`` leaves the list.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"checkJs": True})
+    for child, check_js in (("plain", False), ("plain/typed", True)):
+        (tmp_path / child).mkdir(parents=True)
+        (tmp_path / child / "tsconfig.json").write_text(
+            json.dumps({"compilerOptions": {"allowJs": True, "checkJs": check_js}}),
+            encoding="utf-8",
+        )
+    listing = json.dumps(
+        {"files": ["./ok.js", "./plain/bad.js", "./plain/a.ts", "./plain/typed/b.js"]},
+    )
+
+    with patch.object(
+        tsc_plugin,
+        "_run_subprocess_result",
+        return_value=_show_config(0, listing),
+    ):
+        narrowed = _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset(),
+            timeout=5,
+        )
+
+    assert_that(narrowed).is_equal_to(
+        [
+            str(tmp_path / "ok.js"),
+            str(tmp_path / "plain" / "a.ts"),
+            str(tmp_path / "plain" / "typed" / "b.js"),
+        ],
+    )
 
 
 def test_narrowing_removes_dropped_files_from_native_selection(
