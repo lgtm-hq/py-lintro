@@ -62,7 +62,7 @@ const NUMERIC_VERSION = /^\d+\.\d+(?:\.\d+)*$/;
  * Whether a version string is dotted numeric (see {@link NUMERIC_VERSION}).
  *
  * @param {unknown} version - Candidate version.
- * @returns {boolean} `true` when the version can be compared.
+ * @returns {version is string} `true` when the version can be compared.
  */
 function isNumericVersion(version) {
   return typeof version === 'string' && NUMERIC_VERSION.test(version);
@@ -140,6 +140,7 @@ function detectLibc(proc, fsModule) {
  */
 function scanLoaders(fsModule) {
   const fs = fsModule || require('fs');
+  /** @type {string[]} */
   let names = [];
   for (const dir of ['/lib', '/lib64', '/usr/lib']) {
     try {
@@ -157,7 +158,8 @@ function scanLoaders(fsModule) {
 /**
  * Read the C library from Node's diagnostic report.
  *
- * @param {object} p - A `process`-shaped object.
+ * @param {{report?: {getReport?: Function, excludeNetwork?: boolean}}} p - A
+ *   `process`-shaped object.
  * @returns {{family: 'glibc', version: string} | {family: 'musl'} | null}
  *   The runtime's C library as the report states it (the glibc version is
  *   not validated here), or `null` when the report says nothing.
@@ -193,6 +195,7 @@ function detectFromReport(p) {
   if (header && typeof header.glibcVersionRuntime === 'string' && header.glibcVersionRuntime) {
     return { family: 'glibc', version: header.glibcVersionRuntime };
   }
+  /** @type {unknown[]} */
   const objects = data && Array.isArray(data.sharedObjects) ? data.sharedObjects : [];
   if (objects.some((o) => typeof o === 'string' && /(?:^|\/)ld-musl-/.test(o))) {
     return { family: 'musl' };
@@ -317,7 +320,8 @@ function resolveBinary(requireFn, platform, arch, libc) {
   let mod;
   try {
     mod = req(pkg);
-  } catch (err) {
+  } catch (caught) {
+    const err = /** @type {NodeJS.ErrnoException} */ (caught);
     if (err && err.code !== 'MODULE_NOT_FOUND') {
       throw err;
     }
@@ -369,7 +373,8 @@ function ensureExecutable(binaryPath, fsModule) {
   let fd;
   try {
     fd = fs.openSync(binaryPath, flags);
-  } catch (err) {
+  } catch (caught) {
+    const err = /** @type {NodeJS.ErrnoException} */ (caught);
     if (err.code === 'ENOENT') {
       throw new Error(`lintro: the platform binary at "${binaryPath}" is missing`);
     }
@@ -392,7 +397,8 @@ function ensureExecutable(binaryPath, fsModule) {
     }
     try {
       fs.fchmodSync(fd, 0o755);
-    } catch (err) {
+    } catch (caught) {
+      const err = /** @type {Error} */ (caught);
       throw new Error(
         `lintro: the platform binary at "${binaryPath}" is not executable ` +
           `and could not be made executable: ${err.message}`
