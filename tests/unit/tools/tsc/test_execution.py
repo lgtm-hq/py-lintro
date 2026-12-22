@@ -469,3 +469,42 @@ def test_fix_raises_not_implemented(tsc_plugin: TscPlugin) -> None:
     """
     with pytest.raises(NotImplementedError, match="cannot automatically fix"):
         tsc_plugin.fix(paths=["src"], options={})
+
+
+# =============================================================================
+# _resolve_base_tsconfig: a project option naming a directory
+# =============================================================================
+
+
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+def test_resolve_base_tsconfig_maps_project_directory_to_its_tsconfig(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+    absolute: bool,
+) -> None:
+    """A ``project`` directory resolves to the ``tsconfig.json`` inside it.
+
+    tsc accepts a directory for ``--project``; callers that parse the base
+    tsconfig need the file, not the directory.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+        absolute: Whether the project option is an absolute path.
+    """
+    from lintro.tools.ts_checker.execution import _resolve_base_tsconfig
+
+    tsconfig = tmp_path / "typed" / "tsconfig.json"
+    tsconfig.parent.mkdir()
+    tsconfig.write_text("{}", encoding="utf-8")
+    project = str(tsconfig.parent) if absolute else "typed"
+
+    resolved = _resolve_base_tsconfig(
+        tsc_plugin,
+        tmp_path,
+        discovered_tsconfig=None,
+        explicit_project=project,
+    )
+
+    assert_that(resolved).is_not_none()
+    assert_that(str(resolved)).is_equal_to(str(tsconfig.resolve()))

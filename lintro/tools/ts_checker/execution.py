@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.plugins.base import PreparedExecution
 from lintro.tools.core.timeout_utils import create_timeout_result
-from lintro.utils.option_paths import option_safe_paths
+from lintro.utils.option_paths import option_path_value, option_safe_paths
 from lintro.utils.tsconfig import (
     discover_tsconfigs,
     has_explicit_scoping,
@@ -86,6 +87,7 @@ def check(
     # Decide which tsconfig governs which file, then drop the files that
     # governing config would not type-check. Gating runs before the
     # dependency install so a run with nothing to check installs nothing.
+    discovered_files = list(ctx.files)
     route = _plan_route(plugin, cwd_path, paths, merged_options)
     gated = _gate_files(plugin, ctx, cwd_path, route)
     if isinstance(gated, ToolResult):
@@ -104,6 +106,15 @@ def check(
             return gated
         ctx = gated
 
+    # A scoped tsconfig run natively could select a dropped file again
+    # through its own ``include`` glob; remember them so it can be narrowed.
+    kept_files = {os.path.abspath(f) for f in ctx.files}
+    dropped = frozenset(
+        os.path.realpath(f)
+        for f in discovered_files
+        if os.path.abspath(f) not in kept_files
+    )
+
     if route.kind is _RouteKind.NATIVE:
         return _check_single_project(
             plugin,
@@ -120,6 +131,7 @@ def check(
             cwd_path,
             list(route.tsconfigs),
             merged_options,
+            dropped=dropped,
         )
     return _check_single_project(
         plugin,
@@ -127,6 +139,7 @@ def check(
         cwd_path,
         merged_options,
         discovered_tsconfig=route.discovered_tsconfig,
+        dropped=dropped,
     )
 
 
@@ -251,7 +264,10 @@ def _resolve_base_tsconfig(
         explicit_path = Path(explicit_project)
         if not explicit_path.is_absolute():
             explicit_path = (cwd_path / explicit_path).resolve()
-        if explicit_path.exists():
+        # ``--project`` also accepts a directory; callers parse the file.
+        if explicit_path.is_dir():
+            explicit_path = explicit_path / "tsconfig.json"
+        if explicit_path.is_file():
             return explicit_path
     return plugin._find_tsconfig(cwd_path)
 
@@ -288,8 +304,22 @@ def _governing_partitions(
     )
     if route.kind is _RouteKind.NATIVE and base_tsconfig is not None:
         return None
-    info = resolve_extends_chain(base_tsconfig) if base_tsconfig else None
-    return [(info, list(ctx.files))]
+    if base_tsconfig is None:
+        return [(None, list(ctx.files))]
+    # The one tsconfig governs only files under its own directory, as on
+    # the multi-project route. Files outside it are ungoverned: TypeScript
+    # there is still checked, but its compiler options (``checkJs``) must
+    # not decide for them.
+    info = resolve_extends_chain(base_tsconfig)
+    project_dir = base_tsconfig.parent.resolve()
+    governed: list[str] = []
+    ungoverned: list[str] = []
+    for file_path in ctx.files:
+        if Path(os.path.abspath(file_path)).resolve().is_relative_to(project_dir):
+            governed.append(file_path)
+        else:
+            ungoverned.append(file_path)
+    return [(info, governed), (None, ungoverned)]
 
 
 def _gate_files(
@@ -427,6 +457,7 @@ def _check_single_project(
     use_project_files: bool = False,
     explicit_project: str | None = None,
     discovered_tsconfig: Path | None = None,
+    dropped: frozenset[str] = frozenset(),
 ) -> ToolResult:
     """Run the checker against a single project.
 
@@ -440,6 +471,8 @@ def _check_single_project(
         discovered_tsconfig: Pre-discovered tsconfig path from
             :func:`discover_tsconfigs`, avoiding re-discovery from a
             potentially different cwd.
+        dropped: Resolved paths of discovered files that file gating
+            removed, which a scoped tsconfig must not select again.
 
     Returns:
         ToolResult with check results.
@@ -493,12 +526,32 @@ def _check_single_project(
             # include.
             tsconfig_info = resolve_extends_chain(base_tsconfig)
             if has_explicit_scoping(tsconfig_info):
-                project_path = str(base_tsconfig)
-                logger.info(
-                    "[{}] Respecting native tsconfig scoping: {}",
-                    plugin._tool_label,
-                    base_tsconfig,
+                narrowed = _narrow_scoped_project(
+                    plugin,
+                    tsconfig_info,
+                    dropped=dropped,
+                    timeout=ctx.timeout,
                 )
+                if narrowed is None:
+                    project_path = str(base_tsconfig)
+                    logger.info(
+                        "[{}] Respecting native tsconfig scoping: {}",
+                        plugin._tool_label,
+                        base_tsconfig,
+                    )
+                elif not narrowed:
+                    return ToolResult.from_outcome(
+                        ToolOutcome(execution=NoFiles()),
+                        name=plugin.definition.name,
+                        output=plugin._no_checkable_files_message,
+                    )
+                else:
+                    temp_tsconfig = plugin._create_temp_tsconfig(
+                        base_tsconfig=base_tsconfig,
+                        files=narrowed,
+                        cwd=cwd_path,
+                    )
+                    project_path = str(temp_tsconfig)
             else:
                 temp_tsconfig = plugin._create_temp_tsconfig(
                     base_tsconfig=base_tsconfig,
@@ -547,6 +600,8 @@ def _check_multi_project(
     cwd_path: Path,
     tsconfigs: list[Any],
     options: dict[str, object],
+    *,
+    dropped: frozenset[str] = frozenset(),
 ) -> ToolResult:
     """Run the checker against each discovered sub-project and aggregate.
 
@@ -556,6 +611,8 @@ def _check_multi_project(
         cwd_path: Working directory (monorepo root).
         tsconfigs: Discovered TsconfigInfo objects, deepest-first.
         options: Merged runtime options.
+        dropped: Resolved paths of discovered files that file gating
+            removed, which a scoped tsconfig must not select again.
 
     Returns:
         Aggregated ToolResult across all sub-projects.
@@ -598,20 +655,22 @@ def _check_multi_project(
                     continue
 
             # Determine project_path for this sub-project
-            temp_tsconfig: Path | None = None
-            project_path: str | None = None
-
-            if tsconfig_info is not None and has_explicit_scoping(tsconfig_info):
-                project_path = str(tsconfig_info.path)
-            elif tsconfig_info is not None:
-                rel_files = [os.path.relpath(f, project_dir) for f in project_files]
-                temp_tsconfig = plugin._create_temp_tsconfig(
-                    tsconfig_info.path,
-                    rel_files,
-                    project_dir,
-                )
+            selection = _sub_project_config(
+                plugin,
+                tsconfig_info,
+                project_files,
+                project_dir,
+                dropped=dropped,
+                timeout=ctx.timeout,
+            )
+            if selection is None:
+                # Every file the scoped config selects was dropped, so this
+                # sub-project has nothing to check; that is not a failure.
+                any_succeeded = True
+                continue
+            project_path, temp_tsconfig = selection
+            if temp_tsconfig is not None:
                 temp_files.append(temp_tsconfig)
-                project_path = str(temp_tsconfig)
 
             # Build and run
             cmd = plugin._build_command(
@@ -687,6 +746,149 @@ def _check_multi_project(
                     temp.unlink()
             except OSError:
                 pass
+
+
+def _sub_project_config(
+    plugin: TypeScriptCheckerPlugin,
+    tsconfig_info: TsconfigInfo | None,
+    project_files: list[str],
+    project_dir: Path,
+    *,
+    dropped: frozenset[str],
+    timeout: int | float | None,
+) -> tuple[str | None, Path | None] | None:
+    """Choose the ``--project`` config for one sub-project.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        tsconfig_info: Governing tsconfig, or ``None`` for ungoverned files.
+        project_files: Absolute paths of the files assigned to it.
+        project_dir: Directory the checker runs in.
+        dropped: Resolved paths of discovered files that gating removed.
+        timeout: Timeout for a ``--showConfig`` call.
+
+    Returns:
+        ``(project path, temp tsconfig to delete)``; the project path is
+        ``None`` when files are passed directly. ``None`` when the scoped
+        tsconfig selects nothing but dropped files and must not run.
+    """
+    if tsconfig_info is None:
+        return None, None
+    if has_explicit_scoping(tsconfig_info):
+        narrowed = _narrow_scoped_project(
+            plugin,
+            tsconfig_info,
+            dropped=dropped,
+            timeout=timeout,
+        )
+        if narrowed is None:
+            return str(tsconfig_info.path), None
+        if not narrowed:
+            return None
+        files = narrowed
+    else:
+        files = [os.path.relpath(f, project_dir) for f in project_files]
+    temp_tsconfig = plugin._create_temp_tsconfig(
+        tsconfig_info.path,
+        files,
+        project_dir,
+    )
+    return str(temp_tsconfig), temp_tsconfig
+
+
+def _narrow_scoped_project(
+    plugin: TypeScriptCheckerPlugin,
+    tsconfig_info: TsconfigInfo,
+    *,
+    dropped: frozenset[str],
+    timeout: int | float | None,
+) -> list[str] | None:
+    """Remove dropped files from what a scoped tsconfig selects natively.
+
+    A tsconfig with explicit ``include``/``files``/``exclude`` runs as-is,
+    so its own glob can select a file that gating removed, such as
+    JavaScript under a nested tsconfig that disables ``checkJs``. tsc's
+    ``--showConfig`` lists the files the tsconfig selects; any dropped file
+    in that list is taken out.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        tsconfig_info: Effective scoped tsconfig.
+        dropped: Resolved paths of discovered files that gating removed.
+        timeout: Timeout for the ``--showConfig`` call.
+
+    Returns:
+        Absolute paths the tsconfig should check, ``[]`` when it selects
+        nothing else, or ``None`` when its native selection can run as-is.
+    """
+    options = tsconfig_info.compiler_options
+    loads_javascript = (
+        options.get("allowJs") is True
+        or options.get("checkJs") is True
+        or tsconfig_info.unresolved_extends
+    )
+    # Gating only drops JavaScript, which tsc never selects without allowJs.
+    if not dropped or not loads_javascript:
+        return None
+    native = _native_project_files(plugin, tsconfig_info.path, timeout=timeout)
+    if native is None:
+        return None
+    narrowed = [f for f in native if os.path.realpath(f) not in dropped]
+    if len(narrowed) == len(native):
+        return None
+    logger.debug(
+        "[{}] Narrowed {} to {} of {} natively selected file(s)",
+        plugin._tool_label,
+        tsconfig_info.path,
+        len(narrowed),
+        len(native),
+    )
+    return narrowed
+
+
+def _native_project_files(
+    plugin: TypeScriptCheckerPlugin,
+    tsconfig_path: Path,
+    *,
+    timeout: int | float | None,
+) -> list[str] | None:
+    """List the root files a tsconfig selects, using tsc's ``--showConfig``.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        tsconfig_path: tsconfig to inspect.
+        timeout: Timeout for the call.
+
+    Returns:
+        Absolute paths of the selected files, or ``None`` when tsc could
+        not list them.
+    """
+    project_dir = tsconfig_path.parent
+    cmd = [
+        *plugin._command_prefix(cwd=project_dir),
+        "--project",
+        option_path_value(str(tsconfig_path)),
+        "--showConfig",
+    ]
+    try:
+        result = plugin._run_subprocess_result(
+            cmd=cmd,
+            timeout=timeout,
+            cwd=str(project_dir),
+        )
+        config = json.loads(result.stdout) if result.returncode == 0 else None
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        logger.debug(
+            "[{}] Could not list files for {}: {}",
+            plugin._tool_label,
+            tsconfig_path,
+            e,
+        )
+        return None
+    files = config.get("files") if isinstance(config, dict) else None
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return None
+    return [os.path.normpath(os.path.join(project_dir, f)) for f in files]
 
 
 def _run_and_parse(

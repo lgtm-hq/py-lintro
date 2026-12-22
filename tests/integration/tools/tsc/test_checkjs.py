@@ -266,3 +266,174 @@ def test_unresolved_extends_keeps_javascript(tmp_path: Path) -> None:
 
     assert_that(result.no_files).is_false()
     assert_that(result.success).is_false()
+
+
+def test_single_nested_checkjs_config_skips_unconfigured_sibling(
+    tmp_path: Path,
+) -> None:
+    """A lone nested checkJs tsconfig does not enable JavaScript beside it.
+
+    Only one tsconfig is discovered, so every input used to fall under it.
+    JavaScript outside that tsconfig's directory has no tsconfig governing
+    it and must be dropped, while TypeScript there is still checked.
+
+    Args:
+        tmp_path: Temporary project root with no root tsconfig.
+    """
+    _write(tmp_path / "typed" / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / "typed" / "ok.js", _CLEAN_JS)
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_true()
+
+
+def test_single_nested_checkjs_config_still_checks_sibling_typescript(
+    tmp_path: Path,
+) -> None:
+    """TypeScript outside the lone nested tsconfig keeps being checked.
+
+    Args:
+        tmp_path: Temporary project root with no root tsconfig.
+    """
+    _write(tmp_path / "typed" / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / "typed" / "ok.js", _CLEAN_JS)
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+    _write(tmp_path / "plain" / "typed.ts", _BAD_TS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["typed.ts"])
+
+
+def test_dotted_relative_extends_basename_inherits_checkjs(tmp_path: Path) -> None:
+    """``extends: "./tsconfig.base"`` resolves to ``tsconfig.base.json``.
+
+    TypeScript appends ``.json`` to the whole target. Replacing the
+    ``.base`` suffix instead resolves back to the child, which drops the
+    inherited checkJs and silently skips the JavaScript.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(tmp_path / "tsconfig.base.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / "tsconfig.json", {"extends": "./tsconfig.base"})
+    _write(tmp_path / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).contains("bad.js")
+
+
+def test_dotted_package_extends_subpath_inherits_checkjs(tmp_path: Path) -> None:
+    """``extends: "pkg/tsconfig.strict"`` resolves to ``tsconfig.strict.json``.
+
+    The package also ships a plain ``tsconfig.json``, which a suffix
+    replacement would pick instead.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    package = tmp_path / "node_modules" / "@example" / "tsconfig"
+    _write(package / "package.json", {"name": "@example/tsconfig"})
+    # A sibling ``tsconfig.json`` without checkJs: replacing the ``.strict``
+    # suffix would resolve to it and drop the JavaScript.
+    _write(package / "tsconfig.json", {"compilerOptions": {"noEmit": True}})
+    _write(package / "tsconfig.strict.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / "tsconfig.json", {"extends": "@example/tsconfig/tsconfig.strict"})
+    _write(tmp_path / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).contains("bad.js")
+
+
+def test_scoped_parent_does_not_recheck_child_without_checkjs(
+    tmp_path: Path,
+) -> None:
+    """A parent ``include`` glob cannot pull back a child that disables checkJs.
+
+    The child tsconfig sets ``checkJs: false``, so its JavaScript is dropped.
+    The parent's ``include: ["**/*.js"]`` would select that file again when
+    tsc runs on the parent config as-is.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["**/*.js"],
+        },
+    )
+    _write(tmp_path / "ok.js", _CLEAN_JS)
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {"compilerOptions": {"allowJs": True, "checkJs": False, "noEmit": True}},
+    )
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_true()
+
+
+def test_scoped_parent_still_reports_its_own_javascript(tmp_path: Path) -> None:
+    """Narrowing a scoped parent keeps the JavaScript its scope governs.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["**/*.js"],
+        },
+    )
+    _write(tmp_path / "root_bad.js", _BAD_JS)
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {"compilerOptions": {"allowJs": True, "checkJs": False, "noEmit": True}},
+    )
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["root_bad.js"])
+
+
+def test_scoped_parent_selecting_only_dropped_files_runs_no_tsc_for_it(
+    tmp_path: Path,
+) -> None:
+    """A scoped parent whose ``include`` holds only dropped files is skipped.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["plain/**/*.js"],
+        },
+    )
+    _write(tmp_path / "ok.js", _CLEAN_JS)
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {"compilerOptions": {"allowJs": True, "checkJs": False, "noEmit": True}},
+    )
+    _write(tmp_path / "plain" / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)

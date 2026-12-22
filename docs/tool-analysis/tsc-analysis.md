@@ -93,6 +93,13 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
 
 - The decision is made per tsconfig. In a monorepo, one package's `checkJs` never turns
   on JavaScript checking for a sibling package.
+- A tsconfig governs only files under its own directory. JavaScript outside every
+  tsconfig directory is not checked, even when only one tsconfig is discovered.
+  TypeScript there is still checked.
+- A tsconfig with explicit scoping still runs natively, but a JavaScript file lintro
+  dropped is taken out of what it selects. A parent `include: ["**/*.js"]` cannot pull
+  back a child package that disables `checkJs`. Lintro asks `tsc --showConfig` for the
+  selected files only when such a file exists.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.

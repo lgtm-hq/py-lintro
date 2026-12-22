@@ -107,3 +107,63 @@ def test_resolve_array_extends_ts5(tmp_path: Path) -> None:
     info = resolve_extends_chain(tmp_path / "tsconfig.json")
     # base2 overrides base1; child has no include so inherits from base2
     assert_that(info.include_patterns).is_equal_to(["b/**/*.ts"])
+
+
+def test_resolve_dotted_relative_extends_basename(tmp_path: Path) -> None:
+    """``./tsconfig.base`` resolves to ``tsconfig.base.json``, not the child.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(
+        tmp_path / "tsconfig.base.json",
+        {"compilerOptions": {"checkJs": True}},
+    )
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": "./tsconfig.base"})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.compiler_options).is_equal_to({"checkJs": True})
+    assert_that(info.unresolved_extends).is_false()
+
+
+def test_resolve_dotted_package_extends_subpath(tmp_path: Path) -> None:
+    """``pkg/tsconfig.strict`` resolves to ``tsconfig.strict.json``.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    package = tmp_path / "node_modules" / "@example" / "tsconfig"
+    write_tsconfig(package / "tsconfig.json", {"compilerOptions": {"strict": False}})
+    write_tsconfig(
+        package / "tsconfig.strict.json",
+        {"compilerOptions": {"strict": True}},
+    )
+    write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "@example/tsconfig/tsconfig.strict"},
+    )
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.compiler_options).is_equal_to({"strict": True})
+
+
+def test_resolve_dotted_package_json_tsconfig_field(tmp_path: Path) -> None:
+    """A package's ``tsconfig`` field naming ``tsconfig.base`` gains ``.json``.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    package = tmp_path / "node_modules" / "example-config"
+    write_tsconfig(package / "package.json", {"tsconfig": "tsconfig.base"})
+    write_tsconfig(package / "tsconfig.json", {"compilerOptions": {"strict": False}})
+    write_tsconfig(
+        package / "tsconfig.base.json",
+        {"compilerOptions": {"strict": True}},
+    )
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": "example-config"})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.compiler_options).is_equal_to({"strict": True})

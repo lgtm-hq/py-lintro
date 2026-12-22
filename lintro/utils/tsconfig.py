@@ -225,11 +225,10 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     # Relative paths
     if extends.startswith((".", "/")):
         candidate = (base_dir / extends).resolve()
-        # TypeScript appends .json if missing
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
-        with_json = candidate.with_suffix(".json")
-        if with_json.exists():
+        with_json = _with_json_extension(candidate)
+        if with_json is not None and with_json.is_file():
             return with_json
         return None
 
@@ -248,8 +247,8 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
             resolved = _resolve_package_tsconfig(node_modules)
             if resolved is not None:
                 return resolved
-        with_json = node_modules.with_suffix(".json")
-        if with_json.is_file():
+        with_json = _with_json_extension(node_modules)
+        if with_json is not None and with_json.is_file():
             return with_json.resolve()
         parent = ancestor.parent
         if parent == ancestor:
@@ -257,6 +256,25 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
         ancestor = parent
 
     return None
+
+
+def _with_json_extension(path: Path) -> Path | None:
+    """Append ``.json`` to a whole ``extends`` target, as TypeScript does.
+
+    ``Path.with_suffix`` would replace a dotted basename's last part, so
+    ``tsconfig.base`` became ``tsconfig.json`` instead of
+    ``tsconfig.base.json``.
+
+    Args:
+        path: The ``extends`` target as written, made absolute.
+
+    Returns:
+        *path* with ``.json`` appended, or ``None`` when it already ends in
+        ``.json``.
+    """
+    if path.name.endswith(".json"):
+        return None
+    return path.with_name(f"{path.name}.json")
 
 
 def _resolve_package_tsconfig(package_dir: Path) -> Path | None:
@@ -283,8 +301,8 @@ def _resolve_package_tsconfig(package_dir: Path) -> Path | None:
                 candidate = (package_dir / tsconfig_field).resolve()
                 if candidate.is_file():
                     return candidate
-                with_json = candidate.with_suffix(".json")
-                if with_json.is_file():
+                with_json = _with_json_extension(candidate)
+                if with_json is not None and with_json.is_file():
                     return with_json
     fallback = package_dir / "tsconfig.json"
     if fallback.is_file():
