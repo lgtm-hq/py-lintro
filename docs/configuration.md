@@ -3716,11 +3716,14 @@ Docker image ships the checksum-verified binary only, never the vulnerability da
 **Files:** `trivy.yaml` (or `.trivy.yaml`) and `.trivyignore` / `.trivyignore.yaml`
 
 All scanning policy stays in Trivy's own files: which scanners run, severity thresholds,
-skipped directories and ignores. Lintro passes no policy flag. It runs Trivy in the
-nearest directory at or above the scan root that holds `trivy.yaml`, `.trivy.yaml` or
-`.trivyignore`, so Trivy finds them itself (`.trivy.yaml`, which Trivy does not look
-for, is passed with `--config`). The only flags lintro adds choose the output:
-`--format json --quiet --show-suppressed`.
+skipped directories and ignores. Lintro passes no policy flag. Trivy runs as you would
+run it by hand: from the nearest directory at or above the scan root, up to the project
+root, that holds `trivy.yaml`, `.trivy.yaml` or `.trivyignore` (the scan root itself
+when there is none), with the scan root as a relative target. Trivy finds its config,
+the ignore file and everything they reference (`secret.config`, the default
+`trivy-secret.yaml`, path-qualified `skip-dirs`) itself, exactly as natively.
+`.trivy.yaml`, which Trivy does not look for, is passed with `--config`. The only other
+flags lintro adds choose the output: `--format json --quiet --show-suppressed`.
 
 Each requested directory (a file's own directory) is scanned on its own; lintro never
 widens several inputs to their common parent. In `lintro watch`, Trivy runs once per
@@ -3729,54 +3732,36 @@ fix mode.
 
 **No symlinks in a scan input.** A Trivy input may not contain a symlink component.
 Lintro resolves the directory you run it from to its real path once (so a checkout
-reached through a symlink, or macOS's `/var` -> `/private/var`, still works) and reads
-relative inputs from there. It then checks every component the input names, without
-following links, including one that a later `..` cancels, so `out/..` is refused when
-`out` is a symlink. An input with a symlink component, or one that does not exist, stops
-the whole run before Trivy starts; the run is reported as incomplete and the message
-names the link and its target, so you can pass the real path instead. In an absolute
-input, only two prefixes are rewritten before the check: the directory you run lintro
-from as you typed it (`$PWD`), and `/tmp`, `/var` or `/etc` when root owns that link
-(macOS points them at `/private/...`). A real directory outside the project that you
-name directly is scanned on purpose, as with lintro's other tools that read a whole
-tree. Symlinks that Trivy meets inside a scanned directory are left to Trivy.
+reached through a symlink still works for relative inputs) and never reads `$PWD`. It
+then opens every component the input names one at a time without following links,
+including one that a later `..` cancels, so `out/..` is refused when `out` is a symlink.
+An input with a symlink component, or one that does not exist, stops the whole run
+before Trivy starts; the run is reported as incomplete and the message names the link
+and its target, so you can pass the real path instead. In an absolute input, only
+`/tmp`, `/var` or `/etc` is rewritten, when root owns that link (macOS points them at
+`/private/...`). A real directory outside the project that you name directly is scanned
+on purpose, as with lintro's other tools that read a whole tree. Symlinks that Trivy
+meets inside a scanned directory are left to Trivy. Findings are reported under the path
+you typed in every output format, normalized like every other tool's paths.
 
-Because no input passes through a link, the path you typed is the path Trivy scans.
-Lintro finds that directory's Trivy policy and passes the directory to Trivy, and
-findings are reported under it in every output format, normalized like every other
-tool's paths.
+**What a directory swap during a run does.** Every directory from `/` through Trivy's
+policy directory down to the scan root is opened without following links and held open
+by descriptor, and right before Trivy starts each must still be the directory (device
+and inode) planned. Trivy is started inside the held policy directory, so renaming or
+swapping any name above it changes nothing Trivy reads. After Trivy exits, the scan root
+must still be what its relative path leads to from there; if not, its findings are
+dropped and the run is incomplete, naming the directory. Someone who can rename or edit
+things inside the project during the scan is out of scope: they could equally edit
+`trivy.yaml` or `.trivyignore`. This needs POSIX descriptors, so lintro refuses to run
+Trivy on Windows.
 
-**What a directory swap during a run does.** Lintro compares the scanned directory and
-Trivy's working directory with what it planned (real path, device and inode) at two
-moments: right before Trivy starts and right after it exits.
-
-- A change seen right before the scan (a symlink put in place of the directory, or the
-  directory replaced by another) means the directory is not scanned and its ignore file
-  is not read.
-- A change seen right after the scan means its findings are dropped and its ignore file
-  contributes nothing to the suppression report.
-- Either way the run is incomplete and names the directory.
-
-What lintro cannot detect: a directory replaced and put back between those two moments
-passes both checks, and Trivy may have read the other directory's files in the meantime.
-Lintro also does not watch subdirectories below the scanned one, nor files edited in
-place. These checks guard against a working tree that changed by accident during a
-local, same-user scan of a trusted checkout; they do not guarantee what the Trivy
-process read.
-
-Lintro itself opens two kinds of file; Trivy reads its own config and ignore file
-natively, as it would without lintro.
-
-- While planning each scan, lintro reads the `trivy.yaml` (or `.trivy.yaml`) in Trivy's
-  working directory, only to find its `ignorefile` setting and so locate the ignore
-  file. It reads nothing else from the config.
-- At scan time, the only policy lintro reads is that scan's ignore file, to classify its
-  entries. It fixes the file by real path, device and inode when it plans the scan, and
-  the file must lie inside the project (or inside a directory you named outside it).
-  Lintro reads it once per run, right after the pre-scan check passes, without following
-  a symlink in its place, and skips it if it is no longer the planned file. An ignore
-  file outside the project, or named by a config that leads outside it, is never read by
-  lintro; Trivy still applies it.
+Lintro reads two of Trivy's files itself, through the held directories, and only to
+report: the config, to find its `ignorefile` setting, and the ignore file, to classify
+its entries. An ignore file that a setting names explicitly (`ignorefile:` in the
+config, even as `.trivyignore`, or `TRIVY_IGNOREFILE`) and that is missing or not a
+regular file makes that scan incomplete, naming the file. An ignore file outside the
+project, or named by a config that leads outside it, is never classified by lintro;
+Trivy still applies it.
 
 With several directories, every one is scanned even when one scan fails. The result
 keeps the findings of the scans that finished, is marked incomplete, and names each

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - only for TimeoutExpired in a mocked run
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,7 @@ from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_result import ToolResult
+from lintro.tools.trivy import held, workspace
 from lintro.tools.trivy.definition import TrivyPlugin
 from lintro.tools.trivy.workspace import _outermost, resolve_scan_roots
 
@@ -78,7 +78,7 @@ def _check(
     """
     with patch.object(
         plugin,
-        "_run_subprocess_result",
+        "_run_in_held_directory",
         side_effect=side_effect,
     ) as mocked:
         result = plugin.check(paths, {})
@@ -457,8 +457,9 @@ def test_root_swapped_during_its_scan_keeps_the_held_directory(
 ) -> None:
     """``c`` swapped for a link once Trivy runs changes nothing it scans.
 
-    Trivy started inside the held ``c/sub``, so its report describes that
-    directory and is kept under ``c/sub``. The real-Trivy tests show the
+    ``c/sub`` holds no Trivy policy, so it is its own policy root: Trivy
+    started inside the held ``c/sub`` and scanned ``.``, so its report
+    describes that directory and is kept under ``c/sub``. The real-Trivy tests show the
     report's content follows the held directory.
 
     Args:
@@ -472,9 +473,10 @@ def test_root_swapped_during_its_scan_keeps_the_held_directory(
     record = record_launch(launches, lambda: _proc(stdout=real_report))
 
     def _run(cmd: list[str], **kwargs: Any) -> SubprocessResult:
-        held = os.fstat(kwargs["cwd_fd"])
+        fd = kwargs["fd"]
+        held = os.fstat(fd)
         _swap(c_dir, external)
-        assert_that(os.fstat(kwargs["cwd_fd"]).st_ino).is_equal_to(held.st_ino)
+        assert_that(os.fstat(fd).st_ino).is_equal_to(held.st_ino)
         return record(cmd, **kwargs)
 
     result, _ = _check(trivy_plugin, ["c/sub"], _run)
@@ -534,7 +536,7 @@ def test_findings_are_reported_under_the_scanned_directory(
     launches: list[Launch] = []
     with patch.object(
         trivy_plugin,
-        "_run_subprocess_result",
+        "_run_in_held_directory",
         side_effect=record_launch(launches, lambda: _proc(stdout=real_report)),
     ):
         result = trivy_plugin.check(["./a"], {})
@@ -556,22 +558,42 @@ def test_outermost_keeps_siblings_that_share_a_prefix() -> None:
     assert_that(kept).is_equal_to(["/p/a", "/p/a-b", "/q"])
 
 
-def test_outermost_of_many_directories_is_fast() -> None:
-    """15,000 directories, nested and sibling, filter well under a second."""
+def _count_containment_checks() -> tuple[list[int], Any]:
+    """Return a counter and a patch counting the workspace's containment checks.
+
+    Returns:
+        A one-element list holding the count, and the active patch.
+    """
+    calls = [0]
+    real = held.is_within
+
+    def _counted(path: str, root: str) -> bool:
+        calls[0] += 1
+        return real(path, root)
+
+    return calls, patch.object(workspace, "is_within", new=_counted)
+
+
+def test_outermost_of_many_directories_is_linear() -> None:
+    """15,000 directories, nested and sibling, take one check each at most.
+
+    Counting checks instead of timing them keeps the test independent of
+    the machine: a quadratic filter would make about 10^8 of them.
+    """
     dirs = [f"/p/d{i:05d}" for i in range(5000)]
     dirs += [f"/p/d{i:05d}/sub" for i in range(5000)]
     dirs += [f"/p/d{i:05d}-x" for i in range(5000)]
+    calls, counting = _count_containment_checks()
 
-    started = time.perf_counter()
-    kept = _outermost(dirs)
-    elapsed = time.perf_counter() - started
+    with counting:
+        kept = _outermost(dirs)
 
     assert_that(kept).is_length(10000)
-    assert_that(elapsed).is_less_than(2.0)
+    assert_that(calls[0]).is_less_than_or_equal_to(len(dirs))
 
 
-def test_resolving_1500_directories_is_fast(project: Path) -> None:
-    """Astra's case: 1,500 sibling directories resolve in well under 3 s.
+def test_resolving_1500_directories_is_linear(project: Path) -> None:
+    """Astra's case: 1,500 sibling directories, a bounded number of checks each.
 
     Args:
         project: Project root (cwd).
@@ -579,10 +601,10 @@ def test_resolving_1500_directories_is_fast(project: Path) -> None:
     names = [f"d{i:04d}" for i in range(1500)]
     for name in names:
         (project / name).mkdir()
+    calls, counting = _count_containment_checks()
 
-    started = time.perf_counter()
-    roots = resolve_scan_roots(names)
-    elapsed = time.perf_counter() - started
+    with counting:
+        roots = resolve_scan_roots(names)
 
     assert_that(roots).is_length(1500)
-    assert_that(elapsed).is_less_than(3.0)
+    assert_that(calls[0]).is_less_than_or_equal_to(4 * len(names))

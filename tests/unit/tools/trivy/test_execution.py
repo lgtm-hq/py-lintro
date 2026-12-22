@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import subprocess  # nosec B404 - only for TimeoutExpired in a mocked run
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from assertpy import assert_that
 
 from lintro.enums.action import Action
@@ -17,11 +19,11 @@ from .conftest import FIXTURES, Launch, RunTrivy, record_launch
 
 
 def test_command_is_pure_pass_through(run_trivy: RunTrivy, tmp_path: Path) -> None:
-    """Only output flags and the user's own policy files are passed.
+    """Only output flags are added; Trivy reads the user's policy itself.
 
-    Trivy starts inside the held scan directory and scans ``.``. Its config
-    and ignore file are private copies of the user's own files; lintro adds
-    no scanner, severity, skip or exit-code flag.
+    With no policy above it, the scan directory is its own policy root:
+    Trivy starts inside it and scans ``.``. lintro adds no config, ignore,
+    scanner, severity, skip or exit-code flag.
 
     Args:
         run_trivy: Runs the plugin with a canned process.
@@ -32,10 +34,15 @@ def test_command_is_pure_pass_through(run_trivy: RunTrivy, tmp_path: Path) -> No
     assert_that(cmd[:2]).is_equal_to(["trivy", "fs"])
     assert_that(cmd).contains("--format", "json", "--quiet", "--show-suppressed")
     assert_that(cmd[-1]).is_equal_to(".")
-    for policy_flag in ("--scanners", "--severity", "--skip-dirs", "--exit-code"):
-        assert_that(cmd).does_not_contain(policy_flag)
-    for private in (cmd[cmd.index("--config") + 1], cmd[cmd.index("--ignorefile") + 1]):
-        assert_that(private.startswith(str(tmp_path.resolve()))).is_false()
+    for flag in (
+        "--config",
+        "--ignorefile",
+        "--scanners",
+        "--severity",
+        "--skip-dirs",
+        "--exit-code",
+    ):
+        assert_that(cmd).does_not_contain(flag)
     assert_that(cwd).is_equal_to(str(tmp_path.resolve()))
 
 
@@ -43,10 +50,11 @@ def test_project_policy_reaches_a_subdirectory_scan(
     trivy_plugin: TrivyPlugin,
     tmp_path: Path,
 ) -> None:
-    """A subdirectory scan gets the project's trivy.yaml and ignore file.
+    """A subdirectory scan runs from the project's policy directory.
 
-    Trivy starts inside the scanned subdirectory; the project's policy,
-    read through the held directories, is passed as private copies.
+    Trivy starts in the held directory that holds ``trivy.yaml`` and scans
+    the subdirectory by its relative path, as by hand, so the config and
+    every file it references resolve where they do natively.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -55,14 +63,14 @@ def test_project_policy_reaches_a_subdirectory_scan(
     (tmp_path / ".git").mkdir()
     (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [vuln]\n")
     (tmp_path / ".trivyignore").write_text("CVE-2019-14234\n")
-    sub = tmp_path / "service"
-    sub.mkdir()
+    sub = tmp_path / "service" / "api"
+    sub.mkdir(parents=True)
     launches: list[Launch] = []
     empty = (FIXTURES / "empty_report.json").read_text()
 
     with patch.object(
         trivy_plugin,
-        "_run_subprocess_result",
+        "_run_in_held_directory",
         side_effect=record_launch(
             launches,
             lambda: SubprocessResult(
@@ -76,14 +84,61 @@ def test_project_policy_reaches_a_subdirectory_scan(
         trivy_plugin.check([str(sub)], {})
 
     (launch,) = launches
-    assert_that(launch.cwd).is_equal_to(str(sub.resolve()))
-    assert_that(launch.cmd[-1]).is_equal_to(".")
-    assert_that(launch.copies).is_equal_to(
-        {
-            "--config": b"scan:\n  scanners: [vuln]\n",
-            "--ignorefile": b"CVE-2019-14234\n",
-        },
-    )
+    assert_that(launch.cwd).is_equal_to(str(tmp_path.resolve()))
+    assert_that(launch.cmd[-1]).is_equal_to("service/api")
+    assert_that(launch.cmd).does_not_contain("--config", "--ignorefile")
+
+
+def test_no_temporary_policy_copies(
+    run_trivy: RunTrivy,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is written to a temporary directory for Trivy's policy.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        tmp_path: Scanned directory.
+        monkeypatch: Points the temporary directory at a watched one.
+    """
+    (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+    (tmp_path / ".trivyignore").write_text("CVE-2019-14234\n")
+    watched = tmp_path.parent / f"{tmp_path.name}-tmp"
+    watched.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(watched))
+
+    run_trivy(stdout=(FIXTURES / "empty_report.json").read_text())
+
+    assert_that(list(watched.iterdir())).is_empty()
+
+
+def test_scan_directory_moved_during_the_scan_is_incomplete(
+    trivy_plugin: TrivyPlugin,
+    tmp_path: Path,
+) -> None:
+    """A target that no longer leads to the held directory has no verdict.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        tmp_path: Project root.
+    """
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+    sub = tmp_path / "service"
+    sub.mkdir()
+    report = (FIXTURES / "fs_report.json").read_text()
+
+    def _run(cmd: list[str], **_: object) -> SubprocessResult:
+        sub.rename(tmp_path / "service-old")
+        sub.mkdir()
+        return SubprocessResult(returncode=0, stdout=report, stderr="", output="")
+
+    with patch.object(trivy_plugin, "_run_in_held_directory", side_effect=_run):
+        result = trivy_plugin.check([str(sub)], {})
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains("was moved or replaced while Trivy scanned")
 
 
 def test_dot_trivy_yaml_is_passed_with_config(
@@ -101,7 +156,7 @@ def test_dot_trivy_yaml_is_passed_with_config(
     _, cmd, _ = run_trivy(stdout=(FIXTURES / "empty_report.json").read_text())
 
     assert_that(cmd).contains("--config")
-    assert_that(cmd[cmd.index("--config") + 1]).ends_with(".trivy.yaml")
+    assert_that(cmd[cmd.index("--config") + 1]).is_equal_to(".trivy.yaml")
 
 
 def test_findings_fail_the_check(run_trivy: RunTrivy, real_report: str) -> None:
@@ -232,7 +287,7 @@ def test_timeout_is_reported(trivy_plugin: TrivyPlugin, tmp_path: Path) -> None:
     """
     with patch.object(
         trivy_plugin,
-        "_run_subprocess_result",
+        "_run_in_held_directory",
         side_effect=subprocess.TimeoutExpired(cmd="trivy", timeout=1),
     ):
         result = trivy_plugin.check([str(tmp_path)], {"timeout": 1})

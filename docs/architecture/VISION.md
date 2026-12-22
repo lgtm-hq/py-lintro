@@ -253,7 +253,7 @@ has happened.
 ### Reached
 
 - Test coverage passed the original 70% goal; the gate is now 81%
-- Tool integrations passed the original goal of 25; there are 44
+- Tool integrations passed the original goal of 25; there are 45
 - Standalone binaries ship, built with Nuitka
 - Community tools can register through plugin entry points
 - Independent tools run in parallel by default

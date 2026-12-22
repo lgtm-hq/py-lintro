@@ -483,7 +483,6 @@ class BaseToolPlugin(ABC):
         *,
         input_bytes: bytes | None = None,
         redact_urls: Sequence[str] = (),
-        cwd_fd: int | None = None,
     ) -> SubprocessResult:
         """Run a subprocess command, returning separated output streams.
 
@@ -503,15 +502,11 @@ class BaseToolPlugin(ABC):
                 with ``stdin``.
             redact_urls: URLs the tool reads that may carry credentials, kept
                 out of the failure log even when not on the command line.
-            cwd_fd: Descriptor of an open directory the tool starts in, for a
-                plugin that binds the directory rather than its name. Cannot
-                be combined with ``cwd``. POSIX only.
 
         Returns:
             SubprocessResult with the return code and separated stdout/stderr.
 
         Raises:
-            ValueError: Both ``cwd`` and ``cwd_fd`` were given.
             UnsafeCommandError: lintro refused the command, before the spawn or,
                 for an npx fallback whose cache fails its integrity check
                 (#3406), after it. It is kept on :attr:`command_refusal` first.
@@ -530,13 +525,9 @@ class BaseToolPlugin(ABC):
             extra["decode_errors"] = decode_errors
         if redact_urls:
             extra["redact_urls"] = tuple(redact_urls)
-        if cwd is not None and cwd_fd is not None:
-            raise ValueError("cwd and cwd_fd cannot both be given")
-        # run_subprocess takes a directory descriptor through ``cwd``.
-        where: str | int | None = cwd if cwd_fd is None else cwd_fd
         env = self._cache_env(env)
         try:
-            return run_subprocess(cmd, effective_timeout, where, env, stdin, **extra)
+            return run_subprocess(cmd, effective_timeout, cwd, env, stdin, **extra)
         except UnsafeCommandError as exc:
             # An npx fallback whose cache fails its integrity check (#3406).
             self._record_command_refusal(exc)

@@ -362,6 +362,33 @@ def pin_chain(chain: tuple[tuple[str, Identity], ...], closer: ExitStack) -> lis
     return stack
 
 
+def identity_below(start: Held, relative: str) -> Identity | None:
+    """Return the identity of a directory reached from a held one by name.
+
+    Each component of ``relative`` is opened relative to the directory before
+    it with ``O_NOFOLLOW``, as Trivy resolves its relative scan target from
+    its working directory, except that a symlink stops the walk.
+
+    Args:
+        start: The held directory ``relative`` is taken from.
+        relative: Path without ``..`` components, or ``.``.
+
+    Returns:
+        Its device and inode, or None when a component is missing, a
+        symlink or not a directory.
+    """
+    with ExitStack() as closer:
+        held = start
+        for part in relative.split(os.sep):
+            if part in ("", "."):
+                continue
+            try:
+                held = _open_dir(held, part, closer)
+            except OSError:
+                return None
+        return identity_of(os.fstat(held[1]))
+
+
 def project_index(stack: list[Held]) -> int | None:
     """Return where in ``stack`` the project root of its last entry is.
 

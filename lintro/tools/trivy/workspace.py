@@ -8,28 +8,33 @@ and absolute ones from ``/`` exactly as typed, with only a leading root-owned
 are scanned one directory each, never widened to a common ancestor, and
 findings are reported under the path the user typed.
 
+Trivy runs as the user would run it by hand: from the directory that holds
+their Trivy config, with the scan directory as a relative target. That
+policy root is the nearest directory at or above the scan directory, up to
+the project root, holding ``trivy.yaml``, ``.trivy.yaml`` or
+``.trivyignore``; with none, it is the scan directory itself and the target
+is ``.``. Trivy reads its config, ignore file and everything they reference
+itself, from its working directory. lintro adds only ``--config .trivy.yaml``
+when that is the config present, since Trivy looks for ``trivy.yaml`` alone.
+The search stops at the project root, so a policy file in a far ancestor
+such as ``/tmp`` or ``/`` is never used.
+
 Every directory is held by descriptor, never looked up again by name. An
 input is opened one component at a time from ``/``, each component relative
 to the directory before it and with ``O_NOFOLLOW``, so the walk itself is the
-no-symlink rule. Right before Trivy starts, its scan directory is opened again
-the same way and must have the device and inode the first walk recorded for
-it and for every directory above it. Trivy is then started inside that open
-directory (``fchdir``) and told to scan ``.``. Renaming or swapping a
-directory above it, or the directory itself, during the scan changes nothing
-Trivy sees.
+no-symlink rule. Right before Trivy starts, that walk is repeated from ``/``
+through the policy root down to the scan directory, and every directory must
+have the device and inode the first walk recorded. Trivy is started inside
+the held policy root (``fchdir``, see :mod:`lintro.utils.fd_exec`). After it
+exits, the target is looked up again from the held policy root and must still
+be the held scan directory, or the scan is incomplete. lintro reads the
+ignore file itself, through the held policy root, only to report what it
+suppressed.
 
-Trivy's policy is read the same way: ``trivy.yaml``, ``.trivy.yaml`` and the
-ignore file are found and read through the held directories, a symlink among
-them is followed one descriptor-relative hop at a time, and Trivy receives
-private copies of exactly those bytes (``--config`` and ``--ignorefile``).
-The directory searched for policy is the nearest one at or above the scan
-directory holding a policy file; the search stops at the project root, so a
-policy file in a far ancestor such as ``/tmp`` or ``/`` is never used.
-
-Guarantee: Trivy scans exactly the directory validated when the run started,
-with exactly the policy lintro read, even if names above it change during the
-run. Someone who can change files inside the scanned tree during the scan
-changes what is scanned; lintro does not, and cannot, protect against that.
+Guarantee: Trivy runs in the policy root validated when the run started,
+whatever happens to names above it. Someone who can rename or modify things
+inside that project tree during the scan is out of scope: they could equally
+edit ``trivy.yaml`` or ``.trivyignore``.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from lintro.tools.trivy.held import (
     Held,
     Identity,
     held_chain,
+    identity_below,
     identity_of,
     is_within,
     open_root,
@@ -134,15 +140,17 @@ class Policy:
     """The policy one scan uses, read through its held directories.
 
     Attributes:
-        run_dir: Directory the policy came from: the nearest one at or above
-            the scan directory holding a policy file, else the scan
+        run_dir: The policy root, where Trivy runs: the nearest directory at
+            or above the scan directory holding a policy file, else the scan
             directory.
+        run_index: Its index among the held directories from ``/``.
         config: The Trivy config file there, if any.
         ignorefile: The ignore file Trivy applies.
         problem: Why the scan cannot run with this policy, else None.
     """
 
     run_dir: str
+    run_index: int
     config: PolicyFile | None
     ignorefile: PolicyFile
     problem: str | None = None
@@ -167,15 +175,28 @@ def _policy_boundary(stack: list[Held], run_index: int, project: str) -> str:
     return stack[own][0] if own is not None else run_dir
 
 
-def _configured_ignorefile(config: Found) -> str | None:
-    """Return the ``ignorefile`` a Trivy config sets, if any.
+#: Environment variable that names Trivy's ignore file, ahead of the config.
+_IGNOREFILE_ENV: str = "TRIVY_IGNOREFILE"
+
+
+def _configured_ignorefile(config: Found | None) -> str | None:
+    """Return the ignore file an explicit setting names, if any.
+
+    ``TRIVY_IGNOREFILE`` wins over the config's ``ignorefile`` key, as in
+    Trivy itself.
 
     Args:
-        config: The config as read.
+        config: The config as read, or None without one.
 
     Returns:
-        The configured name, or None.
+        The explicitly named file, even when that is ``.trivyignore``, or
+        None when nothing names one.
     """
+    from_env = os.environ.get(_IGNOREFILE_ENV)
+    if from_env:
+        return from_env
+    if config is None:
+        return None
     try:
         data: Any = safe_load((config.data or b"").decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -222,8 +243,8 @@ def _plan_policy(stack: list[Held], *, project: str, closer: ExitStack) -> Polic
     run_dir = stack[run][0]
     boundary = _policy_boundary(stack, run, project)
     config: PolicyFile | None = None
+    found_config: Found | None = None
     refused: str | None = None
-    name = DEFAULT_IGNOREFILE
     for config_name in CONFIG_NAMES:
         candidate = _lookup(run, config_name)
         if candidate.data is None:
@@ -235,20 +256,22 @@ def _plan_policy(stack: list[Held], *, project: str, closer: ExitStack) -> Polic
             identity=candidate.identity,
             data=candidate.data,
         )
+        found_config = candidate
         if not is_within(candidate.real, boundary):
             refused = f"{config.path} leads outside {boundary}, to {candidate.real}"
-        name = _configured_ignorefile(candidate) or name
         break
+    explicit = _configured_ignorefile(found_config)
+    name = explicit or DEFAULT_IGNOREFILE
     named = Path(name) if os.path.isabs(name) else Path(run_dir, name)
     ignore = _lookup(run, name)
     if refused is None and not is_within(ignore.real, boundary):
         refused = f"{named} leads outside {boundary}, to {ignore.real}"
     problem = ignore.problem
-    named_by_config = config is not None and name != DEFAULT_IGNOREFILE
-    if problem is None and ignore.data is None and named_by_config:
-        problem = f"the ignore file {named} that the Trivy config names is missing"
+    if problem is None and ignore.data is None and explicit is not None:
+        problem = f"the ignore file {named} that the Trivy settings name is missing"
     return Policy(
         run_dir=run_dir,
+        run_index=run,
         config=config,
         ignorefile=PolicyFile(
             name=name,
@@ -262,40 +285,23 @@ def _plan_policy(stack: list[Held], *, project: str, closer: ExitStack) -> Polic
     )
 
 
-def policy_arguments(policy: Policy, private: Path) -> list[str]:
-    """Write private copies of a policy and return the Trivy flags for them.
+def policy_arguments(policy: Policy) -> list[str]:
+    """Return the only policy flag lintro adds to Trivy's command.
 
-    Trivy receives the bytes lintro read through the held directories, in a
-    directory only this process can reach, so no rename anywhere in the
-    user's tree can point it at another file. The copies keep their names,
-    so Trivy still tells a ``.trivyignore.yaml`` from a plain list.
+    Trivy runs in the policy root and finds ``trivy.yaml``, the ignore file
+    and what they reference there itself. It does not look for
+    ``.trivy.yaml``, so that file is named, relative to the policy root.
 
     Args:
         policy: The policy read for the scan.
-        private: A directory private to this run.
 
     Returns:
-        ``--config`` and ``--ignorefile`` with the copies' paths.
+        ``--config .trivy.yaml`` when that is the config, else nothing.
     """
     config = policy.config
-    copies = (
-        ("config", config.path.name if config else CONFIG_NAMES[0], config),
-        ("ignore", policy.ignorefile.path.name, policy.ignorefile),
-    )
-    flags: list[str] = []
-    for kind, name, source in copies:
-        folder = private / kind
-        folder.mkdir(mode=0o700)
-        target = folder / name
-        fd = os.open(
-            target,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(fd, "wb") as handle:
-            handle.write((source.data or b"") if source is not None else b"")
-        flags.extend(["--config" if kind == "config" else "--ignorefile", str(target)])
-    return flags
+    if config is None or config.name == CONFIG_NAMES[0]:
+        return []
+    return ["--config", config.name]
 
 
 # --- Planning and pinning scan roots ---------------------------------------
@@ -358,13 +364,28 @@ class PinnedRoot:
 
     Attributes:
         root: The planned root.
-        fd: Descriptor of the scan directory; Trivy starts inside it.
+        policy_fd: Descriptor of the policy root; Trivy starts inside it.
+        scan_fd: Descriptor of the scan directory.
+        target: The scan directory relative to the policy root, ``.`` when
+            they are the same.
         policy: The policy read through the held directories.
     """
 
     root: ScanRoot
-    fd: int
+    policy_fd: int
+    scan_fd: int
+    target: str
     policy: Policy
+
+    def scan_unchanged(self) -> bool:
+        """Return whether the target still leads to the held scan directory.
+
+        Returns:
+            True when ``target``, looked up from the held policy root without
+            following a symlink, is the directory held as the scan directory.
+        """
+        found = identity_below((self.policy.run_dir, self.policy_fd), self.target)
+        return found == identity_of(os.fstat(self.scan_fd))
 
 
 def _base_stack(base: str, *, check_cwd: bool, closer: ExitStack) -> list[Held]:
@@ -483,9 +504,10 @@ def pin_scan_root(root: ScanRoot) -> Iterator[PinnedRoot]:
     """Hold a planned root open and read its policy through it.
 
     The root is opened again from ``/`` one component at a time with
-    ``O_NOFOLLOW``, and every directory must have the identity planning saw.
-    The descriptor stays open until the block ends, so a process started
-    inside it scans this directory whatever happens to names around it.
+    ``O_NOFOLLOW``, through its policy root, and every directory must have
+    the identity planning saw. Both descriptors stay open until the block
+    ends, so a process started inside the policy root runs there whatever
+    happens to names above it.
 
     Args:
         root: The planned root.
@@ -509,7 +531,14 @@ def pin_scan_root(root: ScanRoot) -> Iterator[PinnedRoot]:
             raise ScanScopeError(
                 f"{policy.ignorefile.path} was replaced after it was checked",
             )
-        yield PinnedRoot(root=root, fd=stack[-1][1], policy=policy)
+        run = policy.run_index
+        yield PinnedRoot(
+            root=root,
+            policy_fd=stack[run][1],
+            scan_fd=stack[-1][1],
+            target=os.path.relpath(stack[-1][0], stack[run][0]),
+            policy=policy,
+        )
 
 
 def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path]:

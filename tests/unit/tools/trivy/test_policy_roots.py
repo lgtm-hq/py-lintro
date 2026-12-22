@@ -110,7 +110,7 @@ def _check(
         return real_entries(policy, policies)
 
     with (
-        patch.object(plugin, "_run_subprocess_result", side_effect=side_effect),
+        patch.object(plugin, "_run_in_held_directory", side_effect=side_effect),
         patch.object(TrivyPlugin, "_policy_entries", staticmethod(_spy)),
     ):
         result = plugin.check(paths, {})
@@ -212,9 +212,10 @@ def test_root_swapped_during_its_scan_keeps_its_own_ignore_data(
 ) -> None:
     """Astra's second input: ``c`` swapped while Trivy runs.
 
-    The root's own ignore file was read through the held directories before
-    Trivy started, and that is the file Trivy received. Nothing of the
-    external directory is read, received or reported.
+    ``c/sub`` holds its own policy, so it is the policy root and Trivy runs
+    inside the held ``c/sub``, where it reads that ignore file itself.
+    lintro read it through the held directories before Trivy started.
+    Nothing of the external directory is read or reported.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -233,9 +234,9 @@ def test_root_swapped_during_its_scan_keeps_its_own_ignore_data(
     result, reads = _check(trivy_plugin, ["c/sub"], _run)
 
     assert_that(result.execution_failed).is_false()
-    assert_that(launches[0].copies["--ignorefile"]).is_equal_to(
-        b"# own rule\nCVE-2000-0002\n",
-    )
+    assert_that(launches[0].cwd).is_equal_to(str(project / "c-moved" / "sub"))
+    assert_that(launches[0].cmd[-1]).is_equal_to(".")
+    assert_that(launches[0].cmd).does_not_contain("--ignorefile")
     assert_that(reads).is_equal_to([str(project / "c" / "sub" / ".trivyignore")])
     dumped = json.dumps(result.metadata)
     assert_that(dumped).does_not_contain("external marker")
@@ -273,8 +274,8 @@ def test_ignore_file_outside_the_project_is_never_read(
 ) -> None:
     """A config pointing ``ignorefile`` outside the project is not reported.
 
-    Trivy still receives it, as it would read it itself; lintro reports
-    none of its rules or comments.
+    Trivy still reads it itself, from the config, as by hand; lintro
+    reports none of its rules or comments.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -295,7 +296,8 @@ def test_ignore_file_outside_the_project_is_never_read(
     )
 
     assert_that(reads).is_length(1)
-    assert_that(launches[0].copies["--ignorefile"]).contains(b"CVE-2000-0009")
+    assert_that(launches[0].cwd).is_equal_to(str(project / "a"))
+    assert_that(launches[0].cmd).does_not_contain("--ignorefile")
     assert_that(json.dumps(result.metadata)).does_not_contain("CVE-2000-0009")
     assert_that(json.dumps(result.metadata)).does_not_contain("outside marker")
 
@@ -486,7 +488,7 @@ def test_input_with_a_symlink_component_runs_and_reads_nothing(
     (project / "alias").symlink_to(project / "a", target_is_directory=True)
 
     with (
-        patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
+        patch.object(trivy_plugin, "_run_in_held_directory") as mocked,
         patch.object(workspace, "_plan_policy") as read,
     ):
         result = trivy_plugin.check(["b", given.format(project=project)], {})
@@ -554,3 +556,67 @@ def test_explicit_outside_directory_paths_by_format(
     for name, text in absolute_forms.items():
         assert_that(text).described_as(name).contains(absolute)
         assert_that(text).described_as(name).does_not_contain("../outside")
+
+
+@pytest.mark.parametrize(
+    ("config", "env", "named"),
+    [
+        ("ignorefile: .trivyignore\n", None, ".trivyignore"),
+        ("ignorefile: custom.txt\n", None, "custom.txt"),
+        ("scan:\n  scanners: [secret]\n", ".trivyignore", ".trivyignore"),
+    ],
+    ids=["config-default-name", "config-custom-name", "environment"],
+)
+def test_explicitly_named_missing_ignore_file_stops_the_scan(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    env: str | None,
+    named: str,
+) -> None:
+    """Astra's Round 9 P3: an ignore file a setting names must exist.
+
+    Naming ``.trivyignore`` explicitly counts as naming it, so its absence
+    is not the ordinary "no ignore file" case.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        monkeypatch: Sets ``TRIVY_IGNOREFILE``.
+        config: The ``trivy.yaml`` text.
+        env: ``TRIVY_IGNOREFILE``, or None for unset.
+        named: The ignore file the settings name.
+    """
+    monkeypatch.delenv("TRIVY_IGNOREFILE", raising=False)
+    if env is not None:
+        monkeypatch.setenv("TRIVY_IGNOREFILE", env)
+    (project / "a" / "trivy.yaml").write_text(config)
+
+    result, _ = _check(trivy_plugin, ["a"], lambda *_, **__: _proc(stdout=EMPTY))
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains(
+        f"the ignore file {project / 'a' / named} that the Trivy settings name "
+        "is missing",
+    )
+
+
+def test_unnamed_missing_default_ignore_file_is_fine(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a setting naming it, a missing ``.trivyignore`` is normal.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        monkeypatch: Clears ``TRIVY_IGNOREFILE``.
+    """
+    monkeypatch.delenv("TRIVY_IGNOREFILE", raising=False)
+    (project / "a" / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+
+    result, _ = _check(trivy_plugin, ["a"], lambda *_, **__: _proc(stdout=EMPTY))
+
+    assert_that(result.execution_failed).is_false()

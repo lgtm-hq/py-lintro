@@ -519,7 +519,7 @@ def test_check_refuses_an_escaping_input_without_running_trivy(
     _, alias, _ = aliased
     monkeypatch.chdir(alias)
 
-    with patch.object(trivy_plugin, "_run_subprocess_result") as mocked:
+    with patch.object(trivy_plugin, "_run_in_held_directory") as mocked:
         result = trivy_plugin.check(["src", str(alias / "out")], {})
 
     mocked.assert_not_called()
@@ -553,19 +553,21 @@ def test_check_scans_each_root_once_and_merges(
     launches: list[Launch] = []
     with patch.object(
         trivy_plugin,
-        "_run_subprocess_result",
+        "_run_in_held_directory",
         side_effect=record_launch(launches, lambda: proc),
     ) as mocked:
         result = trivy_plugin.check(["src", "docs"], {})
 
-    assert_that([call.args[0][-1] for call in mocked.call_args_list]).is_equal_to(
-        [".", "."],
+    assert_that(mocked.call_count).is_equal_to(2)
+    # Both run in the project, where the ignore file is, as by hand.
+    assert_that([launch.cmd[-1] for launch in launches]).is_equal_to(
+        ["docs", "src"],
     )
     assert_that([launch.cwd for launch in launches]).is_equal_to(
-        [str(project / "docs"), str(project / "src")],
+        [str(project), str(project)],
     )
     for launch in launches:
-        assert_that(launch.copies["--ignorefile"]).is_equal_to(b"CVE-2019-14234\n")
+        assert_that(launch.cmd).does_not_contain("--ignorefile", "--config")
     assert_that(result.success).is_true()
 
 
@@ -641,7 +643,7 @@ def test_input_changed_after_the_walk_is_never_widened(
 
     with (
         patch.object(workspace, "walk_input", side_effect=_replace_after_walk(_swap)),
-        patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
+        patch.object(trivy_plugin, "_run_in_held_directory") as mocked,
         patch.object(workspace, "_plan_policy") as read,
     ):
         result = trivy_plugin.check(["src"], {})
@@ -720,7 +722,7 @@ def test_refused_run_starts_no_trivy_process(
 
     with (
         patch.object(trivy_definition, "verify_tool_version") as version,
-        patch.object(plugin, "_run_subprocess_result") as mocked,
+        patch.object(plugin, "_run_in_held_directory") as mocked,
     ):
         result = plugin.check(["src", "out/.."], {})
 

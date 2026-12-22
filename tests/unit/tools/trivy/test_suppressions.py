@@ -14,7 +14,7 @@ from lintro.tools.trivy import suppression_rows
 from lintro.tools.trivy.workspace import Policy, pin_scan_root, plan_scan_roots
 from lintro.utils.yaml_loader import safe_load
 
-from .conftest import FIXTURES, RunTrivy
+from .conftest import RunTrivy
 
 SAMPLES = (
     Path(__file__).resolve().parents[4]
@@ -165,6 +165,7 @@ def test_suppression_table_names_the_trivy_source(
     run_trivy: RunTrivy,
     real_report: str,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The console table says the rows came from .trivyignore.
 
@@ -172,9 +173,11 @@ def test_suppression_table_names_the_trivy_source(
         run_trivy: Runs the plugin with a canned process.
         real_report: Captured Trivy report.
         tmp_path: Scanned directory.
+        monkeypatch: Changes into the scanned directory.
     """
     from lintro.utils.result_formatters import _print_suppression_table
 
+    monkeypatch.chdir(tmp_path)
     (tmp_path / ".trivyignore").write_text("CVE-2019-14234\n")
     result, _, _ = run_trivy(stdout=real_report)
     lines: list[str] = []
@@ -185,4 +188,3 @@ def test_suppression_table_names_the_trivy_source(
     )
 
     assert_that("\n".join(lines)).contains("Suppressed Findings (via .trivyignore)")
-    assert_that(FIXTURES.is_dir()).is_true()

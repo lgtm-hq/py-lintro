@@ -116,7 +116,7 @@ def _check_with(
     Returns:
         The check result.
     """
-    real_run = plugin._run_subprocess_result
+    real_run = getattr(plugin, "_run_in_held_directory")  # noqa: B009 - Trivy only
 
     def _run(cmd: list[str], **kwargs: Any) -> Any:
         state = before()
@@ -127,7 +127,7 @@ def _check_with(
                 after(state)
 
     with pytest.MonkeyPatch.context() as patcher:
-        patcher.setattr(plugin, "_run_subprocess_result", _run)
+        patcher.setattr(plugin, "_run_in_held_directory", _run)
         return plugin.check(paths, {})
 
 

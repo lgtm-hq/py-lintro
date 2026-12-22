@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -45,17 +45,14 @@ class Launch:
     """One recorded Trivy launch.
 
     Attributes:
-        cmd: The command.
+        cmd: The Trivy command.
         cwd: Path of the held directory Trivy starts in, at launch.
         cwd_fd: Its descriptor.
-        copies: Bytes of the private ``--config`` and ``--ignorefile``
-            copies, by flag, read at launch.
     """
 
     cmd: list[str]
     cwd: str
-    cwd_fd: int | None
-    copies: dict[str, bytes] = field(default_factory=dict)
+    cwd_fd: int
 
 
 def record_launch(
@@ -73,20 +70,8 @@ def record_launch(
     """
 
     def _run(cmd: list[str], **kwargs: Any) -> SubprocessResult:
-        fd = kwargs.get("cwd_fd")
-        copies: dict[str, bytes] = {
-            flag: Path(cmd[cmd.index(flag) + 1]).read_bytes()
-            for flag in ("--config", "--ignorefile")
-            if flag in cmd
-        }
-        launches.append(
-            Launch(
-                cmd=list(cmd),
-                cwd=held_path(fd) if fd is not None else str(kwargs.get("cwd", "")),
-                cwd_fd=fd,
-                copies=copies,
-            ),
-        )
+        fd = kwargs["fd"]
+        launches.append(Launch(cmd=list(cmd), cwd=held_path(fd), cwd_fd=fd))
         return result()
 
     return _run
@@ -145,7 +130,7 @@ def run_trivy(trivy_plugin: TrivyPlugin, tmp_path: Path) -> RunTrivy:
         launches: list[Launch] = []
         with patch.object(
             trivy_plugin,
-            "_run_subprocess_result",
+            "_run_in_held_directory",
             side_effect=record_launch(launches, lambda: proc),
         ):
             result = trivy_plugin.check(paths or [str(tmp_path)], {})

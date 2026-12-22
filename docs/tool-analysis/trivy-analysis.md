@@ -36,23 +36,21 @@ analysis compares Lintro's wrapper with the native CLI.
 - ⚠️ **Opt-in**: `default_enabled=False`. Enable with `tools: { trivy: true }`,
   `execution.enabled_tools`, or `--tools trivy`
 - ⚠️ **Pure pass-through**: lintro adds only `--format json --quiet --show-suppressed`,
-  plus `--config` and `--ignorefile` pointing at private copies of the user's own policy
-  files (below); it never passes `--scanners`, `--severity`, `--skip-dirs` or
-  `--exit-code`
-- ⚠️ Trivy starts inside the scanned directory and scans `.`. Its policy comes from the
-  nearest directory at or above it, up to the project root, that holds `trivy.yaml`,
-  `.trivy.yaml` or `.trivyignore`. lintro reads those files and the ignore file the
-  config names (`.trivyignore` by default) and passes Trivy exact private copies, so
-  Trivy applies the bytes lintro reports on
-- ⚠️ When that policy directory is an ancestor of the scanned directory, any other
-  relative path inside the config (for example `secret.config`, or the default
-  `trivy-secret.yaml`) resolves against the scanned directory, where Trivy runs, not
-  against the config's directory. Use an absolute path there, or scan the policy
-  directory itself
-- ⚠️ A config that names an ignore file which does not exist, or one that is not a
-  regular file, makes that directory's scan incomplete (Trivy itself stops on a missing
-  configured ignore file). An ignore file outside the project is still given to Trivy,
-  but lintro does not report its rules
+  plus `--config .trivy.yaml` when that is the config present (Trivy looks for
+  `trivy.yaml` alone); it never passes `--scanners`, `--severity`, `--skip-dirs`,
+  `--ignorefile` or `--exit-code`
+- ⚠️ Trivy runs as you would run it by hand: from the directory that holds your Trivy
+  config, with the scanned directory as a relative target. That policy root is the
+  nearest directory at or above the scanned one, up to the project root, that holds
+  `trivy.yaml`, `.trivy.yaml` or `.trivyignore`; with none, it is the scanned directory
+  itself and Trivy scans `.`. Trivy reads its config, the ignore file and everything
+  they reference (`secret.config`, the default `trivy-secret.yaml`, path-qualified
+  `skip-dirs`) itself, so they resolve exactly as natively. lintro reads the ignore file
+  only to report what it suppressed
+- ⚠️ An ignore file that a setting names explicitly (`ignorefile:` in the config, even
+  as `.trivyignore`, or `TRIVY_IGNOREFILE`) and that is missing or not a regular file
+  makes that directory's scan incomplete, naming the file. An ignore file outside the
+  project is still read by Trivy, but lintro does not report its rules
 - ⚠️ Scans each requested directory separately, never their common parent; refuses the
   whole run when an input has a symlink component (inside or outside the project, even
   one a later `..` cancels), does not exist, or is neither a directory nor a regular
@@ -79,13 +77,16 @@ analysis compares Lintro's wrapper with the native CLI.
 
 ### 🔒 What lintro guarantees about the scanned directory
 
-lintro guarantees that Trivy scans exactly the directory that was validated when the run
-started, with exactly the policy lintro read, even if names above it change during the
-run. Every directory is opened one component at a time from `/` with `O_NOFOLLOW`, held
-by descriptor, checked against the device and inode seen when the inputs were checked,
-and Trivy is started inside it (`fchdir`). lintro does not protect against someone who
-can modify files inside the scanned tree during the scan; that changes what is scanned
-by definition.
+lintro guarantees that Trivy runs in the policy root that was validated when the run
+started, whatever happens to names above it. Every directory from `/` through the policy
+root down to the scanned directory is opened one component at a time with `O_NOFOLLOW`,
+held by descriptor and checked against the device and inode seen when the inputs were
+checked. Trivy is started inside the held policy root by a small launcher process that
+calls `fchdir` and then becomes Trivy, so no Python code runs between fork and exec in
+lintro's threaded process. After Trivy exits, the relative target must still lead to the
+held scanned directory, or that scan is incomplete. Someone who can rename or modify
+things inside the project tree during the scan is out of scope: they could equally edit
+`trivy.yaml` or `.trivyignore`.
 
 This needs `dir_fd`, `O_NOFOLLOW` and `fchdir` (Linux, macOS and other POSIX systems).
 Windows has none of them, so lintro refuses to run Trivy there rather than fall back to

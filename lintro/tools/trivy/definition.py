@@ -18,16 +18,18 @@ Several inputs are scanned one directory at a time. Every scan runs; a scan
 that fails is named in the result, which is then incomplete, and the findings
 of the scans that finished are kept beside it.
 
-Each scan directory is held open by descriptor and Trivy is started inside it
-(see :mod:`lintro.tools.trivy.workspace`), so Trivy scans the directory lintro
-checked even if names above it change during the run.
+Trivy runs as the user would run it: from the directory holding their Trivy
+config, with the scan directory as a relative target, so its config and
+everything the config references resolve exactly as by hand. That directory
+is held open by descriptor and Trivy started inside it (see
+:mod:`lintro.tools.trivy.workspace`), so names above it changing during the
+run change nothing.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
-import tempfile
 from collections.abc import Hashable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -59,6 +61,7 @@ from lintro.plugins.execution_preparation import (
 )
 from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.core.command_builders import _is_compiled_binary
 from lintro.tools.core.incomplete_run import (
     incomplete_run_result,
     malformed_report_reason,
@@ -78,6 +81,7 @@ from lintro.tools.trivy.workspace import (
     policy_arguments,
     resolve_scan_roots,
 )
+from lintro.utils.fd_exec import launcher_command, passing_fds
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
 from lintro.utils.yaml_loader import safe_load
 
@@ -187,17 +191,15 @@ class TrivyPlugin(BaseToolPlugin):
             validate_positive_int(kwargs["timeout"], "timeout")
         super().set_options(**kwargs)
 
-    def _build_command(self, pinned: PinnedRoot, private: Path) -> list[str]:
+    def _build_command(self, pinned: PinnedRoot) -> list[str]:
         """Build the ``trivy fs`` command.
 
-        Trivy starts inside the held scan directory and scans ``.``. Its
-        config and ignore file are private copies of the bytes lintro read
-        through the held directories, so no name in the user's tree decides
-        what Trivy reads.
+        Trivy runs in the held policy root and scans the scan directory by
+        its path relative to there, as the user would type it. It reads its
+        config and ignore file itself.
 
         Args:
             pinned: The held root and its policy.
-            private: A directory private to this scan for the copies.
 
         Returns:
             Command list.
@@ -206,9 +208,38 @@ class TrivyPlugin(BaseToolPlugin):
             *self._get_executable_command("trivy"),
             "fs",
             *_SCAN_FLAGS,
-            *policy_arguments(pinned.policy, private),
-            ".",
+            *policy_arguments(pinned.policy),
+            pinned.target,
         ]
+
+    def _run_in_held_directory(
+        self,
+        cmd: list[str],
+        *,
+        timeout: float,
+        fd: int,
+    ) -> SubprocessResult:
+        """Run Trivy inside the directory ``fd`` holds.
+
+        A launcher process receives ``fd``, enters it with ``fchdir`` and
+        becomes Trivy (:mod:`lintro.utils.fd_exec`), so no Python code runs
+        between fork and exec in lintro's threaded process, and a timeout
+        stops Trivy itself. Everything else is
+        :meth:`~lintro.plugins.base.BaseToolPlugin._run_subprocess_result`.
+
+        Args:
+            cmd: The Trivy command.
+            timeout: Seconds before Trivy is stopped.
+            fd: Descriptor of the directory Trivy starts in.
+
+        Returns:
+            Trivy's result.
+        """
+        with passing_fds((fd,)):
+            return self._run_subprocess_result(
+                launcher_command(fd, cmd, compiled=_is_compiled_binary()),
+                timeout=timeout,
+            )
 
     @staticmethod
     def _resolve_scan_roots(paths: list[str]) -> list[Path]:
@@ -393,10 +424,12 @@ class TrivyPlugin(BaseToolPlugin):
     ) -> _RootScan:
         """Run ``trivy fs`` on one planned directory.
 
-        The root is opened again by descriptor, every directory down to it
-        checked against its planned identity, and held open while Trivy runs
-        inside it. A root that changed since planning is not scanned. Its
-        ignore entries are parsed once per real file in the run.
+        The root is opened again by descriptor through its policy root,
+        every directory down to it checked against its planned identity, and
+        both held open while Trivy runs inside the policy root. A root that
+        changed since planning is not scanned; one whose target no longer
+        leads to it after the run has no verdict. Its ignore entries are
+        parsed once per real file in the run.
 
         Args:
             root: The planned root.
@@ -408,23 +441,18 @@ class TrivyPlugin(BaseToolPlugin):
             The scan's findings, or the reason it has no complete verdict.
         """
         try:
-            with (
-                pin_scan_root(root) as pinned,
-                tempfile.TemporaryDirectory(prefix="lintro-trivy-") as private,
-            ):
+            with pin_scan_root(root) as pinned:
                 entries = self._policy_entries(pinned.policy.ignorefile, policies)
-                cmd = self._build_command(pinned, Path(private))
-                # Trivy names the private copy as what suppressed a finding;
-                # report the user's own ignore file instead.
-                sources = {
-                    cmd[cmd.index("--ignorefile") + 1]: pinned.policy.ignorefile.name,
-                }
-                logger.debug(f"[trivy] Running: {' '.join(cmd)} (in {root.real})")
-                proc = self._run_subprocess_result(
+                cmd = self._build_command(pinned)
+                logger.debug(
+                    f"[trivy] Running: {' '.join(cmd)} (in {pinned.policy.run_dir})",
+                )
+                proc = self._run_in_held_directory(
                     cmd,
                     timeout=timeout,
-                    cwd_fd=pinned.fd,
+                    fd=pinned.policy_fd,
                 )
+                moved = not pinned.scan_unchanged()
         except ScanScopeError as exc:
             return _RootScan(
                 root=root,
@@ -441,6 +469,15 @@ class TrivyPlugin(BaseToolPlugin):
 
         report = parse_trivy_report(proc.stdout)
         scan = _RootScan(root=root, entries=entries)
+        if moved:
+            return replace(
+                scan,
+                failure=(
+                    f"{root.real} was moved or replaced while Trivy scanned it; "
+                    "its findings are not a verdict on it."
+                ),
+                parse_failures=None,
+            )
         if report is not None:
             for issue in report.issues:
                 if self._excluded(issue.target, root=root, anchors=anchors):
@@ -449,11 +486,7 @@ class TrivyPlugin(BaseToolPlugin):
                 issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
                 scan.issues.append(issue)
             scan.suppressed = [
-                replace(
-                    s,
-                    target=display_path(root.real, s.target),
-                    source=sources.get(s.source, s.source),
-                )
+                replace(s, target=display_path(root.real, s.target))
                 for s in report.suppressed
                 if not self._excluded(s.target, root=root, anchors=anchors)
             ]
