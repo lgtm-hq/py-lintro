@@ -19,6 +19,7 @@ from lintro.parsers.trivy import (
     classify_suppressions,
     parse_suppressions,
 )
+from lintro.utils.yaml_loader import safe_load
 
 
 def _entry_for(
@@ -57,7 +58,7 @@ def suppression_rows(
         Rows with ``id``, ``target``, ``ignore_until``, ``status``,
         ``reason``, ``source`` and ``finding_type`` keys.
     """
-    entries = parse_suppressions(ignorefile)
+    entries = parse_suppressions(ignorefile, load_yaml=safe_load)
     rows: list[dict[str, str]] = []
     for finding in suppressed:
         entry = _entry_for(finding, entries)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -150,3 +151,56 @@ def test_dogfood_gate_classifies_the_skip_as_opt_in() -> None:
     assert_that(checker.classify_skip_reason(reason)).is_equal_to(
         checker.SkipClass.OPT_IN_DISABLED,
     )
+
+
+@pytest.fixture
+def _no_project_config() -> Iterator[None]:
+    """Make watch selection read an empty lintro config.
+
+    Yields:
+        None: The empty config is active.
+    """
+    with patch(
+        "lintro.config.config_loader.get_config",
+        return_value=LintroConfig(),
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("_no_project_config")
+def test_default_watch_skips_trivy() -> None:
+    """Without ``--tools trivy`` a watch run never adds the opt-in scanner."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    selected = select_tools_for_files(["pyproject.toml", "src/app.py"])
+
+    assert_that(selected).does_not_contain("trivy")
+
+
+def test_watch_runs_explicitly_named_trivy() -> None:
+    """``--tools trivy`` in watch mode runs it on any change."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    selected = select_tools_for_files(["src/app.py"], restrict_to=["trivy"])
+
+    assert_that(selected).is_equal_to(["trivy"])
+
+
+def test_watch_trivy_needs_a_change() -> None:
+    """An empty batch of changes selects nothing, even when named."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    assert_that(select_tools_for_files([], restrict_to=["trivy"])).is_empty()
+
+
+def test_watch_fix_drops_trivy() -> None:
+    """``auto_fix`` keeps only fixers, so the check-only trivy is dropped."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    selected = select_tools_for_files(
+        ["src/app.py"],
+        restrict_to=["trivy"],
+        auto_fix=True,
+    )
+
+    assert_that(selected).is_empty()

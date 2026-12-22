@@ -49,6 +49,7 @@ def test_runs_where_the_project_trivy_config_lives(
         run_trivy: Runs the plugin with a canned process.
         tmp_path: Project root.
     """
+    (tmp_path / ".git").mkdir()
     (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [vuln]\n")
     sub = tmp_path / "service"
     sub.mkdir()
@@ -235,5 +236,6 @@ def test_findings_under_excluded_paths_are_dropped(
     result, _, _ = run_trivy(stdout=real_report)
 
     files = {issue.file for issue in result.issues}
-    assert_that(files).does_not_contain("creds.ini", "Dockerfile")
+    assert_that(files).does_not_contain("creds.ini")
+    assert_that(files).does_not_contain("Dockerfile")
     assert_that(result.issues_count).is_equal_to(2)

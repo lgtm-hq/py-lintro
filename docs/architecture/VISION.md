@@ -42,7 +42,7 @@ output formats.
 The first version of this document compared 12 tools "today" with "50+" in the future.
 That picture is out of date, so this section now records where the project stands.
 
-**Today, in 0.180.34:** 44 built-in tool integrations. They cover Python, JavaScript and
+**Today, in 0.180.34:** 45 built-in tool integrations. They cover Python, JavaScript and
 TypeScript (including Vue, Svelte and Astro type checking), Rust, Go, C and C++, shell,
 SQL, CSS, HTML, Markdown, YAML, TOML, Dockerfiles, GitHub Actions workflows, Terraform,
 Protobuf and OpenAPI documents, plus prose and spelling checks, secret detection and

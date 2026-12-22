@@ -3697,7 +3697,7 @@ dependencies, IaC misconfigurations, secrets and licenses with one binary. Lintr
 `trivy fs` on the working tree only; image, Kubernetes, cloud and SBOM targets stay with
 the native CLI.
 
-**Trivy is opt-in.** A default `lintro chk` skips it with the reason
+**Trivy is opt-in.** A default `lintro check` skips it with the reason
 `disabled by default (opt-in)`, so osv-scanner stays the default lockfile scanner. Turn
 it on in `.lintro-config.yaml`:
 

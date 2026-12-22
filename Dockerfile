@@ -69,15 +69,17 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # New binaries land in docker/tools.Dockerfile, but this app image still
 # FROMs a digest-pinned tools image that will not contain them until the
 # next published digest. Bridge typos, spectral, buf, import-linter, pylint,
-# cppcheck and checkov here so dogfood and the manifest-vs-image gate run
-# them instead of failing with binary_missing. Also refresh markdownlint from
+# cppcheck, checkov and trivy here so dogfood and the manifest-vs-image gate
+# run them instead of failing with binary_missing. trivy is the binary only,
+# pinned and checksum-verified by install-tools.sh: no vulnerability database
+# is baked in, and the tool stays opt-in. Also refresh markdownlint from
 # this build's version source: uv sync does not replace the older global Bun
 # package inherited from the pinned tools image (#3100). commitlint is not
 # bridged: the pinned tools image runs it on real Node.js, which resolves the
 # preset bundled beside the CLI offline, for root and non-root runs alike
 # (#3607, #3619).
 RUN chmod +x /app/scripts/utils/install-tools.sh && \
-    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,markdownlint && \
+    /app/scripts/utils/install-tools.sh --docker --tools typos,spectral,buf,import-linter,pylint,cppcheck,checkov,trivy,markdownlint && \
     rm -rf /var/lib/apt/lists/*
 
 # Refresh the decoder even while FROM still pins an older tools image.

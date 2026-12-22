@@ -5,7 +5,7 @@
 [Trivy](https://trivy.dev/) is Aqua Security's scanner for vulnerable dependencies, IaC
 misconfigurations, secrets and licenses. Lintro wraps its filesystem mode (`trivy fs`)
 on the working tree. The plugin is **opt-in**: osv-scanner stays the default lockfile
-scanner, and a default `lintro chk` skips Trivy until the config enables it. This
+scanner, and a default `lintro check` skips Trivy until the config enables it. This
 analysis compares Lintro's wrapper with the native CLI.
 
 ## Core Tool Capabilities
@@ -134,4 +134,4 @@ lintro check --tools trivy
 - Keep osv-scanner as the default dependency scanner; opt in to Trivy when you want IaC
   misconfiguration, secret or license scanning from one tool
 - In CI, cache `TRIVY_CACHE_DIR` between runs, or run `trivy fs --download-db-only .`
-  before `lintro chk`
+  before `lintro check`

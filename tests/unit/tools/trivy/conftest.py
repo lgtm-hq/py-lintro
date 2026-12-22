@@ -12,7 +12,7 @@ from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools.trivy.definition import TrivyPlugin
 
-#: Captured trivy 0.77.0 output, shared with the parser tests.
+#: Captured trivy output, shared with the parser tests.
 FIXTURES = Path(__file__).resolve().parents[2] / "parsers" / "trivy_fixtures"
 
 #: What a call to ``run_trivy`` returns: the result and the command run.

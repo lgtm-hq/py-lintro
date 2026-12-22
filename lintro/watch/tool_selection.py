@@ -161,6 +161,23 @@ def get_tools_for_file(
     return sorted(selected)
 
 
+def _reads_whole_tree(plugin: BaseToolPlugin) -> bool:
+    """Return whether a tool scans the whole tree rather than matched files.
+
+    Such tools (``reads_tree=True`` with no ``file_patterns``, e.g. trivy)
+    find their own inputs, so no changed file ever matches them by pattern.
+
+    Args:
+        plugin: Tool plugin whose definition is inspected.
+
+    Returns:
+        True for a tree-wide tool with no file patterns.
+    """
+    definition = plugin.definition
+    patterns = getattr(definition, "file_patterns", []) or []
+    return bool(getattr(definition, "reads_tree", False)) and not patterns
+
+
 def select_tools_for_files(
     paths: list[str],
     *,
@@ -173,7 +190,8 @@ def select_tools_for_files(
     After the file-pattern union, tools that the check/fmt executor would
     reject (advisory, pytest, non-fixable when ``auto_fix``) or that match
     every file via ``*`` are dropped unless the user named them in
-    ``restrict_to``.
+    ``restrict_to``. A tree-wide tool with no file patterns (e.g. trivy)
+    never matches by pattern, so it runs only when ``restrict_to`` names it.
 
     Args:
         paths: Changed file paths.
@@ -197,6 +215,14 @@ def select_tools_for_files(
     allowed: set[str] | None = None
     if restrict_to is not None:
         allowed = {_normalized_tool_name(name) for name in restrict_to}
+        if paths:
+            # A tree-wide tool the user named matches any change: it has no
+            # file patterns to match, and rescans the tree itself.
+            matched.update(
+                name
+                for name, plugin in tools.items()
+                if _normalized_tool_name(name) in allowed and _reads_whole_tree(plugin)
+            )
         matched = {name for name in matched if _normalized_tool_name(name) in allowed}
 
     honor_enabled = restrict_to is None and available_tools is None

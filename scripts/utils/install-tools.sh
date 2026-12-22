@@ -1012,7 +1012,7 @@ main() {
 	# Install trivy (vulnerability, misconfiguration, secret and license
 	# scanner). Binary only: the vulnerability database is never bundled.
 	# lintro reports a scan that cannot load the database as incomplete, with
-	# instructions to run 'trivy fs --download-db-only' or set TRIVY_CACHE_DIR.
+	# instructions to run 'trivy fs --download-db-only .' or set TRIVY_CACHE_DIR.
 	if should_install "trivy"; then
 		echo -e "${BLUE}Installing trivy...${NC}"
 		TRIVY_VERSION=$(get_tool_version "trivy") || exit 1
@@ -1064,9 +1064,13 @@ main() {
 					exit 1
 				fi
 				echo -e "${GREEN}✓ Checksum verified${NC}"
-				tar -xzf "$tmpdir/trivy.tar.gz" -C "$tmpdir" trivy
-				cp "$tmpdir/trivy" "$BIN_DIR/trivy"
-				chmod +x "$BIN_DIR/trivy"
+				if ! tar -xzf "$tmpdir/trivy.tar.gz" -C "$tmpdir" trivy ||
+					! cp "$tmpdir/trivy" "$BIN_DIR/trivy" ||
+					! chmod +x "$BIN_DIR/trivy"; then
+					echo -e "${RED}✗ Failed to install the trivy binary into ${BIN_DIR}${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
 				echo -e "${GREEN}✓ trivy installed successfully${NC}"
 			else
 				echo -e "${RED}✗ Failed to download trivy${NC}"

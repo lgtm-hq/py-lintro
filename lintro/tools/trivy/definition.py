@@ -17,7 +17,6 @@ report, or prints one lintro cannot read, the result is an incomplete run.
 
 from __future__ import annotations
 
-import os
 import subprocess  # nosec B404 - used safely with shell disabled
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +53,7 @@ from lintro.tools.trivy.workspace import (
     find_config,
     find_run_dir,
     resolve_ignorefile,
+    resolve_scan_root,
 )
 from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
@@ -154,12 +154,15 @@ class TrivyPlugin(BaseToolPlugin):
         config = find_config(run_dir)
         if config is not None and config.name != "trivy.yaml":
             cmd.extend(["--config", option_safe_path(str(config))])
-        cmd.append(str(scan_root))
+        cmd.append(option_safe_path(str(scan_root)))
         return cmd
 
     @staticmethod
     def _resolve_scan_root(paths: list[str]) -> Path:
         """Resolve the scan root from input paths.
+
+        A symlink inside the project never moves the scan outside it; see
+        :func:`~lintro.tools.trivy.workspace.resolve_scan_root`.
 
         Args:
             paths: Input file or directory paths.
@@ -167,13 +170,7 @@ class TrivyPlugin(BaseToolPlugin):
         Returns:
             Common ancestor directory for all paths.
         """
-        dirs = [
-            p if p.is_dir() else p.parent for p in (Path(x).resolve() for x in paths)
-        ]
-        try:
-            return Path(os.path.commonpath([str(d) for d in dirs]))
-        except ValueError:
-            return dirs[0]
+        return resolve_scan_root(paths)
 
     def _excluded(
         self,

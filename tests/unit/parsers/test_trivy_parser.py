@@ -26,6 +26,7 @@ from lintro.parsers.trivy import (
     parse_trivy_report,
 )
 from lintro.tools.trivy import is_db_error
+from lintro.utils.yaml_loader import safe_load
 
 FIXTURES = Path(__file__).parent / "trivy_fixtures"
 SAMPLES = (
@@ -126,7 +127,8 @@ def test_suppressed_findings_are_reported_not_dropped(real_report: str) -> None:
     assert_that(vuln.aliases).contains("CVE-2019-14234", "GHSA-6R97-CJ55-9HRQ")
     assert_that(by_id["DS-0002"].aliases).contains("DS002", "AVD-DS-0002")
     issue_ids = [i.rule_id for i in report.issues]
-    assert_that(issue_ids).does_not_contain("CVE-2019-14234", "DS-0002")
+    assert_that(issue_ids).does_not_contain("CVE-2019-14234")
+    assert_that(issue_ids).does_not_contain("DS-0002")
 
 
 def test_clean_report_without_results_is_a_verdict() -> None:
@@ -260,7 +262,7 @@ def test_unrelated_fatal_error_is_not_a_database_error() -> None:
 
 def test_parse_text_ignorefile_with_comments_and_expiry() -> None:
     """The sample .trivyignore yields ids, expiries and comment reasons."""
-    entries = parse_suppressions(SAMPLES / "trivyignore_sample")
+    entries = parse_suppressions(SAMPLES / "trivyignore_sample", load_yaml=safe_load)
 
     assert_that([e.id for e in entries]).is_equal_to(
         ["CVE-2019-14234", "CVE-2019-19844", "CVE-2000-0001"],
@@ -289,7 +291,7 @@ def test_parse_yaml_ignorefile(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    entries = parse_suppressions(path)
+    entries = parse_suppressions(path, load_yaml=safe_load)
 
     assert_that([e.id for e in entries]).is_equal_to(
         ["CVE-2022-40897", "AVD-DS-0002", "aws-access-key-id"],
@@ -316,7 +318,7 @@ def test_unreadable_yaml_ignorefile_has_no_entries(
     path = tmp_path / ".trivyignore.yaml"
     path.write_text(content, encoding="utf-8")
 
-    assert_that(parse_suppressions(path)).is_empty()
+    assert_that(parse_suppressions(path, load_yaml=safe_load)).is_empty()
 
 
 def test_missing_ignorefile_has_no_entries(tmp_path: Path) -> None:
@@ -325,7 +327,9 @@ def test_missing_ignorefile_has_no_entries(tmp_path: Path) -> None:
     Args:
         tmp_path: Temporary directory.
     """
-    assert_that(parse_suppressions(tmp_path / ".trivyignore")).is_empty()
+    assert_that(
+        parse_suppressions(tmp_path / ".trivyignore", load_yaml=safe_load),
+    ).is_empty()
 
 
 def test_classify_active_stale_expired(real_report: str) -> None:
@@ -336,7 +340,7 @@ def test_classify_active_stale_expired(real_report: str) -> None:
     """
     report = parse_trivy_report(real_report)
     assert report is not None
-    entries = parse_suppressions(SAMPLES / "trivyignore_sample")
+    entries = parse_suppressions(SAMPLES / "trivyignore_sample", load_yaml=safe_load)
 
     classified = classify_suppressions(
         entries,

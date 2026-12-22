@@ -9,8 +9,9 @@ from lintro.cli_utils.commands.list_tools import list_tools_command
 from lintro.tools.core.version_checking import get_install_hints
 from lintro.tools.core.version_parsing import extract_version_from_output
 
-#: ``trivy --version`` from trivy 0.77.0 with a downloaded database.
-_VERSION_WITH_DB = """Version: 0.77.0
+#: ``trivy --version`` with a downloaded database. The version is a sample,
+#: not the pin, so a version bump never touches this test.
+_VERSION_WITH_DB = """Version: 0.65.1
 Vulnerability DB:
   Version: 2
   UpdatedAt: 2026-12-15 19:06:38.998832223 +0000 UTC
@@ -22,14 +23,14 @@ Vulnerability DB:
 def test_version_is_read_with_database_block() -> None:
     """The tool version wins over the database schema and dates."""
     assert_that(extract_version_from_output(_VERSION_WITH_DB, "trivy")).is_equal_to(
-        "0.77.0",
+        "0.65.1",
     )
 
 
 def test_version_is_read_without_database() -> None:
     """The tools image has no database; the version line alone parses."""
-    assert_that(extract_version_from_output("Version: 0.77.0\n", "trivy")).is_equal_to(
-        "0.77.0",
+    assert_that(extract_version_from_output("Version: 0.65.1\n", "trivy")).is_equal_to(
+        "0.65.1",
     )
 
 

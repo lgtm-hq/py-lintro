@@ -8,7 +8,7 @@ same run, so no second scan is needed.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,6 @@ from lintro.parsers.trivy.suppression_models import (
     SuppressionEntry,
 )
 from lintro.parsers.trivy.suppression_status import SuppressionStatus
-from lintro.utils.yaml_loader import safe_load
 
 #: Top-level lists of a ``.trivyignore.yaml`` file.
 _YAML_SECTIONS: tuple[str, ...] = (
@@ -95,17 +94,22 @@ def _parse_text(text: str) -> list[SuppressionEntry]:
     return entries
 
 
-def _parse_yaml(text: str) -> list[SuppressionEntry]:
+#: Loads YAML text into Python data.
+YamlLoader = Callable[[str], Any]
+
+
+def _parse_yaml(text: str, load_yaml: YamlLoader) -> list[SuppressionEntry]:
     """Parse the ``.trivyignore.yaml`` format.
 
     Args:
         text: File contents.
+        load_yaml: Safe YAML loader.
 
     Returns:
         The entries in file order.
     """
     try:
-        data: Any = safe_load(text)
+        data: Any = load_yaml(text)
     except yaml.YAMLError as exc:
         logger.warning("Failed to parse Trivy ignore file: {}", exc)
         return []
@@ -133,12 +137,19 @@ def _parse_yaml(text: str) -> list[SuppressionEntry]:
     return entries
 
 
-def parse_suppressions(ignore_path: Path) -> list[SuppressionEntry]:
+def parse_suppressions(
+    ignore_path: Path,
+    *,
+    load_yaml: YamlLoader,
+) -> list[SuppressionEntry]:
     """Parse the entries of a Trivy ignore file.
 
     Args:
         ignore_path: Path to ``.trivyignore`` or a ``.yaml``/``.yml`` ignore
             file.
+        load_yaml: Safe YAML loader for ``.yaml`` ignore files. Callers pass
+            ``lintro.utils.yaml_loader.safe_load``; the parser package does
+            not import ``lintro.utils`` itself, so it adds no import cycle.
 
     Returns:
         The entries. Empty when the file is missing or unreadable.
@@ -151,7 +162,7 @@ def parse_suppressions(ignore_path: Path) -> list[SuppressionEntry]:
         logger.warning("Failed to read {}: {}", ignore_path, exc)
         return []
     if ignore_path.suffix.lower() in {".yaml", ".yml"}:
-        return _parse_yaml(text)
+        return _parse_yaml(text, load_yaml)
     return _parse_text(text)
 
 

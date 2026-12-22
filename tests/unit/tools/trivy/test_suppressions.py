@@ -46,7 +46,8 @@ def test_suppressed_findings_are_in_metadata(
     assert_that(active["DS-0002"]["finding_type"]).is_equal_to("misconfiguration")
     # Suppressed findings are reported, but they do not fail the check alone.
     issue_ids = {issue.rule_id for issue in result.issues}  # type: ignore[attr-defined]
-    assert_that(issue_ids).does_not_contain("CVE-2019-14234", "DS-0002")
+    assert_that(issue_ids).does_not_contain("CVE-2019-14234")
+    assert_that(issue_ids).does_not_contain("DS-0002")
 
 
 def test_stale_and_expired_entries_are_flagged(
