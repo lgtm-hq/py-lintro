@@ -428,6 +428,10 @@ exclude = [
 # GHSA-53pm-wgxf-c6qf / CVE-2026-132276: wcmatch 8.5.2 ReDoS, pinned by
 # semgrep (wcmatch~=8.3, fix in 11.2); time-boxed 2026-11-21 with the same
 # expiry, see the osv entry.
+# GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940: pillow ImageMath integer divide and
+# modulo crash, affecting every release through 13.0.0, the latest; the fix is
+# merged upstream but unreleased. tools/ascii_resizer never imports ImageMath.
+# Time-boxed 2026-12-22, see the osv entry; drop once Pillow ships the fix.
 ignore_vulns = [
   "CVE-2026-59951",
   "GHSA-84m7-p3x7-pcfv",
@@ -441,6 +445,8 @@ ignore_vulns = [
   "GHSA-qx49-fqc8-xw99",
   "CVE-2026-132276",
   "GHSA-53pm-wgxf-c6qf",
+  "CVE-2026-137940",
+  "GHSA-rr9w-vmjp-9cg9",
 ]
 
 # Duplicate-code ratchet gate (issue #2293). pylint's `duplicate-code` checker

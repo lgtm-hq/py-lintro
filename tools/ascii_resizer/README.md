@@ -123,4 +123,4 @@ Display ASCII art sections.
 - Python >= 3.11
 - click >= 8.0
 - numpy >= 1.24
-- pillow >= 10.0
+- pillow >= 13.0
