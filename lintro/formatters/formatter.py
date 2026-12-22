@@ -110,7 +110,11 @@ class UnifiedTableDescriptor(TableDescriptor):
             display_data = issue.to_display_row()
 
             # Normalize file path for display
-            if "file" in display_data and display_data["file"]:
+            if (
+                "file" in display_data
+                and display_data["file"]
+                and not issue.DISPLAY_PATH_FINAL
+            ):
                 display_data["file"] = normalize_file_path_for_display(
                     display_data["file"],
                 )

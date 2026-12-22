@@ -3754,13 +3754,19 @@ place. These checks guard against a working tree that changed by accident during
 local, same-user scan of a trusted checkout; they do not guarantee what the Trivy
 process read.
 
-Lintro reads only one file of its own: each scan's ignore file, to classify its entries.
-It fixes that file by real path, device and inode when it plans the scan, and the file
-must lie inside the project (or inside a directory you named outside it). Lintro reads
-it once per run, right after the pre-scan check passes, without following a symlink in
-its place, and skips it if it is no longer the planned file. An ignore file outside the
-project, or named by a config that leads outside it, is never read by lintro; Trivy
-still applies it.
+Lintro itself opens two kinds of file; Trivy reads its own config and ignore file
+natively, as it would without lintro.
+
+- While planning each scan, lintro reads the `trivy.yaml` (or `.trivy.yaml`) in Trivy's
+  working directory, only to find its `ignorefile` setting and so locate the ignore
+  file. It reads nothing else from the config.
+- At scan time, the only policy lintro reads is that scan's ignore file, to classify its
+  entries. It fixes the file by real path, device and inode when it plans the scan, and
+  the file must lie inside the project (or inside a directory you named outside it).
+  Lintro reads it once per run, right after the pre-scan check passes, without following
+  a symlink in its place, and skips it if it is no longer the planned file. An ignore
+  file outside the project, or named by a config that leads outside it, is never read by
+  lintro; Trivy still applies it.
 
 With several directories, every one is scanned even when one fails. The result keeps the
 findings of the scans that finished, is marked incomplete, and names each directory

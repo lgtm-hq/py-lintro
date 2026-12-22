@@ -416,13 +416,51 @@ def test_one_finding_shows_the_same_path_in_every_format(
     rendered["sarif"] = json.dumps(
         to_sarif(standard_issues_from_results([result]), tool_name="lintro"),
     )
-    rendered["report files"] = _repo_relative_path(
-        str(project / "alias" / "requirements.txt"),
-    )
+    rendered["report files"] = _repo_relative_path(result.issues[0].file)
 
     for name, text in rendered.items():
         assert_that(text).described_as(name).contains("alias/requirements.txt")
         remainder = text.replace("alias/requirements.txt", "")
         assert_that(remainder).described_as(name).does_not_contain(
             "a/requirements.txt",
+        )
+
+
+def test_symlinked_root_with_parent_segment_shows_the_real_directory(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """``link/..`` scans and shows ``nested``, the directory the OS reaches.
+
+    With ``link`` pointing at ``nested/dir``, ``link/..`` is ``nested``, not
+    the project root a lexical ``..`` would give. Trivy scans ``nested`` and
+    every format names ``nested/requirements.txt``.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with a finding in requirements.txt.
+    """
+    (project / "nested" / "dir").mkdir(parents=True)
+    (project / "nested" / "requirements.txt").write_text("django==2.2.0\n")
+    (project / "requirements.txt").write_text("django==2.2.0\n")
+    (project / "link").symlink_to(project / "nested" / "dir", target_is_directory=True)
+
+    roots = plan_scan_roots(["link/.."])
+    assert_that([str(r.real) for r in roots]).is_equal_to([str(project / "nested")])
+
+    result, _ = _check(trivy_plugin, ["link/.."], [_proc(stdout=real_report)])
+    assert_that(result.issues).is_not_empty()
+    files = {issue.file for issue in result.issues}
+    assert_that(files).contains(os.path.join("nested", "requirements.txt"))
+
+    for fmt in OutputFormat:
+        if fmt is OutputFormat.SARIF:
+            continue
+        text = format_issues(result.issues, fmt, tool_name="trivy")
+        assert_that(text).described_as(str(fmt)).contains("nested/requirements.txt")
+        remainder = text.replace("nested/requirements.txt", "")
+        assert_that(remainder).described_as(str(fmt)).does_not_contain(
+            "requirements.txt",
         )

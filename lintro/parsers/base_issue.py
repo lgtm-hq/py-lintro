@@ -86,6 +86,8 @@ class BaseIssue:
             Override in subclasses (e.g. INFO for pure-formatting tools).
         PREVIEW_FIXABLE: Include check findings in format previews when the tool
             lacks a per-issue fix signal. Does not claim public fixability.
+        DISPLAY_PATH_FINAL: The tool already mapped ``file`` to the path the
+            user typed, so the table formatter shows it without resolving it.
         file: File path where the issue was found.
         line: Line number where the issue was found (1-based, 0 means unknown).
         column: Column number where the issue was found (1-based, 0 means unknown).
@@ -107,6 +109,8 @@ class BaseIssue:
 
     DEFAULT_SEVERITY: ClassVar[SeverityLevel] = SeverityLevel.WARNING
     PREVIEW_FIXABLE: ClassVar[bool] = False
+    #: Only Trivy sets this; every other tool keeps the shared normalization.
+    DISPLAY_PATH_FINAL: ClassVar[bool] = False
 
     file: str = field(default="")
     line: int = field(default=0)

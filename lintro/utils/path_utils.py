@@ -214,19 +214,6 @@ def normalize_file_path_for_display(file_path: str) -> str:
         return file_path
 
     try:
-        # Keep the spelling the tool reported when it already lies under the
-        # current directory, so a path written through a symlinked directory
-        # reads the same in every output format. Resolve only as a fallback,
-        # for paths reported through another spelling of the current
-        # directory (such as macOS's /var -> /private/var).
-        lexical = Path(os.path.abspath(file_path))
-        try:
-            rel_lexical = str(lexical.relative_to(os.path.abspath(os.getcwd())))
-        except ValueError:
-            rel_lexical = ""
-        if rel_lexical and rel_lexical != ".":
-            return "./" + rel_lexical
-
         project_root = Path.cwd().resolve()
         abs_path = Path(file_path).resolve()
 

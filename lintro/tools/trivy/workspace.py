@@ -411,15 +411,19 @@ def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoo
 
     dirs: list[tuple[str, str]] = []
     for raw in paths:
-        logical = os.path.abspath(os.path.join(start, raw))
-        if not os.path.exists(logical):
+        # The filesystem follows a symlink before ``..``, so ``link/..`` is
+        # the link target's parent. Check and resolve the path as written;
+        # ``logical`` is only the lexical spelling used for display.
+        written = os.path.join(start, raw)
+        logical = os.path.abspath(written)
+        if not os.path.exists(written):
             kind = (
                 "is a dangling symlink"
-                if os.path.lexists(logical)
+                if os.path.lexists(written)
                 else "does not exist"
             )
             raise ScanScopeError(f"Trivy input {raw} {kind}; nothing was scanned.")
-        real = os.path.realpath(logical)
+        real = os.path.realpath(written)
         is_dir = os.path.isdir(real)
         real_dir = real if is_dir else os.path.dirname(real)
         if not _is_within(real, project) and _reaches_project(

@@ -84,12 +84,6 @@ def _repo_relative_path(file_path: str) -> str:
         return file_path[len(_DOCKER_MOUNT_PREFIX) :]
 
     if os.path.isabs(file_path):
-        # The reported spelling first, so a path through a symlinked
-        # directory reads the same here as in every other format.
-        try:
-            return str(Path(file_path).relative_to(os.path.abspath(os.getcwd())))
-        except ValueError:
-            pass
         try:
             return str(Path(file_path).resolve().relative_to(Path.cwd().resolve()))
         except (OSError, ValueError):
