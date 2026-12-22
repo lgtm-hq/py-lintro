@@ -137,9 +137,8 @@ def _build_command(
         cwd: Directory the checker will run in, used to resolve a
             project-local install (#1727).
         build_info_file: Private path the checker writes build info to. It
-            overrides any ``tsBuildInfoFile`` the tsconfig names, and
-            ``--incremental`` keeps tsc from rejecting it when neither
-            ``incremental`` nor ``composite`` is on.
+            overrides any ``tsBuildInfoFile`` the tsconfig names and leaves
+            ``incremental`` and ``composite`` as the tsconfig sets them.
 
     Returns:
         A list of command arguments ready to be executed.
@@ -157,12 +156,11 @@ def _build_command(
         cmd.extend(["--project", option_path_value(str(project_path))])
 
     if build_info_file is not None:
+        # No ``--incremental``: it would override ``incremental: false`` and
+        # hide TS6379 on a composite project. tsc ignores the path when the
+        # tsconfig turns no build info on.
         cmd.extend(
-            [
-                "--incremental",
-                "--tsBuildInfoFile",
-                option_path_value(str(build_info_file)),
-            ],
+            ["--tsBuildInfoFile", option_path_value(str(build_info_file))],
         )
 
     # Strict mode override (--strict is off by default)

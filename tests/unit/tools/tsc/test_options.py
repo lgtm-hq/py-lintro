@@ -341,7 +341,7 @@ def test_build_command_with_private_build_info(
     tsc_plugin: TscPlugin,
     tmp_path: Path,
 ) -> None:
-    """A private build-info path is passed with ``--incremental``.
+    """A private build-info path is passed without ``--incremental``.
 
     Args:
         tsc_plugin: The TscPlugin instance to test.
@@ -356,7 +356,7 @@ def test_build_command_with_private_build_info(
         )
 
     index = cmd.index("--tsBuildInfoFile")
-    assert_that(cmd).contains("--incremental")
+    assert_that(cmd).does_not_contain("--incremental")
     assert_that(cmd[index + 1]).is_equal_to(str(build_info))
 
 

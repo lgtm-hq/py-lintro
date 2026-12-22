@@ -12,7 +12,7 @@ class TsconfigInfo:
     """Parsed tsconfig metadata for a single TypeScript project."""
 
     path: Path
-    """Absolute path to the tsconfig.json file."""
+    """Absolute path to the tsconfig.json file, with symlinks resolved."""
 
     project_dir: Path
     """Parent directory of the tsconfig (the project root)."""
@@ -73,6 +73,21 @@ class TsconfigInfo:
 
     lintro's resolver may pick a different file than tsc's node resolution
     for one, so options it reads through a package are not authoritative.
+    """
+
+    unreadable: bool = False
+    """Whether lintro could not read a tsconfig in the chain.
+
+    The options of an unreadable file are unknown, so callers that skip
+    work based on compiler options must fail closed when this is ``True``.
+    """
+
+    source_path: Path | None = None
+    """Absolute path of the tsconfig as found, before symlinks are resolved.
+
+    tsc resolves the config's relative paths from the directory of the path
+    it is given, so a symlinked tsconfig must run as this path, not as
+    :attr:`path`. ``None`` when unknown; callers then use :attr:`path`.
     """
 
     raw_config: dict[str, Any] = field(default_factory=dict)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - the tests run tsc with a fixed argv
 from collections.abc import Iterator
@@ -366,3 +367,242 @@ def test_native_project_fails_without_private_build_info(
     assert_that(result.output or "").contains("private build-info file")
     assert_that(cache.read_bytes()).is_equal_to(before)
     assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+def test_use_project_files_runs_symlinked_root_tsconfig_as_linked(
+    tmp_path: Path,
+) -> None:
+    """A symlinked root tsconfig runs from the link, not from its target.
+
+    ``tsconfig.json`` links to ``settings/common.json``. tsc resolves the
+    ``include`` globs from the directory of the path it is given, so passing
+    the link target would select ``settings/fine.ts`` instead of ``bad.ts``.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        tmp_path / "settings" / "common.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["*.js", "*.ts"],
+        },
+    )
+    (tmp_path / "tsconfig.json").symlink_to(Path("settings") / "common.json")
+    js_file = _write(tmp_path / "ok.js", "const ok = 1;\n")
+    _write(tmp_path / "bad.ts", _BAD_TS)
+    _write(tmp_path / "settings" / "fine.ts", "export const fine = 1;\n")
+
+    result = TscPlugin().check([str(js_file)], {"use_project_files": True})
+
+    assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
+    codes = [issue.code for issue in result.issues or [] if isinstance(issue, TscIssue)]
+    assert_that(codes).is_equal_to(["TS2322"])
+    assert_that(result.success).is_false()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root ignores directory write permission",
+)
+@pytest.mark.parametrize("native", ["use_project_files", "project"])
+def test_native_project_with_bom_tsconfig_keeps_writable_cache(
+    tmp_path: Path,
+    native: str,
+) -> None:
+    """A tsconfig that starts with a UTF-8 BOM still gets private build info.
+
+    tsc reads a BOM-prefixed tsconfig, so lintro must read the same options
+    and see that the project writes build info.
+
+    Args:
+        tmp_path: Temporary project root.
+        native: Option that runs the tsconfig with its own selection.
+    """
+    cache = _write_cached_native_project(tmp_path, "incremental")
+    plain = tmp_path / "plain"
+    tsconfig = plain / "tsconfig.json"
+    tsconfig.write_bytes(b"\xef\xbb\xbf" + tsconfig.read_bytes())
+    before = cache.read_bytes()
+    options: dict[str, object] = (
+        {"use_project_files": True}
+        if native == "use_project_files"
+        else {"project": str(tsconfig)}
+    )
+
+    with _read_only(plain):
+        result = TscPlugin().check([str(plain / "ok.js")], options)
+
+    assert_that(result.success).is_true()
+    assert_that(cache.read_bytes()).is_equal_to(before)
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
+        ["owned.tsbuildinfo"],
+    )
+
+
+#: ``exports`` maps for ``my-config/base``: a plain redirect lintro follows,
+#: and a conditional one only tsc resolves.
+_BASE_EXPORTS: dict[str, Any] = {
+    "redirect": {"./base": "./settings.json"},
+    "conditional": {
+        "./base": {"types": "./settings.json", "node": "./settings.json"},
+    },
+}
+
+
+def _write_exported_settings(
+    root: Path,
+    exports: str,
+    compiler_options: dict[str, Any],
+) -> None:
+    """Install ``my-config/base`` whose ``exports`` map names ``settings.json``.
+
+    Args:
+        root: Temporary project root.
+        exports: Key of the ``exports`` map in :data:`_BASE_EXPORTS`.
+        compiler_options: ``compilerOptions`` of the exported file.
+    """
+    package = root / "node_modules" / "my-config"
+    _write(
+        package / "package.json",
+        {"name": "my-config", "exports": _BASE_EXPORTS[exports]},
+    )
+    _write(package / "base.json", {})
+    _write(package / "settings.json", {"compilerOptions": compiler_options})
+
+
+def _tsc_codes(result: Any) -> list[str]:
+    """Return every ``TSnnnn`` code in a result's issues and output.
+
+    Args:
+        result: ToolResult returned by ``check``.
+
+    Returns:
+        The codes, sorted and without duplicates.
+    """
+    codes = {issue.code for issue in result.issues or [] if isinstance(issue, TscIssue)}
+    codes.update(re.findall(r"TS\d{4,5}", result.output or ""))
+    return sorted(codes)
+
+
+#: Options for each way a run uses the tsconfig: its own selection, an
+#: explicit ``project``, or a temp tsconfig that narrows it to the inputs.
+_RUNS = ["use_project_files", "project", "temp-scoped", "temp-unscoped"]
+
+
+@pytest.mark.parametrize("source", ["local", "redirect", "conditional"])
+@pytest.mark.parametrize("run", _RUNS)
+def test_composite_project_reports_disabled_incremental(
+    tmp_path: Path,
+    source: str,
+    run: str,
+) -> None:
+    """``composite`` with ``incremental: false`` still reports TS6379.
+
+    Native tsc rejects the pair. Private build info must not turn
+    ``incremental`` back on and hide the error.
+
+    Args:
+        tmp_path: Temporary project root.
+        source: Where ``composite`` comes from: the tsconfig itself, or a
+            package base behind a plain or conditional ``exports`` map.
+        run: How the run uses the tsconfig; see :data:`_RUNS`.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    compiler_options: dict[str, Any] = {
+        "checkJs": True,
+        "noEmit": True,
+        "incremental": False,
+    }
+    config: dict[str, Any] = {"compilerOptions": compiler_options}
+    if run != "temp-unscoped":
+        config["include"] = ["*.js"]
+    if source == "local":
+        compiler_options["composite"] = True
+    else:
+        _write_exported_settings(tmp_path, source, {"composite": True})
+        config["extends"] = "my-config/base"
+    tsconfig = _write(tmp_path / "tsconfig.json", config)
+    js_file = _write(tmp_path / "ok.js", "const ok = 1;\n")
+    options: dict[str, object] = {}
+    if run == "use_project_files":
+        options = {"use_project_files": True}
+    elif run == "project":
+        options = {"project": str(tsconfig)}
+
+    result = TscPlugin().check([str(js_file)], options)
+
+    assert_that(_tsc_codes(result)).contains("TS6379")
+    assert_that(result.success).is_false()
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_empty()
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+@pytest.mark.parametrize("exports", sorted(_BASE_EXPORTS))
+@pytest.mark.parametrize("option", ["incremental", "composite", None])
+@pytest.mark.parametrize("native", ["use_project_files", "project"])
+def test_native_project_keeps_cache_from_exported_base(
+    tmp_path: Path,
+    exports: str,
+    option: str | None,
+    native: str,
+) -> None:
+    """A base behind package ``exports`` never exposes the user's cache.
+
+    Whether the exported base turns on ``incremental``, ``composite``, or
+    neither, the run reports no build-info option error and leaves the
+    cache tsc wrote byte-for-byte unchanged.
+
+    Args:
+        tmp_path: Temporary project root.
+        exports: Key of the ``exports`` map in :data:`_BASE_EXPORTS`.
+        option: Compiler option the exported base turns on, if any.
+        native: Option that runs the tsconfig with its own selection.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write_exported_settings(tmp_path, exports, {option: True} if option else {})
+    tsconfig = _write(
+        tmp_path / "tsconfig.json",
+        {
+            "extends": "my-config/base",
+            "compilerOptions": {
+                "checkJs": True,
+                "noEmit": True,
+                "tsBuildInfoFile": "cache/owned.tsbuildinfo",
+            },
+            "include": ["*.js"],
+        },
+    )
+    js_file = _write(tmp_path / "ok.js", "const ok = 1;\n")
+    tsc = shutil.which("tsc")
+    assert tsc is not None
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        [tsc, "--project", "tsconfig.json"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    cache = tmp_path / "cache" / "owned.tsbuildinfo"
+    if option:
+        # Make the cache stale so a run that writes it changes its bytes.
+        cache.write_text("{}", encoding="utf-8")
+    before = sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))
+    before_bytes = cache.read_bytes() if option else None
+    options: dict[str, object] = (
+        {"use_project_files": True}
+        if native == "use_project_files"
+        else {"project": str(tsconfig)}
+    )
+
+    result = TscPlugin().check([str(js_file)], options)
+
+    assert_that(_tsc_codes(result)).is_empty()
+    assert_that(result.success).is_true()
+    if before_bytes is not None:
+        assert_that(cache.read_bytes()).is_equal_to(before_bytes)
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
+        before,
+    )

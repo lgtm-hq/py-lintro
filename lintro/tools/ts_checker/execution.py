@@ -1066,7 +1066,9 @@ def _as_is_project(
     Returns:
         The project config to run.
     """
-    project_path = str(tsconfig_info.path)
+    # A symlinked tsconfig runs as the link: tsc resolves its relative
+    # paths from the directory of the path it is given.
+    project_path = str(tsconfig_info.source_path or tsconfig_info.path)
     if not _may_write_build_info(tsconfig_info):
         return _ProjectConfig(project_path)
     return _ProjectConfig(
@@ -1083,7 +1085,8 @@ def _may_write_build_info(tsconfig_info: TsconfigInfo) -> bool:
 
     Returns:
         ``True`` when ``incremental`` or ``composite`` is on, or when an
-        ``extends`` target lintro cannot trust may turn either on.
+        unreadable tsconfig or an ``extends`` target lintro cannot trust
+        may turn either on.
     """
     options = tsconfig_info.compiler_options
     return (

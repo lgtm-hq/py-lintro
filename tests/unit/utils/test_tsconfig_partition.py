@@ -360,8 +360,9 @@ def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
 ) -> None:
     """An ``extends`` lintro cannot resolve still gets private build info.
 
-    The parent may enable ``incremental``. tsc rejects ``tsBuildInfoFile``
-    without it, so the temp config turns it on as well.
+    The parent may enable ``incremental``. The temp config leaves
+    ``incremental`` to the chain, so an inherited ``incremental: false``
+    still holds.
     """
     base = write_tsconfig(
         tmp_path / "tsconfig.json",
@@ -370,7 +371,7 @@ def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
     temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
     try:
         options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
-        assert_that(options["incremental"]).is_true()
+        assert_that(options).does_not_contain_key("incremental")
         assert_that(options["tsBuildInfoFile"]).is_equal_to(
             str(temp.with_suffix(".tsbuildinfo")),
         )
@@ -459,7 +460,7 @@ def test_create_temp_tsconfig_guards_build_info_behind_package_exports(
     temp = create_temp_tsconfig(base, ["ok.js"], tmp_path)
     try:
         options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
-        assert_that(options["incremental"]).is_true()
+        assert_that(options).does_not_contain_key("incremental")
         assert_that(options["tsBuildInfoFile"]).is_equal_to(
             str(temp.with_suffix(".tsbuildinfo")),
         )
@@ -490,7 +491,7 @@ def test_create_temp_tsconfig_guards_build_info_of_any_package_extends(
     temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
     try:
         options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
-        assert_that(options["incremental"]).is_true()
+        assert_that(options).does_not_contain_key("incremental")
         assert_that(options["tsBuildInfoFile"]).is_equal_to(
             str(temp.with_suffix(".tsbuildinfo")),
         )

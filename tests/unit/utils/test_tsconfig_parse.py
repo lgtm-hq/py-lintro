@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from assertpy import assert_that
 
-from lintro.utils.tsconfig import parse_tsconfig
+from lintro.utils.tsconfig import (
+    may_hide_build_info,
+    parse_tsconfig,
+    resolve_extends_chain,
+)
 from tests.unit.utils.tsconfig_helpers import write_tsconfig
 
 
@@ -100,3 +105,59 @@ def test_parse_tsconfig_non_dict_content(tmp_path: Path) -> None:
     tsconfig_path.write_text('["not", "a", "dict"]', encoding="utf-8")
     info = parse_tsconfig(tsconfig_path)
     assert_that(info.include_patterns).is_none()
+
+
+def test_parse_tsconfig_with_utf8_bom(tmp_path: Path) -> None:
+    """A UTF-8 byte order mark does not stop the options being read."""
+    tsconfig_path = tmp_path / "tsconfig.json"
+    tsconfig_path.write_bytes(
+        b'\xef\xbb\xbf{"compilerOptions": {"incremental": true}}',
+    )
+    info = parse_tsconfig(tsconfig_path)
+    assert_that(info.compiler_options).is_equal_to({"incremental": True})
+    assert_that(info.unreadable).is_false()
+    assert_that(may_hide_build_info(info)).is_false()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not valid json", b'["not", "a", "dict"]', b"\xff\xfe{}"],
+    ids=["malformed", "non-dict", "not-utf8"],
+)
+def test_unreadable_tsconfig_may_hide_build_info(
+    tmp_path: Path,
+    content: bytes,
+) -> None:
+    """A tsconfig lintro cannot read is treated as possibly writing build info.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        content: Raw bytes of the tsconfig.
+    """
+    tsconfig_path = tmp_path / "tsconfig.json"
+    tsconfig_path.write_bytes(content)
+    info = parse_tsconfig(tsconfig_path)
+    assert_that(info.unreadable).is_true()
+    assert_that(may_hide_build_info(info)).is_true()
+
+
+def test_unreadable_extends_parent_may_hide_build_info(tmp_path: Path) -> None:
+    """An unreadable ``extends`` parent makes the whole chain uncertain."""
+    (tmp_path / "base.json").write_text("not valid json", encoding="utf-8")
+    child = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "./base.json", "compilerOptions": {"noEmit": True}},
+    )
+    info = resolve_extends_chain(child)
+    assert_that(info.unreadable).is_true()
+    assert_that(may_hide_build_info(info)).is_true()
+
+
+def test_parse_tsconfig_keeps_symlink_source_path(tmp_path: Path) -> None:
+    """A symlinked tsconfig records the link path as well as its target."""
+    target = write_tsconfig(tmp_path / "settings" / "common.json", {})
+    link = tmp_path / "tsconfig.json"
+    link.symlink_to(Path("settings") / "common.json")
+    info = resolve_extends_chain(link)
+    assert_that(info.path).is_equal_to(target.resolve())
+    assert_that(info.source_path).is_equal_to(link.absolute())

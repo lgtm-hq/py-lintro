@@ -70,15 +70,22 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
     """
     abs_path = path.resolve()
     project_dir = abs_path.parent
+    source_path = Path(os.path.abspath(path))
 
     try:
-        content = load_jsonc(abs_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        # tsc accepts a UTF-8 byte order mark; ``utf-8-sig`` drops it.
+        content = load_jsonc(abs_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.debug("[tsconfig] Failed to parse {}: {}", abs_path, exc)
-        return TsconfigInfo(path=abs_path, project_dir=project_dir)
+        content = None
 
     if not isinstance(content, dict):
-        return TsconfigInfo(path=abs_path, project_dir=project_dir)
+        return TsconfigInfo(
+            path=abs_path,
+            project_dir=project_dir,
+            unreadable=True,
+            source_path=source_path,
+        )
 
     fields = extract_tsconfig_fields(content, project_dir)
 
@@ -91,6 +98,7 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
         references=[Path(r) for r in fields["references"]],
         is_composite=fields["composite"],
         compiler_options=_compiler_options_from_raw(content),
+        source_path=source_path,
         raw_config=content,
     )
 
@@ -169,6 +177,7 @@ def resolve_extends_chain(
     merged_compiler: dict[str, Any] = {}
     unresolved_extends = False
     package_extends = False
+    unreadable = info.unreadable
     # Options set after the last unresolved target; tsc applies a target
     # before every later ``extends`` entry and before the child itself.
     settled: set[str] = set()
@@ -192,6 +201,7 @@ def resolve_extends_chain(
         else:
             settled.update(parent_info.compiler_options)
         package_extends = package_extends or parent_info.package_extends
+        unreadable = unreadable or parent_info.unreadable
         # Parent values become the base (None means parent didn't set it)
         if parent_info.include_patterns is not None:
             merged_include = parent_info.include_patterns
@@ -223,6 +233,8 @@ def resolve_extends_chain(
         unresolved_extends=unresolved_extends,
         settled_options=frozenset(settled) if unresolved_extends else frozenset(),
         package_extends=package_extends,
+        unreadable=unreadable,
+        source_path=info.source_path,
         raw_config=info.raw_config,
     )
 
@@ -747,11 +759,12 @@ def may_hide_build_info(info: TsconfigInfo) -> bool:
         info: Effective tsconfig from :func:`resolve_extends_chain`.
 
     Returns:
-        ``True`` when an ``extends`` target is unresolved or is an npm
-        package. Node resolution of a package can pick a different file than
-        lintro's resolver, so lintro does not trust its own reading of one.
+        ``True`` when a tsconfig in the chain is unreadable, or an
+        ``extends`` target is unresolved or is an npm package. Node
+        resolution of a package can pick a different file than lintro's
+        resolver, so lintro does not trust its own reading of one.
     """
-    return info.unresolved_extends or info.package_extends
+    return info.unreadable or info.unresolved_extends or info.package_extends
 
 
 def create_temp_tsconfig(
@@ -779,8 +792,8 @@ def create_temp_tsconfig(
     :func:`remove_temp_tsconfig` deletes, so no stray file is left and the
     user's own build-info cache is not touched. The decision uses
     *resolved_options* when given. Otherwise it uses lintro's ``extends``
-    resolver, and when that cannot follow the chain it also sets
-    ``incremental``, because tsc rejects ``tsBuildInfoFile`` without it.
+    resolver, and when that cannot follow the chain the private path is set
+    anyway; tsc ignores it unless the chain turns build info on.
 
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
@@ -818,9 +831,9 @@ def create_temp_tsconfig(
     # lives in a different directory.
     resolved_roots: list[str] | None = None
     try:
-        base_content = load_jsonc(abs_base.read_text(encoding="utf-8"))
+        base_content = load_jsonc(abs_base.read_text(encoding="utf-8-sig"))
         resolved_roots = extract_type_roots(base_content, abs_base.parent)
-    except (json.JSONDecodeError, OSError) as exc:
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.debug(
             "[{}] Could not read typeRoots from {}: {}",
             tool_label,
@@ -878,8 +891,9 @@ def create_temp_tsconfig(
         compiler_options["typeRoots"] = existing_type_roots
 
     if writes_build_info is not False:
-        if writes_build_info is None:
-            compiler_options["incremental"] = True
+        # Never set ``incremental``: it would override an inherited
+        # ``incremental: false`` and hide TS6379 on a composite project.
+        # tsc ignores ``tsBuildInfoFile`` when it writes no build info.
         compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
 
     try:
