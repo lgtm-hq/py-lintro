@@ -9,6 +9,7 @@ package's setting never widens what a sibling package checks.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess  # nosec B404 - the tests patch tsc's subprocess runner
 from dataclasses import replace
 from pathlib import Path
@@ -646,3 +647,118 @@ def test_show_config_failure_does_not_check_child_without_checkjs(
     assert_that(result.output or "").contains("--showConfig")
     if failure == "timeout":
         assert_that(result.timed_out).is_true()
+
+
+def test_solution_config_without_root_files_passes(tmp_path: Path) -> None:
+    """A solution tsconfig with ``files: []`` and references is a clean run.
+
+    ``tsc --showConfig`` leaves out the empty ``files`` list, which proves
+    the tsconfig selects no root file rather than failing to list them.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "compilerOptions": {"allowJs": True},
+            "files": [],
+            "references": [{"path": "./plain"}],
+        },
+    )
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {"compilerOptions": {"composite": True}},
+    )
+    _write(tmp_path / "root.ts", "const ok = 1;\n")
+    _write(tmp_path / "plain" / "child.ts", "export const x = 1;\n")
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.output or "").does_not_contain("--showConfig")
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+
+
+def _write_exported_base(root: Path, option: str) -> None:
+    """Install a shared base config that a package ``exports`` map exposes.
+
+    Lintro's own ``extends`` resolver does not follow ``exports``, so only
+    tsc sees the option the base sets.
+
+    Args:
+        root: Temporary project root.
+        option: Compiler option the base enables.
+    """
+    package = root / "node_modules" / "my-config"
+    _write(
+        package / "package.json",
+        {"name": "my-config", "exports": {"./base": "./settings.json"}},
+    )
+    _write(package / "settings.json", {"compilerOptions": {option: True}})
+
+
+def _build_owned_cache(root: Path) -> bytes:
+    """Run tsc natively so the project writes its own build-info cache.
+
+    The native run also type-checks the child that opts out, so it may
+    report errors; tsc writes the cache either way.
+
+    Args:
+        root: Temporary project root.
+
+    Returns:
+        The bytes of the cache tsc wrote.
+    """
+    tsc = shutil.which("tsc")
+    assert tsc is not None
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        [tsc, "--noEmit", "--pretty", "false", "--project", "tsconfig.json"],
+        cwd=root,
+        check=False,
+        capture_output=True,
+    )
+    return (root / "owned.tsbuildinfo").read_bytes()
+
+
+@pytest.mark.parametrize("option", ["incremental", "composite"])
+@pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "unscoped"])
+def test_temp_project_keeps_cache_from_exported_base(
+    tmp_path: Path,
+    option: str,
+    scoped: bool,
+) -> None:
+    """A base reached through package ``exports`` cannot expose the user cache.
+
+    The temporary tsconfig inherits ``tsBuildInfoFile``. When the base
+    turns on ``incremental`` or ``composite``, tsc writes build info, so the
+    temporary tsconfig must point it at a private file.
+
+    Args:
+        tmp_path: Temporary project root.
+        option: Compiler option the exported base enables.
+        scoped: Whether the root tsconfig lists ``include`` (narrowed run)
+            or not (file-targeted run).
+    """
+    _write_exported_base(tmp_path, option)
+    config: dict[str, Any] = {
+        "extends": "my-config/base",
+        "compilerOptions": {
+            "checkJs": True,
+            "noEmit": True,
+            "tsBuildInfoFile": "owned.tsbuildinfo",
+        },
+    }
+    if scoped:
+        config["include"] = ["**/*.js"]
+    _write_child_opt_out(tmp_path, config)
+    before = _build_owned_cache(tmp_path)
+
+    result = TscPlugin().check([str(tmp_path / "ok.js")], {})
+
+    assert_that(result.success).is_true()
+    assert_that((tmp_path / "owned.tsbuildinfo").read_bytes()).is_equal_to(before)
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
+        ["owned.tsbuildinfo"],
+    )
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()

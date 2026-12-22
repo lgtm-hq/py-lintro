@@ -18,6 +18,7 @@ import fnmatch
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -626,6 +627,7 @@ def create_temp_tsconfig(
     prefix: str = ".lintro-tsc-",
     tool_label: str = "tsc",
     exact_files: bool = False,
+    resolved_options: Mapping[str, Any] | None = None,
 ) -> Path:
     """Create a temporary tsconfig.json extending a base config.
 
@@ -640,7 +642,10 @@ def create_temp_tsconfig(
     info even with ``noEmit``. The temp config then points
     ``tsBuildInfoFile`` at a private path next to itself, which
     :func:`remove_temp_tsconfig` deletes, so no stray file is left and the
-    user's own build-info cache is not touched.
+    user's own build-info cache is not touched. The decision uses
+    *resolved_options* when given. Otherwise it uses lintro's ``extends``
+    resolver, and when that cannot follow the chain it also sets
+    ``incremental``, because tsc rejects ``tsBuildInfoFile`` without it.
 
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
@@ -651,6 +656,8 @@ def create_temp_tsconfig(
         exact_files: List *files* as the exact root files (``files``) and
             clear ``include``, so neither an inherited ``include`` nor an
             inherited ``files`` list can add another root file.
+        resolved_options: The base's effective ``compilerOptions`` as tsc
+            resolved them (``--showConfig``), when already known.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -696,11 +703,7 @@ def create_temp_tsconfig(
         temp_config["include"] = abs_files
     temp_config["exclude"] = []
     temp_config["compilerOptions"] = compiler_options
-    effective_options = resolve_extends_chain(abs_base).compiler_options
-    writes_build_info = (
-        effective_options.get("incremental") is True
-        or effective_options.get("composite") is True
-    )
+    writes_build_info = _writes_build_info(abs_base, resolved_options)
 
     # Create temp file next to the base tsconfig so TypeScript can resolve
     # types/typeRoots by walking up from the temp file to node_modules.
@@ -738,7 +741,9 @@ def create_temp_tsconfig(
             existing_type_roots.append(default_root)
         compiler_options["typeRoots"] = existing_type_roots
 
-    if writes_build_info:
+    if writes_build_info is not False:
+        if writes_build_info is None:
+            compiler_options["incremental"] = True
         compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
 
     try:
@@ -757,6 +762,32 @@ def create_temp_tsconfig(
         len(files),
     )
     return Path(temp_path)
+
+
+def _writes_build_info(
+    base_tsconfig: Path,
+    resolved_options: Mapping[str, Any] | None,
+) -> bool | None:
+    """Return whether tsc writes build info for a base tsconfig.
+
+    Args:
+        base_tsconfig: Resolved path of the base tsconfig.
+        resolved_options: The base's effective ``compilerOptions`` from tsc,
+            or ``None`` to use lintro's ``extends`` resolver.
+
+    Returns:
+        Whether ``incremental`` or ``composite`` is on, or ``None`` when an
+        ``extends`` target lintro cannot resolve may turn either on.
+    """
+    if resolved_options is None:
+        info = resolve_extends_chain(base_tsconfig)
+        if info.unresolved_extends:
+            return None
+        resolved_options = info.compiler_options
+    return (
+        resolved_options.get("incremental") is True
+        or resolved_options.get("composite") is True
+    )
 
 
 def _build_info_path(temp_tsconfig: Path) -> Path:

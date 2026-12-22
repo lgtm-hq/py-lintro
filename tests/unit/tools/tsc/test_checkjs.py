@@ -178,8 +178,19 @@ def test_narrowing_skips_show_config_without_javascript_loading(
         _show_config(1, "error TS5083: Cannot read file"),
         _show_config(0, "not json"),
         _show_config(0, json.dumps({"compilerOptions": {}})),
+        _show_config(
+            0,
+            json.dumps({"references": [{"path": "./a"}], "include": ["src"]}),
+        ),
+        _show_config(0, json.dumps({"references": []})),
     ],
-    ids=["tsc-fails", "invalid-json", "no-files-list"],
+    ids=[
+        "tsc-fails",
+        "invalid-json",
+        "no-files-list",
+        "references-with-include",
+        "empty-references",
+    ],
 )
 def test_narrowing_fails_closed_when_tsc_cannot_list_files(
     tsc_plugin: TscPlugin,
@@ -313,7 +324,8 @@ def test_narrowing_drops_selected_javascript_of_nested_opt_out(
             timeout=5,
         )
 
-    assert_that(narrowed).is_equal_to(
+    assert narrowed is not None
+    assert_that(narrowed.files).is_equal_to(
         [
             str(tmp_path / "ok.js"),
             str(tmp_path / "plain" / "a.ts"),
@@ -333,7 +345,12 @@ def test_narrowing_removes_dropped_files_from_native_selection(
         tmp_path: Temporary project directory.
     """
     info = _scoped_info(tmp_path, {"checkJs": True})
-    listing = json.dumps({"files": ["./ok.js", "./plain/bad.js", "./other.js"]})
+    listing = json.dumps(
+        {
+            "compilerOptions": {"checkJs": True, "incremental": True},
+            "files": ["./ok.js", "./plain/bad.js", "./other.js"],
+        },
+    )
     dropped = frozenset({str(tmp_path / "plain" / "bad.js")})
 
     with patch.object(
@@ -348,6 +365,49 @@ def test_narrowing_removes_dropped_files_from_native_selection(
             timeout=5,
         )
 
-    assert_that(narrowed).is_equal_to(
+    assert narrowed is not None
+    assert_that(narrowed.files).is_equal_to(
         [str(tmp_path / "ok.js"), str(tmp_path / "other.js")],
     )
+    assert_that(narrowed.compiler_options).is_equal_to(
+        {"checkJs": True, "incremental": True},
+    )
+
+
+def test_native_selection_of_rootless_solution_is_empty(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A solution listing without ``files`` selects no root file.
+
+    tsc leaves out the empty ``files`` list of a ``files: []`` solution
+    tsconfig, so the native selection runs as-is instead of failing.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"allowJs": True})
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"composite": True}}),
+        encoding="utf-8",
+    )
+    listing = json.dumps(
+        {"compilerOptions": {"allowJs": True}, "references": [{"path": "./plain"}]},
+    )
+
+    with patch.object(
+        tsc_plugin,
+        "_run_subprocess_result",
+        return_value=_show_config(0, listing),
+    ) as run:
+        narrowed = _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset(),
+            timeout=5,
+        )
+
+    run.assert_called_once()
+    assert_that(narrowed).is_none()

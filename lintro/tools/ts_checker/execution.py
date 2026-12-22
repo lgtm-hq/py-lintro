@@ -608,7 +608,7 @@ def _check_single_project(
                         plugin._tool_label,
                         base_tsconfig,
                     )
-                elif not narrowed:
+                elif not narrowed.files:
                     return ToolResult.from_outcome(
                         ToolOutcome(execution=NoFiles()),
                         name=plugin.definition.name,
@@ -617,9 +617,10 @@ def _check_single_project(
                 else:
                     temp_tsconfig = plugin._create_temp_tsconfig(
                         base_tsconfig=base_tsconfig,
-                        files=narrowed,
+                        files=narrowed.files,
                         cwd=cwd_path,
                         exact_files=True,
+                        resolved_options=narrowed.compiler_options,
                     )
                     project_path = str(temp_tsconfig)
             else:
@@ -840,6 +841,7 @@ def _sub_project_config(
     if tsconfig_info is None:
         return None, None
     scoped = has_explicit_scoping(tsconfig_info)
+    resolved_options: dict[str, Any] | None = None
     if scoped:
         narrowed = _narrow_scoped_project(
             plugin,
@@ -849,9 +851,10 @@ def _sub_project_config(
         )
         if narrowed is None:
             return str(tsconfig_info.path), None
-        if not narrowed:
+        if not narrowed.files:
             return None
-        files = narrowed
+        files = narrowed.files
+        resolved_options = narrowed.compiler_options
     else:
         files = [os.path.relpath(f, project_dir) for f in project_files]
     temp_tsconfig = plugin._create_temp_tsconfig(
@@ -859,8 +862,23 @@ def _sub_project_config(
         files,
         project_dir,
         exact_files=scoped,
+        resolved_options=resolved_options,
     )
     return str(temp_tsconfig), temp_tsconfig
+
+
+@dataclass(frozen=True)
+class _Selection:
+    """Root files a scoped tsconfig selects, as listed by ``--showConfig``.
+
+    Attributes:
+        files: Absolute paths of the root files.
+        compiler_options: Effective ``compilerOptions`` as tsc resolved them,
+            including options inherited through ``extends``.
+    """
+
+    files: list[str]
+    compiler_options: dict[str, Any]
 
 
 class _SelectionError(Exception):
@@ -916,7 +934,7 @@ def _narrow_scoped_project(
     *,
     dropped: frozenset[str],
     timeout: int | float | None,
-) -> list[str] | None:
+) -> _Selection | None:
     """Remove files gating rejects from what a scoped tsconfig selects.
 
     A tsconfig with explicit ``include``/``files``/``exclude`` runs as-is,
@@ -933,8 +951,9 @@ def _narrow_scoped_project(
         timeout: Timeout for the ``--showConfig`` call.
 
     Returns:
-        Absolute paths the tsconfig should check, ``[]`` when it selects
-        nothing else, or ``None`` when its native selection can run as-is.
+        The files the tsconfig should check (none when it selects nothing
+        else) with tsc's resolved options, or ``None`` when its native
+        selection can run as-is.
         :class:`_SelectionError` from :func:`_native_project_files`
         propagates when narrowing may be needed but tsc could not list the
         selected files.
@@ -958,20 +977,20 @@ def _narrow_scoped_project(
     native = _native_project_files(plugin, tsconfig_info.path, timeout=timeout)
     narrowed = [
         f
-        for f in native
+        for f in native.files
         if os.path.realpath(f) not in dropped
         and _nested_gate_keeps(plugin, f, children)
     ]
-    if len(narrowed) == len(native):
+    if len(narrowed) == len(native.files):
         return None
     logger.debug(
         "[{}] Narrowed {} to {} of {} natively selected file(s)",
         plugin._tool_label,
         tsconfig_info.path,
         len(narrowed),
-        len(native),
+        len(native.files),
     )
-    return narrowed
+    return replace(native, files=narrowed)
 
 
 def _nested_tsconfigs(
@@ -1024,8 +1043,12 @@ def _native_project_files(
     tsconfig_path: Path,
     *,
     timeout: int | float | None,
-) -> list[str]:
+) -> _Selection:
     """List the root files a tsconfig selects, using tsc's ``--showConfig``.
+
+    tsc leaves ``files`` out of the listing when it is empty. That is only
+    taken as "no root files" for a solution tsconfig: one with project
+    ``references`` and no ``include``, which tsc accepts with ``files: []``.
 
     Args:
         plugin: TypeScript-checker plugin instance.
@@ -1033,7 +1056,7 @@ def _native_project_files(
         timeout: Timeout for the call.
 
     Returns:
-        Absolute paths of the selected files.
+        The selected files as absolute paths, with the resolved options.
 
     Raises:
         _SelectionError: When tsc fails, times out, or prints no file list.
@@ -1067,9 +1090,17 @@ def _native_project_files(
     except (OSError, ValueError) as e:
         detail = f"failed: {e}"
         config = None
-    files = config.get("files") if isinstance(config, dict) else None
-    if isinstance(files, list) and all(isinstance(f, str) for f in files):
-        return [os.path.normpath(os.path.join(project_dir, f)) for f in files]
+    if isinstance(config, dict):
+        options = config.get("compilerOptions")
+        options = options if isinstance(options, dict) else {}
+        files = config.get("files")
+        if isinstance(files, list) and all(isinstance(f, str) for f in files):
+            return _Selection(
+                files=[os.path.normpath(os.path.join(project_dir, f)) for f in files],
+                compiler_options=options,
+            )
+        if files is None and _is_rootless_solution(config):
+            return _Selection(files=[], compiler_options=options)
     message = (
         f"{plugin._tool_label} --showConfig could not list the files "
         f"{tsconfig_path} selects ({detail}). That project was not checked: "
@@ -1078,6 +1109,20 @@ def _native_project_files(
     )
     logger.warning("[{}] {}", plugin._tool_label, message)
     raise _SelectionError(message, timed_out=timed_out)
+
+
+def _is_rootless_solution(config: dict[str, Any]) -> bool:
+    """Return whether a ``--showConfig`` listing is a solution without roots.
+
+    Args:
+        config: Parsed ``--showConfig`` output with no ``files`` key.
+
+    Returns:
+        ``True`` when it has project ``references`` and no ``include``, so
+        tsc accepted an explicit empty ``files`` list.
+    """
+    references = config.get("references")
+    return "include" not in config and isinstance(references, list) and bool(references)
 
 
 def _run_and_parse(

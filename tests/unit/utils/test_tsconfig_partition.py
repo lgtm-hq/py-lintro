@@ -306,6 +306,67 @@ def test_create_temp_tsconfig_keeps_build_info_private(
         remove_temp_tsconfig(temp)
 
 
+@pytest.mark.parametrize(
+    ("resolved_options", "expect_build_info"),
+    [
+        ({"incremental": True}, True),
+        ({"composite": True}, True),
+        ({}, False),
+    ],
+    ids=["incremental", "composite", "default"],
+)
+def test_create_temp_tsconfig_prefers_resolved_options(
+    tmp_path: Path,
+    resolved_options: dict[str, Any],
+    expect_build_info: bool,
+) -> None:
+    """Tsc's resolved options decide the private build info over the resolver."""
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": {"incremental": not expect_build_info}},
+    )
+    temp = create_temp_tsconfig(
+        base,
+        ["src/app.ts"],
+        tmp_path,
+        resolved_options=resolved_options,
+    )
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        assert_that(options).does_not_contain_key("incremental")
+        if expect_build_info:
+            assert_that(options["tsBuildInfoFile"]).is_equal_to(
+                str(temp.with_suffix(".tsbuildinfo")),
+            )
+        else:
+            assert_that(options).does_not_contain_key("tsBuildInfoFile")
+    finally:
+        remove_temp_tsconfig(temp)
+
+
+def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
+    tmp_path: Path,
+) -> None:
+    """An ``extends`` lintro cannot resolve still gets private build info.
+
+    The parent may enable ``incremental``. tsc rejects ``tsBuildInfoFile``
+    without it, so the temp config turns it on as well.
+    """
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "missing-config/base"},
+    )
+    temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        assert_that(options["incremental"]).is_true()
+        assert_that(options["tsBuildInfoFile"]).is_equal_to(
+            str(temp.with_suffix(".tsbuildinfo")),
+        )
+    finally:
+        remove_temp_tsconfig(temp)
+
+
 def test_remove_temp_tsconfig_deletes_only_its_own_files(tmp_path: Path) -> None:
     """Cleanup removes the temp config and its build info, not user caches."""
     base = write_tsconfig(
