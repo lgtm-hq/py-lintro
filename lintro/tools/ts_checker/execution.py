@@ -29,6 +29,7 @@ from lintro.utils.tsconfig import (
     discover_tsconfigs,
     has_explicit_scoping,
     partition_files,
+    project_precedence,
     remove_temp_tsconfig,
     resolve_extends_chain,
     tsconfig_key,
@@ -323,13 +324,7 @@ def _with_ancestor_tsconfigs(
             if directory == root:
                 break
             directory = directory.parent
-    return tuple(
-        sorted(
-            by_path.values(),
-            key=lambda info: len(info.project_dir.parts),
-            reverse=True,
-        ),
-    )
+    return tuple(sorted(by_path.values(), key=project_precedence))
 
 
 def _resolve_base_tsconfig(
@@ -855,15 +850,16 @@ def _check_multi_project(
                 build_info_file=selection.build_info_file,
             )
 
+            # The process runs in the resolved directory whatever path names
+            # it: tsc 6 prints paths relative to that, and tsc 7 to PWD, so
+            # PWD is set to it too and both are rebased from it below.
+            run_dir = project_dir.resolve()
             try:
                 proc_success, output = plugin._run_subprocess(
                     cmd=cmd,
                     timeout=ctx.timeout,
                     cwd=str(project_dir),
-                    # tsc 7 prints paths relative to an inherited PWD that
-                    # names the same directory by another (symlinked) path,
-                    # which would defeat rebasing them below.
-                    env={"PWD": str(project_dir)},
+                    env={"PWD": str(run_dir)},
                 )
             except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
                 logger.warning(
@@ -883,7 +879,7 @@ def _check_multi_project(
                 had_subproject_error = True
             issues = plugin._parse_output(output or "")
             all_issues.extend(
-                _rebase_issue(issue, project_dir, cwd_path) for issue in issues
+                _rebase_issue(issue, run_dir, cwd_path) for issue in issues
             )
             # Clean execution on selected source also establishes coverage.
             # Preserve affirmative evidence from earlier projects on failure.

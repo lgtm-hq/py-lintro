@@ -922,3 +922,46 @@ def test_referenced_build_link_keeps_its_directory(tmp_path: Path) -> None:
     assert_that(
         [(Path(i.file).as_posix(), i.get_code()) for i in result.issues or []],
     ).is_equal_to([("pkg/bad.js", "TS2322")])
+
+
+def test_linked_directory_project_wins_over_shallower_written_sibling(
+    tmp_path: Path,
+) -> None:
+    """A project reached through a linked directory keeps its own files.
+
+    The root references ``lib``, a link to ``packages/lib``, whose config
+    sets ``checkJs``. ``packages/tsconfig.json`` sets ``checkJs: false``.
+    ``lib`` and ``packages`` are the same depth as written, but
+    ``lib/tsconfig.json`` governs ``packages/lib``, which is deeper, so it
+    keeps ``bad.js`` and TS2322 is reported at ``lib/bad.js``, as ``tsc -p
+    lib`` reports it. Sorting by written depth handed ``bad.js`` to the
+    ``packages`` config, which dropped it, and tsc never ran. tsc 6 prints
+    the path relative to the resolved directory it runs in, so rebasing it
+    from ``lib`` named a file outside the project.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(tmp_path / "tsconfig.json", {"files": [], "references": [{"path": "./lib"}]})
+    _write(
+        tmp_path / "packages" / "tsconfig.json",
+        {"compilerOptions": {"checkJs": False}},
+    )
+    _write(
+        tmp_path / "packages" / "lib" / "tsconfig.json",
+        {"compilerOptions": {"composite": True, "checkJs": True}, "include": ["*.js"]},
+    )
+    _write(
+        tmp_path / "packages" / "lib" / "bad.js",
+        '/** @type {number} */ const x="oops";\n',
+    )
+    (tmp_path / "lib").symlink_to(Path("packages") / "lib", target_is_directory=True)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(
+        [(Path(i.file).as_posix(), i.get_code()) for i in result.issues or []],
+    ).is_equal_to([("lib/bad.js", "TS2322")])

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from assertpy import assert_that
 
-from lintro.utils.tsconfig import discover_tsconfigs
+from lintro.utils.tsconfig import discover_tsconfigs, partition_files
 from tests.unit.utils.tsconfig_helpers import write_tsconfig
 
 
@@ -217,3 +217,34 @@ def test_discover_terminates_on_extends_cycle_through_a_link(tmp_path: Path) -> 
     assert_that([info.project_dir for info in result]).is_equal_to(
         [tmp_path.resolve()],
     )
+
+
+def test_discover_orders_a_linked_directory_by_its_resolved_depth(
+    tmp_path: Path,
+) -> None:
+    """A project reached through a directory link sorts by where it resolves.
+
+    ``lib`` links to ``packages/lib``. As written, ``lib`` and ``packages``
+    are the same depth, but ``lib/tsconfig.json`` governs ``packages/lib``,
+    so it comes first and keeps its files when partitioned.
+    """
+    root = tmp_path.resolve()
+    write_tsconfig(
+        root / "tsconfig.json",
+        {"files": [], "references": [{"path": "./lib"}]},
+    )
+    write_tsconfig(root / "packages" / "tsconfig.json", {})
+    write_tsconfig(root / "packages" / "lib" / "tsconfig.json", {"include": ["*.js"]})
+    (root / "lib").symlink_to(Path("packages") / "lib", target_is_directory=True)
+    bad = root / "packages" / "lib" / "bad.js"
+    bad.write_text("const x = 1;\n", encoding="utf-8")
+
+    result = discover_tsconfigs(root)
+    owners = [
+        info.project_dir
+        for info, files in partition_files([str(bad)], result)
+        if info is not None and files
+    ]
+
+    assert_that(result[0].project_dir).is_equal_to(root / "lib")
+    assert_that(owners).is_equal_to([root / "lib"])

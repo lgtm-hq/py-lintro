@@ -38,6 +38,7 @@ __all__ = [
     "has_explicit_scoping",
     "parse_tsconfig",
     "partition_files",
+    "project_precedence",
     "resolve_extends_chain",
     "tsconfig_key",
 ]
@@ -82,6 +83,26 @@ def tsconfig_key(path: Path) -> TsconfigKey:
     """
     logical = Path(os.path.abspath(path))
     return (str(logical.resolve()), str(logical.parent.resolve()))
+
+
+def project_precedence(info: TsconfigInfo) -> tuple[int, str]:
+    """Return the sort key that orders tsconfigs deepest-first.
+
+    Depth is that of the resolved project directory, the one whose files a
+    config selects. Discovery, partitioning and the ancestor lookup all
+    compare resolved directories, so depth must be measured the same way:
+    through ``lib -> packages/lib``, ``lib/tsconfig.json`` governs
+    ``packages/lib`` and must sort ahead of ``packages/tsconfig.json``.
+    The written directory breaks ties so the order does not depend on
+    discovery order.
+
+    Args:
+        info: A discovered tsconfig.
+
+    Returns:
+        ``(negated resolved directory depth, written directory)``.
+    """
+    return (-len(info.project_dir.resolve().parts), str(info.project_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -548,9 +569,9 @@ def discover_tsconfigs(
             continue
         result.append(info)
 
-    # Phase 5: Sort deepest-first (more path parts = deeper). Depth is the
-    # directory the config governs, not where a symlinked config points.
-    result.sort(key=lambda info: len(info.project_dir.parts), reverse=True)
+    # Phase 5: Sort deepest-first by the resolved directory the config
+    # governs, not where a symlinked config file points.
+    result.sort(key=project_precedence)
 
     return result
 
@@ -703,17 +724,18 @@ def partition_files(
             partitions.setdefault(None, []).append(abs_file)
 
     # Log overlap stripping
-    for info, project_key in zip(tsconfigs, project_keys, strict=True):
+    for info, project_key, project_dir in zip(
+        tsconfigs,
+        project_keys,
+        project_dirs,
+        strict=True,
+    ):
         assigned_files = partitions.get(project_key, [])
         if not assigned_files:
             continue
         # Check if a parent tsconfig also covers this directory
-        for parent_info in tsconfigs:
-            if parent_info is info:
-                continue
-            try:
-                info.project_dir.relative_to(parent_info.project_dir)
-            except ValueError:
+        for parent_info, parent_dir in zip(tsconfigs, project_dirs, strict=True):
+            if parent_info is info or not project_dir.is_relative_to(parent_dir):
                 continue
             # parent_info is a parent of info
             if assigned_files:
