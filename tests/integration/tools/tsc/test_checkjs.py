@@ -1,0 +1,268 @@
+"""Integration tests for tsc on JSDoc-typed JavaScript (issue #1185).
+
+Every test drives ``TscPlugin.check`` against a real ``tsc`` and a project
+written to ``tmp_path``. JavaScript reaches tsc only when the tsconfig that
+governs it enables ``checkJs``; the decision is made per tsconfig, so one
+package's setting never widens what a sibling package checks.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from assertpy import assert_that
+
+from lintro.tools.tsc.definition import TscPlugin
+from tests.integration._tools import require_tool
+
+pytestmark = require_tool("tsc")
+
+#: JSDoc says ``number`` but the value is a string: tsc reports TS2322.
+_BAD_JS = "/** @type {number} */\nconst x = 'not-a-number';\nvoid x;\n"
+#: The same shape with a matching value: tsc reports nothing.
+_CLEAN_JS = "/** @type {number} */\nconst x = 1;\nvoid x;\n"
+#: A TypeScript type error tsc reports as TS2322.
+_BAD_TS = "const y: number = 'not-a-number';\nexport { y };\n"
+#: ``checkJs`` with the options a real JSDoc project would set.
+_CHECK_JS = {"strict": True, "checkJs": True, "noEmit": True, "jsx": "preserve"}
+
+
+def _write(path: Path, content: str | dict[str, Any]) -> Path:
+    """Write a source file or a JSON tsconfig, creating parent directories.
+
+    Args:
+        path: File to write.
+        content: Text for a source file, or a dict serialised as JSON.
+
+    Returns:
+        The written path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = content if isinstance(content, str) else json.dumps(content)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _issue_files(result: Any) -> list[str]:
+    """Return the file name of every issue in a result.
+
+    Args:
+        result: ToolResult returned by ``check``.
+
+    Returns:
+        File names (not paths) the issues point at.
+    """
+    return [Path(issue.file).name for issue in result.issues or []]
+
+
+@pytest.mark.parametrize("suffix", [".js", ".mjs", ".cjs", ".jsx"])
+def test_checkjs_reports_jsdoc_type_errors(tmp_path: Path, suffix: str) -> None:
+    """A JS-only project with checkJs reports JSDoc type errors.
+
+    Args:
+        tmp_path: Temporary project directory.
+        suffix: JavaScript file extension under test.
+    """
+    _write(tmp_path / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / f"bad{suffix}", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(result.success).is_false()
+    assert_that(_issue_files(result)).contains(f"bad{suffix}")
+
+
+def test_checkjs_passes_clean_javascript(tmp_path: Path) -> None:
+    """Correctly typed JavaScript under checkJs passes with no findings.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(tmp_path / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    js_file = _write(tmp_path / "clean.js", _CLEAN_JS)
+
+    result = TscPlugin().check([str(js_file)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+
+
+@pytest.mark.parametrize(
+    "compiler_options",
+    [
+        {"strict": True, "allowJs": True, "noEmit": True},
+        {"strict": True, "allowJs": True, "checkJs": False, "noEmit": True},
+        {"strict": True, "noEmit": True},
+    ],
+    ids=["allowjs-only", "checkjs-false", "checkjs-absent"],
+)
+def test_javascript_without_checkjs_runs_no_tsc(
+    tmp_path: Path,
+    compiler_options: dict[str, Any],
+) -> None:
+    """A JS-only project whose tsconfig does not enable checkJs is not checked.
+
+    Args:
+        tmp_path: Temporary project directory.
+        compiler_options: ``compilerOptions`` that leave checkJs off.
+    """
+    _write(tmp_path / "tsconfig.json", {"compilerOptions": compiler_options})
+    _write(tmp_path / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains("checkJs")
+
+
+def test_ts_check_pragma_without_checkjs_is_not_honoured(tmp_path: Path) -> None:
+    """A ``// @ts-check`` file needs checkJs in its tsconfig to be checked.
+
+    Per-file pragma discovery is out of scope for #1185; this pins it.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(tmp_path / "tsconfig.json", {"compilerOptions": {"strict": True}})
+    _write(tmp_path / "pragma.js", f"// @ts-check\n{_BAD_JS}")
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_true()
+
+
+def test_checkjs_is_gated_per_sibling_package(tmp_path: Path) -> None:
+    """One package's checkJs never enables JavaScript checks in a sibling.
+
+    The sibling packages hold only JavaScript, so tsc must not run for them
+    at all: no per-package section appears in the output.
+
+    Args:
+        tmp_path: Temporary monorepo root.
+    """
+    packages = tmp_path / "packages"
+    _write(packages / "typed" / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(packages / "typed" / "typed_bad.js", _BAD_JS)
+    _write(
+        packages / "plain" / "tsconfig.json",
+        {"compilerOptions": {"strict": True, "allowJs": True, "noEmit": True}},
+    )
+    _write(packages / "plain" / "plain_bad.js", _BAD_JS)
+    _write(packages / "unset" / "tsconfig.json", {"compilerOptions": {}})
+    _write(packages / "unset" / "unset_bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["typed_bad.js"])
+    assert_that(result.output).contains("typed")
+    assert_that(result.output).does_not_contain("plain")
+    assert_that(result.output).does_not_contain("unset")
+
+
+def test_sibling_without_checkjs_alone_runs_no_tsc(tmp_path: Path) -> None:
+    """Targeting only the package without checkJs runs no tsc at all.
+
+    Args:
+        tmp_path: Temporary monorepo root.
+    """
+    packages = tmp_path / "packages"
+    _write(packages / "typed" / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(packages / "typed" / "typed_bad.js", _BAD_JS)
+    _write(packages / "plain" / "tsconfig.json", {"compilerOptions": {}})
+    plain_js = _write(packages / "plain" / "plain_bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(plain_js)], {})
+
+    assert_that(result.no_files).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+
+
+def test_mixed_typescript_and_javascript_with_checkjs(tmp_path: Path) -> None:
+    """A mixed project with checkJs reports findings from both file kinds.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(tmp_path / "tsconfig.json", {"compilerOptions": _CHECK_JS})
+    _write(tmp_path / "typed.ts", _BAD_TS)
+    _write(tmp_path / "jsdoc.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).contains("typed.ts", "jsdoc.js")
+
+
+@pytest.mark.parametrize(
+    "tsconfig",
+    [{"compilerOptions": {"strict": True}}, None],
+    ids=["compiler-options-only", "no-tsconfig"],
+)
+def test_mixed_project_without_checkjs_checks_only_typescript(
+    tmp_path: Path,
+    tsconfig: dict[str, Any] | None,
+) -> None:
+    """Without checkJs, JavaScript is not handed to tsc next to TypeScript.
+
+    Passing a ``.js`` file to tsc without ``allowJs`` makes it fail with
+    TS6504; dropping it keeps the TypeScript check intact.
+
+    Args:
+        tmp_path: Temporary project directory.
+        tsconfig: Project tsconfig, or ``None`` for a project without one.
+    """
+    if tsconfig is not None:
+        _write(tmp_path / "tsconfig.json", tsconfig)
+    _write(tmp_path / "typed.ts", _BAD_TS)
+    _write(tmp_path / "jsdoc.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["typed.ts"])
+    assert_that(result.output or "").does_not_contain("TS6504")
+
+
+def test_javascript_input_with_use_project_files_runs_native_project(
+    tmp_path: Path,
+) -> None:
+    """With ``use_project_files`` the tsconfig selects files, even from JS input.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": {"strict": True}, "include": ["*.ts"]},
+    )
+    _write(tmp_path / "bad.ts", _BAD_TS)
+    js_file = _write(tmp_path / "plain.js", _CLEAN_JS)
+
+    result = TscPlugin().check([str(js_file)], {"use_project_files": True})
+
+    assert_that(_issue_files(result)).contains("bad.ts")
+
+
+def test_unresolved_extends_keeps_javascript(tmp_path: Path) -> None:
+    """A tsconfig whose ``extends`` cannot be resolved still runs tsc.
+
+    The missing parent may enable checkJs once installed, so gating fails
+    closed and tsc reports the broken configuration instead of a silent pass.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    _write(
+        tmp_path / "tsconfig.json",
+        {"extends": "@example/missing-config/tsconfig.json"},
+    )
+    _write(tmp_path / "bad.js", _BAD_JS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.no_files).is_false()
+    assert_that(result.success).is_false()

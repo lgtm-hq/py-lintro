@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 - used safely with shell disabled
+from dataclasses import dataclass, replace
+from enum import StrEnum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, ToolOutcome
+from lintro.models.core.tool_outcome import (
+    Checked,
+    NoFiles,
+    Skipped,
+    TimedOut,
+    ToolOutcome,
+)
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.plugins.base import PreparedExecution
@@ -20,6 +29,7 @@ from lintro.utils.tsconfig import (
     partition_files,
     resolve_extends_chain,
 )
+from lintro.utils.tsconfig_info import TsconfigInfo
 
 if TYPE_CHECKING:
     from lintro.tools.ts_checker.base import TypeScriptCheckerPlugin
@@ -73,70 +83,104 @@ def check(
     # Determine project configuration strategy
     cwd_path = Path(ctx.cwd)
 
-    # Check if dependencies need installing
-    from lintro.utils.node_deps import install_node_deps, should_install_deps
+    # Decide which tsconfig governs which file, then drop the files that
+    # governing config would not type-check. Gating runs before the
+    # dependency install so a run with nothing to check installs nothing.
+    route = _plan_route(plugin, cwd_path, paths, merged_options)
+    gated = _gate_files(plugin, ctx, cwd_path, route)
+    if isinstance(gated, ToolResult):
+        return gated
+    ctx = gated
 
-    try:
-        needs_install = should_install_deps(cwd_path)
-    except PermissionError as e:
-        logger.warning("[{}] {}", plugin._tool_label, e)
-        return ToolResult.from_outcome(
-            ToolOutcome(execution=Skipped("directory not writable")),
-            name=plugin.definition.name,
-            output=f"Skipping {plugin._tool_label}: {e}",
-        )
+    installed = _ensure_node_deps(plugin, cwd_path, merged_options)
+    if isinstance(installed, ToolResult):
+        return installed
+    if installed:
+        # An ``extends`` parent shipped by an npm package resolves only once
+        # it is installed, which can change the governing compiler options.
+        route = _plan_route(plugin, cwd_path, paths, merged_options)
+        gated = _gate_files(plugin, ctx, cwd_path, route)
+        if isinstance(gated, ToolResult):
+            return gated
+        ctx = gated
 
-    if needs_install:
-        auto_install = merged_options.get("auto_install", False)
-        if auto_install:
-            logger.info(
-                "[{}] Auto-installing Node.js dependencies...",
-                plugin._tool_label,
-            )
-            install_ok, install_output = install_node_deps(cwd_path)
-            if install_ok:
-                logger.info(
-                    "[{}] Dependencies installed successfully",
-                    plugin._tool_label,
-                )
-            else:
-                logger.warning(
-                    "[{}] Auto-install failed, skipping: {}",
-                    plugin._tool_label,
-                    install_output,
-                )
-                return ToolResult.from_outcome(
-                    ToolOutcome(execution=Skipped("auto-install failed")),
-                    name=plugin.definition.name,
-                    output=(
-                        f"Skipping {plugin._tool_label}: auto-install failed.\n"
-                        f"{install_output}"
-                    ),
-                )
-        else:
-            return ToolResult.from_outcome(
-                ToolOutcome(execution=Skipped("node_modules not found")),
-                name=plugin.definition.name,
-                output=(
-                    "node_modules not found. "
-                    "Use --auto-install to install dependencies."
-                ),
-            )
-
-    use_project_files = merged_options.get("use_project_files", False)
-    explicit_project_opt = merged_options.get("project")
-    explicit_project = str(explicit_project_opt) if explicit_project_opt else None
-
-    # Bypass partitioning when user explicitly controls the config
-    if use_project_files or explicit_project:
+    if route.kind is _RouteKind.NATIVE:
         return _check_single_project(
             plugin,
             ctx,
             cwd_path,
             merged_options,
             use_project_files=True,
-            explicit_project=explicit_project,
+            explicit_project=route.explicit_project,
         )
+    if route.kind is _RouteKind.MULTI:
+        return _check_multi_project(
+            plugin,
+            ctx,
+            cwd_path,
+            list(route.tsconfigs),
+            merged_options,
+        )
+    return _check_single_project(
+        plugin,
+        ctx,
+        cwd_path,
+        merged_options,
+        discovered_tsconfig=route.discovered_tsconfig,
+    )
+
+
+class _RouteKind(StrEnum):
+    """How a check run maps its files onto tsconfigs."""
+
+    #: ``use_project_files`` or ``project``: the tsconfig selects the files.
+    NATIVE = auto()
+    #: Several sub-projects: each file goes to its deepest governing config.
+    MULTI = auto()
+    #: One project: every file goes to the same (possibly absent) config.
+    SINGLE = auto()
+
+
+@dataclass(frozen=True)
+class _Route:
+    """The tsconfig layout a check run uses, decided once per run.
+
+    Attributes:
+        kind: How files map onto tsconfigs.
+        tsconfigs: Discovered configs, deepest-first, for ``MULTI``.
+        discovered_tsconfig: Discovered or preferred config for ``SINGLE``.
+        explicit_project: The ``project`` option for ``NATIVE``.
+    """
+
+    kind: _RouteKind
+    tsconfigs: tuple[TsconfigInfo, ...] = ()
+    discovered_tsconfig: Path | None = None
+    explicit_project: str | None = None
+
+
+def _plan_route(
+    plugin: TypeScriptCheckerPlugin,
+    cwd_path: Path,
+    paths: list[str],
+    options: dict[str, object],
+) -> _Route:
+    """Decide how this run maps its files onto tsconfigs.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        cwd_path: Prepared execution working directory.
+        paths: Original input paths.
+        options: Merged runtime options.
+
+    Returns:
+        The route both file gating and execution follow.
+    """
+    explicit_project_opt = options.get("project")
+    explicit_project = str(explicit_project_opt) if explicit_project_opt else None
+
+    # Bypass partitioning when user explicitly controls the config
+    if options.get("use_project_files", False) or explicit_project:
+        return _Route(kind=_RouteKind.NATIVE, explicit_project=explicit_project)
 
     # Compute the discovery root (per-tool: cwd by default, common
     # ancestor of input paths for tsc's multi-package support).
@@ -151,7 +195,7 @@ def check(
     tsconfigs = discover_tsconfigs(discovery_root, plugin.exclude_patterns)
     distinct_dirs = {info.path.parent.resolve() for info in tsconfigs}
     if len(distinct_dirs) > 1:
-        return _check_multi_project(plugin, ctx, cwd_path, tsconfigs, merged_options)
+        return _Route(kind=_RouteKind.MULTI, tsconfigs=tuple(tsconfigs))
 
     # Single project directory: respect the subclass's preferred tsconfig
     # ordering. A subclass (e.g. VueTscPlugin) may declare a
@@ -167,27 +211,211 @@ def check(
             plugin._tool_label,
             preferred_tsconfig,
         )
-        return _check_single_project(
-            plugin,
-            ctx,
-            cwd_path,
-            merged_options,
+        return _Route(
+            kind=_RouteKind.SINGLE,
             discovered_tsconfig=preferred_tsconfig,
         )
 
     if len(tsconfigs) > 1:
-        return _check_multi_project(plugin, ctx, cwd_path, tsconfigs, merged_options)
+        return _Route(kind=_RouteKind.MULTI, tsconfigs=tuple(tsconfigs))
 
     # Pass the discovered tsconfig (if any) so _check_single_project
     # doesn't have to re-discover it from a potentially different cwd.
-    discovered_tsconfig = tsconfigs[0].path if tsconfigs else None
-    return _check_single_project(
-        plugin,
-        ctx,
-        cwd_path,
-        merged_options,
-        discovered_tsconfig=discovered_tsconfig,
+    return _Route(
+        kind=_RouteKind.SINGLE,
+        discovered_tsconfig=tsconfigs[0].path if tsconfigs else None,
     )
+
+
+def _resolve_base_tsconfig(
+    plugin: TypeScriptCheckerPlugin,
+    cwd_path: Path,
+    *,
+    discovered_tsconfig: Path | None,
+    explicit_project: str | None,
+) -> Path | None:
+    """Return the tsconfig a single-project run is based on.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        cwd_path: Working directory.
+        discovered_tsconfig: Discovered or preferred tsconfig, if any.
+        explicit_project: Explicit ``--project`` path, if any.
+
+    Returns:
+        The base tsconfig path, or ``None`` when there is none.
+    """
+    if discovered_tsconfig is not None:
+        return discovered_tsconfig
+    if explicit_project:
+        explicit_path = Path(explicit_project)
+        if not explicit_path.is_absolute():
+            explicit_path = (cwd_path / explicit_path).resolve()
+        if explicit_path.exists():
+            return explicit_path
+    return plugin._find_tsconfig(cwd_path)
+
+
+def _governing_partitions(
+    plugin: TypeScriptCheckerPlugin,
+    ctx: PreparedExecution,
+    cwd_path: Path,
+    route: _Route,
+) -> list[tuple[TsconfigInfo | None, list[str]]] | None:
+    """Group the discovered files by the tsconfig that governs each one.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        ctx: Prepared execution context with discovered files.
+        cwd_path: Working directory.
+        route: The route this run follows.
+
+    Returns:
+        ``(governing tsconfig, files)`` pairs, or ``None`` when a tsconfig
+        selects the files natively and the discovered list is not used.
+    """
+    if route.kind is _RouteKind.MULTI:
+        return partition_files(
+            ctx.files,
+            list(route.tsconfigs),
+            log_label=plugin._tool_label,
+        )
+    base_tsconfig = _resolve_base_tsconfig(
+        plugin,
+        cwd_path,
+        discovered_tsconfig=route.discovered_tsconfig,
+        explicit_project=route.explicit_project,
+    )
+    if route.kind is _RouteKind.NATIVE and base_tsconfig is not None:
+        return None
+    info = resolve_extends_chain(base_tsconfig) if base_tsconfig else None
+    return [(info, list(ctx.files))]
+
+
+def _gate_files(
+    plugin: TypeScriptCheckerPlugin,
+    ctx: PreparedExecution,
+    cwd_path: Path,
+    route: _Route,
+) -> PreparedExecution | ToolResult:
+    """Keep only the files each governing tsconfig would type-check.
+
+    Each tsconfig partition is gated on its own compiler options, so one
+    package's settings never widen what a sibling package checks.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        ctx: Prepared execution context with discovered files.
+        cwd_path: Working directory.
+        route: The route this run follows.
+
+    Returns:
+        The context narrowed to the checkable files, or a no-files result
+        when none remain.
+    """
+    partitions = _governing_partitions(plugin, ctx, cwd_path, route)
+    if partitions is None:
+        return ctx
+    keep: set[str] = set()
+    for tsconfig_info, project_files in partitions:
+        keep.update(
+            os.path.abspath(f)
+            for f in plugin._checkable_files(project_files, tsconfig_info)
+        )
+    kept = [
+        (abs_file, rel_file)
+        for abs_file, rel_file in zip(ctx.files, ctx.rel_files, strict=True)
+        if os.path.abspath(abs_file) in keep
+    ]
+    if len(kept) == len(ctx.files):
+        return ctx
+    if not kept:
+        logger.debug(
+            "[{}] No discovered file is checkable under its tsconfig",
+            plugin._tool_label,
+        )
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=NoFiles()),
+            name=plugin.definition.name,
+            output=plugin._no_checkable_files_message,
+        )
+    logger.debug(
+        "[{}] Checking {} of {} discovered file(s)",
+        plugin._tool_label,
+        len(kept),
+        len(ctx.files),
+    )
+    return replace(
+        ctx,
+        files=[abs_file for abs_file, _ in kept],
+        rel_files=[rel_file for _, rel_file in kept],
+    )
+
+
+def _ensure_node_deps(
+    plugin: TypeScriptCheckerPlugin,
+    cwd_path: Path,
+    options: dict[str, object],
+) -> bool | ToolResult:
+    """Install Node.js dependencies when they are missing and allowed.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        cwd_path: Working directory.
+        options: Merged runtime options.
+
+    Returns:
+        ``True`` when dependencies were installed now, ``False`` when none
+        were needed, or a skipped result when they are missing.
+    """
+    from lintro.utils.node_deps import install_node_deps, should_install_deps
+
+    try:
+        needs_install = should_install_deps(cwd_path)
+    except PermissionError as e:
+        logger.warning("[{}] {}", plugin._tool_label, e)
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Skipped("directory not writable")),
+            name=plugin.definition.name,
+            output=f"Skipping {plugin._tool_label}: {e}",
+        )
+
+    if not needs_install:
+        return False
+
+    if not options.get("auto_install", False):
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Skipped("node_modules not found")),
+            name=plugin.definition.name,
+            output=(
+                "node_modules not found. Use --auto-install to install dependencies."
+            ),
+        )
+
+    logger.info(
+        "[{}] Auto-installing Node.js dependencies...",
+        plugin._tool_label,
+    )
+    install_ok, install_output = install_node_deps(cwd_path)
+    if not install_ok:
+        logger.warning(
+            "[{}] Auto-install failed, skipping: {}",
+            plugin._tool_label,
+            install_output,
+        )
+        return ToolResult.from_outcome(
+            ToolOutcome(execution=Skipped("auto-install failed")),
+            name=plugin.definition.name,
+            output=(
+                f"Skipping {plugin._tool_label}: auto-install failed.\n"
+                f"{install_output}"
+            ),
+        )
+    logger.info(
+        "[{}] Dependencies installed successfully",
+        plugin._tool_label,
+    )
+    return True
 
 
 def _check_single_project(
@@ -222,15 +450,12 @@ def _check_single_project(
     try:
         # Resolve explicit_project first so framework detection runs
         # against the project the user pointed at, not cwd_path.
-        base_tsconfig: Path | None = discovered_tsconfig
-        if base_tsconfig is None and explicit_project:
-            explicit_path = Path(explicit_project)
-            if not explicit_path.is_absolute():
-                explicit_path = (cwd_path / explicit_path).resolve()
-            if explicit_path.exists():
-                base_tsconfig = explicit_path
-        if base_tsconfig is None:
-            base_tsconfig = plugin._find_tsconfig(cwd_path)
+        base_tsconfig = _resolve_base_tsconfig(
+            plugin,
+            cwd_path,
+            discovered_tsconfig=discovered_tsconfig,
+            explicit_project=explicit_project,
+        )
 
         # Per-project framework detection. Use the tsconfig's project_dir
         # when available (so a sub-project nested under cwd is still
@@ -335,8 +560,6 @@ def _check_multi_project(
     Returns:
         Aggregated ToolResult across all sub-projects.
     """
-    import os
-
     partitions = partition_files(ctx.files, tsconfigs, log_label=plugin._tool_label)
 
     all_issues: list[Any] = []

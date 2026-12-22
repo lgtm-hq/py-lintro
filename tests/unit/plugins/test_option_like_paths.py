@@ -293,6 +293,16 @@ _NAMES_NO_FILES: dict[str, tuple[frozenset[str], str]] = {
     "rustfmt": (_BOTH, "Runs cargo fmt on the crate."),
     "svelte-check": (_BOTH, "Checks the Svelte project; no file arguments."),
 }
+# Planted files a plugin deliberately never hands over, by suffix. They are
+# still planted, so the bare-name check covers them; they are only exempt
+# from having to reach the tool.
+_NEVER_HANDED: dict[str, tuple[tuple[str, ...], str]] = {
+    "tsc": (
+        (".js", ".mjs", ".cjs", ".jsx"),
+        "JavaScript reaches tsc only under a checkJs tsconfig; the planted "
+        "root files have none, so they are dropped before any command is built.",
+    ),
+}
 # Plugins that only consider files under a fixed directory.
 _PLANT_UNDER = {"actionlint": ".github/workflows/"}
 _SCOPES = ("tree", "explicit")
@@ -310,7 +320,7 @@ _RUNS = [
 def test_every_plugin_is_covered_or_excluded_with_a_reason() -> None:
     """A new registration needs a guard decision; ``fix`` support must match."""
     registered = ToolRegistry.get_all()
-    for table in (_NAMES_A_DIRECTORY, _NAMES_NO_FILES):
+    for table in (_NAMES_A_DIRECTORY, _NAMES_NO_FILES, _NEVER_HANDED):
         assert_that(set(table) - set(_PLUGINS)).is_empty()
         assert_that(all(reason.strip() for _, reason in table.values())).is_true()
     assert_that(set(_PLUGINS) & set(_NO_SUBPROCESS)).is_empty()
@@ -383,7 +393,9 @@ def test_no_option_like_path_reaches_a_tool(
         return
     runs = [argv for argv, _ in commands if not _VERSION_PROBES.intersection(argv)]
     assert_that(runs).described_as(f"{tool_name} {action}: no tool ran").is_not_empty()
-    _assert_files_reach_the_tool(tool_name, scope, planted, commands, tmp_path)
+    never_handed = _NEVER_HANDED.get(tool_name, ((), ""))[0]
+    handed = [name for name in planted if not name.endswith(never_handed)]
+    _assert_files_reach_the_tool(tool_name, scope, handed, commands, tmp_path)
 
 
 _VERSION_PROBES = frozenset({"--version", "-V", "version"})

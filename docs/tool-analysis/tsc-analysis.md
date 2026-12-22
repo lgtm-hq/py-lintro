@@ -85,6 +85,27 @@ lintro check . --tools tsc
 # → packages/lib: tsc -p packages/lib/tsconfig.json
 ```
 
+### JSDoc-Typed JavaScript (#1185)
+
+Lintro discovers `*.js`, `*.mjs`, `*.cjs` and `*.jsx` files for tsc, and hands a
+JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: true`
+(directly or through `extends`):
+
+- The decision is made per tsconfig. In a monorepo, one package's `checkJs` never turns
+  on JavaScript checking for a sibling package.
+- `allowJs` alone does not count: tsc would load the files but report no type errors.
+- A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
+- When nothing is left to check, tsc is not run and no dependencies are installed.
+- A tsconfig whose `extends` target is not installed yet keeps its JavaScript, so
+  `--auto-install` can fetch the parent; the files are then judged again.
+- With `tsc:project` or `tsc:use_project_files=True` the tsconfig selects the files, so
+  a JavaScript path still runs that project.
+
+```bash
+# tsconfig.json: {"compilerOptions": {"strict": true, "checkJs": true, "noEmit": true}}
+lintro check lib/resolve.js --tools tsc
+```
+
 ### ⚠️ Limited / Missing
 
 **Build & Watch Modes:**

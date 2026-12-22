@@ -34,6 +34,7 @@ from lintro.tools.core.option_validators import (
 )
 from lintro.tools.ts_checker import command as ts_cmd
 from lintro.tools.ts_checker import execution as ts_exec
+from lintro.utils.tsconfig_info import TsconfigInfo
 
 __all__ = [
     "TypeScriptCheckerPlugin",
@@ -66,6 +67,9 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
     _file_kind: ClassVar[str] = "TypeScript"
     #: Message emitted when no matching files are discovered.
     _no_files_message: ClassVar[str] = "No TypeScript files to check."
+    #: Message emitted when :meth:`_checkable_files` drops every discovered
+    #: file (for ``tsc``: JavaScript with no ``checkJs`` tsconfig governing it).
+    _no_checkable_files_message: ClassVar[str] = "No TypeScript files to check."
     #: Prefix used for temporary tsconfig files created for file targeting.
     _temp_config_prefix: ClassVar[str] = ".lintro-ts-"
     #: Message raised by :meth:`fix` (type checkers cannot auto-fix).
@@ -481,3 +485,25 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             Directory to scan for tsconfigs.
         """
         return cwd_path
+
+    def _checkable_files(
+        self,
+        files: list[str],
+        tsconfig: TsconfigInfo | None,
+    ) -> list[str]:
+        """Return the files the checker should receive for one tsconfig.
+
+        Called once per tsconfig partition before dependencies are installed
+        and before the checker runs. The default keeps every file. ``tsc``
+        overrides this to drop JavaScript unless the governing tsconfig
+        enables ``checkJs``.
+
+        Args:
+            files: Absolute paths of discovered files governed by *tsconfig*.
+            tsconfig: Effective (``extends``-resolved) governing tsconfig, or
+                ``None`` when no tsconfig governs these files.
+
+        Returns:
+            The subset of *files* to hand the checker, in input order.
+        """
+        return files

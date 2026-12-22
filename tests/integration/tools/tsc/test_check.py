@@ -52,9 +52,10 @@ def test_definition_attributes(
 
 
 def test_definition_file_patterns(get_plugin: Callable[[str], BaseToolPlugin]) -> None:
-    """Verify TscPlugin definition includes TypeScript file patterns.
+    """Verify TscPlugin definition includes TypeScript and JavaScript patterns.
 
-    Tests that the plugin is configured to handle TypeScript files (*.ts, *.tsx).
+    Tests that the plugin is configured to handle TypeScript files and
+    JSDoc-typed JavaScript (*.js / *.mjs / *.cjs / *.jsx) for checkJs.
 
     Args:
         get_plugin: Fixture factory to get plugin instances.
@@ -62,6 +63,10 @@ def test_definition_file_patterns(get_plugin: Callable[[str], BaseToolPlugin]) -
     tsc_plugin = get_plugin("tsc")
     assert_that(tsc_plugin.definition.file_patterns).contains("*.ts")
     assert_that(tsc_plugin.definition.file_patterns).contains("*.tsx")
+    assert_that(tsc_plugin.definition.file_patterns).contains("*.js")
+    assert_that(tsc_plugin.definition.file_patterns).contains("*.mjs")
+    assert_that(tsc_plugin.definition.file_patterns).contains("*.cjs")
+    assert_that(tsc_plugin.definition.file_patterns).contains("*.jsx")
 
 
 # --- Integration tests for tsc check command ---
