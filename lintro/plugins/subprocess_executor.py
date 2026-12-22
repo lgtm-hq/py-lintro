@@ -13,13 +13,14 @@ import sys
 import threading
 import time
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from lintro.exceptions.errors import UnsafeCommandError
 from lintro.models.core.subprocess_result import SubprocessResult as SubprocessResult
 from lintro.plugins.subprocess_failure import format_subprocess_failure
+from lintro.utils.fd_exec import handed_fds
 from lintro.utils.npx_call import (
     child_timeout,
     npx_child_env,
@@ -331,6 +332,10 @@ def _run_captured(
     Returns:
         The completed process with decoded stdout and stderr.
     """
+    # Only a caller inside ``passing_fds`` hands descriptors on, so every
+    # other call is made exactly as before.
+    fds = handed_fds()
+    extra: dict[str, Any] = {"pass_fds": fds} if fds else {}
     if input_bytes is None:
         return subprocess.run(  # nosec B603 - args list, shell=False
             cmd,
@@ -341,6 +346,7 @@ def _run_captured(
             cwd=cwd,
             env=env,
             stdin=stdin,
+            **extra,
         )
     raw = subprocess.run(  # nosec B603 - args list, shell=False
         cmd,
@@ -349,6 +355,7 @@ def _run_captured(
         timeout=timeout,
         cwd=cwd,
         env=env,
+        **extra,
     )
     return subprocess.CompletedProcess(
         args=raw.args,

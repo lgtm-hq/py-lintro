@@ -388,6 +388,41 @@ def _get_disabled_reason(config: LintroConfig, tool_name: str) -> str:
     return "disabled"
 
 
+def _selected_by_default(*, config: LintroConfig, name: str) -> bool:
+    """Return whether a default or ``--tools all`` run selects a tool.
+
+    A tool whose definition sets ``default_enabled=False`` is opt-in: it runs
+    only when the config explicitly enables it (see
+    :meth:`LintroConfig.is_tool_opted_in`) or ``--tools`` names it.
+
+    Args:
+        config: Lintro configuration.
+        name: Registered tool name.
+
+    Returns:
+        True when the tool runs without being named.
+    """
+    definition = tool_manager.get_tool(name).definition
+    if getattr(definition, "default_enabled", True):
+        return True
+    return config.is_tool_opted_in(name)
+
+
+def _opt_in_reason(*, name: str) -> str:
+    """Name why an opt-in tool did not run and how to enable it.
+
+    Args:
+        name: Registered tool name.
+
+    Returns:
+        A skip reason the dogfood gate classifies as ``opt_in_disabled``.
+    """
+    return (
+        f"disabled by default (opt-in): set tools.{name}: true in "
+        f".lintro-config.yaml or pass --tools {name}"
+    )
+
+
 def _apply_lintro_options(
     *,
     tool: BaseToolPlugin,
@@ -1284,6 +1319,10 @@ def get_tools_to_run(
             if not config.is_tool_enabled(name):
                 reason = _get_disabled_reason(config, name)
                 skipped.append(SkippedTool(name=name, reason=reason))
+            elif not _selected_by_default(config=config, name=name):
+                skipped.append(
+                    SkippedTool(name=name, reason=_opt_in_reason(name=name)),
+                )
             else:
                 to_run.append(name)
 

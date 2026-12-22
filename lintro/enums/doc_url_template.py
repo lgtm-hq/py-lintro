@@ -59,5 +59,10 @@ class DocUrlTemplate(StrEnum):
     SQLFLUFF = "https://docs.sqlfluff.com/en/stable/rules.html#{code}"
     STYLELINT = "https://stylelint.io/user-guide/rules/{code}"
     TAPLO = "https://taplo.tamasfe.dev/"
+    # Aqua Vulnerability Database pages. Trivy reports vulnerabilities by CVE
+    # id and misconfigurations by check id (``DS-0001``); both pages use the
+    # lowercase id.
+    TRIVY_MISCONFIG = "https://avd.aquasec.com/misconfig/{code}"
+    TRIVY_VULN = "https://avd.aquasec.com/nvd/{code}"
     TSC = "https://typescript.tv/errors/#ts{code}"
     YAMLLINT = "https://yamllint.readthedocs.io/en/stable/rules.html#{code}"

@@ -840,8 +840,11 @@ def _parse_tools_config(data: dict[str, Any]) -> dict[str, LintroToolConfig]:
                 tool_data,
             )
         elif isinstance(tool_data, bool):
-            # Simple enabled/disabled flag
+            # Simple enabled/disabled flag. It sets ``enabled`` as explicitly
+            # as ``enabled: true`` does, which is what opts in a tool that is
+            # off by default (``ToolDefinition.default_enabled``).
             tools[name] = LintroToolConfig(enabled=tool_data)
+            tools[name]._explicit_keys = {"enabled"}
         else:
             actual = "null" if tool_data is None else type(tool_data).__name__
             raise ValueError(

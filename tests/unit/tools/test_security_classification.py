@@ -25,6 +25,7 @@ SECURITY_SCANNERS: tuple[str, ...] = (
     "osv_scanner",
     "pip_audit",
     "semgrep",
+    "trivy",
     "trufflehog",
 )
 

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Purpose: Verify a built lintro binary before it is packaged: --version,
 # every exported CLI command run once, the interactive AI review under a pty,
-# an MCP JSON-RPC round trip over stdio, and --help.
+# an MCP JSON-RPC round trip over stdio, a Trivy scan through the binary's
+# launcher, and --help.
 
 set -euo pipefail
 
@@ -19,6 +20,7 @@ Usage: verify_built_binary.sh <binary-path>
 Runs --version (required), every exported CLI command once inside a
 throwaway workspace (required), the interactive AI review through a pty
 (required), one MCP initialize + tools/list round trip over stdio
+(required), a Trivy secret scan and timeout through the binary's launcher
 (required) and --help (non-fatal truncation) checks.
 EOF
 	[[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && exit 0
@@ -288,6 +290,12 @@ done
 # driver reviews an AI fix inside the built binary under a pty and fails unless
 # the diff came back highlighted.
 python3 "$SCRIPT_DIR/drive_interactive_review.py" "$BINARY"
+
+# #423: a compiled binary starts Trivy by running its own payload again as
+# a launcher, a path no other check takes. The driver scans a secret through
+# the binary with the fake trivy fixture (and a real trivy when present) and
+# requires a timeout to stop the scanner process itself.
+python3 "$SCRIPT_DIR/drive_trivy_gate.py" "$BINARY"
 
 # --help stays non-fatal (it is diagnostic output only), but capture it before
 # truncating: piping straight into `head` under `set -o pipefail` turns head's

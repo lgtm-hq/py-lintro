@@ -73,6 +73,7 @@ _BASE_LAYOUTS: dict[str, dict[str, str]] = {
     },
     "osv_scanner": {"requirements.txt": "requests==2.32.0\n"},
     "pip_audit": {"requirements.txt": "requests==2.32.0\n"},
+    "trivy": {"requirements.txt": "requests==2.32.0\n"},
     "spectral": {".spectral.yaml": "extends: spectral:oas\n"},
     # A config at the root makes yamllint run from there on relative paths.
     "yamllint": {".yamllint": "extends: default\n"},
@@ -183,7 +184,9 @@ def _stub_processes(
         record(args, kwargs)
         text = kwargs.get("text", kwargs.get("universal_newlines", False))
         empty: str | bytes = "" if text else b""
-        return subprocess.CompletedProcess[str | bytes](args, 0, empty, empty)
+        out = _canned_stdout(args)
+        stdout: str | bytes = out if text else out.encode()
+        return subprocess.CompletedProcess[str | bytes](args, 0, stdout, empty)
 
     def popen(args: list[str], **kwargs: object) -> MagicMock:
         """Record argv and hand back a finished process with no output.
@@ -198,12 +201,13 @@ def _stub_processes(
         record(args, kwargs)
         text = kwargs.get("text", kwargs.get("universal_newlines", False))
         process = MagicMock()
-        process.stdout = io.StringIO("") if text else io.BytesIO(b"")
+        out = _canned_stdout(args)
+        process.stdout = io.StringIO(out) if text else io.BytesIO(out.encode())
         process.stderr = io.StringIO("") if text else io.BytesIO(b"")
         process.returncode = 0
         process.wait.return_value = 0
         process.poll.return_value = 0
-        process.communicate.return_value = ("", "") if text else (b"", b"")
+        process.communicate.return_value = (out, "") if text else (out.encode(), b"")
         process.__enter__.return_value = process
         return process
 
@@ -214,6 +218,7 @@ def _stub_processes(
         "lintro.plugins.execution_preparation.verify_tool_version",
         "lintro.plugins.base.verify_tool_version",
         "lintro.tools.osv_scanner.definition.verify_tool_version",
+        "lintro.tools.trivy.definition.verify_tool_version",
     ):
         monkeypatch.setattr(gate, MagicMock(return_value=None))
     return commands
@@ -261,6 +266,7 @@ _PLUGINS: dict[str, bool] = {
     "stylelint": True,
     "svelte-check": False,
     "taplo": True,
+    "trivy": False,
     "trufflehog": False,
     "tsc": False,
     "typos": True,
@@ -277,6 +283,7 @@ _NAMES_A_DIRECTORY: dict[str, tuple[frozenset[str], str]] = {
     "mypy": (_TREE, "Passes the target directory and lets mypy find modules."),
     "osv_scanner": (_BOTH, "Scans the project root recursively."),
     "pip_audit": (_BOTH, "Audits project directories and requirements files."),
+    "trivy": (_BOTH, "Scans each requested directory with trivy fs."),
     "trufflehog": (_TREE, "Scans the project directory."),
 }
 # Plugins that take no file arguments at all in the scopes listed; for them
@@ -530,3 +537,24 @@ def test_pytest_ignore_paths_are_literal(
         .does_not_contain("-skip")
         .does_not_contain("*.tmp")
     )
+
+
+#: Output of a clean ``trivy fs`` run. Trivy scans one directory per run and
+#: stops at a run with no report, so each run must print one for the next
+#: directory to be reached.
+_TRIVY_EMPTY_REPORT: str = '{"SchemaVersion": 2, "ArtifactType": "filesystem"}'
+
+
+def _canned_stdout(args: list[str]) -> str:
+    """Return what a mocked tool prints on a clean run.
+
+    Args:
+        args: Command assembled by the plugin.
+
+    Returns:
+        An empty Trivy report for ``trivy fs``, else nothing.
+    """
+    argv = [str(token) for token in args]
+    if len(argv) > 1 and os.path.basename(argv[0]) == "trivy" and argv[1] == "fs":
+        return _TRIVY_EMPTY_REPORT
+    return ""

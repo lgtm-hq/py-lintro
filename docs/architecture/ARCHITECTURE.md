@@ -33,7 +33,7 @@ are not implemented say so in their first line, and are collected under
            │
 ┌──────────▼──────────────────────────────────────────────────────────────────┐
 │                           Tool Implementations                              │
-│  44 built-in integrations, one package each under lintro/tools/<tool>/     │
+│  45 built-in integrations, one package each under lintro/tools/<tool>/     │
 │  Each runs its native tool as a subprocess and parses the output           │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```

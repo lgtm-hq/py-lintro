@@ -533,6 +533,17 @@
       "tags": ["linter", "formatter"]
     },
     {
+      "name": "trivy",
+      "install": {
+        "type": "binary"
+      },
+      "tier": "tools",
+      "category": "external",
+      "version_command": ["trivy", "--version"],
+      "languages": ["security"],
+      "tags": ["infrastructure", "security"]
+    },
+    {
       "name": "trufflehog",
       "install": {
         "type": "binary"

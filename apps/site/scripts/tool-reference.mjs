@@ -80,6 +80,8 @@ const notes = {
     'Checks the whole Svelte project using Svelte and TypeScript configuration. Native watch is not passed through. Project dependencies must be available; it emits diagnostics without fixing files.',
   taplo:
     'Runs TOML syntax lint and formatting check; fix mode formats TOML. Optional schema selection is separate from basic syntax validity and may require access to the schema.',
+  trivy:
+    'Opt-in: default runs skip it until tools.trivy is enabled or --tools trivy names it. Runs trivy fs on the working tree and passes no policy flags; scanners, severity, skip-dirs and ignores stay in trivy.yaml and .trivyignore. Suppressed findings are reported with a status. The tools image ships no vulnerability database, so a scan that cannot load it fails as incomplete. No fixes; image, Kubernetes and SBOM targets are not exposed.',
   trufflehog:
     'Secret detection uses filesystem scanning and disables verification by default. Enabling verification can contact credential providers; no automatic secret rotation or source repair is performed.',
   tsc: 'Uses --noEmit for type checking. Explicit projects and native include/files/exclude scoping retain project selection; temporary narrowed configs apply only in other eligible branches. Vue/Svelte/Astro projects need their framework checker. Native build/emit modes are not exposed.',

@@ -50,6 +50,13 @@ allowlist:
     rationale: >-
       idiom-review is an opt-in AI reviewer. CI has no AI provider/API key, so
       it stays disabled by design rather than being a regression.
+  - tool: trivy
+    reason_class: opt_in_disabled
+    rationale: >-
+      trivy is opt-in (default_enabled=False) so osv-scanner stays the default
+      lockfile scanner, and the tools image ships the trivy binary without its
+      vulnerability database. A dogfood run without the database would be an
+      incomplete run by design, so the repo does not opt in.
 
 interim:
   # TODO(1492): add a root .vale.ini so repo docs are prose-linted for real.

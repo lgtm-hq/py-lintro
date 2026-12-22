@@ -320,6 +320,7 @@ TOOL_GROUPS: dict[str, str] = {
     "spectral": "config",
     "stylelint": "js-ts",
     "svelte-check": "frameworks",
+    "trivy": "security",
     "trufflehog": "security",
     "tsc": "js-ts",
     "typos": "docs",

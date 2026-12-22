@@ -477,3 +477,44 @@ def test_normalize_file_path_adds_dot_slash_prefix(
     result = normalize_file_path_for_display("src/file.py")
 
     assert_that(result).is_equal_to("./src/file.py")
+
+
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+def test_parent_segment_through_symlink_names_the_real_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    absolute: bool,
+) -> None:
+    """``link/../x.py`` is ``nested/x.py`` when ``link`` points at ``nested/dir``.
+
+    The filesystem follows the link before ``..``, so collapsing ``..``
+    lexically would name ``./x.py``, a different file. Astra's Round 5 repro
+    on PR #1159, kept here so the shared display path stays as on main.
+
+    Args:
+        tmp_path: Temporary directory.
+        monkeypatch: Changes the working directory.
+        absolute: Whether Ruff reports the absolute spelling.
+    """
+    from lintro.formatters.formatter import format_issues
+    from lintro.parsers.ruff.ruff_issue import RuffIssue
+    from lintro.utils.output.manager import _repo_relative_path
+
+    root = tmp_path.resolve()
+    (root / "nested" / "dir").mkdir(parents=True)
+    (root / "x.py").write_text("import os\n")
+    (root / "nested" / "x.py").write_text("import os\n")
+    (root / "link").symlink_to(root / "nested" / "dir", target_is_directory=True)
+    monkeypatch.chdir(root)
+    reported = str(root / "link/../x.py") if absolute else "link/../x.py"
+
+    issue = RuffIssue(file=reported, line=2, column=1, code="F401", message="unused")
+    annotation = format_issues([issue], "github", tool_name="ruff")
+
+    assert_that(normalize_file_path_for_display(reported)).is_equal_to(
+        "./nested/x.py",
+    )
+    assert_that(annotation).contains("file=./nested/x.py,")
+    assert_that(annotation).does_not_contain("file=./x.py,")
+    if absolute:
+        assert_that(_repo_relative_path(reported)).is_equal_to("nested/x.py")

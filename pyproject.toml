@@ -503,6 +503,7 @@ include = [
   "lintro/tools/stylelint",
   "lintro/tools/svelte_check",
   "lintro/tools/taplo",
+  "lintro/tools/trivy",
   "lintro/tools/trufflehog",
   "lintro/tools/ts_checker",
   "lintro/tools/tsc",
@@ -1009,6 +1010,10 @@ ignore_imports = [
   "lintro.tools.taplo.definition -> lintro.plugins.base",                        # owned by #2410
   "lintro.tools.taplo.definition -> lintro.plugins.protocol",                    # owned by #2410
   "lintro.tools.taplo.definition -> lintro.plugins.registry",                    # owned by #2410
+  "lintro.tools.trivy.definition -> lintro.plugins.base",                        # owned by #2410
+  "lintro.tools.trivy.definition -> lintro.plugins.execution_preparation",       # owned by #2410
+  "lintro.tools.trivy.definition -> lintro.plugins.protocol",                    # owned by #2410
+  "lintro.tools.trivy.definition -> lintro.plugins.registry",                    # owned by #2410
   "lintro.tools.trufflehog.definition -> lintro.plugins.base",                   # owned by #2410
   "lintro.tools.trufflehog.definition -> lintro.plugins.protocol",               # owned by #2410
   "lintro.tools.trufflehog.definition -> lintro.plugins.registry",               # owned by #2410

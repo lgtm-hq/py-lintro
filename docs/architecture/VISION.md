@@ -42,7 +42,7 @@ output formats.
 The first version of this document compared 12 tools "today" with "50+" in the future.
 That picture is out of date, so this section now records where the project stands.
 
-**Today, in 0.180.34:** 44 built-in tool integrations. They cover Python, JavaScript and
+**Today, in 0.180.34:** 45 built-in tool integrations. They cover Python, JavaScript and
 TypeScript (including Vue, Svelte and Astro type checking), Rust, Go, C and C++, shell,
 SQL, CSS, HTML, Markdown, YAML, TOML, Dockerfiles, GitHub Actions workflows, Terraform,
 Protobuf and OpenAPI documents, plus prose and spelling checks, secret detection and
@@ -253,7 +253,7 @@ has happened.
 ### Reached
 
 - Test coverage passed the original 70% goal; the gate is now 81%
-- Tool integrations passed the original goal of 25; there are 44
+- Tool integrations passed the original goal of 25; there are 45
 - Standalone binaries ship, built with Nuitka
 - Community tools can register through plugin entry points
 - Independent tools run in parallel by default

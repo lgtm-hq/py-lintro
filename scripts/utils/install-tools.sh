@@ -145,6 +145,7 @@ This script installs:
   - Cargo-audit (Rust dependency vulnerability scanner; requires Rust toolchain)
   - Cargo-deny (Rust dependency license/advisory checker; requires Rust toolchain)
   - OSV-Scanner (Multi-ecosystem vulnerability scanner)
+  - Trivy (Vulnerability, misconfiguration, secret and license scanner; binary only, no DB)
   - Oxlint (JavaScript/TypeScript linter)
   - Oxfmt (JavaScript/TypeScript formatter)
   - Semgrep (Security scanner)
@@ -255,7 +256,7 @@ SUPPORTED_TOOLS=(
 	"checkov" "clippy" "commitlint" "cppcheck" "dotenv-linter" "gitleaks" "golangci-lint" "hadolint" "html-validate" "import-linter" "markdownlint" "markdownlint-cli2" "mypy" "osv-scanner"
 	"oxfmt" "oxlint" "pip-audit" "prettier" "pydoclint" "pylint" "ruff" "rustfmt" "semgrep"
 	"shellcheck" "shfmt" "spectral" "sqlfluff" "stylelint" "svelte-check" "taplo"
-	"trufflehog" "tsc" "typos"
+	"trivy" "trufflehog" "tsc" "typos"
 	"vale" "vue-tsc" "yamllint"
 )
 
@@ -288,7 +289,7 @@ fi
 # cppcheck comes from brew/apt, which install whatever version they ship.
 REPLACEABLE_TOOLS=(
 	"actionlint" "buf" "checkov" "dotenv-linter" "gitleaks" "golangci-lint"
-	"hadolint" "osv-scanner" "shellcheck" "shfmt" "taplo" "trufflehog" "vale"
+	"hadolint" "osv-scanner" "shellcheck" "shfmt" "taplo" "trivy" "trufflehog" "vale"
 )
 
 if [[ $REPLACE -eq 1 ]]; then
@@ -1007,6 +1008,78 @@ main() {
 			fi
 		fi
 	fi # osv-scanner
+
+	# Install trivy (vulnerability, misconfiguration, secret and license
+	# scanner). Binary only: the vulnerability database is never bundled.
+	# lintro reports a scan that cannot load the database as incomplete, with
+	# instructions to run 'trivy fs --download-db-only .' or set TRIVY_CACHE_DIR.
+	if should_install "trivy"; then
+		echo -e "${BLUE}Installing trivy...${NC}"
+		TRIVY_VERSION=$(get_tool_version "trivy") || exit 1
+		if [ $DRY_RUN -eq 1 ]; then
+			log_info "[DRY-RUN] Would install trivy v${TRIVY_VERSION}"
+		elif keep_installed trivy; then
+			echo -e "${GREEN}✓ trivy already installed${NC}"
+		else
+			tmpdir=$(mktemp -d)
+			case "$(uname -s)" in
+			Linux) os_name="Linux" ;;
+			Darwin) os_name="macOS" ;;
+			*) echo -e "${RED}✗ Unsupported OS for trivy: $(uname -s)${NC}" && exit 1 ;;
+			esac
+			arch=$(uname -m)
+			case "$arch" in
+			x86_64 | amd64) arch_name="64bit" ;;
+			aarch64 | arm64) arch_name="ARM64" ;;
+			*) echo -e "${RED}✗ Unsupported architecture: $arch${NC}" && exit 1 ;;
+			esac
+			asset="trivy_${TRIVY_VERSION}_${os_name}-${arch_name}.tar.gz"
+			base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+			if download_with_retries "${base_url}/${asset}" "$tmpdir/trivy.tar.gz" 3; then
+				# Require checksum verification before installing
+				if ! download_with_retries "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt" "$tmpdir/checksums.txt" 3; then
+					echo -e "${RED}✗ Failed to download checksum file for trivy${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
+				echo -e "${BLUE}Verifying checksum for trivy...${NC}"
+				expected=$(awk -v name="$asset" '$2 == name {print $1}' "$tmpdir/checksums.txt")
+				if [ -z "$expected" ]; then
+					echo -e "${RED}✗ Checksum entry not found for ${asset} in ${tmpdir}/checksums.txt${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
+				if command -v sha256sum >/dev/null 2>&1; then
+					actual=$(sha256sum "$tmpdir/trivy.tar.gz" | awk '{print $1}')
+				elif command -v shasum >/dev/null 2>&1; then
+					actual=$(shasum -a 256 "$tmpdir/trivy.tar.gz" | awk '{print $1}')
+				else
+					echo -e "${RED}✗ Unable to compute checksum: no hash tool found (sha256sum or shasum required)${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
+				if [ "$expected" != "$actual" ]; then
+					echo -e "${RED}✗ Checksum mismatch for trivy (expected: $expected, got: $actual)${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
+				echo -e "${GREEN}✓ Checksum verified${NC}"
+				if ! tar -xzf "$tmpdir/trivy.tar.gz" -C "$tmpdir" trivy ||
+					! cp "$tmpdir/trivy" "$BIN_DIR/trivy" ||
+					! chmod +x "$BIN_DIR/trivy"; then
+					echo -e "${RED}✗ Failed to install the trivy binary into ${BIN_DIR}${NC}"
+					rm -rf "$tmpdir"
+					exit 1
+				fi
+				echo -e "${GREEN}✓ trivy installed successfully${NC}"
+			else
+				echo -e "${RED}✗ Failed to download trivy${NC}"
+				rm -rf "$tmpdir"
+				exit 1
+			fi
+			rm -rf "$tmpdir"
+		fi
+	fi # trivy
 
 	# Install trufflehog (secret detection with optional verification)
 	if should_install "trufflehog"; then
@@ -2468,6 +2541,7 @@ main() {
 		["stylelint"]="CSS/SCSS/Less linting"
 		["svelte-check"]="Svelte type checking"
 		["taplo"]="TOML linting and formatting"
+		["trivy"]="Vulnerability, misconfiguration, secret and license scanning"
 		["trufflehog"]="Secret detection with verification"
 		["tsc"]="TypeScript type checking"
 		["typos"]="Source-code spell checking"
@@ -2485,7 +2559,7 @@ main() {
 	# Verify installations
 	echo -e "${YELLOW}Verifying installations...${NC}"
 
-	tools_to_verify=("actionlint" "astro" "bandit" "black" "buf" "cargo-audit" "cargo-deny" "checkov" "clippy" "commitlint" "cppcheck" "dotenv-linter" "gitleaks" "golangci-lint" "hadolint" "html-validate" "lint-imports" "markdownlint-cli2" "mypy" "osv-scanner" "oxfmt" "oxlint" "pip-audit" "prettier" "pydoclint" "pylint" "ruff" "rustfmt" "semgrep" "shellcheck" "shfmt" "spectral" "sqlfluff" "stylelint" "svelte-check" "taplo" "trufflehog" "tsc" "typos" "vale" "vue-tsc" "yamllint")
+	tools_to_verify=("actionlint" "astro" "bandit" "black" "buf" "cargo-audit" "cargo-deny" "checkov" "clippy" "commitlint" "cppcheck" "dotenv-linter" "gitleaks" "golangci-lint" "hadolint" "html-validate" "lint-imports" "markdownlint-cli2" "mypy" "osv-scanner" "oxfmt" "oxlint" "pip-audit" "prettier" "pydoclint" "pylint" "ruff" "rustfmt" "semgrep" "shellcheck" "shfmt" "spectral" "sqlfluff" "stylelint" "svelte-check" "taplo" "trivy" "trufflehog" "tsc" "typos" "vale" "vue-tsc" "yamllint")
 
 	# Filter verification list when --tools is set.
 	# Map aliases so e.g. --tools markdownlint verifies markdownlint-cli2.

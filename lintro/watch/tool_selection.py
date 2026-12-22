@@ -117,7 +117,15 @@ def _is_watch_compatible(
     if honor_enabled:
         from lintro.config.config_loader import get_config
 
-        if not get_config().is_tool_enabled(name):
+        config = get_config()
+        if not config.is_tool_enabled(name):
+            return False
+        # Opt-in tools (default_enabled=False) need an explicit config opt-in.
+        if not getattr(
+            plugin.definition,
+            "default_enabled",
+            True,
+        ) and not config.is_tool_opted_in(name):
             return False
     return True
 
@@ -153,6 +161,23 @@ def get_tools_for_file(
     return sorted(selected)
 
 
+def _reads_whole_tree(plugin: BaseToolPlugin) -> bool:
+    """Return whether a tool scans the whole tree rather than matched files.
+
+    Such tools (``reads_tree=True`` with no ``file_patterns``, e.g. trivy)
+    find their own inputs, so no changed file ever matches them by pattern.
+
+    Args:
+        plugin: Tool plugin whose definition is inspected.
+
+    Returns:
+        True for a tree-wide tool with no file patterns.
+    """
+    definition = plugin.definition
+    patterns = getattr(definition, "file_patterns", []) or []
+    return bool(getattr(definition, "reads_tree", False)) and not patterns
+
+
 def select_tools_for_files(
     paths: list[str],
     *,
@@ -165,7 +190,11 @@ def select_tools_for_files(
     After the file-pattern union, tools that the check/fmt executor would
     reject (advisory, pytest, non-fixable when ``auto_fix``) or that match
     every file via ``*`` are dropped unless the user named them in
-    ``restrict_to``.
+    ``restrict_to``. A tree-wide tool with no file patterns (e.g. trivy)
+    never matches by pattern, so it runs on any change only when the user
+    enabled it explicitly: named in ``restrict_to``, or, without
+    ``restrict_to``, switched on in the config. It is one tool in the batch,
+    so the batch runs it once whatever the number of changed files.
 
     Args:
         paths: Changed file paths.
@@ -189,9 +218,21 @@ def select_tools_for_files(
     allowed: set[str] | None = None
     if restrict_to is not None:
         allowed = {_normalized_tool_name(name) for name in restrict_to}
+        if paths:
+            # A tree-wide tool the user named matches any change: it has no
+            # file patterns to match, and rescans the tree itself.
+            matched.update(
+                name
+                for name, plugin in tools.items()
+                if _normalized_tool_name(name) in allowed and _reads_whole_tree(plugin)
+            )
         matched = {name for name in matched if _normalized_tool_name(name) in allowed}
 
     honor_enabled = restrict_to is None and available_tools is None
+    if honor_enabled and paths:
+        # A tree-wide tool the config switches on explicitly (``tools.trivy:
+        # true``) is as explicit as ``--tools trivy``: any change rescans.
+        matched.update(_config_enabled_tree_tools(tools))
     selected: list[str] = []
     for name in matched:
         plugin = tools.get(name)
@@ -207,6 +248,26 @@ def select_tools_for_files(
         ):
             selected.append(name)
     return sorted(selected)
+
+
+def _config_enabled_tree_tools(tools: dict[str, BaseToolPlugin]) -> set[str]:
+    """Return the tree-wide tools the lintro config explicitly switches on.
+
+    Args:
+        tools: Tool name to plugin mapping.
+
+    Returns:
+        Names of tree-wide tools with ``tools.<name>: true``,
+        ``enabled: true`` or an ``execution.enabled_tools`` entry.
+    """
+    from lintro.config.config_loader import get_config
+
+    config = get_config()
+    return {
+        name
+        for name, plugin in tools.items()
+        if _reads_whole_tree(plugin) and config.is_tool_opted_in(name)
+    }
 
 
 def _all_tools() -> dict[str, BaseToolPlugin]:

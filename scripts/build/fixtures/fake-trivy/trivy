@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Fake ``trivy`` CLI for the built-binary Trivy gate (#423).
+
+Release runners do not install Trivy, and the real scanner would need its
+own download. The gate's question is whether a compiled lintro can start a
+scanner at all: through its launcher, inside the held policy directory, as a
+process a timeout kills. This fixture answers it offline. It reports every
+GitHub token shape under the scan target as Trivy's ``github-pat`` rule
+would, in Trivy's JSON report format, and records where and as which process
+it ran.
+
+Environment:
+    LINTRO_FAKE_TRIVY_RECORD: File to write ``<pid> <cwd>`` to.
+    LINTRO_FAKE_TRIVY_HANG: When set, sleep instead of reporting, so the
+        caller's timeout must stop this process.
+"""
+
+import json
+import os
+import re
+import sys
+import time
+
+PATTERN = re.compile(r"ghp_[A-Za-z0-9]{36}")
+
+args = sys.argv[1:]
+if "--version" in args:
+    print("Version: 0.77.0")
+    sys.exit(0)
+if not args or args[0] != "fs":
+    sys.stderr.write(f"fake trivy: unexpected arguments {args}\n")
+    sys.exit(2)
+# lintro ends its options with "--"; the target follows it.
+if "--" not in args or args.index("--") != len(args) - 2:
+    sys.stderr.write(f"fake trivy: target not after '--': {args}\n")
+    sys.exit(2)
+target = args[-1]
+
+record = os.environ.get("LINTRO_FAKE_TRIVY_RECORD")
+if record:
+    with open(record, "w", encoding="utf-8") as handle:
+        handle.write(f"{os.getpid()} {os.getcwd()}\n")
+if os.environ.get("LINTRO_FAKE_TRIVY_HANG"):
+    time.sleep(600)
+    sys.exit(0)
+
+results = []
+for directory, _dirs, files in os.walk(target):
+    for name in sorted(files):
+        path = os.path.join(directory, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            continue
+        findings = [
+            {
+                "RuleID": "github-pat",
+                "Category": "GitHub",
+                "Severity": "CRITICAL",
+                "Title": "GitHub Personal Access Token",
+                "StartLine": number,
+                "EndLine": number,
+                "Match": "<redacted>",
+            }
+            for number, line in enumerate(lines, start=1)
+            if PATTERN.search(line)
+        ]
+        if findings:
+            results.append(
+                {
+                    "Target": os.path.relpath(path, target),
+                    "Class": "secret",
+                    "Secrets": findings,
+                },
+            )
+
+print(
+    json.dumps(
+        {
+            "SchemaVersion": 2,
+            "Trivy": {"Version": "0.77.0"},
+            "ArtifactName": target,
+            "ArtifactType": "filesystem",
+            "Results": results,
+        },
+    ),
+)

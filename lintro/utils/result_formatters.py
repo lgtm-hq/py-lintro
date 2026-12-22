@@ -42,9 +42,23 @@ def _print_suppression_table(
     if not isinstance(suppressions, list) or not suppressions:
         return
 
+    # Rows name the file that suppressed them; osv-scanner rows predate the
+    # key and always come from .osv-scanner.toml.
+    sources = sorted(
+        {
+            str(s.get("source") or ".osv-scanner.toml")
+            for s in suppressions
+            if isinstance(s, dict)
+        },
+    )
+    heading = (
+        "Suppressed Vulnerabilities"
+        if sources == [".osv-scanner.toml"]
+        else "Suppressed Findings"
+    )
     console_output_func(text="")
     console_output_func(
-        text="  🔇 Suppressed Vulnerabilities (via .osv-scanner.toml):",
+        text=f"  🔇 {heading} (via {', '.join(sources)}):",
     )
 
     # Compute column widths
@@ -82,6 +96,8 @@ def _print_suppression_table(
             status_display = f"{_YELLOW}⚠ Expired{_RESET}"
         elif status == "stale":
             status_display = f"{_YELLOW}⚠ Stale{_RESET}"
+        elif status == "not_evaluated":
+            status_display = f"{_DIM}Not evaluated{_RESET}"
         else:
             status_display = f"{_DIM}Active{_RESET}  "
 

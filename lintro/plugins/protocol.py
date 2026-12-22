@@ -246,6 +246,10 @@ class ToolDefinition:
         execution_class: Whether the tool is deterministic (runs under ``chk``
             and ``fmt``) or advisory (an AI finder; runs under
             ``lintro review`` only).
+        default_enabled: Whether a default or ``--tools all`` run selects the
+            tool. Keyword-only. False makes the tool opt-in: it runs only when
+            named with ``--tools``, listed in ``execution.enabled_tools``, or
+            switched on with ``tools.<name>: true`` / ``enabled: true``.
         file_patterns: Glob patterns for files this tool operates on.
         claims: What the tool touches and what it does to it — the declarative
             replacement for ``priority`` (#1735). Every pattern in
@@ -290,6 +294,7 @@ class ToolDefinition:
     in_process: bool | None = field(default=None, kw_only=True)
     tool_type: ToolType = ToolType.LINTER
     execution_class: ExecutionClass = ExecutionClass.DETERMINISTIC
+    default_enabled: bool = field(default=True, kw_only=True)
 
     # File targeting
     file_patterns: list[str] = field(default_factory=list)
