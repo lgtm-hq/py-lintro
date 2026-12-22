@@ -31,10 +31,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 
 - **deps**: update python:3.15-slim docker digest to 614f360 (#3848) (58cd716)
-
-### Fixed
-
-- **deps**: update pillow in tools/ascii_resizer for CVE-2026-137940 (#3850) (e622b85)
+- **deps**: raise the tools/ascii_resizer Pillow floor to 13.0 and temporarily suppress
+  CVE-2026-137940 until 2027-01-22, pending an upstream Pillow release with the fix. Not
+  a security fix: no patched Pillow exists yet, and lintro does not depend on Pillow
+  (#3850) (e622b85)
 
 ## [0.192.0] - 2026-12-21
 
