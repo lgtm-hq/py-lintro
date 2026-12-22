@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -377,65 +378,47 @@ def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
         remove_temp_tsconfig(temp)
 
 
-def test_create_temp_tsconfig_without_files_keeps_base_scope(
-    tmp_path: Path,
-) -> None:
-    """With no file list the temp config inherits the base's own scope.
-
-    It sets no ``include``, ``files`` or ``exclude``, and carries the base's
-    ``references`` with absolute paths, since ``extends`` drops them.
-
-    Args:
-        tmp_path: Pytest temporary directory.
-    """
-    write_tsconfig(
-        tmp_path / "node_modules" / "my-config" / "base.json",
-        {"include": ["src/**/*.ts"]},
-    )
-    base = write_tsconfig(
-        tmp_path / "tsconfig.json",
-        {
-            "extends": "my-config/base",
-            "references": [{"path": "./lib"}, {"prepend": True}],
-        },
-    )
-    temp = create_temp_tsconfig(base, None, tmp_path)
-    try:
-        config = json.loads(temp.read_text(encoding="utf-8"))
-        assert_that(temp.parent).is_equal_to(base.parent.resolve())
-        assert_that(config).does_not_contain_key("include", "files", "exclude")
-        assert_that(config["references"]).is_equal_to(
-            [{"path": str((tmp_path / "lib").resolve())}, {"prepend": True}],
-        )
-        assert_that(config["compilerOptions"]["tsBuildInfoFile"]).is_equal_to(
-            str(temp.with_suffix(".tsbuildinfo")),
-        )
-    finally:
-        remove_temp_tsconfig(temp)
-
-
-def test_create_temp_tsconfig_without_files_must_sit_next_to_base(
+@pytest.mark.parametrize("next_to_base", [True, False], ids=["local", "system-temp"])
+def test_create_temp_tsconfig_expands_config_dir_in_type_roots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    next_to_base: bool,
 ) -> None:
-    """A scope-keeping temp config is not moved to the system temp directory.
+    """``${configDir}`` in ``typeRoots`` becomes the base tsconfig's directory.
 
-    ``${configDir}`` and the default ``include`` would then name another
-    directory, so creation fails instead.
+    It is never kept as a literal path segment under the project directory,
+    wherever the temp config is written.
 
     Args:
         tmp_path: Pytest temporary directory.
         monkeypatch: Pytest monkeypatch fixture.
+        next_to_base: Whether the temp config fits next to the base.
     """
-    base = write_tsconfig(tmp_path / "tsconfig.json", {"extends": "my-config/base"})
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": {"typeRoots": ["${configDir}/types", "./local"]}},
+    )
+    if not next_to_base:
+        real_mkstemp = tempfile.mkstemp
 
-    def read_only(**_kwargs: Any) -> tuple[int, str]:
-        raise OSError("read-only file system")
+        def mkstemp(**kwargs: Any) -> tuple[int, str]:
+            if "dir" in kwargs:
+                raise OSError("read-only file system")
+            return real_mkstemp(**kwargs)
 
-    monkeypatch.setattr("lintro.utils.tsconfig.tempfile.mkstemp", read_only)
+        monkeypatch.setattr("lintro.utils.tsconfig.tempfile.mkstemp", mkstemp)
 
-    with pytest.raises(OSError, match="read-only"):
-        create_temp_tsconfig(base, None, tmp_path)
+    temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        roots = options["typeRoots"]
+        assert_that(roots).contains(
+            str((tmp_path / "types").resolve()),
+            str((tmp_path / "local").resolve()),
+        )
+        assert_that(" ".join(roots)).does_not_contain("${configDir}")
+    finally:
+        remove_temp_tsconfig(temp)
 
 
 @pytest.mark.parametrize(

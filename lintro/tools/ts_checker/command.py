@@ -84,7 +84,7 @@ def _preferred_candidate_tsconfig(
 def _create_temp_tsconfig(
     plugin: TypeScriptCheckerPlugin,
     base_tsconfig: Path,
-    files: list[str] | None,
+    files: list[str],
     cwd: Path,
     *,
     exact_files: bool = False,
@@ -98,8 +98,7 @@ def _create_temp_tsconfig(
     Args:
         plugin: TypeScript-checker plugin instance.
         base_tsconfig: Path to the original tsconfig.json to extend.
-        files: List of file paths to include (relative to cwd), or
-            ``None`` to keep the base's own scope.
+        files: List of file paths to include (relative to cwd).
         cwd: Working directory for resolving paths.
         exact_files: Make *files* the exact root list, replacing any
             inherited ``include`` and ``files``.
@@ -126,6 +125,7 @@ def _build_command(
     project_path: str | Path | None = None,
     options: dict[str, object] | None = None,
     cwd: Path | None = None,
+    build_info_file: Path | None = None,
 ) -> list[str]:
     """Build the checker invocation command.
 
@@ -136,6 +136,10 @@ def _build_command(
         options: Options dict to use for flags. Defaults to plugin.options.
         cwd: Directory the checker will run in, used to resolve a
             project-local install (#1727).
+        build_info_file: Private path the checker writes build info to. It
+            overrides any ``tsBuildInfoFile`` the tsconfig names, and
+            ``--incremental`` keeps tsc from rejecting it when neither
+            ``incremental`` nor ``composite`` is on.
 
     Returns:
         A list of command arguments ready to be executed.
@@ -151,6 +155,15 @@ def _build_command(
     # Project flag (uses tsconfig.json - temp, explicit, or auto-discovered)
     if project_path:
         cmd.extend(["--project", option_path_value(str(project_path))])
+
+    if build_info_file is not None:
+        cmd.extend(
+            [
+                "--incremental",
+                "--tsBuildInfoFile",
+                option_path_value(str(build_info_file)),
+            ],
+        )
 
     # Strict mode override (--strict is off by default)
     if options.get("strict") is True:

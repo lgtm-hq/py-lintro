@@ -174,8 +174,17 @@ def strip_trailing_commas(content: str) -> str:
     return "".join(result)
 
 
+#: TypeScript's template for the directory of the tsconfig being compiled.
+#: It is only expanded at the start of a path.
+_CONFIG_DIR = "${configDir}"
+
+
 def extract_type_roots(base_content: Any, base_dir: Path) -> list[str] | None:
     """Extract and resolve typeRoots from parsed tsconfig content.
+
+    An entry starting with ``${configDir}`` names the base tsconfig's own
+    directory, so the template is replaced by *base_dir* rather than kept as
+    a literal path segment.
 
     Args:
         base_content: Parsed tsconfig content (expected to be a dict).
@@ -199,6 +208,8 @@ def extract_type_roots(base_content: Any, base_dir: Path) -> list[str] | None:
     for r in base_roots:
         if not isinstance(r, str):
             continue
+        if r.startswith(_CONFIG_DIR):
+            r = f"{base_dir}{r[len(_CONFIG_DIR) :]}"
         try:
             resolved.append(str((base_dir / r).resolve()))
         except (ValueError, OSError):

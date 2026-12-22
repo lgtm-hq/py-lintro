@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
+import tempfile
 from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 from pathlib import Path
@@ -117,6 +118,15 @@ def check(
         if os.path.abspath(f) not in kept_files
     )
 
+    if route.kind is _RouteKind.NATIVE and route.tsconfigs:
+        return _check_multi_project(
+            plugin,
+            ctx,
+            cwd_path,
+            list(route.tsconfigs),
+            merged_options,
+            native=True,
+        )
     if route.kind is _RouteKind.NATIVE:
         return _check_single_project(
             plugin,
@@ -175,7 +185,8 @@ class _Route:
 
     Attributes:
         kind: How files map onto tsconfigs.
-        tsconfigs: Discovered configs, deepest-first, for ``MULTI``.
+        tsconfigs: Discovered configs, deepest-first, for ``MULTI``, and for
+            ``NATIVE`` when no tsconfig governs the working directory.
         discovered_tsconfig: Discovered or preferred config for ``SINGLE``.
         explicit_project: The ``project`` option for ``NATIVE``.
     """
@@ -206,13 +217,22 @@ def _plan_route(
     explicit_project_opt = options.get("project")
     explicit_project = str(explicit_project_opt) if explicit_project_opt else None
 
-    # Bypass partitioning when user explicitly controls the config
-    if options.get("use_project_files", False) or explicit_project:
-        return _Route(kind=_RouteKind.NATIVE, explicit_project=explicit_project)
-
     # Compute the discovery root (per-tool: cwd by default, common
     # ancestor of input paths for tsc's multi-package support).
     discovery_root = plugin._compute_discovery_root(cwd_path, paths)
+
+    # Bypass partitioning when user explicitly controls the config
+    if options.get("use_project_files", False) or explicit_project:
+        if explicit_project or plugin._find_tsconfig(cwd_path) is not None:
+            return _Route(kind=_RouteKind.NATIVE, explicit_project=explicit_project)
+        # No tsconfig governs the working directory, so the tsconfigs the
+        # inputs live under select the files, each run as native tsc would.
+        return _Route(
+            kind=_RouteKind.NATIVE,
+            tsconfigs=tuple(
+                discover_tsconfigs(discovery_root, plugin.exclude_patterns),
+            ),
+        )
 
     # Discover tsconfigs for multi-project support. When the discovered
     # configs span several directories the inputs cover multiple packages,
@@ -305,7 +325,9 @@ def _governing_partitions(
         ``(governing tsconfig, files)`` pairs, or ``None`` when a tsconfig
         selects the files natively and the discovered list is not used.
     """
-    if route.kind is _RouteKind.MULTI:
+    if route.kind is _RouteKind.MULTI or (
+        route.kind is _RouteKind.NATIVE and route.tsconfigs
+    ):
         return partition_files(
             ctx.files,
             list(route.tsconfigs),
@@ -398,7 +420,9 @@ def _gate_files(
     """Keep only the files each governing tsconfig would type-check.
 
     Each tsconfig partition is gated on its own compiler options, so one
-    package's settings never widen what a sibling package checks.
+    package's settings never widen what a sibling package checks. On the
+    native route a tsconfig selects its own files, so only the files no
+    tsconfig governs are gated.
 
     Args:
         plugin: TypeScript-checker plugin instance.
@@ -415,6 +439,9 @@ def _gate_files(
         return ctx
     keep: set[str] = set()
     for tsconfig_info, project_files in partitions:
+        if route.kind is _RouteKind.NATIVE and tsconfig_info is not None:
+            keep.update(os.path.abspath(f) for f in project_files)
+            continue
         keep.update(
             os.path.abspath(f)
             for f in plugin._checkable_files(project_files, tsconfig_info)
@@ -544,8 +571,7 @@ def _check_single_project(
     Returns:
         ToolResult with check results.
     """
-    temp_tsconfig: Path | None = None
-    project_path: str | None = None
+    config = _ProjectConfig(None)
 
     try:
         # Resolve explicit_project first so framework detection runs
@@ -578,13 +604,13 @@ def _check_single_project(
             )
 
         if use_project_files or explicit_project:
-            project_path = explicit_project or (
-                str(base_tsconfig) if base_tsconfig else None
+            config = _ProjectConfig(
+                explicit_project or (str(base_tsconfig) if base_tsconfig else None),
             )
             logger.debug(
                 "[{}] Using native tsconfig file selection: {}",
                 plugin._tool_label,
-                project_path,
+                config.project_path,
             )
         elif base_tsconfig:
             # Issue #851: respect tsconfig include/exclude/files scoping.
@@ -600,13 +626,11 @@ def _check_single_project(
                         dropped=dropped,
                         timeout=ctx.timeout,
                     )
-                except _SelectionError as e:
+                    if narrowed is None:
+                        config = _as_is_project(plugin, tsconfig_info)
+                except _ScopedProjectError as e:
                     return e.result(plugin)
                 if narrowed is None:
-                    project_path, temp_tsconfig = _as_is_project(
-                        plugin,
-                        tsconfig_info,
-                    )
                     logger.info(
                         "[{}] Respecting native tsconfig scoping: {}",
                         plugin._tool_label,
@@ -626,21 +650,23 @@ def _check_single_project(
                         exact_files=True,
                         resolved_options=narrowed.compiler_options,
                     )
-                    project_path = str(temp_tsconfig)
+                    config = _ProjectConfig(
+                        str(temp_tsconfig),
+                        temp_tsconfig=temp_tsconfig,
+                    )
             else:
                 temp_tsconfig = plugin._create_temp_tsconfig(
                     base_tsconfig=base_tsconfig,
                     files=ctx.rel_files,
                     cwd=cwd_path,
                 )
-                project_path = str(temp_tsconfig)
+                config = _ProjectConfig(str(temp_tsconfig), temp_tsconfig=temp_tsconfig)
                 logger.debug(
                     "[{}] Using temp tsconfig for file targeting: {}",
                     plugin._tool_label,
-                    project_path,
+                    temp_tsconfig,
                 )
         else:
-            project_path = None
             logger.debug(
                 "[{}] No tsconfig.json found, passing files directly",
                 plugin._tool_label,
@@ -649,12 +675,12 @@ def _check_single_project(
         return _run_and_parse(
             plugin,
             ctx=ctx,
-            project_path=project_path,
+            project_path=config.project_path,
             options=options,
+            build_info_file=config.build_info_file,
         )
     finally:
-        if temp_tsconfig is not None:
-            remove_temp_tsconfig(temp_tsconfig, tool_label=plugin._tool_label)
+        config.cleanup(plugin)
 
 
 def _check_multi_project(
@@ -665,6 +691,7 @@ def _check_multi_project(
     options: dict[str, object],
     *,
     dropped: frozenset[str] = frozenset(),
+    native: bool = False,
 ) -> ToolResult:
     """Run the checker against each discovered sub-project and aggregate.
 
@@ -676,6 +703,8 @@ def _check_multi_project(
         options: Merged runtime options.
         dropped: Resolved paths of discovered files that file gating
             removed, which a scoped tsconfig must not select again.
+        native: Run each tsconfig with its own file selection, as
+            ``use_project_files`` asks.
 
     Returns:
         Aggregated ToolResult across all sub-projects.
@@ -684,7 +713,7 @@ def _check_multi_project(
 
     all_issues: list[Any] = []
     output_sections: list[str] = []
-    temp_files: list[Path] = []
+    configs: list[_ProjectConfig] = []
     any_succeeded = False
     had_subproject_error = False
     any_subproject_timed_out = False
@@ -731,8 +760,9 @@ def _check_multi_project(
                     project_dir,
                     dropped=dropped,
                     timeout=ctx.timeout,
+                    native=native,
                 )
-            except _SelectionError as e:
+            except _ScopedProjectError as e:
                 # The scope cannot be enforced, so this sub-project fails
                 # rather than running a selection that may include opt-outs.
                 had_subproject_error = True
@@ -744,9 +774,8 @@ def _check_multi_project(
                 # sub-project has nothing to check; that is not a failure.
                 any_succeeded = True
                 continue
-            project_path, temp_tsconfig = selection
-            if temp_tsconfig is not None:
-                temp_files.append(temp_tsconfig)
+            configs.append(selection)
+            project_path = selection.project_path
 
             # Build and run
             cmd = plugin._build_command(
@@ -761,6 +790,7 @@ def _check_multi_project(
                 project_path=project_path,
                 options=options,
                 cwd=Path(project_dir),
+                build_info_file=selection.build_info_file,
             )
 
             try:
@@ -812,8 +842,8 @@ def _check_multi_project(
             issues=all_issues,
         )
     finally:
-        for temp in temp_files:
-            remove_temp_tsconfig(temp, tool_label=plugin._tool_label)
+        for config in configs:
+            config.cleanup(plugin)
 
 
 def _sub_project_config(
@@ -824,7 +854,8 @@ def _sub_project_config(
     *,
     dropped: frozenset[str],
     timeout: int | float | None,
-) -> tuple[str | None, Path | None] | None:
+    native: bool = False,
+) -> _ProjectConfig | None:
     """Choose the ``--project`` config for one sub-project.
 
     Args:
@@ -834,16 +865,20 @@ def _sub_project_config(
         project_dir: Directory the checker runs in.
         dropped: Resolved paths of discovered files that gating removed.
         timeout: Timeout for a ``--showConfig`` call.
+        native: Run the tsconfig with its own file selection, as
+            ``use_project_files`` asks.
 
     Returns:
-        ``(project path, temp tsconfig to delete)``; the project path is
-        ``None`` when files are passed directly. ``None`` when the scoped
-        tsconfig selects nothing but dropped files and must not run.
-        :class:`_SelectionError` from :func:`_narrow_scoped_project`
-        propagates to the caller.
+        The project config; its project path is ``None`` when files are
+        passed directly. ``None`` when the scoped tsconfig selects nothing
+        but dropped files and must not run.
+        :class:`_ScopedProjectError` from :func:`_narrow_scoped_project` or
+        :func:`_as_is_project` propagates to the caller.
     """
     if tsconfig_info is None:
-        return None, None
+        return _ProjectConfig(None)
+    if native:
+        return _ProjectConfig(str(tsconfig_info.path))
     scoped = has_explicit_scoping(tsconfig_info)
     resolved_options: dict[str, Any] | None = None
     if scoped:
@@ -868,45 +903,129 @@ def _sub_project_config(
         exact_files=scoped,
         resolved_options=resolved_options,
     )
-    return str(temp_tsconfig), temp_tsconfig
+    return _ProjectConfig(str(temp_tsconfig), temp_tsconfig=temp_tsconfig)
+
+
+@dataclass(frozen=True)
+class _ProjectConfig:
+    """How the checker runs one project.
+
+    Attributes:
+        project_path: ``--project`` path, or ``None`` to pass files directly.
+        temp_tsconfig: Temporary tsconfig to delete after the run.
+        build_info_file: Private build-info path passed on the command line,
+            to delete with its directory after the run.
+    """
+
+    project_path: str | None
+    temp_tsconfig: Path | None = None
+    build_info_file: Path | None = None
+
+    def cleanup(self, plugin: TypeScriptCheckerPlugin) -> None:
+        """Delete the temporary files this run created.
+
+        Args:
+            plugin: TypeScript-checker plugin instance.
+        """
+        if self.temp_tsconfig is not None:
+            remove_temp_tsconfig(self.temp_tsconfig, tool_label=plugin._tool_label)
+        if self.build_info_file is not None:
+            _remove_private_build_info(plugin, self.build_info_file)
 
 
 def _as_is_project(
     plugin: TypeScriptCheckerPlugin,
     tsconfig_info: TsconfigInfo,
-) -> tuple[str, Path | None]:
+) -> _ProjectConfig:
     """Return the config that runs a scoped tsconfig with its own selection.
 
-    When an ``extends`` target may turn on build info lintro cannot see,
-    the run goes through a temp tsconfig that keeps the tsconfig's scope
-    and points build info at a private file, so the user's cache is never
-    written. Without that risk, or when no temp file fits next to the
-    tsconfig, the tsconfig itself runs.
+    The tsconfig itself runs, so its scope, ``${configDir}`` and
+    ``typeRoots`` mean exactly what they mean to tsc. When it may write
+    build info, the command line points that at a private file outside the
+    project, so the user's cache is never written and nothing is added to
+    the project directory, even when it is read-only.
 
     Args:
         plugin: TypeScript-checker plugin instance.
         tsconfig_info: Effective scoped tsconfig.
 
     Returns:
-        ``(project path, temp tsconfig to delete or None)``.
+        The project config to run.
     """
-    if not may_hide_build_info(tsconfig_info):
-        return str(tsconfig_info.path), None
+    project_path = str(tsconfig_info.path)
+    if not _may_write_build_info(tsconfig_info):
+        return _ProjectConfig(project_path)
+    return _ProjectConfig(
+        project_path,
+        build_info_file=_private_build_info(plugin, tsconfig_info.path),
+    )
+
+
+def _may_write_build_info(tsconfig_info: TsconfigInfo) -> bool:
+    """Return whether tsc may write build info for a tsconfig.
+
+    Args:
+        tsconfig_info: Effective tsconfig.
+
+    Returns:
+        ``True`` when ``incremental`` or ``composite`` is on, or when an
+        ``extends`` target lintro cannot trust may turn either on.
+    """
+    options = tsconfig_info.compiler_options
+    return (
+        may_hide_build_info(tsconfig_info)
+        or options.get("incremental") is True
+        or options.get("composite") is True
+    )
+
+
+def _private_build_info(plugin: TypeScriptCheckerPlugin, tsconfig_path: Path) -> Path:
+    """Return a build-info path in a new private temporary directory.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        tsconfig_path: tsconfig the build info belongs to, for the message.
+
+    Returns:
+        A path tsc may write, inside a directory only this run uses.
+
+    Raises:
+        _ScopedProjectError: When no temporary directory can be made, since
+            running without one would write the user's build-info cache.
+    """
     try:
-        temp_tsconfig = plugin._create_temp_tsconfig(
-            tsconfig_info.path,
-            None,
-            tsconfig_info.project_dir,
-        )
+        build_dir = tempfile.mkdtemp(prefix=plugin._temp_config_prefix.lstrip("."))
     except OSError as e:
-        logger.debug(
-            "[{}] No temp tsconfig next to {}: {}",
+        message = (
+            f"{plugin._tool_label} could not create a private build-info file "
+            f"for {tsconfig_path} ({e}). That project was not checked: running "
+            "it would write the build-info cache its tsconfig names."
+        )
+        logger.warning("[{}] {}", plugin._tool_label, message)
+        raise _ScopedProjectError(message) from e
+    return Path(build_dir) / "lintro.tsbuildinfo"
+
+
+def _remove_private_build_info(
+    plugin: TypeScriptCheckerPlugin,
+    build_info_file: Path,
+) -> None:
+    """Delete a private build-info file and the directory made for it.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        build_info_file: Path from :func:`_private_build_info`.
+    """
+    try:
+        build_info_file.unlink(missing_ok=True)
+        build_info_file.parent.rmdir()
+    except OSError as e:
+        logger.warning(
+            "[{}] Failed to clean up temp build info {}: {}",
             plugin._tool_label,
-            tsconfig_info.path,
+            build_info_file,
             e,
         )
-        return str(tsconfig_info.path), None
-    return str(temp_tsconfig), temp_tsconfig
 
 
 @dataclass(frozen=True)
@@ -924,12 +1043,14 @@ class _Selection:
     compiler_options: dict[str, Any] | None
 
 
-class _SelectionError(Exception):
-    """tsc could not list the files a scoped tsconfig selects.
+class _ScopedProjectError(Exception):
+    """A scoped tsconfig cannot run without checking or writing too much.
 
-    Raised when narrowing is needed to keep out files whose own tsconfig
-    disables checking. Running the tsconfig un-narrowed would check them,
-    so the project fails instead.
+    Raised when tsc cannot list the files a scoped tsconfig selects although
+    narrowing is needed to keep out files whose own tsconfig disables
+    checking, or when no private build-info file can be made for it. Running
+    the tsconfig anyway would check those files or write the user's
+    build-info cache, so the project fails instead.
 
     Attributes:
         message: Explanation shown as the tool output.
@@ -997,7 +1118,7 @@ def _narrow_scoped_project(
         The files the tsconfig should check (none when it selects nothing
         else) with tsc's resolved options, or ``None`` when its native
         selection can run as-is.
-        :class:`_SelectionError` from :func:`_native_project_files`
+        :class:`_ScopedProjectError` from :func:`_native_project_files`
         propagates when narrowing may be needed but tsc could not list the
         selected files.
     """
@@ -1102,7 +1223,7 @@ def _native_project_files(
         The selected files as absolute paths, with the resolved options.
 
     Raises:
-        _SelectionError: When tsc fails, times out, or prints no file list.
+        _ScopedProjectError: When tsc fails, times out, or prints no file list.
     """
     project_dir = tsconfig_path.parent
     cmd = [
@@ -1151,7 +1272,7 @@ def _native_project_files(
         "cannot be left out."
     )
     logger.warning("[{}] {}", plugin._tool_label, message)
-    raise _SelectionError(message, timed_out=timed_out)
+    raise _ScopedProjectError(message, timed_out=timed_out)
 
 
 def _is_rootless_solution(config: dict[str, Any]) -> bool:
@@ -1183,6 +1304,8 @@ def _run_and_parse(
     ctx: PreparedExecution,
     project_path: str | None,
     options: dict[str, object],
+    *,
+    build_info_file: Path | None = None,
 ) -> ToolResult:
     """Build the checker command, run it, and parse the output.
 
@@ -1191,6 +1314,7 @@ def _run_and_parse(
         ctx: Prepared execution context.
         project_path: ``--project`` path or ``None``.
         options: Merged runtime options.
+        build_info_file: Private build-info path for the command line.
 
     Returns:
         ToolResult with parsed issues.
@@ -1200,6 +1324,7 @@ def _run_and_parse(
         project_path=project_path,
         options=options,
         cwd=Path(ctx.cwd),
+        build_info_file=build_info_file,
     )
     logger.debug(
         "[{}] Running with cwd={} and cmd={}",

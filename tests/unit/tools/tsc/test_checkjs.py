@@ -3,7 +3,7 @@
 Real tsc coverage of the gating lives in
 ``tests/integration/tools/tsc/test_checkjs.py``. These tests cover gating
 decided again once ``--auto-install`` has made an npm ``extends`` parent
-resolvable, and the fallbacks of the scoped-tsconfig narrowing.
+resolvable, and the fallbacks of the scoped-tsconfig narrowing and of its private build info.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.ts_checker.execution import (
+    _as_is_project,
     _narrow_scoped_project,
-    _SelectionError,
+    _ScopedProjectError,
 )
 from lintro.tools.tsc.definition import TscPlugin
 from lintro.utils.tsconfig_info import TsconfigInfo
@@ -214,7 +215,7 @@ def test_narrowing_fails_closed_when_tsc_cannot_list_files(
             "_run_subprocess_result",
             return_value=show_config,
         ),
-        pytest.raises(_SelectionError) as raised,
+        pytest.raises(_ScopedProjectError) as raised,
     ):
         _narrow_scoped_project(
             tsc_plugin,
@@ -246,7 +247,7 @@ def test_narrowing_reports_a_show_config_timeout(
             "_run_subprocess_result",
             side_effect=subprocess.TimeoutExpired(cmd=["tsc"], timeout=5),
         ),
-        pytest.raises(_SelectionError) as raised,
+        pytest.raises(_ScopedProjectError) as raised,
     ):
         _narrow_scoped_project(
             tsc_plugin,
@@ -484,7 +485,7 @@ def test_malformed_rootless_solution_listing_fails_closed(
             "_run_subprocess_result",
             return_value=_show_config(0, json.dumps(listing)),
         ),
-        pytest.raises(_SelectionError) as raised,
+        pytest.raises(_ScopedProjectError) as raised,
     ):
         _narrow_scoped_project(
             tsc_plugin,
@@ -494,3 +495,69 @@ def test_malformed_rootless_solution_listing_fails_closed(
         )
 
     assert_that(raised.value.message).contains("--showConfig")
+
+
+@pytest.mark.parametrize(
+    ("compiler_options", "writes"),
+    [({}, False), ({"incremental": True}, True), ({"composite": True}, True)],
+    ids=["no-build-info", "incremental", "composite"],
+)
+def test_as_is_project_isolates_build_info_outside_the_project(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+    compiler_options: dict[str, Any],
+    writes: bool,
+) -> None:
+    """A scoped tsconfig runs itself, with build info kept out of the project.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+        compiler_options: Effective options of the scoped tsconfig.
+        writes: Whether tsc would write build info for it.
+    """
+    info = _scoped_info(tmp_path, compiler_options)
+
+    config = _as_is_project(tsc_plugin, info)
+    try:
+        assert_that(config.project_path).is_equal_to(str(info.path))
+        assert_that(config.temp_tsconfig).is_none()
+        if writes:
+            assert config.build_info_file is not None
+            assert_that(config.build_info_file.parent.is_dir()).is_true()
+            assert_that(
+                config.build_info_file.is_relative_to(tmp_path),
+            ).is_false()
+        else:
+            assert_that(config.build_info_file).is_none()
+    finally:
+        config.cleanup(tsc_plugin)
+
+    if config.build_info_file is not None:
+        assert_that(config.build_info_file.parent.exists()).is_false()
+    assert_that(list(tmp_path.iterdir())).is_empty()
+
+
+def test_as_is_project_fails_when_build_info_cannot_be_isolated(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """Without a private build-info file the project fails, not the cache.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"incremental": True})
+
+    with (
+        patch(
+            "lintro.tools.ts_checker.execution.tempfile.mkdtemp",
+            side_effect=OSError("no space left"),
+        ),
+        pytest.raises(_ScopedProjectError) as raised,
+    ):
+        _as_is_project(tsc_plugin, info)
+
+    assert_that(raised.value.message).contains("build-info", "not checked")
+    assert_that(raised.value.timed_out).is_false()

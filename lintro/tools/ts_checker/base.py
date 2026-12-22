@@ -147,7 +147,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
     def _create_temp_tsconfig(
         self,
         base_tsconfig: Path,
-        files: list[str] | None,
+        files: list[str],
         cwd: Path,
         *,
         exact_files: bool = False,
@@ -160,8 +160,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
 
         Args:
             base_tsconfig: Path to the original tsconfig.json to extend.
-            files: List of file paths to include (relative to cwd), or
-                ``None`` to keep the base's own scope.
+            files: List of file paths to include (relative to cwd).
             cwd: Working directory for resolving paths.
             exact_files: Make *files* the exact root list, replacing any
                 inherited ``include`` and ``files``.
@@ -186,6 +185,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
         project_path: str | Path | None = None,
         options: dict[str, object] | None = None,
         cwd: Path | None = None,
+        build_info_file: Path | None = None,
     ) -> list[str]:
         """Build the checker invocation command.
 
@@ -195,6 +195,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             options: Options dict to use for flags. Defaults to self.options.
             cwd: Directory the checker will run in, used to resolve a
                 project-local install (#1727).
+            build_info_file: Private path the checker writes build info to,
+                in place of any ``tsBuildInfoFile`` the tsconfig names.
 
         Returns:
             A list of command arguments ready to be executed.
@@ -205,6 +207,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             project_path=project_path,
             options=options,
             cwd=cwd,
+            build_info_file=build_info_file,
         )
 
     def doc_url(self, code: str) -> str | None:

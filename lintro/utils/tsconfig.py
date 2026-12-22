@@ -756,7 +756,7 @@ def may_hide_build_info(info: TsconfigInfo) -> bool:
 
 def create_temp_tsconfig(
     base_tsconfig: Path,
-    files: list[str] | None,
+    files: list[str],
     cwd: Path,
     *,
     prefix: str = ".lintro-tsc-",
@@ -782,16 +782,9 @@ def create_temp_tsconfig(
     resolver, and when that cannot follow the chain it also sets
     ``incremental``, because tsc rejects ``tsBuildInfoFile`` without it.
 
-    With *files* ``None`` the temp config keeps the base's own scope: it
-    sets no ``include``, ``files`` or ``exclude``, and copies the base's
-    ``references``, which ``extends`` does not inherit. It must then sit
-    next to the base, so ``${configDir}`` and the default ``include`` mean
-    the same directory.
-
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
-        files: File paths to include (relative to *cwd*), or ``None`` to
-            keep the base's own scope.
+        files: File paths to include (relative to *cwd*).
         cwd: Working directory for resolving paths.
         prefix: Filename prefix for the temp file.
         tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
@@ -805,14 +798,13 @@ def create_temp_tsconfig(
         Path to the temporary tsconfig.json file.
 
     Raises:
-        OSError: If the temporary file cannot be created or written, or
-            cannot sit next to the base when *files* is ``None``.
+        OSError: If the temporary file cannot be created or written.
     """
     abs_base = base_tsconfig.resolve()
 
     # Convert relative file paths to absolute paths since the temp tsconfig
     # may be in a different directory than cwd
-    abs_files = [str((cwd / f).resolve()) for f in files or []]
+    abs_files = [str((cwd / f).resolve()) for f in files]
 
     compiler_options: dict[str, Any] = {
         # Ensure noEmit is set (type checking only)
@@ -839,11 +831,7 @@ def create_temp_tsconfig(
         compiler_options["typeRoots"] = resolved_roots
 
     temp_config: dict[str, Any] = {"extends": str(abs_base)}
-    if files is None:
-        references = _absolute_references(abs_base)
-        if references is not None:
-            temp_config["references"] = references
-    elif exact_files:
+    if exact_files:
         temp_config["files"] = abs_files
         temp_config["include"] = []
         temp_config["exclude"] = []
@@ -864,8 +852,6 @@ def create_temp_tsconfig(
             dir=abs_base.parent,
         )
     except OSError:
-        if files is None:
-            raise
         fd, temp_path = tempfile.mkstemp(
             suffix=".json",
             prefix=prefix.lstrip("."),
@@ -909,32 +895,9 @@ def create_temp_tsconfig(
         tool_label,
         temp_path,
         abs_base,
-        "its own" if files is None else len(files),
+        len(files),
     )
     return Path(temp_path)
-
-
-def _absolute_references(base_tsconfig: Path) -> list[Any] | None:
-    """Return a tsconfig's ``references`` with absolute paths.
-
-    Args:
-        base_tsconfig: Resolved path of the tsconfig.
-
-    Returns:
-        Its ``references`` list with each string ``path`` made absolute, or
-        ``None`` when it has none or cannot be read.
-    """
-    references = parse_tsconfig(base_tsconfig).raw_config.get("references")
-    if not isinstance(references, list):
-        return None
-    return [
-        (
-            {**ref, "path": str((base_tsconfig.parent / ref["path"]).resolve())}
-            if isinstance(ref, dict) and isinstance(ref.get("path"), str)
-            else ref
-        )
-        for ref in references
-    ]
 
 
 def _writes_build_info(
