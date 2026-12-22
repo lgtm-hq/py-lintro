@@ -40,9 +40,11 @@ analysis compares Lintro's wrapper with the native CLI.
 - ⚠️ Runs Trivy in the nearest directory at or above the scan root that holds
   `trivy.yaml`, `.trivy.yaml` or `.trivyignore`; `.trivy.yaml` (not a Trivy default) is
   passed with `--config`
-- ⚠️ Scans each requested directory separately, never their common parent; refuses an
-  input that leads outside the project through a symlink, a dangling symlink, or a
-  missing path
+- ⚠️ Scans each requested directory separately, never their common parent; refuses the
+  whole run when an input has a symlink component (inside or outside the project, even
+  one a later `..` cancels) or does not exist. Pass the real path instead. Only the
+  invocation directory as typed and root-owned `/tmp`, `/var` and `/etc` links are
+  resolved first
 - ⚠️ Bypasses lintro's file discovery; `.lintro-ignore` and `--exclude` filter the
   reported targets afterwards. Use `scan.skip-dirs` to keep Trivy out of a directory
 - ⚠️ Default timeout 300 seconds (a first run downloads the database)

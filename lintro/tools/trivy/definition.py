@@ -99,7 +99,7 @@ class _RootScan:
 
     Attributes:
         root: The planned root.
-        issues: Findings kept, reported under the user's spelling.
+        issues: Findings kept, reported under the scanned directory.
         suppressed: Suppressed findings, targets as reported.
         entries: Entries of the root's ignore file, read after the root
             passed its pre-scan check; None when not read.
@@ -186,8 +186,8 @@ class TrivyPlugin(BaseToolPlugin):
 
         ``trivy.yaml`` and ``.trivyignore`` are read by Trivy from its working
         directory. Only ``.trivy.yaml``, which Trivy does not look for, is
-        passed with ``--config``. The target is the root's real directory,
-        never the spelling the user gave.
+        passed with ``--config``. The target is the root's directory, which
+        holds no symlink.
 
         Args:
             root: The planned root.
@@ -225,9 +225,6 @@ class TrivyPlugin(BaseToolPlugin):
     ) -> bool:
         """Return whether lintro's exclusion set covers a reported target.
 
-        The target is matched both under the real directory and under the
-        user's spelling of it.
-
         Args:
             target: Target as Trivy reported it, relative to the scan root.
             root: The planned root.
@@ -239,13 +236,10 @@ class TrivyPlugin(BaseToolPlugin):
         patterns = [p.strip() for p in self.exclude_patterns if p and p.strip()]
         if not patterns or not target:
             return False
-        return any(
-            should_exclude_path(
-                path=os.path.join(base, target),
-                exclude_patterns=patterns,
-                anchors=anchors,
-            )
-            for base in dict.fromkeys((root.shown, str(root.real)))
+        return should_exclude_path(
+            path=os.path.join(root.real, target),
+            exclude_patterns=patterns,
+            anchors=anchors,
         )
 
     def doc_url(self, code: str) -> str | None:
@@ -352,7 +346,7 @@ class TrivyPlugin(BaseToolPlugin):
                 parse_failures_count=0,
             )
         reason = " ".join(
-            f"Scan of {display_path(scan.root.shown, '')}: {scan.failure}"
+            f"Scan of {display_path(scan.root.real, '')}: {scan.failure}"
             for scan in failed
         )
         if len(scans) > 1:
@@ -443,11 +437,11 @@ class TrivyPlugin(BaseToolPlugin):
             for issue in report.issues:
                 if self._excluded(issue.target, root=root, anchors=anchors):
                     continue
-                issue.file = display_path(root.shown, issue.target)
+                issue.file = display_path(root.real, issue.target)
                 issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
                 scan.issues.append(issue)
             scan.suppressed = [
-                replace(s, target=display_path(root.shown, s.target))
+                replace(s, target=display_path(root.real, s.target))
                 for s in report.suppressed
                 if not self._excluded(s.target, root=root, anchors=anchors)
             ]

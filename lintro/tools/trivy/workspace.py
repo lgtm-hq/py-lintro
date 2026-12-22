@@ -7,16 +7,17 @@ those files, so a scan of a subdirectory still sees the project's policy.
 The upward search stops at the project root, so a policy file in a far
 ancestor such as ``/tmp`` or ``/`` is never picked up.
 
-lintro also chooses the scan roots. An input written through the project
-that leads outside it through a symlink is refused rather than followed, and
-several inputs are scanned one directory each, never widened to a common
-ancestor.
+lintro also chooses the scan roots, under one rule: a Trivy scan input may
+not contain a symlink component. Inputs are taken relative to the real
+invocation directory and every component the input names is checked without
+following links, so the path the user typed is the path Trivy scans, and
+findings are reported under it. Several inputs are scanned one directory
+each, never widened to a common ancestor.
 
 The planned roots are the only source of what lintro itself reads: each one
 fixes its ignore file by real path and device/inode, inside the project (or
 inside a root named directly outside it). :func:`read_policy_text` reads that
-file only if it is still the same file, and :func:`display_path` is the one
-mapping from a reported target back to the path the user gave.
+file only if it is still the same file.
 """
 
 from __future__ import annotations
@@ -85,28 +86,114 @@ class ScanScopeError(ValueError):
     """An input would take Trivy's scan somewhere lintro refuses to go."""
 
 
-def _reaches_project(logical: str, *, project: str) -> bool:
-    """Return whether any ancestor of an input resolves inside the project.
+#: The only symlinks an absolute input may pass through: these entries
+#: directly under ``/``, and only when root owns the link. They are resolved
+#: once per run (macOS links them to ``/private/...``). Any other symlink in
+#: an input is refused.
+_SYSTEM_LINKS: tuple[str, ...] = ("/tmp", "/var", "/etc")  # nosec B108
 
-    Args:
-        logical: Absolute input path, symlinks not resolved.
-        project: Real project directory.
+
+def _system_links() -> dict[str, str]:
+    """Return the root-owned system links present here and their targets.
 
     Returns:
-        True when the input is written through the project, for example as
-        ``<checkout alias>/out`` or ``<project>/link``.
+        Each entry of :data:`_SYSTEM_LINKS` that is a root-owned symlink,
+        mapped to its real path.
     """
-    current = os.path.dirname(logical)
-    while True:
-        if _is_within(os.path.realpath(current), project):
-            return True
-        parent = os.path.dirname(current)
-        if parent == current:
-            return False
-        current = parent
+    links: dict[str, str] = {}
+    for link in _SYSTEM_LINKS:
+        try:
+            info = os.lstat(link)
+        except OSError:
+            continue
+        if stat.S_ISLNK(info.st_mode) and info.st_uid == 0:
+            links[link] = os.path.realpath(link)
+    return links
 
 
-def _outermost(dirs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _rebase(path: str, old: str, new: str) -> str:
+    """Return ``path`` with a leading directory ``old`` replaced by ``new``.
+
+    Args:
+        path: Absolute path, as written.
+        old: Directory prefix to replace.
+        new: Its replacement.
+
+    Returns:
+        The rewritten path, or ``path`` when it does not start with ``old``.
+    """
+    if old == new:
+        return path
+    if path == old:
+        return new
+    prefix = old.rstrip(os.sep) + os.sep
+    return new + os.sep + path[len(prefix) :] if path.startswith(prefix) else path
+
+
+def _rebase_all(path: str, prefixes: dict[str, str]) -> str:
+    """Return ``path`` with each matching leading directory rewritten.
+
+    Args:
+        path: Absolute path, as written.
+        prefixes: Leading directories and their replacements.
+
+    Returns:
+        The rewritten path.
+    """
+    for old, new in prefixes.items():
+        path = _rebase(path, old, new)
+    return path
+
+
+def _real_input(raw: str, *, base: str, prefixes: dict[str, str]) -> str:
+    """Return the path an input names, refusing any symlink component.
+
+    The input is walked one component at a time from ``base`` (or from
+    ``/`` when absolute): ``.`` is skipped, ``..`` steps to the lexical
+    parent, and every other component is checked with ``lstat``. Since no
+    checked component is a link, the lexical parent is also the real one,
+    and the result is a real path. A ``..`` that cancels a link, as in
+    ``out/..``, still names that link and is refused.
+
+    Args:
+        raw: The input as given.
+        base: Real invocation directory.
+        prefixes: Leading directories rewritten before the walk: the
+            system links, and the invocation directory as written.
+
+    Returns:
+        The real absolute path of the input.
+
+    Raises:
+        ScanScopeError: A component is a symlink, or does not exist.
+    """
+    written = _rebase_all(raw, prefixes) if os.path.isabs(raw) else raw
+    current = os.sep if os.path.isabs(written) else base
+    for part in written.split(os.sep):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(current)
+            continue
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(current)
+        except OSError as exc:
+            raise ScanScopeError(
+                f"Trivy input {raw} does not exist ({current}: {exc.strerror}); "
+                "nothing was scanned.",
+            ) from exc
+        if stat.S_ISLNK(info.st_mode):
+            raise ScanScopeError(
+                f"Trivy input {raw} goes through the symlink {current} "
+                f"(-> {os.path.realpath(current)}); nothing was scanned. "
+                "lintro scans only paths without symlinks: pass the real path "
+                "instead.",
+            )
+    return current
+
+
+def _outermost(dirs: list[str]) -> list[str]:
     """Return the directories not already inside another one of them.
 
     Sorting by path components puts every directory right after its
@@ -114,21 +201,17 @@ def _outermost(dirs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     That keeps the filter near-linear for thousands of inputs.
 
     Args:
-        dirs: Pairs of a real directory and how the user spelled it.
+        dirs: Real directories, possibly repeated.
 
     Returns:
-        The outermost pairs, sorted by real path, so no file is scanned
-        twice. A directory given twice keeps its first spelling.
+        The outermost directories, sorted, so no file is scanned twice.
     """
-    spelling: dict[str, str] = {}
-    for real, shown in dirs:
-        spelling.setdefault(real, shown)
     kept: list[str] = []
-    for directory in sorted(spelling, key=lambda d: Path(d).parts):
+    for directory in sorted(set(dirs), key=lambda d: Path(d).parts):
         if kept and _is_within(directory, kept[-1]):
             continue
         kept.append(directory)
-    return [(d, spelling[d]) for d in sorted(kept)]
+    return sorted(kept)
 
 
 def _identity(path: Path) -> tuple[int, int]:
@@ -298,22 +381,20 @@ def plan_policy_file(
     return PolicyFile(path=path, real=real, identity=identity)
 
 
-def display_path(shown: str, target: str) -> str:
-    """Return a reported target under the directory the user gave.
+def display_path(root: Path, target: str) -> str:
+    """Return a reported target as a path the user can open.
 
-    This is the one mapping from where Trivy found something back to the
-    user's spelling. Every output format shows the path it returns; none of
-    them resolves it again.
+    The scan root holds no symlink, so it is also the path the user gave.
 
     Args:
-        shown: Absolute directory as the user wrote it.
+        root: Real directory Trivy scanned.
         target: Target relative to the scan root.
 
     Returns:
         The path relative to the current directory, or the absolute one
         outside it.
     """
-    absolute = os.path.normpath(os.path.join(shown, target))
+    absolute = os.path.normpath(os.path.join(root, target))
     cwd = os.getcwd()
     try:
         if os.path.commonpath([absolute, cwd]) == cwd:
@@ -328,9 +409,8 @@ class ScanRoot:
     """One directory Trivy scans, fixed when the inputs were checked.
 
     Attributes:
-        real: Real directory passed to ``trivy fs``.
-        shown: Absolute directory as the user wrote it; findings are reported
-            under it.
+        real: Real directory passed to ``trivy fs``; the input named it
+            without any symlink, so findings are reported under it.
         identity: Device and inode of ``real``.
         run_dir: Real directory Trivy runs in, where its policy lives.
         run_dir_identity: Device and inode of ``run_dir``.
@@ -340,7 +420,6 @@ class ScanRoot:
     """
 
     real: Path
-    shown: str
     identity: tuple[int, int]
     run_dir: Path
     run_dir_identity: tuple[int, int]
@@ -375,75 +454,68 @@ def scan_root_changed(root: ScanRoot) -> str | None:
     return None
 
 
+def _invocation_dirs(cwd: str | None) -> tuple[str, str]:
+    """Return the invocation directory as written and as its real path.
+
+    Args:
+        cwd: Invocation directory, or None for the current one.
+
+    Returns:
+        ``(written, real)``. Without ``cwd`` the written form is ``$PWD``
+        when it names the current directory, so ``"$PWD/src"`` works in a
+        checkout reached through a symlink.
+    """
+    if cwd is not None:
+        return os.path.normpath(os.path.abspath(cwd)), os.path.realpath(cwd)
+    real = os.path.realpath(os.getcwd())
+    logical = os.environ.get("PWD", "")
+    if os.path.isabs(logical) and os.path.realpath(logical) == real:
+        return os.path.normpath(logical), real
+    return real, real
+
+
 def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoot]:
     """Return the directories ``trivy fs`` scans for the given inputs.
 
-    Every comparison is between real paths: the project root is the real
-    project of ``cwd`` (so a checkout reached through a symlink, or macOS's
-    ``/var`` -> ``/private/var``, is the same project), and each input is
-    judged by where it really leads.
+    The invocation directory is resolved once to its real path (so a
+    checkout reached through a symlink, or macOS's ``/var`` ->
+    ``/private/var``, still works), and relative inputs start there. An
+    absolute input that starts with the invocation directory as written, or
+    with a root-owned ``/tmp``, ``/var`` or ``/etc`` link, has that prefix
+    replaced by its real path. After that, no component of any input may be
+    a symlink, inside the project or outside it: such an input, or a missing
+    one, refuses the whole run before Trivy starts. The typed path is
+    therefore the scanned path. A real directory named outside the project
+    is scanned as given.
 
-    An input that really lies inside the project is scanned at its real
-    directory (a file's directory, since Trivy scans directories). An input
-    written through the project that leads outside it, through a symlink at
-    any level, is refused. So is a dangling symlink or a missing path. An
-    input that does not go through the project at all is the user's explicit
-    choice and is scanned as is.
-
-    Inputs are never widened to a common ancestor: each distinct directory
-    is scanned on its own, and one that lies inside another is dropped.
+    A file input is scanned through its directory. Inputs are never widened
+    to a common ancestor: each distinct directory is scanned on its own, and
+    one that lies inside another is dropped.
 
     Args:
         paths: Input file or directory paths (non-empty).
         cwd: Invocation directory. Defaults to the current directory.
 
     Returns:
-        The planned roots, outermost only, sorted by real path.
+        The planned roots, outermost only, sorted by path.
 
     Raises:
-        ScanScopeError: An input is missing, a dangling symlink, or leads
-            outside the project through a symlink.
+        ScanScopeError: An input is missing or has a symlink component.
     """
-    start = os.path.abspath(cwd if cwd is not None else os.getcwd())
-    start_real = os.path.realpath(start)
-    root = _project_root(Path(start_real))
-    project = str(root) if root is not None else start_real
+    written_cwd, base = _invocation_dirs(cwd)
+    system = _system_links()
+    prefixes = {**system, _rebase_all(written_cwd, system): base}
+    root = _project_root(Path(base))
+    project = str(root) if root is not None else base
 
-    dirs: list[tuple[str, str]] = []
+    dirs: list[str] = []
     for raw in paths:
-        # The filesystem follows a symlink before ``..``, so ``link/..`` is
-        # the link target's parent. Check and resolve the path as written;
-        # ``logical`` is only the lexical spelling used for display.
-        written = os.path.join(start, raw)
-        logical = os.path.abspath(written)
-        if not os.path.exists(written):
-            kind = (
-                "is a dangling symlink"
-                if os.path.lexists(written)
-                else "does not exist"
-            )
-            raise ScanScopeError(f"Trivy input {raw} {kind}; nothing was scanned.")
-        real = os.path.realpath(written)
-        is_dir = os.path.isdir(real)
-        real_dir = real if is_dir else os.path.dirname(real)
-        if not _is_within(real, project) and _reaches_project(
-            logical,
-            project=project,
-        ):
-            raise ScanScopeError(
-                f"Trivy input {raw} leads outside the project ({project}) "
-                f"through a symlink, to {real}; nothing was scanned. Name the "
-                "target directly to scan it on purpose.",
-            )
-        shown = logical if is_dir else os.path.dirname(logical)
-        if os.path.realpath(shown) != real_dir:
-            # A symlinked file: its findings belong to the real directory.
-            shown = real_dir
-        dirs.append((real_dir, shown))
+        real = _real_input(raw, base=base, prefixes=prefixes)
+        dirs.append(real if os.path.isdir(real) else os.path.dirname(real))
 
     planned: list[ScanRoot] = []
-    for real_dir, shown in _outermost(dirs):
-        real_path = Path(real_dir)
+    for directory in _outermost(dirs):
+        real_path = Path(directory)
         run_dir = find_run_dir(real_path)
         config = find_config(run_dir)
         try:
@@ -451,13 +523,12 @@ def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoo
             run_dir_identity = _identity(run_dir)
         except OSError as exc:
             raise ScanScopeError(
-                f"Trivy input {shown} vanished while it was checked ({exc}); "
+                f"Trivy input {directory} vanished while it was checked ({exc}); "
                 "nothing was scanned.",
             ) from exc
         planned.append(
             ScanRoot(
                 real=real_path,
-                shown=shown,
                 identity=identity,
                 run_dir=run_dir,
                 run_dir_identity=run_dir_identity,

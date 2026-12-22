@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -18,8 +17,6 @@ class TrivyIssue(BaseIssue):
     Attributes:
         DISPLAY_FIELD_MAP: Mapping of display field names to attribute names.
         DEFAULT_SEVERITY: Fallback severity (ERROR for security findings).
-        DISPLAY_PATH_FINAL: True; the plugin already mapped ``file`` to the
-            path the user typed, so the table formatter keeps it.
         finding_type: Which ``Results[]`` array the finding came from.
         rule_id: CVE/GHSA id, misconfiguration check id, secret rule id or
             license name.
@@ -42,9 +39,6 @@ class TrivyIssue(BaseIssue):
     }
 
     DEFAULT_SEVERITY: ClassVar[SeverityLevel] = SeverityLevel.ERROR
-    #: The plugin maps ``file`` through the planned scan root to the path the
-    #: user typed (see ``lintro.tools.trivy.workspace.display_path``).
-    DISPLAY_PATH_FINAL: ClassVar[bool] = True
 
     finding_type: TrivyFindingType = field(default=TrivyFindingType.VULNERABILITY)
     rule_id: str = field(default="")
@@ -66,21 +60,6 @@ class TrivyIssue(BaseIssue):
             self.file = self.target
         if not self.message:
             self.message = self._get_message()
-
-    def to_display_row(self) -> dict[str, str]:
-        """Return the display row, with the already-mapped path kept as is.
-
-        A path under the current directory gets the ``./`` prefix the shared
-        normalizer gives every other tool; nothing is resolved again.
-
-        Returns:
-            The unified display row.
-        """
-        row = super().to_display_row()
-        file = row.get("file", "")
-        if file and not os.path.isabs(file) and not file.startswith(("./", "../")):
-            row["file"] = f"./{file}"
-        return row
 
     def _get_message(self) -> str:
         """Build the message shown for this finding.

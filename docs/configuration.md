@@ -3723,18 +3723,28 @@ for, is passed with `--config`). The only flags lintro adds choose the output:
 `--format json --quiet --show-suppressed`.
 
 Each requested directory (a file's own directory) is scanned on its own; lintro never
-widens several inputs to their common parent. An input written through the project that
-leads outside it through a symlink, a dangling symlink, or a missing path is refused
-before Trivy starts, and the run is reported as incomplete. A path outside the project
-that you name directly, not through a symlink in the project, is scanned on purpose, as
-with lintro's other tools that read a whole tree. In `lintro watch`, Trivy runs once per
+widens several inputs to their common parent. In `lintro watch`, Trivy runs once per
 batch of changes when it is enabled by `--tools trivy` or in the config, and never in
 fix mode.
 
-Lintro resolves each directory to its real path once, finds its Trivy policy there, and
-passes that real path to Trivy. Findings are reported under the path you gave, and every
-output format (terminal tables, JSON, CSV, Markdown, HTML, GitHub, SARIF) shows that
-same path; the table formats only add a leading `./`.
+**No symlinks in a scan input.** A Trivy input may not contain a symlink component.
+Lintro resolves the directory you run it from to its real path once (so a checkout
+reached through a symlink, or macOS's `/var` -> `/private/var`, still works) and reads
+relative inputs from there. It then checks every component the input names, without
+following links, including one that a later `..` cancels, so `out/..` is refused when
+`out` is a symlink. An input with a symlink component, or one that does not exist, stops
+the whole run before Trivy starts; the run is reported as incomplete and the message
+names the link and its target, so you can pass the real path instead. In an absolute
+input, only two prefixes are rewritten before the check: the directory you run lintro
+from as you typed it (`$PWD`), and `/tmp`, `/var` or `/etc` when root owns that link
+(macOS points them at `/private/...`). A real directory outside the project that you
+name directly is scanned on purpose, as with lintro's other tools that read a whole
+tree. Symlinks that Trivy meets inside a scanned directory are left to Trivy.
+
+Because no input passes through a link, the path you typed is the path Trivy scans.
+Lintro finds that directory's Trivy policy and passes the directory to Trivy, and
+findings are reported under it in every output format, normalized like every other
+tool's paths.
 
 **What a directory swap during a run does.** Lintro compares the scanned directory and
 Trivy's working directory with what it planned (real path, device and inode) at two
@@ -3768,9 +3778,12 @@ natively, as it would without lintro.
   file outside the project, or named by a config that leads outside it, is never read by
   lintro; Trivy still applies it.
 
-With several directories, every one is scanned even when one fails. The result keeps the
-findings of the scans that finished, is marked incomplete, and names each directory
-whose scan failed and why.
+With several directories, every one is scanned even when one scan fails. The result
+keeps the findings of the scans that finished, is marked incomplete, and names each
+directory whose scan failed and why. This applies once every input was accepted: a
+symlinked or missing input stops the whole run before any scan, as described above
+(scanning the valid inputs beside a missing one is tracked in
+[#3854](https://github.com/lgtm-hq/py-lintro/issues/3854)).
 
 ```yaml
 # trivy.yaml

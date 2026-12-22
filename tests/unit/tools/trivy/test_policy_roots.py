@@ -389,7 +389,10 @@ def test_one_finding_shows_the_same_path_in_every_format(
     project: Path,
     real_report: str,
 ) -> None:
-    """Astra's P3: ``alias`` then the real file keeps ``alias/`` everywhere.
+    """``a`` and ``/abs/a/requirements.txt`` show ``a/...`` in every format.
+
+    The shared formatters need no Trivy-specific flag: the scanned path is
+    the typed path, so resolving it again changes nothing.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -397,11 +400,10 @@ def test_one_finding_shows_the_same_path_in_every_format(
         real_report: Captured report with a finding in requirements.txt.
     """
     (project / "a" / "requirements.txt").write_text("django==2.2.0\n")
-    (project / "alias").symlink_to(project / "a", target_is_directory=True)
 
     result, _ = _check(
         trivy_plugin,
-        ["alias", str(project / "a" / "requirements.txt")],
+        ["a", str(project / "a" / "requirements.txt")],
         [_proc(stdout=real_report)],
     )
     assert_that(result.issues).is_not_empty()
@@ -419,48 +421,62 @@ def test_one_finding_shows_the_same_path_in_every_format(
     rendered["report files"] = _repo_relative_path(result.issues[0].file)
 
     for name, text in rendered.items():
-        assert_that(text).described_as(name).contains("alias/requirements.txt")
-        remainder = text.replace("alias/requirements.txt", "")
-        assert_that(remainder).described_as(name).does_not_contain(
-            "a/requirements.txt",
-        )
+        assert_that(text).described_as(name).contains("a/requirements.txt")
+        assert_that(text).described_as(name).does_not_contain(str(project.parent))
 
 
-def test_symlinked_root_with_parent_segment_shows_the_real_directory(
+# --- Inputs with a symlink component never reach Trivy --------------------
+
+
+@pytest.mark.parametrize(
+    "given",
+    ["link/..", "out/..", "{project}/out/..", "alias", "{project}/alias"],
+)
+def test_input_with_a_symlink_component_runs_and_reads_nothing(
     trivy_plugin: TrivyPlugin,
     project: Path,
-    real_report: str,
+    given: str,
 ) -> None:
-    """``link/..`` scans and shows ``nested``, the directory the OS reaches.
+    """Round 6 ``link/..``, Astra's ``out/..`` (P1) and ``alias`` (P2).
 
-    With ``link`` pointing at ``nested/dir``, ``link/..`` is ``nested``, not
-    the project root a lexical ``..`` would give. Trivy scans ``nested`` and
-    every format names ``nested/requirements.txt``.
+    ``link -> nested/dir``, ``out -> ../outside/child`` and ``alias -> a``
+    are all refused before Trivy starts; no ignore file is read.
 
     Args:
         trivy_plugin: Plugin under test.
         project: Project root (cwd).
-        real_report: Captured report with a finding in requirements.txt.
+        given: Input, with ``{project}`` for the absolute project path.
     """
     (project / "nested" / "dir").mkdir(parents=True)
-    (project / "nested" / "requirements.txt").write_text("django==2.2.0\n")
-    (project / "requirements.txt").write_text("django==2.2.0\n")
     (project / "link").symlink_to(project / "nested" / "dir", target_is_directory=True)
+    outside = project.parent / "outside"
+    (outside / "child").mkdir(parents=True)
+    (outside / ".trivyignore").write_text(EXTERNAL_IGNORE)
+    (project / "out").symlink_to(
+        Path("..") / "outside" / "child",
+        target_is_directory=True,
+    )
+    (project / "alias").symlink_to(project / "a", target_is_directory=True)
 
-    roots = plan_scan_roots(["link/.."])
-    assert_that([str(r.real) for r in roots]).is_equal_to([str(project / "nested")])
+    with (
+        patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
+        patch.object(trivy_definition, "read_policy_text") as read,
+    ):
+        result = trivy_plugin.check(["b", given.format(project=project)], {})
 
-    result, _ = _check(trivy_plugin, ["link/.."], [_proc(stdout=real_report)])
-    assert_that(result.issues).is_not_empty()
-    files = {issue.file for issue in result.issues}
-    assert_that(files).contains(os.path.join("nested", "requirements.txt"))
+    mocked.assert_not_called()
+    read.assert_not_called()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("goes through the symlink", "real path")
 
-    for fmt in OutputFormat:
-        if fmt is OutputFormat.SARIF:
-            continue
-        text = format_issues(result.issues, fmt, tool_name="trivy")
-        assert_that(text).described_as(str(fmt)).contains("nested/requirements.txt")
-        remainder = text.replace("nested/requirements.txt", "")
-        assert_that(remainder).described_as(str(fmt)).does_not_contain(
-            "requirements.txt",
-        )
+
+def test_plan_has_no_alias_bookkeeping(project: Path) -> None:
+    """A planned root is one path: what was typed, scanned and reported.
+
+    Args:
+        project: Project root (cwd).
+    """
+    (root,) = plan_scan_roots(["./a/../b"])
+
+    assert_that(root.real).is_equal_to(project / "b")
+    assert_that(hasattr(root, "shown")).is_false()

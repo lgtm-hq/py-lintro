@@ -315,6 +315,79 @@ def test_no_rule_is_stale_when_a_root_sharing_the_file_failed(
     assert_that(_rows(result, "stale")).is_empty()
 
 
+# --- A bad input beside a valid root -------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["escaping", "in-project link", "dangling"])
+def test_symlinked_input_beside_a_valid_root_refuses_the_whole_run(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+    kind: str,
+) -> None:
+    """``a`` beside a symlinked input: nothing is scanned and the run fails.
+
+    Whole-run refusal is intended for any input with a symlink component.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+        kind: Which symlink the bad input is.
+    """
+    target = {
+        "escaping": project.parent / "outside",
+        "in-project link": project / "b",
+        "dangling": project / "gone",
+    }[kind]
+    if kind == "escaping":
+        target.mkdir()
+    (project / "bad").symlink_to(target, target_is_directory=True)
+
+    result, cmds = _check(trivy_plugin, ["a", "bad"], [_proc(stdout=real_report)])
+
+    assert_that(cmds).is_empty()
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains(
+        "Trivy input bad goes through the symlink",
+        "nothing was scanned",
+    )
+
+
+def test_missing_input_beside_a_valid_root_refuses_the_whole_run_today(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """``a`` beside a missing input: today nothing is scanned and the run fails.
+
+    This pins current behaviour, which fails closed. The follow-up
+    https://github.com/lgtm-hq/py-lintro/issues/3854 will scan ``a``, keep
+    its findings and still fail the run naming ``missing``; update this test
+    then.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    result, cmds = _check(
+        trivy_plugin,
+        ["a", "missing"],
+        [_proc(stdout=real_report)],
+    )
+
+    assert_that(cmds).is_empty()
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains(
+        "Trivy input missing does not exist",
+        "nothing was scanned",
+    )
+
+
 # --- Each scan is bound to the directory that was checked -----------------
 
 
@@ -404,25 +477,57 @@ def test_root_swapped_during_its_scan_drops_its_findings(
     assert_that(result.output).contains("while Trivy scanned it")
 
 
-def test_trivy_gets_the_real_path_and_findings_keep_the_given_spelling(
+def test_alias_is_refused_so_a_repoint_cannot_misattribute(
     trivy_plugin: TrivyPlugin,
     project: Path,
     real_report: str,
 ) -> None:
-    """An in-project alias is scanned at its target, reported under the alias.
+    """Astra's Round 6 P2: ``alias -> a`` repointed to ``b`` mid-scan.
+
+    The alias is refused before any scan, so no finding can be published
+    under ``alias/`` while it names another directory.
 
     Args:
         trivy_plugin: Plugin under test.
         project: Project root (cwd).
         real_report: Captured report with four findings.
     """
-    (project / "alias").symlink_to(project / "a", target_is_directory=True)
+    (project / "a" / "requirements.txt").write_text("django==2.2.0\n")
+    (project / "b" / "requirements.txt").write_text("django==2.2.0\n")
+    alias = project / "alias"
+    alias.symlink_to(project / "a", target_is_directory=True)
 
-    result, cmds = _check(trivy_plugin, ["alias"], [_proc(stdout=real_report)])
+    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+        alias.unlink()
+        alias.symlink_to(project / "b", target_is_directory=True)
+        return _proc(stdout=real_report)
+
+    result, cmds = _check(trivy_plugin, ["alias"], _run)
+
+    assert_that(cmds).is_empty()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains(f"symlink {alias} (-> {project / 'a'})")
+
+
+def test_findings_are_reported_under_the_scanned_directory(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """Trivy gets ``a`` and every finding is reported under ``a/``.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    result, cmds = _check(trivy_plugin, ["./a"], [_proc(stdout=real_report)])
 
     assert_that(cmds[0][-1]).is_equal_to(str(project / "a"))
     files = {issue.file for issue in result.issues}
-    assert_that(all(f.startswith("alias/") for f in files)).is_true()
+    assert_that(files).is_not_empty()
+    assert_that(all(f.startswith("a/") for f in files)).is_true()
 
 
 # --- Nested-directory filtering stays near-linear -------------------------
@@ -430,18 +535,16 @@ def test_trivy_gets_the_real_path_and_findings_keep_the_given_spelling(
 
 def test_outermost_keeps_siblings_that_share_a_prefix() -> None:
     """``a-b`` sorts between ``a`` and ``a/c`` and must not hide the nesting."""
-    kept = _outermost(
-        [(d, d) for d in ("/p/a/c", "/p/a-b", "/p/a", "/p/a-b/x", "/q")],
-    )
+    kept = _outermost(["/p/a/c", "/p/a-b", "/p/a", "/p/a-b/x", "/q", "/p/a"])
 
-    assert_that([real for real, _ in kept]).is_equal_to(["/p/a", "/p/a-b", "/q"])
+    assert_that(kept).is_equal_to(["/p/a", "/p/a-b", "/q"])
 
 
 def test_outermost_of_many_directories_is_fast() -> None:
     """15,000 directories, nested and sibling, filter well under a second."""
-    dirs = [(f"/p/d{i:05d}", "") for i in range(5000)]
-    dirs += [(f"/p/d{i:05d}/sub", "") for i in range(5000)]
-    dirs += [(f"/p/d{i:05d}-x", "") for i in range(5000)]
+    dirs = [f"/p/d{i:05d}" for i in range(5000)]
+    dirs += [f"/p/d{i:05d}/sub" for i in range(5000)]
+    dirs += [f"/p/d{i:05d}-x" for i in range(5000)]
 
     started = time.perf_counter()
     kept = _outermost(dirs)

@@ -1,7 +1,8 @@
-"""Trivy scans only what was asked for, and never leaves the project."""
+"""Trivy scans only what was asked for, and no input may hold a symlink."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,17 +69,42 @@ def test_absolute_path_through_an_aliased_checkout_is_refused(
 ) -> None:
     """``cd alias; lintro chk "$PWD/out"`` refuses rather than scan external.
 
-    Real chdir, and no ``cwd`` passed to the helper, as in the CLI.
+    Real chdir, and no ``cwd`` passed to the helper, as in the CLI. With
+    ``$PWD`` naming the alias, the alias prefix is the invocation directory
+    and ``out`` is the refused link; without it, ``alias`` itself is.
 
     Args:
         aliased: Project, alias and external directory.
         monkeypatch: Changes the working directory.
     """
-    _, alias, _ = aliased
+    project, alias, _ = aliased
     monkeypatch.chdir(alias)
 
-    with pytest.raises(ScanScopeError, match="leads outside the project"):
+    monkeypatch.setenv("PWD", str(alias))
+    with pytest.raises(ScanScopeError, match=f"symlink {project / 'out'} "):
         resolve_scan_roots([str(alias / "out")])
+    monkeypatch.delenv("PWD")
+    with pytest.raises(ScanScopeError, match=f"symlink {alias} "):
+        resolve_scan_roots([str(alias / "out")])
+
+
+def test_pwd_spelling_of_a_symlinked_checkout_is_scanned(
+    aliased: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``"$PWD/src"`` in a checkout reached through a symlink scans ``src``.
+
+    Args:
+        aliased: Project, alias and external directory.
+        monkeypatch: Changes the working directory and ``$PWD``.
+    """
+    project, alias, _ = aliased
+    monkeypatch.chdir(alias)
+    monkeypatch.setenv("PWD", str(alias))
+
+    assert_that(resolve_scan_roots([str(alias / "src"), "src"])).is_equal_to(
+        [project / "src"],
+    )
 
 
 def test_adding_src_never_widens_to_the_common_parent(
@@ -190,7 +216,7 @@ def test_symlinked_dir_outside_the_project_is_refused(
     monkeypatch.chdir(project)
     given = str(project / "link") if form == "absolute" else "link"
 
-    with pytest.raises(ScanScopeError, match=str(outside)):
+    with pytest.raises(ScanScopeError, match=f"-> {outside}"):
         resolve_scan_roots([given])
 
 
@@ -210,10 +236,10 @@ def test_symlinked_file_outside_the_project_is_refused(
         resolve_scan_roots([str(link)], cwd=str(project))
 
 
-def test_symlink_chain_is_judged_by_its_final_target(
+def test_symlink_chain_is_refused_wherever_it_leads(
     layout: tuple[Path, Path],
 ) -> None:
-    """``a -> b -> outside`` is refused; ``c -> d -> src`` scans ``src``.
+    """``a -> b -> outside`` and ``c -> d -> src`` are both refused.
 
     Args:
         layout: Project and outside directory.
@@ -224,16 +250,14 @@ def test_symlink_chain_is_judged_by_its_final_target(
     (project / "d").symlink_to(project / "src", target_is_directory=True)
     (project / "c").symlink_to(project / "d", target_is_directory=True)
 
-    with pytest.raises(ScanScopeError):
-        resolve_scan_roots(["a"], cwd=str(project))
-    assert_that(resolve_scan_roots(["c"], cwd=str(project))).is_equal_to(
-        [project / "src"],
-    )
+    for given in ("a", "c"):
+        with pytest.raises(ScanScopeError, match="goes through the symlink"):
+            resolve_scan_roots([given], cwd=str(project))
 
 
 @pytest.mark.parametrize(
     ("target", "message"),
-    [("missing", "dangling symlink"), (None, "does not exist")],
+    [("missing", "goes through the symlink"), (None, "does not exist")],
     ids=["dangling", "missing"],
 )
 def test_dangling_or_missing_input_is_refused(
@@ -242,6 +266,8 @@ def test_dangling_or_missing_input_is_refused(
     message: str,
 ) -> None:
     """A dangling link or missing path is refused, not widened to its parent.
+
+    A dangling link is refused as a symlink, before its target is looked at.
 
     Args:
         layout: Project and outside directory.
@@ -256,20 +282,130 @@ def test_dangling_or_missing_input_is_refused(
         resolve_scan_roots(["src/gone"], cwd=str(project))
 
 
-def test_symlink_within_the_project_is_followed(
+@pytest.mark.parametrize("form", ["absolute", "relative", "file"])
+def test_symlink_within_the_project_is_refused_with_the_real_path(
+    layout: tuple[Path, Path],
+    form: str,
+) -> None:
+    """``alias -> src`` is refused, and the message names ``src`` to pass.
+
+    Args:
+        layout: Project and outside directory.
+        form: How the input is written.
+    """
+    project, _ = layout
+    (project / "src" / "a.py").write_text("x = 1\n")
+    (project / "alias").symlink_to(project / "src", target_is_directory=True)
+    given = {
+        "absolute": str(project / "alias"),
+        "relative": "alias",
+        "file": "alias/a.py",
+    }[form]
+
+    with pytest.raises(ScanScopeError) as raised:
+        resolve_scan_roots([given], cwd=str(project))
+
+    assert_that(str(raised.value)).contains(
+        f"goes through the symlink {project / 'alias'} (-> {project / 'src'})",
+        "pass the real path instead",
+    )
+
+
+@pytest.mark.parametrize("form", ["absolute", "relative"])
+def test_parent_segment_after_an_escaping_link_is_refused(
+    layout: tuple[Path, Path],
+    form: str,
+) -> None:
+    """Astra's Round 6 P1: ``out/..`` with ``out -> outside/child`` is refused.
+
+    The OS would read ``out/..`` as ``outside``; a lexical reading would be
+    the project. Neither is scanned: ``out`` is a symlink component.
+
+    Args:
+        layout: Project and outside directory.
+        form: How the input is written.
+    """
+    project, outside = layout
+    (outside / "child").mkdir()
+    (project / "out").symlink_to(outside / "child", target_is_directory=True)
+    given = str(project / "out" / "..") if form == "absolute" else "out/.."
+
+    with pytest.raises(ScanScopeError, match=f"symlink {project / 'out'} "):
+        resolve_scan_roots([given], cwd=str(project))
+
+
+def test_parent_segments_without_links_are_collapsed(
     layout: tuple[Path, Path],
 ) -> None:
-    """A symlink to another project directory scans its target.
+    """``./src/../docs`` scans ``docs``; ``src/..`` scans the project.
 
     Args:
         layout: Project and outside directory.
     """
     project, _ = layout
-    (project / "alias").symlink_to(project / "src", target_is_directory=True)
+    (project / "docs").mkdir()
 
-    roots = resolve_scan_roots([str(project / "alias")], cwd=str(project))
+    assert_that(
+        resolve_scan_roots(["./src/../docs"], cwd=str(project)),
+    ).is_equal_to([project / "docs"])
+    assert_that(resolve_scan_roots(["src/.."], cwd=str(project))).is_equal_to(
+        [project],
+    )
 
-    assert_that(roots).is_equal_to([project / "src"])
+
+def test_parent_segment_climbing_out_names_an_outside_directory(
+    layout: tuple[Path, Path],
+) -> None:
+    """``../outside`` is an explicit outside path and is scanned as given.
+
+    Args:
+        layout: Project and outside directory.
+    """
+    project, outside = layout
+
+    roots = resolve_scan_roots(["../outside"], cwd=str(project))
+
+    assert_that(roots).is_equal_to([outside])
+
+
+def test_link_in_an_outside_path_is_refused(
+    layout: tuple[Path, Path],
+) -> None:
+    """The rule holds outside the project too: ``/x/link`` is refused.
+
+    Args:
+        layout: Project and outside directory.
+    """
+    project, outside = layout
+    (outside / "real").mkdir()
+    (outside / "link").symlink_to(outside / "real", target_is_directory=True)
+
+    with pytest.raises(ScanScopeError, match=f"symlink {outside / 'link'} "):
+        resolve_scan_roots([str(outside / "link")], cwd=str(project))
+    assert_that(
+        resolve_scan_roots([str(outside / "real")], cwd=str(project)),
+    ).is_equal_to([outside / "real"])
+
+
+@pytest.mark.skipif(
+    not (os.path.islink("/var") and os.lstat("/var").st_uid == 0),
+    reason="/var is not a root-owned symlink here (macOS only)",
+)
+def test_system_var_link_is_resolved_once(tmp_path: Path) -> None:
+    """On macOS ``/var/...`` reaches ``/private/var/...`` and is scanned.
+
+    Args:
+        tmp_path: Temporary directory under ``/private/var`` on macOS.
+    """
+    real = tmp_path.resolve()
+    if not str(real).startswith("/private/var/"):
+        pytest.skip("temporary directory is not under /private/var")
+    (real / "docs").mkdir()
+    spelled = str(real / "docs").removeprefix("/private")
+
+    assert_that(resolve_scan_roots([spelled], cwd=str(real))).is_equal_to(
+        [real / "docs"],
+    )
 
 
 def test_explicit_path_outside_the_project_is_scanned_as_given(
@@ -339,7 +475,7 @@ def test_check_refuses_an_escaping_input_without_running_trivy(
 
     mocked.assert_not_called()
     assert_that(result.success).is_false()
-    assert_that(result.output or "").contains("leads outside the project")
+    assert_that(result.output or "").contains("goes through the symlink")
 
 
 def test_check_scans_each_root_once_and_merges(
