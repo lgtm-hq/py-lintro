@@ -13,6 +13,7 @@ from assertpy import assert_that
 from lintro.enums.action import Action
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.trivy.definition import TrivyPlugin
+from lintro.tools.trivy.workspace import scan_argument
 from lintro.utils.meaningful_run import baseline_is_eligible
 
 from .conftest import FIXTURES, Launch, RunTrivy, record_launch
@@ -85,8 +86,9 @@ def test_project_policy_reaches_a_subdirectory_scan(
 
     (launch,) = launches
     assert_that(launch.cwd).is_equal_to(str(tmp_path.resolve()))
-    assert_that(launch.cmd[-1]).is_equal_to("service/api")
-    assert_that(launch.cmd).does_not_contain("--config", "--ignorefile")
+    assert_that(launch.cmd[-2:]).is_equal_to(["--", "./service/api"])
+    assert_that(launch.cmd).does_not_contain("--config")
+    assert_that(launch.cmd).does_not_contain("--ignorefile")
 
 
 def test_no_temporary_policy_copies(
@@ -316,3 +318,48 @@ def test_findings_under_excluded_paths_are_dropped(
     assert_that(files).does_not_contain("creds.ini")
     assert_that(files).does_not_contain("Dockerfile")
     assert_that(result.issues_count).is_equal_to(2)
+
+
+def test_build_without_a_launcher_is_refused_and_incomplete(
+    trivy_plugin: TrivyPlugin,
+    tmp_path: Path,
+) -> None:
+    """A build that cannot start the launcher says so; the run has no verdict.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        tmp_path: Scanned directory.
+    """
+    with (
+        patch(
+            "lintro.tools.trivy.definition.running_compiled",
+            return_value=True,
+        ),
+        patch("lintro.utils.fd_exec._compiled_self", None),
+    ):
+        result = trivy_plugin.check([str(tmp_path)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("Trivy cannot be started")
+    assert_that(result.output).contains("Docker image")
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        pytest.param(".", ".", id="root"),
+        pytest.param("--help", "./--help", id="option-like"),
+        pytest.param("-v/sub", "./-v/sub", id="option-like-nested"),
+        pytest.param("src", "./src", id="plain"),
+        pytest.param("..dots", "./..dots", id="dot-led-name"),
+    ],
+)
+def test_scan_target_never_reads_as_an_option(target: str, expected: str) -> None:
+    """A relative target keeps its ``./`` and follows ``--``.
+
+    Args:
+        target: Target relative to the policy root.
+        expected: What Trivy's command line names.
+    """
+    assert_that(scan_argument(target)).is_equal_to(expected)

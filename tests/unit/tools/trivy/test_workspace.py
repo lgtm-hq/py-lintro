@@ -561,13 +561,14 @@ def test_check_scans_each_root_once_and_merges(
     assert_that(mocked.call_count).is_equal_to(2)
     # Both run in the project, where the ignore file is, as by hand.
     assert_that([launch.cmd[-1] for launch in launches]).is_equal_to(
-        ["docs", "src"],
+        ["./docs", "./src"],
     )
     assert_that([launch.cwd for launch in launches]).is_equal_to(
         [str(project), str(project)],
     )
     for launch in launches:
-        assert_that(launch.cmd).does_not_contain("--ignorefile", "--config")
+        assert_that(launch.cmd).does_not_contain("--ignorefile")
+        assert_that(launch.cmd).does_not_contain("--config")
     assert_that(result.success).is_true()
 
 

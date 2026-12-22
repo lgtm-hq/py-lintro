@@ -541,6 +541,24 @@ def pin_scan_root(root: ScanRoot) -> Iterator[PinnedRoot]:
         )
 
 
+def scan_argument(target: str) -> str:
+    """Return the scan target as Trivy's command line names it.
+
+    ``os.path.relpath`` drops the ``./`` that keeps a relative name such as
+    ``--help`` from reading as an option; it is put back. The command also
+    places ``--`` before it.
+
+    Args:
+        target: The scan directory relative to the policy root.
+
+    Returns:
+        ``target`` itself when absolute or already ``.``-led, else ``./`` and it.
+    """
+    if os.path.isabs(target) or target == "." or target.startswith(("./", "../")):
+        return target
+    return f"./{target}"
+
+
 def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path]:
     """Return the real directories ``trivy fs`` scans for the given inputs.
 

@@ -38,7 +38,8 @@ analysis compares Lintro's wrapper with the native CLI.
 - ⚠️ **Pure pass-through**: lintro adds only `--format json --quiet --show-suppressed`,
   plus `--config .trivy.yaml` when that is the config present (Trivy looks for
   `trivy.yaml` alone); it never passes `--scanners`, `--severity`, `--skip-dirs`,
-  `--ignorefile` or `--exit-code`
+  `--ignorefile` or `--exit-code`. The target comes last, after `--` and with a leading
+  `./`, so a directory named like an option (`--help`) is scanned as a directory
 - ⚠️ Trivy runs as you would run it by hand: from the directory that holds your Trivy
   config, with the scanned directory as a relative target. That policy root is the
   nearest directory at or above the scanned one, up to the project root, that holds
@@ -91,6 +92,14 @@ things inside the project tree during the scan is out of scope: they could equal
 This needs `dir_fd`, `O_NOFOLLOW` and `fchdir` (Linux, macOS and other POSIX systems).
 Windows has none of them, so lintro refuses to run Trivy there rather than fall back to
 path checks that cannot give the guarantee.
+
+The standalone lintro binary has no Python interpreter to start the launcher with, so it
+runs its own extracted program again (Nuitka's `__compiled__.process_exe`, not the
+onefile bootstrapper, which would stay as a second process). That program enters the
+held directory and becomes Trivy, so the process a timeout stops is Trivy's. A build
+with no such program reports the run as incomplete and points to the Python package or
+the Docker image. The release jobs scan a secret and time out a hanging scanner through
+every built binary (`scripts/build/drive_trivy_gate.py`).
 
 ### 🔒 Missing vulnerability database: fail-closed
 

@@ -3723,7 +3723,9 @@ when there is none), with the scan root as a relative target. Trivy finds its co
 the ignore file and everything they reference (`secret.config`, the default
 `trivy-secret.yaml`, path-qualified `skip-dirs`) itself, exactly as natively.
 `.trivy.yaml`, which Trivy does not look for, is passed with `--config`. The only other
-flags lintro adds choose the output: `--format json --quiet --show-suppressed`.
+flags lintro adds choose the output: `--format json --quiet --show-suppressed`. The
+target comes last, after `--` and with a leading `./`, so a directory named like an
+option (`--help`) is scanned as a directory.
 
 Each requested directory (a file's own directory) is scanned on its own; lintro never
 widens several inputs to their common parent. In `lintro watch`, Trivy runs once per
@@ -3753,7 +3755,10 @@ must still be what its relative path leads to from there; if not, its findings a
 dropped and the run is incomplete, naming the directory. Someone who can rename or edit
 things inside the project during the scan is out of scope: they could equally edit
 `trivy.yaml` or `.trivyignore`. This needs POSIX descriptors, so lintro refuses to run
-Trivy on Windows.
+Trivy on Windows. The standalone lintro binary starts Trivy by running its own extracted
+program again, which enters the held directory and becomes Trivy, so a timeout stops
+Trivy itself. A build that has no such program to run reports the run as incomplete and
+says to use the Python package or the Docker image instead.
 
 Lintro reads two of Trivy's files itself, through the held directories, and only to
 report: the config, to find its `ignorefile` setting, and the ignore file, to classify

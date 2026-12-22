@@ -60,7 +60,7 @@ def _native(config_dir: Path, target: str) -> set[tuple[str, str]]:
     trivy = shutil.which("trivy")
     assert trivy is not None
     proc = subprocess.run(  # nosec B603 - fixed argv, shell=False
-        [trivy, "fs", "--format", "json", "--quiet", target],
+        [trivy, "fs", "--format", "json", "--quiet", "--", target],
         cwd=config_dir,
         capture_output=True,
         text=True,
@@ -144,6 +144,31 @@ def test_default_secret_rules_beside_a_parent_config(
     native = _native(parent_config, "service")
     assert_that(native).is_equal_to(
         {("service/vendor/settings.ini", "demo-custom")},
+    )
+    assert_that(result.execution_failed).is_false()
+    assert_that(found).is_equal_to(native)
+
+
+def test_directory_named_like_an_option_is_scanned(
+    get_plugin: Callable[[str], BaseToolPlugin],
+    parent_config: Path,
+) -> None:
+    """Astra's Round 10 P2: ``./--help`` is a directory, not Trivy's help flag.
+
+    Args:
+        get_plugin: Fixture factory to get plugin instances.
+        parent_config: The staged root.
+    """
+    _secret_config(parent_config)
+    vendor = parent_config / "--help" / "vendor"
+    vendor.mkdir(parents=True)
+    (vendor / "settings.ini").write_text(f"[github]\ntoken = {FAKE_GITHUB_TOKEN}\n")
+
+    result, found = _lintro(get_plugin("trivy"), "./--help")
+
+    native = _native(parent_config, "./--help")
+    assert_that(native).is_equal_to(
+        {("--help/vendor/settings.ini", "github-pat")},
     )
     assert_that(result.execution_failed).is_false()
     assert_that(found).is_equal_to(native)

@@ -80,8 +80,14 @@ from lintro.tools.trivy.workspace import (
     plan_scan_roots,
     policy_arguments,
     resolve_scan_roots,
+    scan_argument,
 )
-from lintro.utils.fd_exec import launcher_command, passing_fds
+from lintro.utils.fd_exec import (
+    LauncherUnavailableError,
+    launcher_command,
+    passing_fds,
+    running_compiled,
+)
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
 from lintro.utils.yaml_loader import safe_load
 
@@ -196,7 +202,9 @@ class TrivyPlugin(BaseToolPlugin):
 
         Trivy runs in the held policy root and scans the scan directory by
         its path relative to there, as the user would type it. It reads its
-        config and ignore file itself.
+        config and ignore file itself. The target follows ``--`` and keeps a
+        leading ``./``, so a directory named like an option (``--help``) is
+        still scanned as a path.
 
         Args:
             pinned: The held root and its policy.
@@ -209,7 +217,8 @@ class TrivyPlugin(BaseToolPlugin):
             "fs",
             *_SCAN_FLAGS,
             *policy_arguments(pinned.policy),
-            pinned.target,
+            "--",
+            scan_argument(pinned.target),
         ]
 
     def _run_in_held_directory(
@@ -233,11 +242,16 @@ class TrivyPlugin(BaseToolPlugin):
             fd: Descriptor of the directory Trivy starts in.
 
         Returns:
-            Trivy's result.
+            Trivy's result. :class:`LauncherUnavailableError` from the
+            launcher reaches the caller.
         """
         with passing_fds((fd,)):
             return self._run_subprocess_result(
-                launcher_command(fd, cmd, compiled=_is_compiled_binary()),
+                launcher_command(
+                    fd,
+                    cmd,
+                    compiled=running_compiled() or _is_compiled_binary(),
+                ),
                 timeout=timeout,
             )
 
@@ -459,6 +473,8 @@ class TrivyPlugin(BaseToolPlugin):
                 failure=f"{exc}; it was not scanned.",
                 parse_failures=None,
             )
+        except LauncherUnavailableError as exc:
+            return _RootScan(root=root, failure=str(exc), parse_failures=None)
         except subprocess.TimeoutExpired:
             return _RootScan(
                 root=root,
