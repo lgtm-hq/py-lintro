@@ -8,6 +8,7 @@ JSONC text (as used in tsconfig.json, .markdownlint.jsonc, etc.).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -266,7 +267,10 @@ def extract_tsconfig_fields(
     if isinstance(comp_opts, dict):
         result["composite"] = bool(comp_opts.get("composite", False))
 
-    # references — resolve paths relative to base_dir
+    # references — absolute paths relative to base_dir, symlinks kept. tsc
+    # reads a referenced config from the directory of the path as written,
+    # so a link must not be resolved to its target here; cycle detection
+    # keys the path with ``tsconfig_key``.
     refs = content.get("references")
     if isinstance(refs, list):
         resolved_refs: list[str] = []
@@ -274,14 +278,14 @@ def extract_tsconfig_fields(
             if isinstance(ref, dict):
                 ref_path = ref.get("path")
                 if isinstance(ref_path, str):
-                    resolved = base_dir / ref_path
+                    resolved = Path(os.path.abspath(base_dir / ref_path))
                     # If the path points to a directory, look for tsconfig.json inside
                     tsconfig_at = resolved / "tsconfig.json"
                     try:
                         if tsconfig_at.exists():
-                            resolved_refs.append(str(tsconfig_at.resolve()))
+                            resolved_refs.append(str(tsconfig_at))
                         elif resolved.exists():
-                            resolved_refs.append(str(resolved.resolve()))
+                            resolved_refs.append(str(resolved))
                     except OSError:
                         continue
         result["references"] = resolved_refs

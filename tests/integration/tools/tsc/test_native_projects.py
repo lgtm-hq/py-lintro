@@ -841,3 +841,84 @@ def test_nested_symlinked_tsconfig_runs_as_linked_beside_a_sibling(
     assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
     assert_that(_tsc_codes(result)).is_equal_to(["TS2322"])
     assert_that(result.success).is_false()
+
+
+def test_overlapping_root_link_reports_shared_error_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One error that two overlapping projects select is reported once.
+
+    ``tsconfig.json`` links to ``pkg/tsconfig.json``, whose ``**/*.js``
+    include selects ``pkg/bad.js`` from both directories. Each project
+    reports TS2322 relative to its own directory; lintro rebases both to
+    ``pkg/bad.js`` and counts the finding once. ``PWD`` names the project
+    through a symlink, as a shell started in a linked directory does, which
+    tsc 7 reads as its working directory.
+
+    Args:
+        tmp_path: Temporary directory holding the project.
+        monkeypatch: Fixture restoring the working directory and ``PWD``.
+    """
+    root = tmp_path / "real"
+    _write(root / "package.json", {"name": "app", "private": True})
+    _write(root / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        root / "pkg" / "tsconfig.json",
+        {"compilerOptions": {"checkJs": True, "noEmit": True}, "include": ["**/*.js"]},
+    )
+    (root / "tsconfig.json").symlink_to(Path("pkg") / "tsconfig.json")
+    _write(root / "ok.js", "const ok = 1;\n")
+    _write(root / "pkg" / "bad.js", '/** @type {number} */ const x="oops";\n')
+    # Deeper than the project, like ``/tmp`` for ``/private/tmp`` on macOS,
+    # so a path printed relative to the link cannot land on the right file.
+    link = tmp_path / "linked" / "here"
+    link.parent.mkdir()
+    link.symlink_to(root, target_is_directory=True)
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("PWD", str(link))
+
+    result = TscPlugin().check(["."], {})
+
+    issues = result.issues or []
+    assert_that(result.success).is_false()
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that([(Path(i.file).as_posix(), i.get_code()) for i in issues]).is_equal_to(
+        [("pkg/bad.js", "TS2322")],
+    )
+    assert_that({i.file for i in issues}).is_length(1)
+
+
+def test_referenced_build_link_keeps_its_directory(tmp_path: Path) -> None:
+    """A referenced config link selects files from the link's directory.
+
+    The root references ``pkg/tsconfig.build.json``, a link to
+    ``cfg/common.json`` whose ``include`` is ``*.js``. tsc reads it from
+    ``pkg/`` and reports TS2322 in ``pkg/bad.js``; resolving the reference
+    to ``cfg/`` selected nothing and the run passed.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        tmp_path / "tsconfig.json",
+        {"files": [], "references": [{"path": "./pkg/tsconfig.build.json"}]},
+    )
+    _write(
+        tmp_path / "cfg" / "common.json",
+        {"compilerOptions": {"composite": True, "checkJs": True}, "include": ["*.js"]},
+    )
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "tsconfig.build.json").symlink_to(
+        Path("..") / "cfg" / "common.json",
+    )
+    _write(tmp_path / "pkg" / "bad.js", '/** @type {number} */ const x="oops";\n')
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(
+        [(Path(i.file).as_posix(), i.get_code()) for i in result.issues or []],
+    ).is_equal_to([("pkg/bad.js", "TS2322")])

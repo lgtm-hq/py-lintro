@@ -860,6 +860,10 @@ def _check_multi_project(
                     cmd=cmd,
                     timeout=ctx.timeout,
                     cwd=str(project_dir),
+                    # tsc 7 prints paths relative to an inherited PWD that
+                    # names the same directory by another (symlinked) path,
+                    # which would defeat rebasing them below.
+                    env={"PWD": str(project_dir)},
                 )
             except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
                 logger.warning(
@@ -878,7 +882,9 @@ def _check_multi_project(
             else:
                 had_subproject_error = True
             issues = plugin._parse_output(output or "")
-            all_issues.extend(issues)
+            all_issues.extend(
+                _rebase_issue(issue, project_dir, cwd_path) for issue in issues
+            )
             # Clean execution on selected source also establishes coverage.
             # Preserve affirmative evidence from earlier projects on failure.
             coverage = bool(proc_success or issues) or coverage or None
@@ -887,6 +893,7 @@ def _check_multi_project(
             section = f"── {rel_project} ({count} issue{'s' if count != 1 else ''}) ──"
             output_sections.append(section)
 
+        all_issues = _unique_issues(all_issues)
         total_issues = len(all_issues)
         output_text = "\n".join(output_sections) if output_sections else None
         success = any_succeeded and not had_subproject_error and total_issues == 0
@@ -906,6 +913,63 @@ def _check_multi_project(
     finally:
         for config in configs:
             config.cleanup(plugin)
+
+
+def _rebase_issue(issue: Any, project_dir: Path, cwd_path: Path) -> Any:
+    """Return *issue* with its file relative to the invocation directory.
+
+    The checker runs in each sub-project's directory and prints paths
+    relative to it, so ``bad.js`` from ``pkg/`` and ``pkg/bad.js`` from the
+    root name the same file. Rebasing makes them comparable and matches the
+    paths a single-project run reports. Symlinks are kept, as tsc keeps them.
+
+    Args:
+        issue: Parsed issue whose ``file`` is relative to *project_dir*.
+        project_dir: Directory the checker ran in.
+        cwd_path: Invocation directory the result is reported from.
+
+    Returns:
+        The issue with a rebased ``file``; unchanged when it has no file.
+    """
+    file = getattr(issue, "file", "")
+    if not file:
+        return issue
+    absolute = os.path.abspath(os.path.join(project_dir, file))
+    try:
+        rebased = os.path.relpath(absolute, cwd_path)
+    except ValueError:
+        # Another drive on Windows has no relative path.
+        rebased = absolute
+    return replace(issue, file=rebased)
+
+
+def _unique_issues(issues: list[Any]) -> list[Any]:
+    """Drop repeats of a finding that more than one sub-project reported.
+
+    Overlapping projects can each select the same file, and tsc then reports
+    the same diagnostic once per project. Count it once, keeping the first.
+
+    Args:
+        issues: Issues with files rebased by :func:`_rebase_issue`.
+
+    Returns:
+        The issues in order, each distinct finding once.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    unique: list[Any] = []
+    for issue in issues:
+        key = (
+            getattr(issue, "file", ""),
+            getattr(issue, "line", None),
+            getattr(issue, "column", None),
+            getattr(issue, "code", None),
+            getattr(issue, "message", None),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(issue)
+    return unique
 
 
 def _sub_project_config(
