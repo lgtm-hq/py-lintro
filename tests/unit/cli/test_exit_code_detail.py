@@ -727,15 +727,39 @@ _SECRET_URL = (
 )
 
 
+_SECRET_PARTS = (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path")
+
+
+def _assert_logs_redacted(result: Result, log_dir: Path) -> None:
+    """Assert no secret URL part reached the output or a run's debug log.
+
+    Args:
+        result: CLI result whose output includes stderr.
+        log_dir: Base directory holding ``run-*/debug.log``.
+    """
+    logs = sorted(log_dir.glob("run-*/debug.log"))
+    assert_that(logs).is_not_empty()
+    for secret in _SECRET_PARTS:
+        assert_that(result.output).does_not_contain(secret)
+        for log in logs:
+            assert_that(log.read_text()).does_not_contain(secret)
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["default", "debug"])
 def test_verify_configure_error_redacts_a_url(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    debug: bool,
 ) -> None:
     """A verify-pass configure error that echoes a signed URL stays redacted.
+
+    The redaction covers the report, ``--debug`` stderr, and the run's
+    ``debug.log``, which records debug lines even without ``--debug``.
 
     Args:
         tmp_path: Isolated workspace.
         monkeypatch: Verify-pass configuration control.
+        debug: Whether to pass ``--debug``.
     """
     from lintro.enums.action import Action
     from lintro.utils.execution.tool_configuration import (
@@ -744,6 +768,8 @@ def test_verify_configure_error_redacts_a_url(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    log_dir = tmp_path / ".lintro"
+    monkeypatch.setenv("LINTRO_LOG_DIR", str(log_dir))
 
     def failing_configure(**kwargs: Any) -> Any:
         if kwargs["action"] == Action.CHECK and kwargs["tool_name"] == "ruff":
@@ -758,23 +784,71 @@ def test_verify_configure_error_redacts_a_url(
     target.write_text("x=1\n")
     (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
 
-    result = CliRunner().invoke(
-        cli,
-        [
-            "fmt",
-            "--yes",
-            "--no-art",
-            "--tools",
-            "ruff,black",
-            "--exit-code-detail",
-            "--output-format",
-            "json",
-            str(target),
-        ],
-    )
+    args = [
+        "fmt",
+        "--yes",
+        "--no-art",
+        "--tools",
+        "ruff,black",
+        "--exit-code-detail",
+        "--output-format",
+        "json",
+    ]
+    if debug:
+        args.append("--debug")
+
+    result = CliRunner().invoke(cli, [*args, str(target)])
 
     assert_that(target.read_text()).is_equal_to("x = 1\n")
     assert_that(result.exit_code).described_as(result.output).is_equal_to(3)
     assert_that(result.output).contains("rules.example.test")
-    for secret in (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path"):
-        assert_that(result.output).does_not_contain(secret)
+    _assert_logs_redacted(result, log_dir)
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["default", "debug"])
+def test_deferred_option_error_keeps_a_url_out_of_the_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    debug: bool,
+) -> None:
+    """A plugin option error deferred to the run logs only redacted text.
+
+    Option diagnostics leave this error to Ruff's own run and log that at
+    debug, so ``debug.log`` and ``--debug`` stderr must not carry the URL.
+
+    Args:
+        tmp_path: Isolated workspace.
+        monkeypatch: Plugin option-application control.
+        debug: Whether to pass ``--debug``.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(tmp_path / "ruff-cache"))
+    log_dir = tmp_path / ".lintro"
+    monkeypatch.setenv("LINTRO_LOG_DIR", str(log_dir))
+    real_set_options = RuffPlugin.set_options
+    probed: list[bool] = []
+
+    def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
+        # Only the option probes fail, so the run itself stays clean and
+        # the assertion isolates the deferral log lines.
+        if "timeout" in kwargs and not probed:
+            probed.append(True)
+            raise AttributeError(f"cannot load rules from {_SECRET_URL}")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "clean.py").write_text("x = 1\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+    (tmp_path / ".lintro-config.yaml").write_text(
+        "tools:\n  ruff:\n    timeout: 30\n",
+    )
+    args = ["chk", "--no-art", "--tools", "ruff"]
+    if debug:
+        args.append("--debug")
+
+    result = CliRunner().invoke(cli, [*args, str(root)])
+
+    assert_that(probed).is_not_empty()
+    _assert_logs_redacted(result, log_dir)

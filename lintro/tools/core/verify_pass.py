@@ -704,8 +704,8 @@ def _could_not_run(name: str, exc: Exception) -> VerifyOutcome:
 
     The row that follows flips to failed with a note that reads like a lint
     finding, so the warning says plainly that the residual is unknown rather
-    than measured. The traceback stays at debug so the default level keeps
-    one line per tool.
+    than measured. Only the redacted detail is logged: a traceback would
+    carry the raw message into ``debug.log`` and ``--debug`` output.
 
     Args:
         name: Tool whose verify check failed.
@@ -718,7 +718,6 @@ def _could_not_run(name: str, exc: Exception) -> VerifyOutcome:
     # reaches the log or the report.
     detail = f"{type(exc).__name__}: {redact_text(str(exc))}"
     logger.warning(f"Verify pass for {name} could not run: {detail}")
-    logger.opt(exception=exc).debug(f"Verify pass failed for {name}")
     return VerifyOutcome(
         tool=name,
         result=None,

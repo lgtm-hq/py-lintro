@@ -214,9 +214,11 @@ def tool_option_diagnostics(
             # The plugin failed rather than rejecting a value.
             if defer_plugin_errors:
                 # The run applies these options again and reports the tool as
-                # failed.
-                logger.opt(exception=exc).debug(
-                    f"Deferring {registered} option error to its run",
+                # failed. The error may echo a configured URL, so only its
+                # redacted text is logged, never the traceback.
+                logger.debug(
+                    f"Deferring {registered} option error to its run: "
+                    f"{type(exc).__name__}: {redact_text(str(exc))}",
                 )
                 continue
             # No run follows: the options are unvalidated, which is an error,
@@ -742,8 +744,10 @@ def _ruff_options(
         except PLUGIN_RUNTIME_ERRORS as exc:
             # Ruff's own run applies these options again and reports the
             # failure as Ruff's; ownership falls back to the other sources.
-            logger.opt(exception=exc).debug(
-                f"Deferring ruff option error to its run: {exc}",
+            # Only the redacted text is logged, never the traceback.
+            logger.debug(
+                "Deferring ruff option error to its run: "
+                f"{type(exc).__name__}: {redact_text(str(exc))}",
             )
     return {**options, **cli}
 
