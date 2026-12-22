@@ -544,3 +544,52 @@ def test_ancestor_lookup_keeps_a_link_beside_its_discovered_target(
     assert_that([info.project_dir for info in result]).is_equal_to(
         [root / "pkg", root],
     )
+
+
+def test_multi_project_rebases_paths_inside_a_symlinked_workspace(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """Issues stay inside a workspace that is reached through a symlink.
+
+    ``ws_link`` links to ``real_ws``, which holds the ``pkg`` and ``other``
+    projects. tsc runs in the resolved ``real_ws/pkg`` and prints ``bad.js``
+    relative to it. The invocation directory keeps the link, so rebasing
+    against it unresolved named ``../real_ws/pkg/bad.js``.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    real = tmp_path.resolve() / "real_ws"
+    for name in ("pkg", "other"):
+        (real / name).mkdir(parents=True)
+        (real / name / "tsconfig.json").write_text(
+            json.dumps({"compilerOptions": {"checkJs": True}}),
+            encoding="utf-8",
+        )
+    (real / "pkg" / "bad.js").write_text("const x = 1;\n", encoding="utf-8")
+    (real / "other" / "ok.js").write_text("const y = 1;\n", encoding="utf-8")
+    link = tmp_path / "ws_link"
+    link.symlink_to(real, target_is_directory=True)
+
+    def mock_run(
+        cmd: list[str],
+        timeout: float = 60,
+        cwd: str | None = None,
+        **kwargs: object,
+    ) -> tuple[bool, str]:
+        if cwd is not None and Path(cwd).name == "pkg":
+            return (False, "bad.js(1,7): error TS2322: Type mismatch.")
+        return (True, "")
+
+    with patch(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        return_value=None,
+    ):
+        with patch.object(tsc_plugin, "_run_subprocess", side_effect=mock_run):
+            result = tsc_plugin.check([str(link)], {})
+
+    assert_that(
+        [Path(issue.file).as_posix() for issue in result.issues or []],
+    ).is_equal_to(["pkg/bad.js"])

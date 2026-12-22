@@ -776,6 +776,11 @@ def _check_multi_project(
     any_subproject_timed_out = False
     coverage: bool | None = False
 
+    # Issues are rebased from the resolved directory tsc runs in, so the
+    # base is resolved too; an invocation through a symlinked workspace
+    # otherwise reports paths that climb out of it to the link's target.
+    report_dir = cwd_path.resolve()
+
     try:
         for tsconfig_info, project_files in partitions:
             if not project_files and tsconfig_info is not None:
@@ -879,7 +884,7 @@ def _check_multi_project(
                 had_subproject_error = True
             issues = plugin._parse_output(output or "")
             all_issues.extend(
-                _rebase_issue(issue, run_dir, cwd_path) for issue in issues
+                _rebase_issue(issue, run_dir, report_dir) for issue in issues
             )
             # Clean execution on selected source also establishes coverage.
             # Preserve affirmative evidence from earlier projects on failure.
@@ -917,7 +922,10 @@ def _rebase_issue(issue: Any, project_dir: Path, cwd_path: Path) -> Any:
     The checker runs in each sub-project's directory and prints paths
     relative to it, so ``bad.js`` from ``pkg/`` and ``pkg/bad.js`` from the
     root name the same file. Rebasing makes them comparable and matches the
-    paths a single-project run reports. Symlinks are kept, as tsc keeps them.
+    paths a single-project run reports. Symlinks inside the project are
+    kept, as tsc keeps them. *project_dir* and *cwd_path* must both be
+    resolved, or both unresolved, for the relative path to stay inside the
+    invocation directory.
 
     Args:
         issue: Parsed issue whose ``file`` is relative to *project_dir*.

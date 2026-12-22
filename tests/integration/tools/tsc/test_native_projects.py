@@ -965,3 +965,68 @@ def test_linked_directory_project_wins_over_shallower_written_sibling(
     assert_that(
         [(Path(i.file).as_posix(), i.get_code()) for i in result.issues or []],
     ).is_equal_to([("lib/bad.js", "TS2322")])
+
+
+def _write_linked_workspace(tmp_path: Path, *, overlap: bool) -> Path:
+    """Write a workspace under ``real_ws`` and return ``ws_link`` to it.
+
+    ``pkg/tsconfig.json`` selects ``pkg/bad.js``. With *overlap*, the root
+    ``tsconfig.json`` links to it, so the root project selects the same file;
+    without it, a clean sibling ``other`` project runs beside ``pkg``. Either
+    way more than one project runs.
+
+    Args:
+        tmp_path: Temporary directory holding the workspace and its link.
+        overlap: Whether a root project also selects ``pkg/bad.js``.
+
+    Returns:
+        The symlinked workspace directory.
+    """
+    real = tmp_path / "real_ws"
+    _write(real / "package.json", {"name": "app", "private": True})
+    _write(real / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        real / "pkg" / "tsconfig.json",
+        {"compilerOptions": {"checkJs": True, "noEmit": True}, "include": ["**/*.js"]},
+    )
+    if overlap:
+        (real / "tsconfig.json").symlink_to(Path("pkg") / "tsconfig.json")
+        _write(real / "ok.js", "const ok = 1;\n")
+    else:
+        _write(
+            real / "other" / "tsconfig.json",
+            {"compilerOptions": {"checkJs": True, "noEmit": True}},
+        )
+        _write(real / "other" / "ok.js", "const ok = 1;\n")
+    _write(real / "pkg" / "bad.js", '/** @type {number} */ const x="oops";\n')
+    link = tmp_path / "ws_link"
+    link.symlink_to(real, target_is_directory=True)
+    return link
+
+
+@pytest.mark.parametrize("overlap", [False, True], ids=["sub-project", "overlap"])
+def test_symlinked_workspace_reports_paths_inside_it(
+    tmp_path: Path,
+    overlap: bool,
+) -> None:
+    """A run on a symlinked workspace reports paths inside the workspace.
+
+    lintro is pointed at ``ws_link``, a link to ``real_ws``, so the
+    invocation directory keeps the link. tsc runs in the resolved project
+    directory, so its paths are rebased against the resolved workspace too;
+    rebasing them against the link named ``../real_ws/pkg/bad.js``. With
+    overlapping projects the finding is still counted once.
+
+    Args:
+        tmp_path: Temporary directory holding the workspace and its link.
+        overlap: Whether a root project also selects ``pkg/bad.js``.
+    """
+    link = _write_linked_workspace(tmp_path, overlap=overlap)
+
+    result = TscPlugin().check([str(link)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(
+        [(Path(i.file).as_posix(), i.get_code()) for i in result.issues or []],
+    ).is_equal_to([("pkg/bad.js", "TS2322")])
