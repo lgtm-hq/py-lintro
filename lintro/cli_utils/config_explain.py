@@ -47,6 +47,7 @@ from lintro.plugins.base import BaseToolPlugin
 from lintro.tools import tool_manager
 from lintro.utils.config import _find_pyproject
 from lintro.utils.execution.tool_configuration import (
+    PLUGIN_RUNTIME_ERRORS,
     _ordered_tool_keys,
     configure_tool_for_execution,
     get_tools_to_run,
@@ -268,7 +269,8 @@ def configure_for_planning(
         on anything planning could not confirm.
 
     Raises:
-        ExplainError: When the run would reject the configuration.
+        ExplainError: When the run would reject the configuration, or the
+            plugin cannot apply it.
     """
     toml_path = config._toml_path or _find_pyproject()
     auto_install, origin = auto_install_resolution(
@@ -313,6 +315,13 @@ def configure_for_planning(
     except (ValueError, TypeError) as exc:
         raise ExplainError(
             f"{name}: the run rejects this configuration: {exc}",
+        ) from exc
+    except PLUGIN_RUNTIME_ERRORS as exc:
+        # The plugin failed while applying its options; a run would report
+        # the tool as failed. Explain reports it through its own handler.
+        raise ExplainError(
+            f"{name}: the plugin could not apply this configuration: "
+            f"{type(exc).__name__}: {exc}",
         ) from exc
     return tool, provenance, tuple(notes)
 

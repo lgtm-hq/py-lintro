@@ -404,3 +404,118 @@ def test_config_group_json_flag_forwards_to_show(cli_runner: CliRunner) -> None:
         assert_that(result.exit_code).is_equal_to(0)
         data = json.loads(result.output)
         assert_that(data).contains("global_settings")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_validate_reports_a_plugin_that_cannot_check_its_options(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
+) -> None:
+    """A plugin error probing an option makes the config invalid.
+
+    No run follows ``config validate``, so the failure is not deferred to
+    one: it is an error diagnostic, and an unknown key beside it is still
+    reported.
+
+    Args:
+        cli_runner: Click test runner instance.
+        monkeypatch: Plugin option-application control.
+        error: Exception the plugin raises.
+    """
+    from typing import Any
+
+    from lintro.tools.ruff.definition import RuffPlugin
+
+    real_set_options = RuffPlugin.set_options
+
+    def failing_set_options(self: RuffPlugin, **kwargs: Any) -> None:
+        if "timeout" in kwargs:
+            raise error("plugin storage unavailable")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(RuffPlugin, "set_options", failing_set_options)
+    with cli_runner.isolated_filesystem():
+        Path(".lintro-config.yaml").write_text(
+            "tools:\n  ruff:\n    timeout: 30\n    time_out: 90\n",
+            encoding="utf-8",
+        )
+
+        result = cli_runner.invoke(cli, ["config", "validate", "--json"])
+
+    assert_that(result.exception).described_as(result.output).is_instance_of(
+        SystemExit,
+    )
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(1)
+    payload = json.loads(result.stdout)
+    assert_that(payload["valid"]).is_false()
+    assert_that(payload["errors"]).extracting("code", "location").contains(
+        (str(ValidationCode.OPTION_PROBE_FAILED), "tools.ruff"),
+    )
+    assert_that(json.dumps(payload["errors"])).contains("plugin storage unavailable")
+    assert_that(payload["warnings"]).extracting("location").contains(
+        "tools.ruff.time_out",
+    )
+
+
+# Synthetic credentials, assembled at runtime so no literal looks like one.
+_USER = "dummy" + "user"
+_PASSWORD = "-".join(["not", "a", "real", "pass"])
+_SIGNATURE = "sig" + "=" + "sample" + "key"
+_SECRET_URL = (
+    f"https://{_USER}:{_PASSWORD}@rules.example.test/hidden-team-path/r.yml"
+    f"?{_SIGNATURE}"
+)
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_validate_redacts_a_url_in_a_plugin_option_error(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    as_json: bool,
+) -> None:
+    """A plugin error that echoes a signed URL does not print its secrets.
+
+    Args:
+        cli_runner: Click test runner instance.
+        tmp_path: Isolated project directory.
+        monkeypatch: Working-directory and plugin option-application control.
+        as_json: Whether to ask for the JSON report.
+    """
+    from typing import Any
+
+    from lintro.tools.semgrep.definition import SemgrepPlugin
+
+    real_set_options = SemgrepPlugin.set_options
+
+    def failing_set_options(self: SemgrepPlugin, **kwargs: Any) -> None:
+        if "config" in kwargs:
+            raise OSError(f"cannot read {kwargs['config']}")
+        real_set_options(self, **kwargs)
+
+    monkeypatch.setattr(SemgrepPlugin, "set_options", failing_set_options)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".lintro-config.yaml").write_text(
+        f"tools:\n  semgrep:\n    config: '{_SECRET_URL}'\n",
+        encoding="utf-8",
+    )
+
+    result = cli_runner.invoke(
+        cli,
+        ["config", "validate", *(["--json"] if as_json else [])],
+    )
+
+    assert_that(result.exit_code).described_as(result.output).is_equal_to(1)
+    assert_that(result.output).contains("rules.example.test")
+    if as_json:
+        payload = json.loads(result.stdout)
+        assert_that(payload["errors"]).extracting("code").contains(
+            str(ValidationCode.OPTION_PROBE_FAILED),
+        )
+    for secret in (_USER, _PASSWORD, _SIGNATURE, "hidden-team-path"):
+        assert_that(result.output).does_not_contain(secret)

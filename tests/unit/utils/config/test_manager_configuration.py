@@ -186,25 +186,28 @@ def test_manager_apply_config_raises_type_error_from_tool(
             manager.apply_config_to_tool(mock_tool)
 
 
-def test_manager_apply_config_handles_other_errors_gracefully(
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_manager_apply_config_propagates_plugin_errors(
     manager: UnifiedConfigManager,
     mock_tool: MagicMock,
+    error: type[Exception],
 ) -> None:
-    """Verify non-config errors are caught and logged.
+    """Verify plugin errors from tool.set_options reach the caller.
 
-    Unexpected errors (not ValueError/TypeError) should be caught and
-    logged as warnings, not re-raised.
-
-            mock_tool: Mock tool instance.
-
-            mock_tool: Mock tool instance.
-
+    A plugin that fails while applying options never runs as configured, so
+    the error propagates for the run to report that tool as failed instead of
+    running it with options silently dropped.
 
     Args:
         manager: Configuration manager instance.
         mock_tool: Mock tool instance.
+        error: Exception the plugin raises.
     """
-    mock_tool.set_options.side_effect = RuntimeError("Unexpected")
+    mock_tool.set_options.side_effect = error("Unexpected")
 
     with (
         patch(
@@ -217,8 +220,8 @@ def test_manager_apply_config_handles_other_errors_gracefully(
             return_value={},
         ),
     ):
-        # Should not raise
-        manager.apply_config_to_tool(mock_tool)
+        with pytest.raises(error, match="Unexpected"):
+            manager.apply_config_to_tool(mock_tool)
 
 
 def test_manager_apply_config_skips_non_injectable_line_length(

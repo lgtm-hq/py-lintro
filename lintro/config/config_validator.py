@@ -46,6 +46,7 @@ from lintro.exceptions.errors import ConfigurationError
 from lintro.utils.config import STRUCTURAL_SECTIONS, _find_pyproject
 from lintro.utils.run_options import DEPRECATED_KEYS, RETIRED_TOOL_KEYS
 from lintro.utils.run_options import suggest as _suggest
+from lintro.utils.url_redaction import redact_text
 from lintro.utils.yaml_loader import safe_load
 
 # Recognized top-level sections in .lintro-config.yaml. Derived from the real
@@ -925,17 +926,35 @@ def validate_config_file(
         return result
 
     result.errors.extend(global_errors)
-    result.warnings.extend(
-        ValidationMessage(
+    try:
+        findings = check_options(
+            config,
+            toml_options=toml_options,
+            toml_path=toml_path,
+        )
+    except (OSError, KeyError, RuntimeError, AttributeError) as exc:
+        # No run follows validation to report a plugin that could not check
+        # its options, so the configuration cannot be called valid.
+        result.errors.append(
+            ValidationMessage(
+                code=ValidationCode.OPTION_PROBE_FAILED,
+                location="tools",
+                message=(
+                    "could not check tool options: "
+                    f"{type(exc).__name__}: {redact_text(str(exc))}"
+                ),
+            ),
+        )
+        return result
+    for item in findings:
+        message = ValidationMessage(
             code=ValidationCode(item["code"]),
             location=item["location"],
             message=item["message"],
             suggestion=item.get("suggestion"),
         )
-        for item in check_options(
-            config,
-            toml_options=toml_options,
-            toml_path=toml_path,
-        )
-    )
+        if message.code == ValidationCode.OPTION_PROBE_FAILED:
+            result.errors.append(message)
+        else:
+            result.warnings.append(message)
     return result

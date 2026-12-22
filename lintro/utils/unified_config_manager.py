@@ -369,12 +369,6 @@ class UnifiedConfigManager:
                     exc_info=True,
                 )
                 raise
-            except (AttributeError, KeyError, RuntimeError) as e:
-                # Other unexpected errors - log at warning but allow execution
-                logger.warning(
-                    f"Failed to apply config to {tool_name}: {type(e).__name__}: {e}",
-                    exc_info=True,
-                )
 
     def get_report(self) -> str:
         """Get configuration report.

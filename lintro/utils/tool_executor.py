@@ -73,6 +73,7 @@ from lintro.utils.execution.tool_configuration import (
     get_tools_to_run,
     resolve_run_formatting,
     tool_option_diagnostics,
+    validate_tool_options,
 )
 from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
@@ -156,6 +157,7 @@ def build_run_context(
     debug: bool = False,
     no_art: bool = False,
     dry_run: bool = False,
+    format_exit_code_detail: bool = False,
     group_by: str = "auto",
     profile: bool = False,
 ) -> RunContext:
@@ -171,6 +173,7 @@ def build_run_context(
         debug: Whether to show DEBUG messages on the console.
         no_art: Whether to suppress the decorative ASCII art.
         dry_run: Whether this is a ``fmt --dry-run`` preview.
+        format_exit_code_detail: Opt in to detailed exits for format runs.
         group_by: How to group issues in formatted and JSON output.
         profile: Whether to emit the human/JSON performance profile. Main-tool
             timings are recorded regardless; this flag only gates rendering.
@@ -233,11 +236,12 @@ def build_run_context(
             flag=profile,
             configured=lintro_config.execution.profile is True,
         ),
-        # Only ``lintro check`` honours the detailed contract; a dry-run
-        # preview selects with FIX, so it keeps fmt's 0/1 contract.
+        # A preview selects FIX but executes CHECK. Only actual check
+        # invocations inherit the config key, preserving existing fmt exits.
         exit_code_detail=(
-            selection_action == Action.CHECK
-            and lintro_config.execution.exit_code_detail is True
+            lintro_config.execution.exit_code_detail is True
+            if selection_action == Action.CHECK
+            else selection_action == Action.FIX and format_exit_code_detail
         ),
     )
 
@@ -448,7 +452,14 @@ def _execute_tools_sequential(
             # --fix-able).
             if ctx.dry_run_preview:
                 result = _filter_result_to_fixable(result)
-        except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as e:
+        except (
+            OSError,
+            KeyError,
+            ValueError,
+            RuntimeError,
+            TypeError,
+            AttributeError,
+        ) as e:
             from loguru import logger as loguru_logger
 
             # Includes invalid plugin result collections and legacy read-only
@@ -793,6 +804,7 @@ def execute_run(
         tools_to_run,
         tool_option_dict,
         explicit=bool(tools and tools.lower() != "all"),
+        defer_plugin_errors=True,
     )
     _warn_retired_keys(diagnostics)
     if output_format.lower() != "json":
@@ -887,6 +899,17 @@ def execute_run(
         resolved_diff_base = diff_scope.base
 
     lintro_config = ctx.lintro_config
+
+    # Under the detailed contract a rejected lintro option is invalid input
+    # (2), so it stops the run before any tool starts instead of reading as a
+    # crash (3). The 0/1 contract keeps reporting it as that tool's failure.
+    if ctx.exit_code_detail:
+        validate_tool_options(
+            tools_to_run=tools_to_run,
+            config_manager=config_manager,
+            tool_option_dict=tool_option_dict,
+            lintro_config=lintro_config,
+        )
 
     effective_auto_install = resolve_auto_install(
         auto_install,

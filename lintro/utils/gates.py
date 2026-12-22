@@ -48,7 +48,8 @@ def _run_module_size_gate(
     """Warn about oversized modules and report unmeasurable files as failures.
 
     Measured size violations only warn. Read failures produce a failing gate
-    result so prior findings and formatting counts can still be rendered. See
+    result, marked as an execution failure because nothing was measured, so
+    prior findings and formatting counts can still be rendered. See
     ``lintro/utils/module_size.py`` for the ratchet-down plan.
 
     Args:
@@ -103,11 +104,14 @@ def _run_module_size_gate(
     )
     if not json_output_mode:
         logger.console_output(text=message, color="red")
+    # A module that cannot be read was never measured: the gate has no
+    # verdict for it, so the detailed contract reports the run as 3.
     return ToolResult(
         name="module-size",
         success=False,
         output=message,
         issues_count=len(read_failures),
+        execution_failed=True,
     )
 
 

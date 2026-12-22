@@ -453,7 +453,10 @@ findings under `diagnostics`. Run `lintro config validate` to check all configur
 tools, including global settings, and
 [`lintro config explain <tool>`](#explaining-one-tool-lintro-config-explain) to see
 which value won for one tool and where it was set. Validation and JSON also note when
-project YAML overrides TOML, unless a command-line option supersedes both.
+project YAML overrides TOML, unless a command-line option supersedes both. If a tool's
+plugin fails while checking its options, `lintro config validate` reports an
+`option_probe_failed` error and exits 1, `lintro config explain` exits 1, and `chk` and
+`fmt` report that tool as failed.
 
 ### Configuration Report Command
 

@@ -23,10 +23,13 @@ def test_validation_code_json_values_are_snake_case() -> None:
     assert_that(ValidationCode.MISSING_DEPENDENCY.value).is_equal_to(
         "missing_dependency",
     )
+    assert_that(ValidationCode.OPTION_PROBE_FAILED.value).is_equal_to(
+        "option_probe_failed",
+    )
 
 
 def test_validation_code_members_match_explicit_vocabulary() -> None:
-    """The public JSON vocabulary must stay exactly these ten codes."""
+    """The public JSON vocabulary must stay exactly these eleven codes."""
     assert_that({member.value for member in ValidationCode}).is_equal_to(
         {
             "not_found",
@@ -39,5 +42,6 @@ def test_validation_code_members_match_explicit_vocabulary() -> None:
             "deprecated_option",
             "unknown_tool",
             "missing_dependency",
+            "option_probe_failed",
         },
     )

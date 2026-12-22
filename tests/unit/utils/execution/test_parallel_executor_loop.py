@@ -312,3 +312,65 @@ def test_parallel_executor_survives_a_batch_where_every_tool_fails(
             "Failed to initialize tool",
         )
         assert_that(by_name[name].duration_seconds).is_not_none()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError, KeyError, RuntimeError, AttributeError],
+    ids=lambda error: error.__name__,
+)
+def test_plugin_configuration_error_fails_only_that_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
+) -> None:
+    """A plugin error while configuring a tool fails that tool, not the run.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        error: Exception the plugin raises while its options are applied.
+    """
+    monkeypatch.setattr(async_module, "AsyncToolExecutor", _FakeExecutor)
+    monkeypatch.setattr(
+        tool_manager,
+        "get_parallel_batches",
+        lambda tools, **_kwargs: [list(tools)],
+    )
+    monkeypatch.setattr(tool_manager, "get_tool", lambda name: name)
+
+    def _configure(**kwargs: Any) -> object:
+        """Fail to configure Ruff and pass every other tool through.
+
+        Args:
+            **kwargs: ``configure_tool_for_execution`` arguments.
+
+        Returns:
+            The unconfigured tool for tools other than Ruff.
+
+        Raises:
+            error: When configuring Ruff.
+        """
+        if kwargs["tool_name"] == "ruff":
+            raise error("plugin storage unavailable")
+        return kwargs["tool"]
+
+    monkeypatch.setattr(parallel_module, "configure_tool_for_execution", _configure)
+
+    results = run_tools_parallel(
+        tools_to_run=["ruff", "black"],
+        paths=["."],
+        action=Action.CHECK,
+        config_manager=cast(UnifiedConfigManager, object()),
+        tool_option_dict={},
+        exclude=None,
+        include_venv=False,
+        selected_tools={"ruff", "black"},
+        max_workers=2,
+    )
+
+    by_name = {result.name: result for result in results}
+    assert_that(by_name["black"].success).is_true()
+    assert_that(by_name["ruff"].success).is_false()
+    assert_that(by_name["ruff"].output).is_not_none().contains(
+        f"{error.__name__}: ",
+        "plugin storage unavailable",
+    )
