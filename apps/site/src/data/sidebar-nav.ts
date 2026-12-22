@@ -110,6 +110,7 @@ export const NAV_GROUP_BY_ID: Partial<Record<string, string>> = {
   'tools/commitlint': 'ci-ops',
   'tools/osv-scanner': 'security',
   'tools/pip-audit': 'security',
+  'tools/trivy': 'security',
   'tools/trufflehog': 'security',
   'contribute/adding-a-new-tool': 'develop',
   'contribute/testing': 'develop',

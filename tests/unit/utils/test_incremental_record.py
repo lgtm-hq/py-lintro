@@ -655,7 +655,15 @@ def test_a_cache_from_an_earlier_lintro_is_discarded(
 
 @pytest.mark.parametrize(
     "name",
-    ["cargo_audit", "cargo_deny", "commitlint", "osv_scanner", "pip_audit", "semgrep"],
+    [
+        "cargo_audit",
+        "cargo_deny",
+        "commitlint",
+        "osv_scanner",
+        "pip_audit",
+        "semgrep",
+        "trivy",
+    ],
 )
 def test_scanners_on_outside_data_say_incremental_does_not_apply(name: str) -> None:
     """Each declared never-cache tool carries the note under ``--incremental``.
@@ -691,6 +699,7 @@ def test_only_tools_on_outside_data_are_declared_never_cache() -> None:
             "osv_scanner",
             "pip_audit",
             "semgrep",
+            "trivy",
         ],
     )
 

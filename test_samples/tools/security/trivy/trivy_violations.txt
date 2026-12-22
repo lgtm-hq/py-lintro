@@ -1,0 +1,5 @@
+# Sample requirements file with known vulnerable packages.
+# Used by integration tests and manual testing; staged as requirements.txt.
+# See: lintro check <staged dir> --tools trivy
+django==2.2.0
+requests==2.19.0

@@ -120,6 +120,7 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.SHELLCHECK: "0.12.0",
     ToolName.SHFMT: "3.15.0",
     ToolName.TAPLO: "0.10.0",
+    ToolName.TRIVY: "0.77.0",
     ToolName.TRUFFLEHOG: "3.100.2",
     ToolName.TYPOS: "1.53.0",
     ToolName.VALE: "3.32.0",

@@ -73,6 +73,7 @@ _BASE_LAYOUTS: dict[str, dict[str, str]] = {
     },
     "osv_scanner": {"requirements.txt": "requests==2.32.0\n"},
     "pip_audit": {"requirements.txt": "requests==2.32.0\n"},
+    "trivy": {"requirements.txt": "requests==2.32.0\n"},
     "spectral": {".spectral.yaml": "extends: spectral:oas\n"},
     # A config at the root makes yamllint run from there on relative paths.
     "yamllint": {".yamllint": "extends: default\n"},
@@ -214,6 +215,7 @@ def _stub_processes(
         "lintro.plugins.execution_preparation.verify_tool_version",
         "lintro.plugins.base.verify_tool_version",
         "lintro.tools.osv_scanner.definition.verify_tool_version",
+        "lintro.tools.trivy.definition.verify_tool_version",
     ):
         monkeypatch.setattr(gate, MagicMock(return_value=None))
     return commands
@@ -261,6 +263,7 @@ _PLUGINS: dict[str, bool] = {
     "stylelint": True,
     "svelte-check": False,
     "taplo": True,
+    "trivy": False,
     "trufflehog": False,
     "tsc": False,
     "typos": True,
@@ -277,6 +280,7 @@ _NAMES_A_DIRECTORY: dict[str, tuple[frozenset[str], str]] = {
     "mypy": (_TREE, "Passes the target directory and lets mypy find modules."),
     "osv_scanner": (_BOTH, "Scans the project root recursively."),
     "pip_audit": (_BOTH, "Audits project directories and requirements files."),
+    "trivy": (_BOTH, "Scans the common scan root with trivy fs."),
     "trufflehog": (_TREE, "Scans the project directory."),
 }
 # Plugins that take no file arguments at all in the scopes listed; for them

@@ -184,6 +184,31 @@ class LintroConfig(BaseModel):
         tool_config = self.get_tool_config(tool_name)
         return bool(tool_config.enabled)
 
+    def is_tool_opted_in(self, tool_name: str) -> bool:
+        """Check whether the config explicitly selects a tool.
+
+        An opt-in tool (``ToolDefinition.default_enabled=False``) runs on a
+        default run only when the config names it: in a non-empty
+        ``execution.enabled_tools``, or with ``tools.<name>: true`` /
+        ``tools.<name>.enabled: true``. A tool that is merely configured, for
+        example with only a ``timeout``, is not opted in.
+
+        Args:
+            tool_name: Name of the tool.
+
+        Returns:
+            bool: True when the config explicitly enables the tool.
+        """
+        enabled_tools = self.execution.enabled_tools
+        if enabled_tools and _contains_tool_name_alias(tool_name, enabled_tools):
+            return True
+        tool_configs = {name.lower(): config for name, config in self.tools.items()}
+        for candidate in _tool_name_aliases(tool_name):
+            config = tool_configs.get(candidate)
+            if config is not None:
+                return bool(config.enabled) and "enabled" in config.explicit_keys
+        return False
+
     def get_tool_defaults(self, tool_name: str) -> dict[str, Any]:
         """Get default configuration for a tool.
 

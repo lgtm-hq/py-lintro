@@ -3690,6 +3690,84 @@ incomplete run that quotes the line. Excluding that manifest (for example
 lintro keeps it for an excluded manifest too. For a complete scan, make the BOM
 resolvable.
 
+#### Trivy Configuration
+
+[Trivy](https://trivy.dev/) (Aqua Security) scans a directory for vulnerable
+dependencies, IaC misconfigurations, secrets and licenses with one binary. Lintro runs
+`trivy fs` on the working tree only; image, Kubernetes, cloud and SBOM targets stay with
+the native CLI.
+
+**Trivy is opt-in.** A default `lintro chk` skips it with the reason
+`disabled by default (opt-in)`, so osv-scanner stays the default lockfile scanner. Turn
+it on in `.lintro-config.yaml`:
+
+```yaml
+tools:
+  trivy: true # or: trivy: { enabled: true }
+```
+
+Listing `trivy` in `execution.enabled_tools`, or passing `--tools trivy`, also runs it.
+Setting only an option such as `timeout` does not opt in.
+
+**Install:** `brew install trivy` or
+[GitHub Releases](https://github.com/aquasecurity/trivy/releases). The `lintro-tools`
+Docker image ships the checksum-verified binary only, never the vulnerability database.
+
+**Files:** `trivy.yaml` (or `.trivy.yaml`) and `.trivyignore` / `.trivyignore.yaml`
+
+All scanning policy stays in Trivy's own files: which scanners run, severity thresholds,
+skipped directories and ignores. Lintro passes no policy flag. It runs Trivy in the
+nearest directory at or above the scan root that holds `trivy.yaml`, `.trivy.yaml` or
+`.trivyignore`, so Trivy finds them itself (`.trivy.yaml`, which Trivy does not look
+for, is passed with `--config`). The only flags lintro adds choose the output:
+`--format json --quiet --show-suppressed`.
+
+```yaml
+# trivy.yaml
+scan:
+  scanners: [vuln, misconfig, secret]
+  skip-dirs: [.venv, node_modules]
+severity: [HIGH, CRITICAL]
+```
+
+**Vulnerability database.** Vulnerability scanning needs Trivy's database, which Trivy
+downloads on first use. When it cannot load or download the database (offline, no cache,
+`db.skip-update` on a first run), lintro reports the run as **incomplete**, a failure,
+never as zero findings. Fetch the database with network access, or point
+`TRIVY_CACHE_DIR` at a cache that already holds it:
+
+```bash
+trivy fs --download-db-only .
+# Later offline runs: reuse that cache and set db.skip-update: true in trivy.yaml
+TRIVY_CACHE_DIR=/path/to/cache lintro check --tools trivy
+```
+
+**Suppressions.** Findings suppressed by `.trivyignore` are reported, not dropped: they
+appear in the suppression table and in the JSON `suppressions` metadata as `active`, and
+do not fail the check. Ignore entries that matched nothing are reported as `stale`, and
+entries whose `exp:` date has passed as `expired` (Trivy then reports the finding
+again). Comment lines directly above an entry are shown as its reason.
+
+**Exclusions.** Trivy discovers its own targets. Lintro applies `.lintro-ignore` and
+`--exclude` to the targets Trivy reports; to keep Trivy from reading a directory at all,
+set `scan.skip-dirs` in `trivy.yaml`.
+
+**Available Options:**
+
+| Option    | Type    | Description                            |
+| --------- | ------- | -------------------------------------- |
+| `timeout` | integer | Scan timeout in seconds (default: 300) |
+
+**Usage Examples:**
+
+```bash
+# Run Trivy once without opting in
+lintro check --tools trivy
+
+# Longer timeout for a large tree
+lintro check --tools trivy --tool-options trivy:timeout=900
+```
+
 #### pip-audit Configuration
 
 pip-audit is the Python Packaging Authority (PyPA) scanner for Python dependencies with

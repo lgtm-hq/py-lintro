@@ -1,0 +1,137 @@
+# Trivy Tool Analysis
+
+## Overview
+
+[Trivy](https://trivy.dev/) is Aqua Security's scanner for vulnerable dependencies, IaC
+misconfigurations, secrets and licenses. Lintro wraps its filesystem mode (`trivy fs`)
+on the working tree. The plugin is **opt-in**: osv-scanner stays the default lockfile
+scanner, and a default `lintro chk` skips Trivy until the config enables it. This
+analysis compares Lintro's wrapper with the native CLI.
+
+## Core Tool Capabilities
+
+- **Targets**: filesystem, repository, container image, Kubernetes, cloud accounts and
+  SBOMs
+- **Scanners**: `vuln`, `misconfig`, `secret`, `license` (filesystem default:
+  `vuln,secret`)
+- **Policy**: `trivy.yaml` (scanners, severity, skip-dirs, exit code, ignore file) and
+  `.trivyignore` / `.trivyignore.yaml` (ids, `exp:` dates, statements)
+- **Output formats**: `table`, `json`, `sarif`, `cyclonedx`, `spdx`, templates
+- **Databases**: a vulnerability database (and a Java database) downloaded on first use
+  into `TRIVY_CACHE_DIR`; misconfiguration checks download a check bundle
+
+## Lintro Implementation Analysis
+
+### ✅ Preserved Features
+
+- ✅ Every scanner Trivy runs in `fs` mode: vulnerabilities, misconfigurations, secrets
+  and licenses all become issues
+- ✅ All policy from `trivy.yaml` and `.trivyignore`, read by Trivy itself
+- ✅ Trivy's own target discovery (lockfiles, IaC files, every file for secrets)
+- ✅ Five-level severity (CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) kept on each issue
+
+### ⚠️ Defaults and Notes
+
+- ⚠️ **Opt-in**: `default_enabled=False`. Enable with `tools: { trivy: true }`,
+  `execution.enabled_tools`, or `--tools trivy`
+- ⚠️ **Pure pass-through**: lintro adds only `--format json --quiet --show-suppressed`;
+  it never passes `--scanners`, `--severity`, `--skip-dirs`, `--ignorefile` or
+  `--exit-code`
+- ⚠️ Runs Trivy in the nearest directory at or above the scan root that holds
+  `trivy.yaml`, `.trivy.yaml` or `.trivyignore`; `.trivy.yaml` (not a Trivy default) is
+  passed with `--config`
+- ⚠️ Bypasses lintro's file discovery; `.lintro-ignore` and `--exclude` filter the
+  reported targets afterwards. Use `scan.skip-dirs` to keep Trivy out of a directory
+- ⚠️ Default timeout 300 seconds (a first run downloads the database)
+- ⚠️ A non-zero exit beside findings (from `exit-code` in `trivy.yaml`) is a normal
+  verdict; a non-zero exit with no finding is an incomplete run
+
+### 🔒 Missing vulnerability database: fail-closed
+
+The `lintro-tools` image installs the checksum-verified Trivy binary only, with no
+database. When Trivy cannot load or download the database it prints
+`FATAL ... DB error ...` and no report. Lintro reports that run as **incomplete**
+(`execution_failed`, unknown inspection, never baseline-eligible), naming the fix:
+
+- fetch the database with network access: `trivy fs --download-db-only .`
+- or point `TRIVY_CACHE_DIR` at a cache that already holds it, with
+  `db: skip-update: true` in `trivy.yaml` for offline runs
+
+A run with no report, a report lintro cannot fully parse, or an unexplained error exit
+is incomplete in the same way. An unknown result never reads as zero findings.
+
+### 🔇 Suppressions
+
+Lintro runs with `--show-suppressed`, so Trivy lists the findings it suppressed in
+`ExperimentalModifiedFindings`. Each one is reported in the suppression table and the
+JSON `suppressions` metadata as `active`, with its target, source (`.trivyignore`, a VEX
+file) and reason; it does not fail the check. Lintro also reads the ignore file Trivy
+used (`.trivyignore`, or `ignorefile` from `trivy.yaml`, text or YAML format) and flags
+entries that matched nothing as `stale` and lapsed `exp:` entries as `expired`. This
+mirrors osv-scanner's `.osv-scanner.toml` classification without a second scan.
+
+### Native JSON vs SARIF (fidelity checklist)
+
+The checklist in `docs/design/sarif-ingestion-evaluation.md` was applied to Trivy 0.77.0
+output from the same run (`--format json` and `--format sarif`, both with
+`--show-suppressed`). **SARIF is lossy for Trivy**, so Lintro uses a native JSON parser
+(`lintro/parsers/trivy/`):
+
+| Signal                            | Native JSON                                     | Trivy SARIF                                        |
+| --------------------------------- | ----------------------------------------------- | -------------------------------------------------- |
+| Suppressed findings               | `ExperimentalModifiedFindings` with source      | **Dropped** (absent even with `--show-suppressed`) |
+| Severity                          | 5 levels                                        | 3 levels: CRITICAL and HIGH both `error`           |
+| Package, installed, fixed version | `PkgName`, `InstalledVersion`, `FixedVersion`   | Prose inside `message.text`                        |
+| Vendor advisory ids               | `VendorIDs` (GHSA)                              | Not a structured field                             |
+| CVSS                              | Per-vendor `CVSS` (lintro keeps the highest v3) | One score in rule `properties`                     |
+| References                        | `PrimaryURL` + `References`                     | `helpUri` only                                     |
+| Vulnerability id, title           | `VulnerabilityID`, `Title`                      | `ruleId`, rule `shortDescription` (preserved)      |
+
+### 🚀 Enhancements
+
+- ✅ `TrivyIssue` carries finding type, rule id, severity, title, package, installed and
+  fixed versions, highest CVSS v3 score, vendor ids, primary URL and references
+- ✅ Doc links to the Aqua Vulnerability Database for CVE and check ids
+- ✅ Secret findings never copy the matched text into lintro's output
+- ✅ Suppression reporting with Active/Stale/Expired classification
+
+## Usage Comparison
+
+### Core Trivy
+
+```bash
+trivy fs --scanners vuln,misconfig,secret .
+trivy fs --format json --show-suppressed .
+```
+
+### Lintro Wrapper
+
+```bash
+# One run without opting in
+lintro check --tools trivy
+
+# Opt in for every run (.lintro-config.yaml)
+# tools:
+#   trivy: true
+```
+
+## Configuration Strategy
+
+- Policy lives in `trivy.yaml` and `.trivyignore`; lintro has no Trivy policy option
+- The only lintro option is `timeout`
+- `TRIVY_CACHE_DIR` and other `TRIVY_*` environment variables reach Trivy unchanged
+
+## ⚠️ Limited/Missing Features
+
+- ⚠️ Image, Kubernetes, cloud and SBOM targets are out of scope (they have no
+  working-directory input); image scanning stays a CI concern
+- ⚠️ The database is never bundled in the tools image
+- ⚠️ Overlaps osv-scanner on lockfile vulnerabilities; Trivy's in-repo differentiators
+  are misconfiguration, secret and license scanning in one binary
+
+## Recommendations
+
+- Keep osv-scanner as the default dependency scanner; opt in to Trivy when you want IaC
+  misconfiguration, secret or license scanning from one tool
+- In CI, cache `TRIVY_CACHE_DIR` between runs, or run `trivy fs --download-db-only .`
+  before `lintro chk`

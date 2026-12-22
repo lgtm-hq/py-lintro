@@ -117,7 +117,15 @@ def _is_watch_compatible(
     if honor_enabled:
         from lintro.config.config_loader import get_config
 
-        if not get_config().is_tool_enabled(name):
+        config = get_config()
+        if not config.is_tool_enabled(name):
+            return False
+        # Opt-in tools (default_enabled=False) need an explicit config opt-in.
+        if not getattr(
+            plugin.definition,
+            "default_enabled",
+            True,
+        ) and not config.is_tool_opted_in(name):
             return False
     return True
 

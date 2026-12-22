@@ -62,6 +62,7 @@ CASE1_TOOLS = frozenset(
         "stylelint",
         "svelte-check",
         "taplo",
+        "trivy",
         "trufflehog",
         "tsc",
         "typos",
@@ -100,6 +101,10 @@ JSON_REPORTS: dict[str, tuple[str, str]] = {
     "spectral": ("null", "[]"),
     "sqlfluff": ("null", "[]"),
     "stylelint": ("null", "[]"),
+    "trivy": (
+        '{"SchemaVersion": 2, "Results": null}',
+        '{"SchemaVersion": 2, "Results": []}',
+    ),
     "vale": ("null", "{}"),
 }
 
@@ -182,6 +187,7 @@ PROJECT_LAYOUTS = {
     },
     "osv_scanner": {"requirements.txt": "requests==2.32.0\n"},
     "pip_audit": {"requirements.txt": "requests==2.32.0\n"},
+    "trivy": {"requirements.txt": "requests==2.32.0\n"},
     "pytest": {"test_a.py": "def test_example():\n    assert True\n"},
     "rustfmt": _CARGO_PROJECT,
     "spectral": {
@@ -382,6 +388,7 @@ def _run_tool(
         "lintro.plugins.execution_preparation.verify_tool_version",
         "lintro.plugins.base.verify_tool_version",
         "lintro.tools.osv_scanner.definition.verify_tool_version",
+        "lintro.tools.trivy.definition.verify_tool_version",
     ):
         monkeypatch.setattr(gate, MagicMock(return_value=None))
     return plugin.check([str(tmp_path)], {}), commands

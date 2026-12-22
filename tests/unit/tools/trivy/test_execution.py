@@ -1,0 +1,239 @@
+"""Tests for how the Trivy plugin runs Trivy and reads its verdict."""
+
+from __future__ import annotations
+
+import subprocess  # nosec B404 - only for TimeoutExpired in a mocked run
+from pathlib import Path
+from unittest.mock import patch
+
+from assertpy import assert_that
+
+from lintro.enums.action import Action
+from lintro.tools.trivy.definition import TrivyPlugin
+from lintro.utils.meaningful_run import baseline_is_eligible
+
+from .conftest import FIXTURES, RunTrivy
+
+
+def test_command_is_pure_pass_through(run_trivy: RunTrivy, tmp_path: Path) -> None:
+    """Only output flags are passed; no scanner, severity or ignore flag.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        tmp_path: Scanned directory.
+    """
+    _, cmd, cwd = run_trivy(stdout=(FIXTURES / "empty_report.json").read_text())
+
+    assert_that(cmd[:2]).is_equal_to(["trivy", "fs"])
+    assert_that(cmd).contains("--format", "json", "--quiet", "--show-suppressed")
+    assert_that(cmd[-1]).is_equal_to(str(tmp_path.resolve()))
+    for policy_flag in (
+        "--scanners",
+        "--severity",
+        "--ignorefile",
+        "--skip-dirs",
+        "--exit-code",
+        "--config",
+    ):
+        assert_that(cmd).does_not_contain(policy_flag)
+    assert_that(cwd).is_equal_to(str(tmp_path.resolve()))
+
+
+def test_runs_where_the_project_trivy_config_lives(
+    run_trivy: RunTrivy,
+    tmp_path: Path,
+) -> None:
+    """A subdirectory scan runs Trivy beside the project's trivy.yaml.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        tmp_path: Project root.
+    """
+    (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [vuln]\n")
+    sub = tmp_path / "service"
+    sub.mkdir()
+
+    _, cmd, cwd = run_trivy(
+        stdout=(FIXTURES / "empty_report.json").read_text(),
+        paths=[str(sub)],
+    )
+
+    assert_that(cwd).is_equal_to(str(tmp_path.resolve()))
+    assert_that(cmd[-1]).is_equal_to(str(sub.resolve()))
+    assert_that(cmd).does_not_contain("--config")
+
+
+def test_dot_trivy_yaml_is_passed_with_config(
+    run_trivy: RunTrivy,
+    tmp_path: Path,
+) -> None:
+    """``.trivy.yaml``, which Trivy does not look for, is passed explicitly.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        tmp_path: Project root.
+    """
+    (tmp_path / ".trivy.yaml").write_text("severity: [HIGH]\n")
+
+    _, cmd, _ = run_trivy(stdout=(FIXTURES / "empty_report.json").read_text())
+
+    assert_that(cmd).contains("--config")
+    assert_that(cmd[cmd.index("--config") + 1]).ends_with(".trivy.yaml")
+
+
+def test_findings_fail_the_check(run_trivy: RunTrivy, real_report: str) -> None:
+    """Unsuppressed findings make the check fail with every finding kept.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        real_report: Captured Trivy report.
+    """
+    result, _, _ = run_trivy(stdout=real_report)
+
+    assert_that(result.success).is_false()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.findings_complete).is_true()
+    codes = {issue.rule_id for issue in result.issues}  # type: ignore[attr-defined]
+    assert_that(codes).contains("CVE-2019-19844", "DS-0001", "github-pat")
+
+
+def test_clean_report_passes(run_trivy: RunTrivy) -> None:
+    """A report without Results is a clean, complete pass."""
+    result, _, _ = run_trivy(stdout=(FIXTURES / "empty_report.json").read_text())
+
+    assert_that(result.success).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.execution_failed).is_false()
+
+
+def test_user_exit_code_with_findings_is_a_verdict(
+    run_trivy: RunTrivy,
+    real_report: str,
+) -> None:
+    """A non-zero exit from ``exit-code`` in trivy.yaml beside findings is complete.
+
+    Args:
+        run_trivy: Runs the plugin with a canned process.
+        real_report: Captured Trivy report.
+    """
+    result, _, _ = run_trivy(stdout=real_report, returncode=1)
+
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.issues_count).is_equal_to(4)
+
+
+def test_missing_database_fails_closed(run_trivy: RunTrivy) -> None:
+    """A missing vulnerability database is an incomplete run, never a pass."""
+    stderr = (FIXTURES / "db_skip_update_first_run.stderr").read_text()
+
+    result, _, _ = run_trivy(stderr=stderr, returncode=1)
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.inspected_files).is_none()
+    assert_that(
+        baseline_is_eligible(
+            action=Action.CHECK,
+            dry_run_preview=False,
+            tool_results=[result],
+        ),
+    ).is_false()
+    assert_that(result.output).contains(
+        "vulnerability database",
+        "trivy fs --download-db-only",
+        "TRIVY_CACHE_DIR",
+        "--skip-db-update cannot be specified on the first run",
+    )
+
+
+def test_database_download_failure_fails_closed(run_trivy: RunTrivy) -> None:
+    """An offline run that cannot download the database fails closed."""
+    stderr = (FIXTURES / "db_download_failed.stderr").read_text()
+
+    result, _, _ = run_trivy(stderr=stderr, returncode=1)
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("lintro does not bundle the database")
+
+
+def test_no_report_without_database_error_fails_closed(run_trivy: RunTrivy) -> None:
+    """Any run without a report is incomplete, naming the exit code."""
+    result, _, _ = run_trivy(stderr="FATAL\tFatal error\tboom", returncode=1)
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("printed no report (exit code 1)", "boom")
+
+
+def test_report_with_output_redirected_away_fails_closed(run_trivy: RunTrivy) -> None:
+    """Exit 0 with empty stdout (``output:`` set in trivy.yaml) is not a pass."""
+    result, _, _ = run_trivy(stdout="", returncode=0)
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+
+
+def test_error_exit_without_findings_fails_closed(run_trivy: RunTrivy) -> None:
+    """A clean report beside an unexplained error exit is incomplete."""
+    result, _, _ = run_trivy(
+        stdout=(FIXTURES / "empty_report.json").read_text(),
+        stderr="ERROR something went wrong",
+        returncode=2,
+    )
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("exit code 2", "something went wrong")
+
+
+def test_malformed_report_fails_closed_keeping_findings(run_trivy: RunTrivy) -> None:
+    """A report with unreadable entries is incomplete but keeps real findings."""
+    stdout = (
+        '{"SchemaVersion": 2, "Results": [{"Target": "go.mod", '
+        '"Vulnerabilities": [{"VulnerabilityID": "CVE-1"}, {"x": 1}]}]}'
+    )
+
+    result, _, _ = run_trivy(stdout=stdout)
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(1)
+    assert_that(result.parse_failures_count).is_equal_to(1)
+
+
+def test_timeout_is_reported(trivy_plugin: TrivyPlugin, tmp_path: Path) -> None:
+    """A Trivy run past its timeout is reported as timed out.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        tmp_path: Scanned directory.
+    """
+    with patch.object(
+        trivy_plugin,
+        "_run_subprocess_result",
+        side_effect=subprocess.TimeoutExpired(cmd="trivy", timeout=1),
+    ):
+        result = trivy_plugin.check([str(tmp_path)], {"timeout": 1})
+
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_true()
+
+
+def test_findings_under_excluded_paths_are_dropped(
+    trivy_plugin: TrivyPlugin,
+    run_trivy: RunTrivy,
+    real_report: str,
+) -> None:
+    """Lintro's exclusion set applies to the targets Trivy reports.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        run_trivy: Runs the plugin with a canned process.
+        real_report: Captured Trivy report.
+    """
+    trivy_plugin.exclude_patterns = ["creds.ini", "Dockerfile"]
+
+    result, _, _ = run_trivy(stdout=real_report)
+
+    files = {issue.file for issue in result.issues}
+    assert_that(files).does_not_contain("creds.ini", "Dockerfile")
+    assert_that(result.issues_count).is_equal_to(2)

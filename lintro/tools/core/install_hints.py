@@ -34,6 +34,7 @@ SCRIPT_REPLACEABLE_TOOLS: frozenset[str] = frozenset(
         "shellcheck",
         "shfmt",
         "taplo",
+        "trivy",
         "trufflehog",
         "vale",
     },

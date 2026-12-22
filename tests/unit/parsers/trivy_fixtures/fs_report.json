@@ -1,0 +1,263 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "requirements.txt",
+      "Class": "lang-pkgs",
+      "Type": "pip",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2019-19844",
+          "VendorIDs": ["GHSA-vfq6-hq5r-27r6"],
+          "PkgName": "django",
+          "PkgIdentifier": {
+            "PURL": "pkg:pypi/django@2.2.0",
+            "UID": "382b312ce416d7bd"
+          },
+          "InstalledVersion": "2.2.0",
+          "FixedVersion": "1.11.27, 2.2.9, 3.0.1",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2019-19844",
+          "DataSource": {
+            "ID": "ghsa",
+            "Name": "GitHub Security Advisory pip",
+            "URL": "https://github.com/advisories?query=type%3Areviewed+ecosystem%3Apip"
+          },
+          "Fingerprint": "sha256:94692e91da6d0539c8abd71e0249c17e2844c724f287bf9e9f0c339c9176a089",
+          "Title": "Django: crafted email address allows account takeover",
+          "Severity": "CRITICAL",
+          "CweIDs": ["CWE-640"],
+          "VendorSeverity": {
+            "ghsa": 4,
+            "nvd": 4,
+            "redhat": 4,
+            "ubuntu": 3
+          },
+          "CVSS": {
+            "ghsa": {
+              "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+              "V40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+              "V3Score": 9.8,
+              "V40Score": 9.3
+            },
+            "nvd": {
+              "V2Vector": "AV:N/AC:L/Au:N/C:N/I:P/A:N",
+              "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+              "V2Score": 5,
+              "V3Score": 9.8
+            },
+            "redhat": {
+              "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+              "V3Score": 9.8
+            }
+          },
+          "References": [
+            "http://packetstormsecurity.com/files/155872/Django-Account-Hijack.html",
+            "https://access.redhat.com/security/cve/CVE-2019-19844"
+          ],
+          "PublishedDate": "2019-12-18T19:15:11.78Z",
+          "LastModifiedDate": "2026-06-17T02:27:20.267Z"
+        },
+        {
+          "VulnerabilityID": "CVE-2018-18074",
+          "VendorIDs": ["GHSA-x84v-xcm2-53pg"],
+          "PkgName": "requests",
+          "PkgIdentifier": {
+            "PURL": "pkg:pypi/requests@2.19.0",
+            "UID": "6d59e745010602d4"
+          },
+          "InstalledVersion": "2.19.0",
+          "FixedVersion": "2.20.0",
+          "Status": "fixed",
+          "SeveritySource": "ghsa",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2018-18074",
+          "DataSource": {
+            "ID": "ghsa",
+            "Name": "GitHub Security Advisory pip",
+            "URL": "https://github.com/advisories?query=type%3Areviewed+ecosystem%3Apip"
+          },
+          "Fingerprint": "sha256:082136e24eac8569c4ee5ff2870444ca3b0af13007f247c373532c1a7aca4cfd",
+          "Title": "python-requests: Redirect from HTTPS to HTTP does not remove Authorization header",
+          "Severity": "HIGH",
+          "CweIDs": ["CWE-522"],
+          "VendorSeverity": {
+            "alma": 2,
+            "amazon": 2,
+            "ghsa": 3,
+            "nvd": 3,
+            "oracle-oval": 2,
+            "photon": 3,
+            "redhat": 1,
+            "rocky": 2,
+            "ubuntu": 2
+          },
+          "CVSS": {
+            "ghsa": {
+              "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+              "V3Score": 7.5
+            },
+            "nvd": {
+              "V2Vector": "AV:N/AC:L/Au:N/C:P/I:N/A:N",
+              "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+              "V2Score": 5,
+              "V3Score": 7.5
+            },
+            "redhat": {
+              "V3Vector": "CVSS:3.0/AV:A/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+              "V3Score": 2.6
+            }
+          },
+          "References": [
+            "http://docs.python-requests.org/en/master/community/updates/#release-and-version-history",
+            "http://lists.opensuse.org/opensuse-security-announce/2019-07/msg00024.html"
+          ],
+          "PublishedDate": "2018-10-09T17:29:01.897Z",
+          "LastModifiedDate": "2026-06-17T01:46:44.62Z"
+        }
+      ],
+      "ExperimentalModifiedFindings": [
+        {
+          "Type": "vulnerability",
+          "Status": "ignored",
+          "Statement": "",
+          "Source": ".trivyignore",
+          "Finding": {
+            "VulnerabilityID": "CVE-2019-14234",
+            "VendorIDs": ["GHSA-6r97-cj55-9hrq"],
+            "PkgName": "django",
+            "PkgIdentifier": {
+              "PURL": "pkg:pypi/django@2.2.0",
+              "UID": "382b312ce416d7bd"
+            },
+            "InstalledVersion": "2.2.0",
+            "FixedVersion": "1.11.23, 2.1.11, 2.2.4",
+            "Status": "fixed",
+            "SeveritySource": "ghsa",
+            "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2019-14234",
+            "DataSource": {
+              "ID": "ghsa",
+              "Name": "GitHub Security Advisory pip",
+              "URL": "https://github.com/advisories?query=type%3Areviewed+ecosystem%3Apip"
+            },
+            "Fingerprint": "sha256:398eee643b5b41387a6093cbd1fa9d4807e9a8abca7e0546facebc9fb590396e",
+            "Title": "Django: SQL injection possibility in key and index lookups for JSONField/HStoreField",
+            "Severity": "CRITICAL",
+            "CweIDs": ["CWE-89"],
+            "VendorSeverity": {
+              "ghsa": 4,
+              "nvd": 4,
+              "redhat": 2,
+              "ubuntu": 2
+            },
+            "CVSS": {
+              "ghsa": {
+                "V3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                "V40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+                "V3Score": 9.8,
+                "V40Score": 9.3
+              },
+              "nvd": {
+                "V2Vector": "AV:N/AC:L/Au:N/C:P/I:P/A:P",
+                "V3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                "V2Score": 7.5,
+                "V3Score": 9.8
+              },
+              "redhat": {
+                "V3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                "V3Score": 5.3
+              }
+            },
+            "References": [
+              "http://lists.opensuse.org/opensuse-security-announce/2019-08/msg00025.html",
+              "https://access.redhat.com/security/cve/CVE-2019-14234"
+            ],
+            "PublishedDate": "2019-08-09T13:15:11.777Z",
+            "LastModifiedDate": "2026-06-17T02:18:00.427Z"
+          }
+        }
+      ]
+    },
+    {
+      "Target": "Dockerfile",
+      "Class": "config",
+      "Type": "dockerfile",
+      "MisconfSummary": {
+        "Successes": 23,
+        "Failures": 3
+      },
+      "Misconfigurations": [
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-0001",
+          "Title": "':latest' tag used",
+          "Message": "Specify a tag in the 'FROM' statement for image 'ubuntu'",
+          "Namespace": "builtin.dockerfile.DS001",
+          "Query": "data.builtin.dockerfile.DS001.deny",
+          "Resolution": "Add a tag to the image in the 'FROM' statement",
+          "Severity": "MEDIUM",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0001",
+          "References": ["https://avd.aquasec.com/misconfig/ds-0001"],
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "Provider": "Dockerfile",
+            "Service": "general",
+            "StartLine": 1,
+            "EndLine": 1
+          }
+        }
+      ],
+      "ExperimentalModifiedFindings": [
+        {
+          "Type": "misconfiguration",
+          "Status": "ignored",
+          "Statement": "",
+          "Source": ".trivyignore",
+          "Finding": {
+            "Type": "Dockerfile Security Check",
+            "ID": "DS-0002",
+            "Title": "Image user should not be 'root'",
+            "Message": "Last USER command in Dockerfile should not be 'root'",
+            "Namespace": "builtin.dockerfile.DS002",
+            "Query": "data.builtin.dockerfile.DS002.deny",
+            "Resolution": "Add 'USER <non root user name>' line to the Dockerfile",
+            "Severity": "HIGH",
+            "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0002",
+            "References": [
+              "https://docs.docker.com/develop/develop-images/dockerfile_best-practices/",
+              "https://avd.aquasec.com/misconfig/ds-0002"
+            ],
+            "Status": "FAIL",
+            "CauseMetadata": {
+              "Provider": "Dockerfile",
+              "Service": "general",
+              "StartLine": 2,
+              "EndLine": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "Target": "creds.ini",
+      "Class": "secret",
+      "Secrets": [
+        {
+          "RuleID": "github-pat",
+          "Category": "GitHub",
+          "Severity": "CRITICAL",
+          "Title": "GitHub Personal Access Token",
+          "StartLine": 3,
+          "EndLine": 3,
+          "Match": "github_token = ****************************************",
+          "Offset": 121
+        }
+      ]
+    }
+  ]
+}

@@ -200,6 +200,11 @@ order and for what changed.
 - `osv-scanner` - Multi-ecosystem vulnerability scanner using the OSV database
   (`go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest` or GitHub
   releases)
+- `trivy` - Vulnerability, IaC misconfiguration, secret and license scanner, opt-in
+  (`brew install trivy` or GitHub releases). Enable it with `tools: { trivy: true }` in
+  `.lintro-config.yaml` or run `lintro check --tools trivy`. Vulnerability scans need
+  Trivy's database (`trivy fs --download-db-only .`); without it the run fails as
+  incomplete
 - `typescript` - TypeScript compiler for type checking (`bun add -D typescript` or
   `npm install -D typescript`; a global install is used when no project-local one
   exists)

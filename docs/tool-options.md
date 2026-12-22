@@ -413,6 +413,12 @@ until rule options are removed from Lintro's configuration (#1745).
 | `schema`               | run  | `tools.taplo.schema`        | selects the JSON schema, the rule source |
 | `timeout`              | run  | `tools.taplo.timeout`       |                                          |
 
+## trivy
+
+| Option    | Kind | Where it belongs      | Why |
+| --------- | ---- | --------------------- | --- |
+| `timeout` | run  | `tools.trivy.timeout` |     |
+
 ## trufflehog
 
 | Option            | Kind | Where it belongs                   | Why                                                       |
