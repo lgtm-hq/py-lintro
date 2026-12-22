@@ -21,6 +21,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.193.0] - 2026-12-22
+
+### Added
+
+- **tsc**: type-check JSDoc JavaScript when checkJs enabled (#1570) (e76228c)
+- **cli**: add detailed exit codes to fmt and fmt --dry-run (#3688) (d742673)
+
+### Changed
+
+- **deps**: update python:3.15-slim docker digest to 614f360 (#3848) (58cd716)
+- **deps**: raise the tools/ascii_resizer Pillow floor to 13.0 and temporarily suppress
+  CVE-2026-137940 until 2027-01-22, pending an upstream Pillow release with the fix. Not
+  a security fix: no patched Pillow exists yet, and lintro does not depend on Pillow
+  (#3850) (e622b85)
+
 ## [0.192.0] - 2026-12-21
 
 ### Added
