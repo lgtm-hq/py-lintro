@@ -13,12 +13,17 @@ thresholds and ignores, stays in Trivy's own ``trivy.yaml`` and
 A run without a complete verdict is never a pass: when Trivy cannot load its
 vulnerability database (the tools image ships the binary only), prints no
 report, or prints one lintro cannot read, the result is an incomplete run.
+
+Several inputs are scanned one directory at a time. Every scan runs; a scan
+that fails is named in the result, which is then incomplete, and the findings
+of the scans that finished are kept beside it.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 - used safely with shell disabled
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +38,12 @@ from lintro.models.core.claim import Claim
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.parsers.trivy import TrivyIssue, TrivyReport, parse_trivy_report
+from lintro.parsers.trivy import (
+    SuppressedFinding,
+    TrivyIssue,
+    TrivyReport,
+    parse_trivy_report,
+)
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.execution_preparation import (
     get_effective_timeout,
@@ -48,13 +58,13 @@ from lintro.tools.core.incomplete_run import (
 )
 from lintro.tools.core.option_validators import validate_positive_int
 from lintro.tools.trivy.database import DB_MISSING_HELP, is_db_error
-from lintro.tools.trivy.suppressions import suppression_rows
+from lintro.tools.trivy.suppressions import SuppressionScan, run_suppression_rows
 from lintro.tools.trivy.workspace import (
+    ScanRoot,
     ScanScopeError,
-    find_config,
-    find_run_dir,
-    resolve_ignorefile,
+    plan_scan_roots,
     resolve_scan_roots,
+    scan_root_changed,
 )
 from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
@@ -71,6 +81,27 @@ _SCAN_FLAGS: tuple[str, ...] = (
     "--quiet",
     "--show-suppressed",
 )
+
+
+@dataclass
+class _RootScan:
+    """What one ``trivy fs`` run of a multi-root check produced.
+
+    Attributes:
+        root: The planned root.
+        issues: Findings kept, reported under the user's spelling.
+        suppressed: Suppressed findings, targets as reported.
+        failure: Why the scan has no complete verdict, or None.
+        timed_out: Whether Trivy was stopped on its deadline.
+        parse_failures: Malformed report records, or None for no report.
+    """
+
+    root: ScanRoot
+    issues: list[TrivyIssue] = field(default_factory=list)
+    suppressed: list[SuppressedFinding] = field(default_factory=list)
+    failure: str | None = None
+    timed_out: bool = False
+    parse_failures: int | None = 0
 
 
 @register_tool
@@ -137,25 +168,25 @@ class TrivyPlugin(BaseToolPlugin):
             validate_positive_int(kwargs["timeout"], "timeout")
         super().set_options(**kwargs)
 
-    def _build_command(self, *, scan_root: Path, run_dir: Path) -> list[str]:
+    def _build_command(self, root: ScanRoot) -> list[str]:
         """Build the ``trivy fs`` command.
 
         ``trivy.yaml`` and ``.trivyignore`` are read by Trivy from its working
         directory. Only ``.trivy.yaml``, which Trivy does not look for, is
-        passed with ``--config``.
+        passed with ``--config``. The target is the root's real directory,
+        never the spelling the user gave.
 
         Args:
-            scan_root: Directory to scan.
-            run_dir: Trivy's working directory.
+            root: The planned root.
 
         Returns:
             Command list.
         """
         cmd = [*self._get_executable_command("trivy"), "fs", *_SCAN_FLAGS]
-        config = find_config(run_dir)
+        config = root.config
         if config is not None and config.name != "trivy.yaml":
             cmd.extend(["--config", option_safe_path(str(config))])
-        cmd.append(option_safe_path(str(scan_root)))
+        cmd.append(option_safe_path(str(root.real)))
         return cmd
 
     @staticmethod
@@ -176,14 +207,17 @@ class TrivyPlugin(BaseToolPlugin):
         self,
         target: str,
         *,
-        scan_root: Path,
+        root: ScanRoot,
         anchors: tuple[str, ...],
     ) -> bool:
         """Return whether lintro's exclusion set covers a reported target.
 
+        The target is matched both under the real directory and under the
+        user's spelling of it.
+
         Args:
             target: Target as Trivy reported it, relative to the scan root.
-            scan_root: Directory Trivy scanned.
+            root: The planned root.
             anchors: Directories the exclusion patterns are relative to.
 
         Returns:
@@ -192,29 +226,35 @@ class TrivyPlugin(BaseToolPlugin):
         patterns = [p.strip() for p in self.exclude_patterns if p and p.strip()]
         if not patterns or not target:
             return False
-        return should_exclude_path(
-            path=str(scan_root / target),
-            exclude_patterns=patterns,
-            anchors=anchors,
+        return any(
+            should_exclude_path(
+                path=os.path.join(base, target),
+                exclude_patterns=patterns,
+                anchors=anchors,
+            )
+            for base in dict.fromkeys((root.shown, str(root.real)))
         )
 
     @staticmethod
-    def _display_path(scan_root: Path, target: str) -> str:
-        """Return a target as a path relative to the current directory.
+    def _display_path(shown: str, target: str) -> str:
+        """Return a target under the directory the user gave.
 
         Args:
-            scan_root: Directory Trivy scanned.
+            shown: Absolute directory as the user wrote it.
             target: Target relative to the scan root.
 
         Returns:
-            The relative path, or the absolute one outside the current
-            directory.
+            The path relative to the current directory, or the absolute one
+            outside it.
         """
-        absolute = scan_root / target
+        absolute = os.path.normpath(os.path.join(shown, target))
+        cwd = os.getcwd()
         try:
-            return str(absolute.relative_to(Path.cwd()))
+            if os.path.commonpath([absolute, cwd]) == cwd:
+                return os.path.relpath(absolute, cwd)
         except ValueError:
-            return str(absolute)
+            pass
+        return absolute
 
     def doc_url(self, code: str) -> str | None:
         """Return the Aqua Vulnerability Database page for a finding id.
@@ -244,8 +284,9 @@ class TrivyPlugin(BaseToolPlugin):
             options: Runtime options that override defaults.
 
         Returns:
-            ToolResult with the findings, or an incomplete run when Trivy
-            produced no complete verdict.
+            ToolResult with the findings, or an incomplete run when any scan
+            produced no complete verdict. The findings of the scans that
+            finished are kept either way.
         """
         if not paths:
             return ToolResult.from_outcome(
@@ -264,7 +305,7 @@ class TrivyPlugin(BaseToolPlugin):
             default_timeout=self.definition.default_timeout,
         )
         try:
-            scan_roots = self._resolve_scan_roots(paths)
+            roots = plan_scan_roots(paths)
         except ScanScopeError as exc:
             return incomplete_run_result(
                 name=self.definition.name,
@@ -272,99 +313,161 @@ class TrivyPlugin(BaseToolPlugin):
                 parse_failures=None,
             )
         anchors = resolve_exclude_anchors(paths)
-        issues: list[TrivyIssue] = []
-        rows: list[dict[str, str]] = []
-        for scan_root in scan_roots:
-            scanned = self._scan(scan_root, timeout=timeout, anchors=anchors)
-            if isinstance(scanned, ToolResult):
-                return scanned
-            issues.extend(scanned[0])
-            rows.extend(scanned[1])
-        return ToolResult.from_outcome(
-            ToolOutcome(
-                execution=Checked(success=not issues, inspected_files=True),
-                issues_count=len(issues),
-            ),
-            name=self.definition.name,
-            # Trivy finished and every entry of every report was parsed.
-            findings_complete=True,
-            output=None,
-            issues=issues,
-            metadata={"suppressions": rows} if rows else {},
-            parse_failures_count=0,
+        scans = [self._scan(root, timeout=timeout, anchors=anchors) for root in roots]
+        return self._merge(scans)
+
+    def _merge(self, scans: list[_RootScan]) -> ToolResult:
+        """Combine the scans of one run into its result.
+
+        Args:
+            scans: Every scan of the run, finished or not.
+
+        Returns:
+            A complete verdict when every scan finished; otherwise a failed,
+            incomplete result naming each failed root and keeping every
+            finding collected.
+        """
+        issues = [issue for scan in scans for issue in scan.issues]
+        rows = run_suppression_rows(
+            SuppressionScan(
+                ignorefile=scan.root.ignorefile,
+                suppressed=tuple(scan.suppressed),
+                complete=scan.failure is None,
+            )
+            for scan in scans
         )
+        metadata: dict[str, Any] = {"suppressions": rows} if rows else {}
+        failed = [scan for scan in scans if scan.failure is not None]
+        if not failed:
+            return ToolResult.from_outcome(
+                ToolOutcome(
+                    execution=Checked(success=not issues, inspected_files=True),
+                    issues_count=len(issues),
+                ),
+                name=self.definition.name,
+                # Trivy finished and every entry of every report was parsed.
+                findings_complete=True,
+                output=None,
+                issues=issues,
+                metadata=metadata,
+                parse_failures_count=0,
+            )
+        reason = " ".join(
+            f"Scan of {self._display_path(scan.root.shown, '')}: {scan.failure}"
+            for scan in failed
+        )
+        if len(scans) > 1:
+            reason = (
+                f"{len(failed)} of {len(scans)} Trivy scans have no complete "
+                f"verdict; findings from the scans that finished are kept. {reason}"
+            )
+        counts = [scan.parse_failures for scan in failed]
+        parse_failures = None if None in counts else sum(c or 0 for c in counts)
+        if any(scan.timed_out for scan in failed):
+            return ToolResult.from_outcome(
+                ToolOutcome(execution=TimedOut(reason), issues_count=len(issues)),
+                name=self.definition.name,
+                findings_complete=False,
+                issues=issues,
+                metadata=metadata,
+                parse_failures_count=parse_failures,
+            )
+        result = incomplete_run_result(
+            name=self.definition.name,
+            reason=reason,
+            issues=issues,
+            parse_failures=parse_failures,
+        )
+        return replace(result, metadata=metadata) if metadata else result
 
     def _scan(
         self,
-        scan_root: Path,
+        root: ScanRoot,
         *,
         timeout: float,
         anchors: tuple[str, ...],
-    ) -> ToolResult | tuple[list[TrivyIssue], list[dict[str, str]]]:
-        """Run ``trivy fs`` on one directory.
+    ) -> _RootScan:
+        """Run ``trivy fs`` on one planned directory.
+
+        The root is checked against its planned identity right before Trivy
+        starts and again after it exits. A root that changed is not scanned,
+        or its findings are dropped, since they may describe files outside
+        the directory that was checked.
 
         Args:
-            scan_root: Real directory to scan.
+            root: The planned root.
             timeout: Seconds before Trivy is stopped.
             anchors: Directories lintro's exclusion patterns are relative to.
 
         Returns:
-            The findings and suppression rows of a complete scan, or the
-            result to return when the scan produced no complete verdict.
+            The scan's findings, or the reason it has no complete verdict.
         """
-        run_dir = find_run_dir(scan_root)
-        cmd = self._build_command(scan_root=scan_root, run_dir=run_dir)
-        logger.debug(f"[trivy] Running: {' '.join(cmd)} (cwd={run_dir})")
+        changed = scan_root_changed(root)
+        if changed is not None:
+            return _RootScan(
+                root=root,
+                failure=f"{changed} after it was checked; it was not scanned.",
+                parse_failures=None,
+            )
+        cmd = self._build_command(root)
+        logger.debug(f"[trivy] Running: {' '.join(cmd)} (cwd={root.run_dir})")
         try:
             proc = self._run_subprocess_result(
                 cmd,
                 timeout=timeout,
-                cwd=str(run_dir),
+                cwd=str(root.run_dir),
             )
         except subprocess.TimeoutExpired:
-            return ToolResult.from_outcome(
-                ToolOutcome(execution=TimedOut(f"Trivy timed out after {timeout}s")),
-                name=self.definition.name,
+            return _RootScan(
+                root=root,
+                failure=f"Trivy timed out after {timeout}s.",
+                timed_out=True,
+                parse_failures=None,
+            )
+        changed = scan_root_changed(root)
+        if changed is not None:
+            return _RootScan(
+                root=root,
+                failure=(
+                    f"{changed} while Trivy scanned it; its findings were dropped."
+                ),
+                parse_failures=None,
             )
 
         report = parse_trivy_report(proc.stdout)
-        gap = self._gap_result(proc=proc, report=report)
+        scan = _RootScan(root=root)
+        if report is not None:
+            for issue in report.issues:
+                if self._excluded(issue.target, root=root, anchors=anchors):
+                    continue
+                issue.file = self._display_path(root.shown, issue.target)
+                issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
+                scan.issues.append(issue)
+            scan.suppressed = [
+                replace(s, target=self._display_path(root.shown, s.target))
+                for s in report.suppressed
+                if not self._excluded(s.target, root=root, anchors=anchors)
+            ]
+        gap = self._gap(proc=proc, report=report)
         if gap is not None:
-            return gap
-        assert report is not None  # nosec B101 - _gap_result returns for None
+            scan.failure, scan.parse_failures = gap
+        return scan
 
-        issues: list[TrivyIssue] = []
-        for issue in report.issues:
-            if self._excluded(issue.target, scan_root=scan_root, anchors=anchors):
-                continue
-            issue.file = self._display_path(scan_root, issue.target)
-            issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
-            issues.append(issue)
-        suppressed = [
-            s
-            for s in report.suppressed
-            if not self._excluded(s.target, scan_root=scan_root, anchors=anchors)
-        ]
-        rows = suppression_rows(
-            suppressed=suppressed,
-            ignorefile=resolve_ignorefile(run_dir, find_config(run_dir)),
-        )
-        return issues, rows
-
-    def _gap_result(
+    def _gap(
         self,
         *,
         proc: SubprocessResult,
         report: TrivyReport | None,
-    ) -> ToolResult | None:
-        """Build the result for a run that did not finish a complete scan.
+    ) -> tuple[str, int | None] | None:
+        """Name why a finished Trivy process gave no complete verdict.
 
         Args:
             proc: The finished Trivy process.
             report: The parsed report, or None when stdout held none.
 
         Returns:
-            An incomplete run result, or None when the report is a verdict.
+            The reason and the parse-failure count (None when no report was
+            printed), or None when the report is a verdict.
         """
         stderr = proc.stderr or ("" if (proc.stdout or "").strip() else proc.output)
         code = proc.returncode
@@ -373,28 +476,16 @@ class TrivyPlugin(BaseToolPlugin):
                 reason = DB_MISSING_HELP
             else:
                 reason = f"Trivy printed no report (exit code {code})."
-            return incomplete_run_result(
-                name=self.definition.name,
-                reason=f"{reason} Trivy said: {tool_message_excerpt(stderr)}",
-                parse_failures=None,
-            )
+            return f"{reason} Trivy said: {tool_message_excerpt(stderr)}", None
         if report.malformed:
-            return incomplete_run_result(
-                name=self.definition.name,
-                reason=malformed_report_reason("Trivy", report.malformed),
-                issues=report.issues,
-                parse_failures=report.malformed,
-            )
+            return malformed_report_reason("Trivy", report.malformed), report.malformed
         # A non-zero exit beside findings is the user's own ``exit-code``
         # setting; beside none, nothing explains it.
         if code != 0 and not report.issues:
-            return incomplete_run_result(
-                name=self.definition.name,
-                reason=(
-                    f"Trivy exited with an error (exit code {code}) and reported "
-                    f"no finding. Trivy said: {tool_message_excerpt(stderr)}"
-                ),
-                parse_failures=0,
+            return (
+                f"Trivy exited with an error (exit code {code}) and reported "
+                f"no finding. Trivy said: {tool_message_excerpt(stderr)}",
+                0,
             )
         return None
 

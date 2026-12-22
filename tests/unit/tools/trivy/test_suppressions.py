@@ -6,6 +6,7 @@ import shutil
 from datetime import date
 from pathlib import Path
 
+import pytest
 from assertpy import assert_that
 
 from lintro.parsers.trivy import parse_trivy_report
@@ -26,6 +27,7 @@ def test_suppressed_findings_are_in_metadata(
     run_trivy: RunTrivy,
     real_report: str,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every suppressed finding appears as an active suppression row.
 
@@ -33,8 +35,10 @@ def test_suppressed_findings_are_in_metadata(
         run_trivy: Runs the plugin with a canned process.
         real_report: Captured Trivy report.
         tmp_path: Scanned directory.
+        monkeypatch: Runs from the scanned directory.
     """
     (tmp_path / ".trivyignore").write_text("CVE-2019-14234\nDS002\n")
+    monkeypatch.chdir(tmp_path)
 
     result, _, _ = run_trivy(stdout=real_report)
 

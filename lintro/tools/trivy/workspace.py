@@ -16,6 +16,7 @@ ancestor.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -98,23 +99,96 @@ def _reaches_project(logical: str, *, project: str) -> bool:
         current = parent
 
 
-def _outermost(dirs: list[str]) -> list[Path]:
+def _outermost(dirs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Return the directories not already inside another one of them.
 
+    Sorting by path components puts every directory right after its
+    ancestors, so each one is compared only with the last directory kept.
+    That keeps the filter near-linear for thousands of inputs.
+
     Args:
-        dirs: Real directories.
+        dirs: Pairs of a real directory and how the user spelled it.
 
     Returns:
-        The outermost directories, sorted, so no file is scanned twice.
+        The outermost pairs, sorted by real path, so no file is scanned
+        twice. A directory given twice keeps its first spelling.
     """
+    spelling: dict[str, str] = {}
+    for real, shown in dirs:
+        spelling.setdefault(real, shown)
     kept: list[str] = []
-    for directory in sorted(set(dirs), key=lambda d: (len(d), d)):
-        if not any(_is_within(directory, k) for k in kept):
-            kept.append(directory)
-    return [Path(d) for d in sorted(kept)]
+    for directory in sorted(spelling, key=lambda d: Path(d).parts):
+        if kept and _is_within(directory, kept[-1]):
+            continue
+        kept.append(directory)
+    return [(d, spelling[d]) for d in sorted(kept)]
 
 
-def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path]:
+def _identity(path: Path) -> tuple[int, int]:
+    """Return the device and inode of a directory.
+
+    Args:
+        path: Real directory.
+
+    Returns:
+        ``(st_dev, st_ino)``.
+    """
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class ScanRoot:
+    """One directory Trivy scans, fixed when the inputs were checked.
+
+    Attributes:
+        real: Real directory passed to ``trivy fs``.
+        shown: Absolute directory as the user wrote it; findings are reported
+            under it.
+        identity: Device and inode of ``real``.
+        run_dir: Real directory Trivy runs in, where its policy lives.
+        run_dir_identity: Device and inode of ``run_dir``.
+        config: The Trivy config file in ``run_dir``, if any.
+        ignorefile: The ignore file Trivy reads in this run.
+    """
+
+    real: Path
+    shown: str
+    identity: tuple[int, int]
+    run_dir: Path
+    run_dir_identity: tuple[int, int]
+    config: Path | None
+    ignorefile: Path
+
+
+def scan_root_changed(root: ScanRoot) -> str | None:
+    """Return why a planned scan root no longer is what was checked.
+
+    The real paths held no symlink when they were planned, so a path that
+    now resolves elsewhere, or names another directory, was swapped.
+
+    Args:
+        root: The planned root.
+
+    Returns:
+        The reason, or None when both directories are unchanged.
+    """
+    for path, identity in (
+        (root.real, root.identity),
+        (root.run_dir, root.run_dir_identity),
+    ):
+        now = os.path.realpath(path)
+        if now != str(path):
+            return f"{path} now leads to {now} through a symlink"
+        try:
+            if not os.path.isdir(path) or _identity(path) != identity:
+                return f"{path} was replaced by another directory"
+        except OSError:
+            return f"{path} no longer exists"
+    return None
+
+
+def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoot]:
     """Return the directories ``trivy fs`` scans for the given inputs.
 
     Every comparison is between real paths: the project root is the real
@@ -137,7 +211,7 @@ def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path
         cwd: Invocation directory. Defaults to the current directory.
 
     Returns:
-        The real directories to scan, outermost only, sorted.
+        The planned roots, outermost only, sorted by real path.
 
     Raises:
         ScanScopeError: An input is missing, a dangling symlink, or leads
@@ -148,7 +222,7 @@ def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path
     root = _project_root(Path(start_real))
     project = str(root) if root is not None else start_real
 
-    dirs: list[str] = []
+    dirs: list[tuple[str, str]] = []
     for raw in paths:
         logical = os.path.abspath(os.path.join(start, raw))
         if not os.path.exists(logical):
@@ -159,7 +233,8 @@ def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path
             )
             raise ScanScopeError(f"Trivy input {raw} {kind}; nothing was scanned.")
         real = os.path.realpath(logical)
-        real_dir = real if os.path.isdir(real) else os.path.dirname(real)
+        is_dir = os.path.isdir(real)
+        real_dir = real if is_dir else os.path.dirname(real)
         if not _is_within(real, project) and _reaches_project(
             logical,
             project=project,
@@ -169,8 +244,52 @@ def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path
                 f"through a symlink, to {real}; nothing was scanned. Name the "
                 "target directly to scan it on purpose.",
             )
-        dirs.append(real_dir)
-    return _outermost(dirs)
+        shown = logical if is_dir else os.path.dirname(logical)
+        if os.path.realpath(shown) != real_dir:
+            # A symlinked file: its findings belong to the real directory.
+            shown = real_dir
+        dirs.append((real_dir, shown))
+
+    planned: list[ScanRoot] = []
+    for real_dir, shown in _outermost(dirs):
+        real_path = Path(real_dir)
+        run_dir = find_run_dir(real_path)
+        config = find_config(run_dir)
+        try:
+            identity = _identity(real_path)
+            run_dir_identity = _identity(run_dir)
+        except OSError as exc:
+            raise ScanScopeError(
+                f"Trivy input {shown} vanished while it was checked ({exc}); "
+                "nothing was scanned.",
+            ) from exc
+        planned.append(
+            ScanRoot(
+                real=real_path,
+                shown=shown,
+                identity=identity,
+                run_dir=run_dir,
+                run_dir_identity=run_dir_identity,
+                config=config,
+                ignorefile=resolve_ignorefile(run_dir, config),
+            ),
+        )
+    return planned
+
+
+def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path]:
+    """Return the real directories ``trivy fs`` scans for the given inputs.
+
+    See :func:`plan_scan_roots`.
+
+    Args:
+        paths: Input file or directory paths (non-empty).
+        cwd: Invocation directory. Defaults to the current directory.
+
+    Returns:
+        The real directories to scan, outermost only, sorted.
+    """
+    return [root.real for root in plan_scan_roots(paths, cwd=cwd)]
 
 
 def find_run_dir(scan_root: Path) -> Path:

@@ -3725,9 +3725,22 @@ for, is passed with `--config`). The only flags lintro adds choose the output:
 Each requested directory (a file's own directory) is scanned on its own; lintro never
 widens several inputs to their common parent. An input written through the project that
 leads outside it through a symlink, a dangling symlink, or a missing path is refused
-before Trivy starts, and the run is reported as incomplete. Name an outside directory
-directly to scan it on purpose. In `lintro watch`, Trivy runs once per batch of changes
-when it is enabled by `--tools trivy` or in the config, and never in fix mode.
+before Trivy starts, and the run is reported as incomplete. A path outside the project
+that you name directly, not through a symlink in the project, is scanned on purpose, as
+with lintro's other tools that read a whole tree. In `lintro watch`, Trivy runs once per
+batch of changes when it is enabled by `--tools trivy` or in the config, and never in
+fix mode.
+
+Lintro resolves each directory to its real path once, finds its Trivy policy there, and
+passes that real path to Trivy. Findings are reported under the path you gave. Right
+before and after each scan lintro checks that the directory and Trivy's working
+directory are still the same directories (no symlink swapped in, nothing replaced). A
+directory that changed before its scan is not scanned; one that changed during its scan
+has its findings dropped. Either way the run is incomplete and names the directory.
+
+With several directories, every one is scanned even when one fails. The result keeps the
+findings of the scans that finished, is marked incomplete, and names each directory
+whose scan failed and why.
 
 ```yaml
 # trivy.yaml
@@ -3751,7 +3764,9 @@ TRIVY_CACHE_DIR=/path/to/cache lintro check --tools trivy
 
 **Suppressions.** Findings suppressed by `.trivyignore` are reported, not dropped: they
 appear in the suppression table and in the JSON `suppressions` metadata as `active`, and
-do not fail the check. Ignore entries that matched nothing are reported as `stale`, and
+do not fail the check. Ignore entries that matched nothing are reported as `stale` (with
+several directories, an ignore file they share is judged once: an entry is stale only
+when it matched in none of them, and not at all when one of their scans failed), and
 entries whose `exp:` date has passed as `expired` (Trivy then reports the finding
 again). Comment lines directly above an entry are shown as its reason.
 

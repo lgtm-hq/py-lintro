@@ -1,0 +1,469 @@
+"""Several Trivy scan roots in one run: binding, partial failure, suppressions."""
+
+from __future__ import annotations
+
+import subprocess  # nosec B404 - only for TimeoutExpired in a mocked run
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from assertpy import assert_that
+
+from lintro.models.core.subprocess_result import SubprocessResult
+from lintro.models.core.tool_result import ToolResult
+from lintro.tools.trivy.definition import TrivyPlugin
+from lintro.tools.trivy.workspace import _outermost, resolve_scan_roots
+
+from .conftest import FIXTURES
+
+DB_ERROR = (FIXTURES / "db_download_failed.stderr").read_text(encoding="utf-8")
+
+
+def _proc(stdout: str = "", stderr: str = "", returncode: int = 0) -> SubprocessResult:
+    """Return a finished Trivy process.
+
+    Args:
+        stdout: Report text.
+        stderr: Trivy's log.
+        returncode: Exit code.
+
+    Returns:
+        The process result.
+    """
+    return SubprocessResult(
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        output=stdout + stderr,
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Build a git project with directories ``a`` and ``b`` and chdir into it.
+
+    Args:
+        tmp_path: Temporary directory.
+        monkeypatch: Changes the working directory.
+
+    Returns:
+        The real project root.
+    """
+    root = tmp_path.resolve() / "project"
+    (root / ".git").mkdir(parents=True)
+    (root / "a").mkdir()
+    (root / "b").mkdir()
+    monkeypatch.chdir(root)
+    return root
+
+
+def _check(
+    plugin: TrivyPlugin,
+    paths: list[str],
+    side_effect: list[Any] | Callable[..., SubprocessResult],
+) -> tuple[ToolResult, list[list[str]]]:
+    """Run the plugin with one canned Trivy outcome per scan.
+
+    Args:
+        plugin: Plugin under test.
+        paths: Inputs.
+        side_effect: Outcomes in scan order, or a function producing them.
+
+    Returns:
+        The result and the commands run.
+    """
+    with patch.object(
+        plugin,
+        "_run_subprocess_result",
+        side_effect=side_effect,
+    ) as mocked:
+        result = plugin.check(paths, {})
+    return result, [list(call.args[0]) for call in mocked.call_args_list]
+
+
+# --- A failed root keeps the other roots' findings ------------------------
+
+
+def test_findings_before_a_failed_root_are_kept(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """``a`` has findings, ``b`` cannot load the database.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    result, cmds = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=real_report), _proc(stderr=DB_ERROR, returncode=1)],
+    )
+
+    assert_that(cmds).is_length(2)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that({i.file.split("/")[0] for i in result.issues}).is_equal_to({"a"})
+    assert_that(result.output).contains("1 of 2 Trivy scans", "Scan of b:")
+    assert_that(result.output).does_not_contain("Scan of a:")
+    assert_that(result.metadata).contains_key("suppressions")
+
+
+def test_findings_after_a_failed_root_are_kept(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """``a`` cannot load the database, ``b`` still runs and has findings.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    result, cmds = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stderr=DB_ERROR, returncode=1), _proc(stdout=real_report)],
+    )
+
+    assert_that(cmds).is_length(2)
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that({i.file.split("/")[0] for i in result.issues}).is_equal_to({"b"})
+    assert_that(result.output).contains("Scan of a:")
+    assert_that(result.parse_failures_count).is_none()
+
+
+def test_every_root_failing_names_each(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+) -> None:
+    """Both roots fail: no finding, and both are named.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+    """
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stderr=DB_ERROR, returncode=1), _proc(stdout="", returncode=2)],
+    )
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains("2 of 2", "Scan of a:", "Scan of b:")
+
+
+def test_timeout_in_a_later_root_keeps_findings(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """A timed-out root is reported as a timeout with the others' findings.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=real_report), subprocess.TimeoutExpired("trivy", 1)],
+    )
+
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_true()
+    assert_that(result.findings_complete).is_false()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that(result.output).contains("Scan of b:", "timed out")
+
+
+def test_malformed_later_report_keeps_earlier_findings(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """A malformed report in ``b`` keeps ``a``'s findings and its own count.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    malformed = (
+        '{"SchemaVersion": 2, "Results": [{"Target": "go.mod", '
+        '"Vulnerabilities": [{"VulnerabilityID": "CVE-1"}, {"x": 1}]}]}'
+    )
+
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=real_report), _proc(stdout=malformed)],
+    )
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(5)
+    assert_that(result.parse_failures_count).is_equal_to(1)
+    assert_that(result.output).contains("Scan of b:")
+
+
+# --- Suppressions are judged once per ignore file -------------------------
+
+
+def _rows(result: ToolResult, status: str) -> list[dict[str, str]]:
+    """Return the suppression rows with one status.
+
+    Args:
+        result: Check result.
+        status: ``active``, ``stale`` or ``expired``.
+
+    Returns:
+        The matching rows.
+    """
+    rows: list[dict[str, str]] = result.metadata.get("suppressions", [])
+    return [row for row in rows if row["status"] == status]
+
+
+def test_shared_rule_matching_in_one_root_is_not_stale(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """A rule that matched in ``a`` but not in ``b`` is active, never stale.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report that suppresses CVE-2019-14234.
+    """
+    (project / ".trivyignore").write_text("CVE-2019-14234\nCVE-2000-0001\n")
+    empty = (FIXTURES / "empty_report.json").read_text()
+
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=real_report), _proc(stdout=empty)],
+    )
+
+    active_ids = {row["id"] for row in _rows(result, "active")}
+    stale_ids = [row["id"] for row in _rows(result, "stale")]
+    assert_that(active_ids).contains("CVE-2019-14234")
+    assert_that(stale_ids).is_equal_to(["CVE-2000-0001"])
+
+
+def test_shared_rule_matching_in_two_roots_keeps_both_targets(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """The same finding in ``a`` and ``b`` is two active rows, by real target.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report that suppresses CVE-2019-14234.
+    """
+    (project / ".trivyignore").write_text("CVE-2019-14234\n")
+
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=real_report), _proc(stdout=real_report)],
+    )
+
+    targets = {
+        row["target"]
+        for row in _rows(result, "active")
+        if row["id"] == "CVE-2019-14234"
+    }
+    assert_that(targets).is_equal_to({"a/requirements.txt", "b/requirements.txt"})
+    assert_that(_rows(result, "stale")).is_empty()
+
+
+def test_no_rule_is_stale_when_a_root_sharing_the_file_failed(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+) -> None:
+    """A failed root might have matched the rule, so it is not called stale.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+    """
+    (project / ".trivyignore").write_text("CVE-2000-0001\n")
+    empty = (FIXTURES / "empty_report.json").read_text()
+
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=empty), _proc(stderr=DB_ERROR, returncode=1)],
+    )
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(_rows(result, "stale")).is_empty()
+
+
+# --- Each scan is bound to the directory that was checked -----------------
+
+
+@pytest.fixture
+def swappable(project: Path) -> tuple[Path, Path]:
+    """Add ``c/sub`` in the project and an external ``sub`` with its own policy.
+
+    Args:
+        project: Project root (cwd).
+
+    Returns:
+        The project's ``c`` and the external directory.
+    """
+    (project / "c" / "sub").mkdir(parents=True)
+    external = project.parent / "external"
+    (external / "sub").mkdir(parents=True)
+    (external / "sub" / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+    return project / "c", external
+
+
+def _swap(directory: Path, external: Path) -> None:
+    """Move ``directory`` aside and put a symlink to ``external`` in its place.
+
+    Args:
+        directory: Directory to replace.
+        external: Symlink target.
+    """
+    directory.rename(directory.with_name(f"{directory.name}-moved"))
+    directory.symlink_to(external, target_is_directory=True)
+
+
+def test_root_swapped_for_a_symlink_before_its_scan_is_refused(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    swappable: tuple[Path, Path],
+    real_report: str,
+) -> None:
+    """Astra's race: ``c`` becomes a symlink outside after ``a`` is scanned.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        swappable: The project's ``c`` and the external directory.
+        real_report: Captured report with four findings.
+    """
+    c_dir, external = swappable
+
+    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+        _swap(c_dir, external)
+        return _proc(stdout=real_report)
+
+    result, cmds = _check(trivy_plugin, ["a", "c/sub"], _run)
+
+    assert_that(cmds).is_length(1)
+    assert_that(cmds[0][-1]).is_equal_to(str(project / "a"))
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that(result.output).contains("Scan of c/sub:", "not scanned")
+    assert_that(result.output).does_not_contain("Scan of a:")
+
+
+def test_root_swapped_during_its_scan_drops_its_findings(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    swappable: tuple[Path, Path],
+    real_report: str,
+) -> None:
+    """A root that changed while Trivy read it keeps none of its findings.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        swappable: The project's ``c`` and the external directory.
+        real_report: Captured report with four findings.
+    """
+    c_dir, external = swappable
+
+    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+        _swap(c_dir, external)
+        return _proc(stdout=real_report)
+
+    result, cmds = _check(trivy_plugin, ["c/sub"], _run)
+
+    assert_that(cmds[0][-1]).is_equal_to(str(project / "c" / "sub"))
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(result.output).contains("while Trivy scanned it")
+
+
+def test_trivy_gets_the_real_path_and_findings_keep_the_given_spelling(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """An in-project alias is scanned at its target, reported under the alias.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with four findings.
+    """
+    (project / "alias").symlink_to(project / "a", target_is_directory=True)
+
+    result, cmds = _check(trivy_plugin, ["alias"], [_proc(stdout=real_report)])
+
+    assert_that(cmds[0][-1]).is_equal_to(str(project / "a"))
+    files = {issue.file for issue in result.issues}
+    assert_that(all(f.startswith("alias/") for f in files)).is_true()
+
+
+# --- Nested-directory filtering stays near-linear -------------------------
+
+
+def test_outermost_keeps_siblings_that_share_a_prefix() -> None:
+    """``a-b`` sorts between ``a`` and ``a/c`` and must not hide the nesting."""
+    kept = _outermost(
+        [(d, d) for d in ("/p/a/c", "/p/a-b", "/p/a", "/p/a-b/x", "/q")],
+    )
+
+    assert_that([real for real, _ in kept]).is_equal_to(["/p/a", "/p/a-b", "/q"])
+
+
+def test_outermost_of_many_directories_is_fast() -> None:
+    """15,000 directories, nested and sibling, filter well under a second."""
+    dirs = [(f"/p/d{i:05d}", "") for i in range(5000)]
+    dirs += [(f"/p/d{i:05d}/sub", "") for i in range(5000)]
+    dirs += [(f"/p/d{i:05d}-x", "") for i in range(5000)]
+
+    started = time.perf_counter()
+    kept = _outermost(dirs)
+    elapsed = time.perf_counter() - started
+
+    assert_that(kept).is_length(10000)
+    assert_that(elapsed).is_less_than(2.0)
+
+
+def test_resolving_1500_directories_is_fast(project: Path) -> None:
+    """Astra's case: 1,500 sibling directories resolve in well under 3 s.
+
+    Args:
+        project: Project root (cwd).
+    """
+    names = [f"d{i:04d}" for i in range(1500)]
+    for name in names:
+        (project / name).mkdir()
+
+    started = time.perf_counter()
+    roots = resolve_scan_roots(names)
+    elapsed = time.perf_counter() - started
+
+    assert_that(roots).is_length(1500)
+    assert_that(elapsed).is_less_than(3.0)
