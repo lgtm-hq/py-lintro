@@ -90,6 +90,31 @@ def test_partition_empty_sub_project(tmp_path: Path) -> None:
     assert_that(api_partition).is_empty()
 
 
+def test_partition_resolves_symlinked_file_paths(tmp_path: Path) -> None:
+    """A file reached through a symlinked directory still finds its tsconfig.
+
+    Discovery resolves project directories, so the input path must be
+    resolved too (macOS ``/var`` is a symlink to ``/private/var``).
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    real_root = tmp_path / "real"
+    (real_root / "src").mkdir(parents=True)
+    (real_root / "src" / "index.ts").write_text("export {};\n")
+    link_root = tmp_path / "link"
+    link_root.symlink_to(real_root, target_is_directory=True)
+    info = TsconfigInfo(
+        path=(real_root / "tsconfig.json").resolve(),
+        project_dir=real_root.resolve(),
+    )
+    linked_file = str(link_root / "src" / "index.ts")
+
+    result = partition_files([linked_file], [info])
+
+    assert_that(result).is_equal_to([(info, [linked_file])])
+
+
 # =============================================================================
 # Tests for has_explicit_scoping
 # =============================================================================

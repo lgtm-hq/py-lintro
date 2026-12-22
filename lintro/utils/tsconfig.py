@@ -461,14 +461,18 @@ def partition_files(
         tsconfig_map[project_key] = info
         partitions[project_key] = []
 
+    # Compare resolved paths: discovery resolves project dirs, so a file
+    # reached through a symlinked directory (macOS ``/var`` is
+    # ``/private/var``) must be resolved too or it matches no tsconfig.
+    project_dirs = [info.project_dir.resolve() for info in tsconfigs]
+
     # Assign files to deepest matching tsconfig
     for filepath in files:
         abs_file = os.path.abspath(filepath)
+        resolved_file = Path(abs_file).resolve()
         assigned = False
-        for info in tsconfigs:
-            try:
-                Path(abs_file).relative_to(info.project_dir)
-            except ValueError:
+        for info, project_dir in zip(tsconfigs, project_dirs, strict=True):
+            if not resolved_file.is_relative_to(project_dir):
                 continue
             # This file is under this tsconfig's project_dir
             if abs_file not in claimed:
