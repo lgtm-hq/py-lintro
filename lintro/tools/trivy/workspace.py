@@ -7,8 +7,10 @@ those files, so a scan of a subdirectory still sees the project's policy.
 The upward search stops at the project root, so a policy file in a far
 ancestor such as ``/tmp`` or ``/`` is never picked up.
 
-lintro also chooses the scan root. A symlink inside the project that points
-outside it never moves the scan out of the project.
+lintro also chooses the scan roots. An input written through the project
+that leads outside it through a symlink is refused rather than followed, and
+several inputs are scanned one directory each, never widened to a common
+ancestor.
 """
 
 from __future__ import annotations
@@ -71,74 +73,104 @@ def _project_root(start: Path) -> Path | None:
     return Path(found) if found is not None else None
 
 
-def _contained_dir(logical: str, *, anchor: str) -> str:
-    """Return the real directory to scan for one input inside the project.
+class ScanScopeError(ValueError):
+    """An input would take Trivy's scan somewhere lintro refuses to go."""
+
+
+def _reaches_project(logical: str, *, project: str) -> bool:
+    """Return whether any ancestor of an input resolves inside the project.
 
     Args:
-        logical: Absolute input directory, symlinks not resolved.
-        anchor: Real project directory the input lies in.
+        logical: Absolute input path, symlinks not resolved.
+        project: Real project directory.
 
     Returns:
-        The input's real path when it stays inside ``anchor``. When a symlink
-        leads it outside, the nearest ancestor of the input (as written)
-        whose real path is still inside ``anchor``.
+        True when the input is written through the project, for example as
+        ``<checkout alias>/out`` or ``<project>/link``.
     """
-    current = logical
+    current = os.path.dirname(logical)
     while True:
-        real = os.path.realpath(current)
-        if _is_within(real, anchor):
-            if current != logical:
-                logger.warning(
-                    "[trivy] {} leads outside the project through a symlink; "
-                    "scanning {} instead",
-                    logical,
-                    real,
-                )
-            return real
+        if _is_within(os.path.realpath(current), project):
+            return True
         parent = os.path.dirname(current)
         if parent == current:
-            return anchor
+            return False
         current = parent
 
 
-def resolve_scan_root(paths: list[str], *, cwd: str | None = None) -> Path:
-    """Return the directory ``trivy fs`` scans for the given inputs.
+def _outermost(dirs: list[str]) -> list[Path]:
+    """Return the directories not already inside another one of them.
 
-    Inputs are made absolute without following symlinks, as
-    :func:`lintro.utils.execution_paths.get_cwd` does. An input inside the
-    invocation's project (the project root of ``cwd``, or ``cwd`` itself)
-    must stay inside it once symlinks are followed: a symlink pointing out
-    of the project is replaced by its nearest ancestor inside the project,
-    so Trivy never scans outside the project through it. An input given
-    outside the project is the user's explicit choice and is scanned as is.
+    Args:
+        dirs: Real directories.
+
+    Returns:
+        The outermost directories, sorted, so no file is scanned twice.
+    """
+    kept: list[str] = []
+    for directory in sorted(set(dirs), key=lambda d: (len(d), d)):
+        if not any(_is_within(directory, k) for k in kept):
+            kept.append(directory)
+    return [Path(d) for d in sorted(kept)]
+
+
+def resolve_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[Path]:
+    """Return the directories ``trivy fs`` scans for the given inputs.
+
+    Every comparison is between real paths: the project root is the real
+    project of ``cwd`` (so a checkout reached through a symlink, or macOS's
+    ``/var`` -> ``/private/var``, is the same project), and each input is
+    judged by where it really leads.
+
+    An input that really lies inside the project is scanned at its real
+    directory (a file's directory, since Trivy scans directories). An input
+    written through the project that leads outside it, through a symlink at
+    any level, is refused. So is a dangling symlink or a missing path. An
+    input that does not go through the project at all is the user's explicit
+    choice and is scanned as is.
+
+    Inputs are never widened to a common ancestor: each distinct directory
+    is scanned on its own, and one that lies inside another is dropped.
 
     Args:
         paths: Input file or directory paths (non-empty).
         cwd: Invocation directory. Defaults to the current directory.
 
     Returns:
-        The real common ancestor of the inputs' directories.
+        The real directories to scan, outermost only, sorted.
+
+    Raises:
+        ScanScopeError: An input is missing, a dangling symlink, or leads
+            outside the project through a symlink.
     """
     start = os.path.abspath(cwd if cwd is not None else os.getcwd())
-    root = _project_root(Path(os.path.realpath(start)))
-    anchor = str(root) if root is not None else os.path.realpath(start)
-    # ``start`` as written and ``anchor`` as resolved both count as inside.
-    logical_anchors = (start, anchor)
+    start_real = os.path.realpath(start)
+    root = _project_root(Path(start_real))
+    project = str(root) if root is not None else start_real
 
     dirs: list[str] = []
     for raw in paths:
-        logical = os.path.abspath(raw)
-        directory = logical if os.path.isdir(logical) else os.path.dirname(logical)
-        if any(_is_within(directory, a) for a in logical_anchors):
-            dirs.append(_contained_dir(directory, anchor=anchor))
-        else:
-            dirs.append(os.path.realpath(directory))
-    try:
-        # Every entry is a real path, so their common ancestor is one too and
-        # stays inside the project when they all do.
-        return Path(os.path.commonpath(dirs))
-    except ValueError:
-        return Path(dirs[0])
+        logical = os.path.abspath(os.path.join(start, raw))
+        if not os.path.exists(logical):
+            kind = (
+                "is a dangling symlink"
+                if os.path.lexists(logical)
+                else "does not exist"
+            )
+            raise ScanScopeError(f"Trivy input {raw} {kind}; nothing was scanned.")
+        real = os.path.realpath(logical)
+        real_dir = real if os.path.isdir(real) else os.path.dirname(real)
+        if not _is_within(real, project) and _reaches_project(
+            logical,
+            project=project,
+        ):
+            raise ScanScopeError(
+                f"Trivy input {raw} leads outside the project ({project}) "
+                f"through a symlink, to {real}; nothing was scanned. Name the "
+                "target directly to scan it on purpose.",
+            )
+        dirs.append(real_dir)
+    return _outermost(dirs)
 
 
 def find_run_dir(scan_root: Path) -> Path:

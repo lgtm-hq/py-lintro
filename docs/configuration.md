@@ -3722,6 +3722,13 @@ nearest directory at or above the scan root that holds `trivy.yaml`, `.trivy.yam
 for, is passed with `--config`). The only flags lintro adds choose the output:
 `--format json --quiet --show-suppressed`.
 
+Each requested directory (a file's own directory) is scanned on its own; lintro never
+widens several inputs to their common parent. An input written through the project that
+leads outside it through a symlink, a dangling symlink, or a missing path is refused
+before Trivy starts, and the run is reported as incomplete. Name an outside directory
+directly to scan it on purpose. In `lintro watch`, Trivy runs once per batch of changes
+when it is enabled by `--tools trivy` or in the config, and never in fix mode.
+
 ```yaml
 # trivy.yaml
 scan:

@@ -204,3 +204,74 @@ def test_watch_fix_drops_trivy() -> None:
     )
 
     assert_that(selected).is_empty()
+
+
+@pytest.fixture
+def _trivy_enabled_in_config() -> Iterator[None]:
+    """Make watch selection read ``tools: {trivy: true}``.
+
+    Yields:
+        None: The config is active.
+    """
+    config = LintroConfig(tools=_parse_tools_config({"trivy": True}))
+    with patch("lintro.config.config_loader.get_config", return_value=config):
+        yield
+
+
+@pytest.mark.usefixtures("_trivy_enabled_in_config")
+def test_watch_runs_config_enabled_trivy_once_per_batch(tmp_path: Path) -> None:
+    """``tools.trivy: true`` without ``--tools``: one Trivy run per batch.
+
+    Args:
+        tmp_path: Project holding the changed files.
+    """
+    from lintro.tools.trivy.workspace import resolve_scan_roots
+    from lintro.watch.runner import WatchRunner
+
+    (tmp_path / ".git").mkdir()
+    changed = [tmp_path / "a.py", tmp_path / "b.py"]
+    for path in changed:
+        path.write_text("x = 1\n")
+    calls: list[dict[str, Any]] = []
+
+    def _record(**kwargs: Any) -> int:
+        calls.append(kwargs)
+        return 0
+
+    runner = WatchRunner(emit=lambda _line: None, run_tools=_record)
+    runner.run_batch({str(p) for p in changed})
+
+    assert_that(calls).is_length(1)
+    tools = calls[0]["tools"].split(",")
+    assert_that(tools.count("trivy")).is_equal_to(1)
+    assert_that(resolve_scan_roots(calls[0]["paths"])).is_equal_to(
+        [tmp_path.resolve()],
+    )
+
+
+@pytest.mark.usefixtures("_trivy_enabled_in_config")
+def test_watch_config_enabled_trivy_still_dropped_in_fix_mode() -> None:
+    """A config opt-in never puts the check-only Trivy in a fix batch."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    selected = select_tools_for_files(["src/app.py"], auto_fix=True)
+
+    assert_that(selected).does_not_contain("trivy")
+
+
+@pytest.mark.usefixtures("_trivy_enabled_in_config")
+def test_watch_config_enabled_trivy_needs_a_change() -> None:
+    """An empty batch selects nothing, even with the config opt-in."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    assert_that(select_tools_for_files([])).is_empty()
+
+
+@pytest.mark.usefixtures("_no_project_config")
+def test_default_watch_fix_skips_trivy() -> None:
+    """Neither enabled nor fixable: a default fix batch never has Trivy."""
+    from lintro.watch.tool_selection import select_tools_for_files
+
+    selected = select_tools_for_files(["src/app.py"], auto_fix=True)
+
+    assert_that(selected).does_not_contain("trivy")

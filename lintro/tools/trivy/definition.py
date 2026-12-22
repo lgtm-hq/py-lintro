@@ -50,10 +50,11 @@ from lintro.tools.core.option_validators import validate_positive_int
 from lintro.tools.trivy.database import DB_MISSING_HELP, is_db_error
 from lintro.tools.trivy.suppressions import suppression_rows
 from lintro.tools.trivy.workspace import (
+    ScanScopeError,
     find_config,
     find_run_dir,
     resolve_ignorefile,
-    resolve_scan_root,
+    resolve_scan_roots,
 )
 from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
@@ -158,19 +159,18 @@ class TrivyPlugin(BaseToolPlugin):
         return cmd
 
     @staticmethod
-    def _resolve_scan_root(paths: list[str]) -> Path:
-        """Resolve the scan root from input paths.
+    def _resolve_scan_roots(paths: list[str]) -> list[Path]:
+        """Resolve the directories to scan from input paths.
 
-        A symlink inside the project never moves the scan outside it; see
-        :func:`~lintro.tools.trivy.workspace.resolve_scan_root`.
+        See :func:`~lintro.tools.trivy.workspace.resolve_scan_roots`.
 
         Args:
             paths: Input file or directory paths.
 
         Returns:
-            Common ancestor directory for all paths.
+            The outermost real directories to scan.
         """
-        return resolve_scan_root(paths)
+        return resolve_scan_roots(paths)
 
     def _excluded(
         self,
@@ -263,7 +263,55 @@ class TrivyPlugin(BaseToolPlugin):
             options=merged,
             default_timeout=self.definition.default_timeout,
         )
-        scan_root = self._resolve_scan_root(paths)
+        try:
+            scan_roots = self._resolve_scan_roots(paths)
+        except ScanScopeError as exc:
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=str(exc),
+                parse_failures=None,
+            )
+        anchors = resolve_exclude_anchors(paths)
+        issues: list[TrivyIssue] = []
+        rows: list[dict[str, str]] = []
+        for scan_root in scan_roots:
+            scanned = self._scan(scan_root, timeout=timeout, anchors=anchors)
+            if isinstance(scanned, ToolResult):
+                return scanned
+            issues.extend(scanned[0])
+            rows.extend(scanned[1])
+        return ToolResult.from_outcome(
+            ToolOutcome(
+                execution=Checked(success=not issues, inspected_files=True),
+                issues_count=len(issues),
+            ),
+            name=self.definition.name,
+            # Trivy finished and every entry of every report was parsed.
+            findings_complete=True,
+            output=None,
+            issues=issues,
+            metadata={"suppressions": rows} if rows else {},
+            parse_failures_count=0,
+        )
+
+    def _scan(
+        self,
+        scan_root: Path,
+        *,
+        timeout: float,
+        anchors: tuple[str, ...],
+    ) -> ToolResult | tuple[list[TrivyIssue], list[dict[str, str]]]:
+        """Run ``trivy fs`` on one directory.
+
+        Args:
+            scan_root: Real directory to scan.
+            timeout: Seconds before Trivy is stopped.
+            anchors: Directories lintro's exclusion patterns are relative to.
+
+        Returns:
+            The findings and suppression rows of a complete scan, or the
+            result to return when the scan produced no complete verdict.
+        """
         run_dir = find_run_dir(scan_root)
         cmd = self._build_command(scan_root=scan_root, run_dir=run_dir)
         logger.debug(f"[trivy] Running: {' '.join(cmd)} (cwd={run_dir})")
@@ -285,7 +333,6 @@ class TrivyPlugin(BaseToolPlugin):
             return gap
         assert report is not None  # nosec B101 - _gap_result returns for None
 
-        anchors = resolve_exclude_anchors(paths)
         issues: list[TrivyIssue] = []
         for issue in report.issues:
             if self._excluded(issue.target, scan_root=scan_root, anchors=anchors):
@@ -298,24 +345,11 @@ class TrivyPlugin(BaseToolPlugin):
             for s in report.suppressed
             if not self._excluded(s.target, scan_root=scan_root, anchors=anchors)
         ]
-        config = find_config(run_dir)
         rows = suppression_rows(
             suppressed=suppressed,
-            ignorefile=resolve_ignorefile(run_dir, config),
+            ignorefile=resolve_ignorefile(run_dir, find_config(run_dir)),
         )
-        return ToolResult.from_outcome(
-            ToolOutcome(
-                execution=Checked(success=not issues, inspected_files=True),
-                issues_count=len(issues),
-            ),
-            name=self.definition.name,
-            # Trivy finished and every entry of its report was parsed.
-            findings_complete=True,
-            output=None,
-            issues=issues,
-            metadata={"suppressions": rows} if rows else {},
-            parse_failures_count=0,
-        )
+        return issues, rows
 
     def _gap_result(
         self,

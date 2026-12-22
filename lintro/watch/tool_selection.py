@@ -191,7 +191,10 @@ def select_tools_for_files(
     reject (advisory, pytest, non-fixable when ``auto_fix``) or that match
     every file via ``*`` are dropped unless the user named them in
     ``restrict_to``. A tree-wide tool with no file patterns (e.g. trivy)
-    never matches by pattern, so it runs only when ``restrict_to`` names it.
+    never matches by pattern, so it runs on any change only when the user
+    enabled it explicitly: named in ``restrict_to``, or, without
+    ``restrict_to``, switched on in the config. It is one tool in the batch,
+    so the batch runs it once whatever the number of changed files.
 
     Args:
         paths: Changed file paths.
@@ -226,6 +229,10 @@ def select_tools_for_files(
         matched = {name for name in matched if _normalized_tool_name(name) in allowed}
 
     honor_enabled = restrict_to is None and available_tools is None
+    if honor_enabled and paths:
+        # A tree-wide tool the config switches on explicitly (``tools.trivy:
+        # true``) is as explicit as ``--tools trivy``: any change rescans.
+        matched.update(_config_enabled_tree_tools(tools))
     selected: list[str] = []
     for name in matched:
         plugin = tools.get(name)
@@ -241,6 +248,26 @@ def select_tools_for_files(
         ):
             selected.append(name)
     return sorted(selected)
+
+
+def _config_enabled_tree_tools(tools: dict[str, BaseToolPlugin]) -> set[str]:
+    """Return the tree-wide tools the lintro config explicitly switches on.
+
+    Args:
+        tools: Tool name to plugin mapping.
+
+    Returns:
+        Names of tree-wide tools with ``tools.<name>: true``,
+        ``enabled: true`` or an ``execution.enabled_tools`` entry.
+    """
+    from lintro.config.config_loader import get_config
+
+    config = get_config()
+    return {
+        name
+        for name, plugin in tools.items()
+        if _reads_whole_tree(plugin) and config.is_tool_opted_in(name)
+    }
 
 
 def _all_tools() -> dict[str, BaseToolPlugin]:
