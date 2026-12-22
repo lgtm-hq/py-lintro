@@ -59,5 +59,12 @@ class TsconfigInfo:
     as-yet-uninstalled package).
     """
 
+    package_extends: bool = False
+    """Whether any ``extends`` target in the chain is an npm package specifier.
+
+    lintro's resolver may pick a different file than tsc's node resolution
+    for one, so options it reads through a package are not authoritative.
+    """
+
     raw_config: dict[str, Any] = field(default_factory=dict)
     """The parsed JSONC content of the tsconfig file itself."""

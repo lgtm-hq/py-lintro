@@ -167,3 +167,64 @@ def test_resolve_dotted_package_json_tsconfig_field(tmp_path: Path) -> None:
     info = resolve_extends_chain(tmp_path / "tsconfig.json")
 
     assert_that(info.compiler_options).is_equal_to({"strict": True})
+
+
+def test_package_with_exports_is_unresolved_despite_physical_file(
+    tmp_path: Path,
+) -> None:
+    """A package declaring ``exports`` is not resolved by its physical files.
+
+    tsc follows ``exports`` to ``settings.json``, so the ``base.json`` at the
+    specifier's path is not what tsc reads. Taking it would hide inherited
+    options such as ``incremental``.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    package = tmp_path / "node_modules" / "my-config"
+    write_tsconfig(
+        package / "package.json",
+        {"name": "my-config", "exports": {"./base": "./settings.json"}},
+    )
+    write_tsconfig(package / "settings.json", {"compilerOptions": {"checkJs": True}})
+    write_tsconfig(package / "base.json", {"compilerOptions": {}})
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": "my-config/base"})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.unresolved_extends).is_true()
+    assert_that(info.package_extends).is_true()
+
+
+def test_scoped_package_with_exports_is_unresolved(tmp_path: Path) -> None:
+    """A scoped package's ``exports`` also leaves its ``extends`` unresolved.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    package = tmp_path / "node_modules" / "@example" / "config"
+    write_tsconfig(package / "package.json", {"exports": {"./*": "./dist/*"}})
+    write_tsconfig(package / "tsconfig.json", {"compilerOptions": {}})
+    write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "@example/config/tsconfig.json"},
+    )
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.unresolved_extends).is_true()
+
+
+def test_relative_extends_is_not_a_package_extends(tmp_path: Path) -> None:
+    """A relative ``extends`` chain is resolved and not marked as a package.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(tmp_path / "base.json", {"compilerOptions": {"strict": True}})
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": "./base.json"})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.unresolved_extends).is_false()
+    assert_that(info.package_extends).is_false()

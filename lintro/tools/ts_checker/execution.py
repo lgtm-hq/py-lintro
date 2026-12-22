@@ -874,11 +874,12 @@ class _Selection:
     Attributes:
         files: Absolute paths of the root files.
         compiler_options: Effective ``compilerOptions`` as tsc resolved them,
-            including options inherited through ``extends``.
+            including options inherited through ``extends``, or ``None`` when
+            the listing did not include them.
     """
 
     files: list[str]
-    compiler_options: dict[str, Any]
+    compiler_options: dict[str, Any] | None
 
 
 class _SelectionError(Exception):
@@ -1092,14 +1093,14 @@ def _native_project_files(
         config = None
     if isinstance(config, dict):
         options = config.get("compilerOptions")
-        options = options if isinstance(options, dict) else {}
+        options = options if isinstance(options, dict) else None
         files = config.get("files")
         if isinstance(files, list) and all(isinstance(f, str) for f in files):
             return _Selection(
                 files=[os.path.normpath(os.path.join(project_dir, f)) for f in files],
                 compiler_options=options,
             )
-        if files is None and _is_rootless_solution(config):
+        if _is_rootless_solution(config):
             return _Selection(files=[], compiler_options=options)
     message = (
         f"{plugin._tool_label} --showConfig could not list the files "
@@ -1115,14 +1116,24 @@ def _is_rootless_solution(config: dict[str, Any]) -> bool:
     """Return whether a ``--showConfig`` listing is a solution without roots.
 
     Args:
-        config: Parsed ``--showConfig`` output with no ``files`` key.
+        config: Parsed ``--showConfig`` output.
 
     Returns:
-        ``True`` when it has project ``references`` and no ``include``, so
-        tsc accepted an explicit empty ``files`` list.
+        ``True`` when it has no ``files`` or ``include`` key and a non-empty
+        list of project ``references``, each with a ``path``, so tsc
+        accepted an explicit empty ``files`` list.
     """
     references = config.get("references")
-    return "include" not in config and isinstance(references, list) and bool(references)
+    return (
+        "files" not in config
+        and "include" not in config
+        and isinstance(references, list)
+        and bool(references)
+        and all(
+            isinstance(ref, dict) and isinstance(ref.get("path"), str) and ref["path"]
+            for ref in references
+        )
+    )
 
 
 def _run_and_parse(

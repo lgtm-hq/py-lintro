@@ -367,6 +367,83 @@ def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
         remove_temp_tsconfig(temp)
 
 
+@pytest.mark.parametrize(
+    "build_option",
+    ["incremental", "composite"],
+)
+def test_create_temp_tsconfig_guards_build_info_behind_package_exports(
+    tmp_path: Path,
+    build_option: str,
+) -> None:
+    """A package ``exports`` target that turns on build info is guarded.
+
+    The package also ships a physical ``base.json`` without build info. tsc
+    reads the ``exports`` target instead, so the temp config must not trust
+    ``base.json`` and must point build info at its own private file.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        build_option: Option the ``exports`` target turns on.
+    """
+    package = tmp_path / "node_modules" / "my-config"
+    write_tsconfig(
+        package / "package.json",
+        {"name": "my-config", "exports": {"./base": "./settings.json"}},
+    )
+    write_tsconfig(
+        package / "settings.json",
+        {"compilerOptions": {build_option: True}},
+    )
+    write_tsconfig(package / "base.json", {"compilerOptions": {}})
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {
+            "extends": "my-config/base",
+            "compilerOptions": {"tsBuildInfoFile": "owned.tsbuildinfo"},
+        },
+    )
+    temp = create_temp_tsconfig(base, ["ok.js"], tmp_path)
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        assert_that(options["incremental"]).is_true()
+        assert_that(options["tsBuildInfoFile"]).is_equal_to(
+            str(temp.with_suffix(".tsbuildinfo")),
+        )
+    finally:
+        remove_temp_tsconfig(temp)
+
+
+def test_create_temp_tsconfig_guards_build_info_of_any_package_extends(
+    tmp_path: Path,
+) -> None:
+    """Options read through an npm package do not rule out build info.
+
+    Node resolution can pick a different file than lintro's resolver, so a
+    package ``extends`` gets private build info even when the file lintro
+    reads turns neither ``incremental`` nor ``composite`` on.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(
+        tmp_path / "node_modules" / "my-config" / "base.json",
+        {"compilerOptions": {}},
+    )
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "my-config/base"},
+    )
+    temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
+    try:
+        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
+        assert_that(options["incremental"]).is_true()
+        assert_that(options["tsBuildInfoFile"]).is_equal_to(
+            str(temp.with_suffix(".tsbuildinfo")),
+        )
+    finally:
+        remove_temp_tsconfig(temp)
+
+
 def test_remove_temp_tsconfig_deletes_only_its_own_files(tmp_path: Path) -> None:
     """Cleanup removes the temp config and its build info, not user caches."""
     base = write_tsconfig(

@@ -411,3 +411,86 @@ def test_native_selection_of_rootless_solution_is_empty(
 
     run.assert_called_once()
     assert_that(narrowed).is_none()
+
+
+def test_native_selection_without_compiler_options_keeps_them_unknown(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A listing without ``compilerOptions`` leaves the options unknown.
+
+    ``None`` lets the temp config fall back to lintro's resolver and its
+    build-info guard instead of reading the options as empty.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+    """
+    info = _scoped_info(tmp_path, {"checkJs": True})
+    listing = json.dumps({"files": ["./ok.js", "./plain/bad.js"]})
+
+    with patch.object(
+        tsc_plugin,
+        "_run_subprocess_result",
+        return_value=_show_config(0, listing),
+    ):
+        narrowed = _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset({str(tmp_path / "plain" / "bad.js")}),
+            timeout=5,
+        )
+
+    assert narrowed is not None
+    assert_that(narrowed.files).is_equal_to([str(tmp_path / "ok.js")])
+    assert_that(narrowed.compiler_options).is_none()
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"files": None, "references": [{"path": "./plain"}]},
+        {"references": [None]},
+        {"references": [{"path": ""}]},
+        {"references": [{"prepend": True}]},
+    ],
+    ids=["files-null", "null-reference", "empty-path", "missing-path"],
+)
+def test_malformed_rootless_solution_listing_fails_closed(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+    listing: dict[str, Any],
+) -> None:
+    """A listing is a rootless solution only with no ``files`` key at all.
+
+    Every reference also needs a ``path``. Anything else fails instead of
+    running the full parent project.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary project directory.
+        listing: Malformed ``--showConfig`` output.
+    """
+    info = _scoped_info(tmp_path, {"allowJs": True})
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"composite": True}}),
+        encoding="utf-8",
+    )
+
+    with (
+        patch.object(
+            tsc_plugin,
+            "_run_subprocess_result",
+            return_value=_show_config(0, json.dumps(listing)),
+        ),
+        pytest.raises(_SelectionError) as raised,
+    ):
+        _narrow_scoped_project(
+            tsc_plugin,
+            info,
+            dropped=frozenset(),
+            timeout=5,
+        )
+
+    assert_that(raised.value.message).contains("--showConfig")

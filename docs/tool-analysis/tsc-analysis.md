@@ -107,13 +107,16 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
   `references` selects no root files and runs as-is.
 - Temporary tsconfigs keep `incremental` build info in a private file that lintro
   deletes with them, so no `.tsbuildinfo` is left behind and your own cache is not
-  touched. This also covers `incremental` or `composite` inherited through a package
-  `exports` map or another `extends` target lintro cannot resolve.
+  touched. This also covers `incremental` or `composite` inherited through any npm
+  package `extends` target, since node resolution can pick a different file than the one
+  lintro reads, or through an `extends` target lintro cannot resolve.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.
 - A tsconfig whose `extends` target is not installed yet keeps its JavaScript, so
-  `--auto-install` can fetch the parent; the files are then judged again.
+  `--auto-install` can fetch the parent; the files are then judged again. An `extends`
+  into a package that declares `exports` also keeps its JavaScript, because lintro does
+  not follow export maps.
 - With `tsc:project` or `tsc:use_project_files=True` the tsconfig selects the files, so
   a JavaScript path still runs that project.
 

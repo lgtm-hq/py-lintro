@@ -170,18 +170,22 @@ def resolve_extends_chain(
     merged_files: list[str] | None = None
     merged_compiler: dict[str, Any] = {}
     unresolved_extends = False
+    package_extends = False
 
     for ext in extends_list:
         parent_path = _resolve_extends_path(
             extends=ext,
             base_dir=info.project_dir,
         )
+        if not ext.startswith((".", "/")):
+            package_extends = True
         if parent_path is None:
             unresolved_extends = True
             continue
         # Pass a copy so sibling extends branches don't share visited state
         parent_info = resolve_extends_chain(parent_path, _seen=set(_seen))
         unresolved_extends = unresolved_extends or parent_info.unresolved_extends
+        package_extends = package_extends or parent_info.package_extends
         # Parent values become the base (None means parent didn't set it)
         if parent_info.include_patterns is not None:
             merged_include = parent_info.include_patterns
@@ -210,6 +214,7 @@ def resolve_extends_chain(
         is_composite=info.is_composite,
         compiler_options=merged_compiler,
         unresolved_extends=unresolved_extends,
+        package_extends=package_extends,
         raw_config=info.raw_config,
     )
 
@@ -240,8 +245,13 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     # behaviour: read package.json's ``tsconfig`` field if present, else
     # fall back to ``<package>/tsconfig.json``.  Always return a file
     # path — never a directory — so callers can read it directly.
+    package_name = _package_name(extends)
     ancestor = base_dir
     while True:
+        if _declares_exports(ancestor / "node_modules" / package_name):
+            # tsc follows the package's ``exports`` map, which can point the
+            # specifier at a different file than the one at the same path.
+            return None
         node_modules = ancestor / "node_modules" / extends
         if node_modules.is_file():
             return node_modules.resolve()
@@ -258,6 +268,39 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
         ancestor = parent
 
     return None
+
+
+def _package_name(specifier: str) -> str:
+    """Return the npm package name of a bare ``extends`` specifier.
+
+    Args:
+        specifier: A package specifier such as ``my-config/base`` or
+            ``@scope/config/tsconfig.json``.
+
+    Returns:
+        The package name: the first path segment, or the first two for a
+        scoped package.
+    """
+    parts = specifier.split("/")
+    count = 2 if specifier.startswith("@") else 1
+    return "/".join(parts[:count])
+
+
+def _declares_exports(package_dir: Path) -> bool:
+    """Return whether an installed package's ``package.json`` has ``exports``.
+
+    Args:
+        package_dir: Directory of an installed node package.
+
+    Returns:
+        ``True`` when its ``package.json`` declares ``exports``. lintro does
+        not evaluate export maps, so such a package resolves only with tsc.
+    """
+    try:
+        data = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False
+    return isinstance(data, dict) and "exports" in data
 
 
 def _with_json_extension(path: Path) -> Path | None:
@@ -777,11 +820,14 @@ def _writes_build_info(
 
     Returns:
         Whether ``incremental`` or ``composite`` is on, or ``None`` when an
-        ``extends`` target lintro cannot resolve may turn either on.
+        ``extends`` target lintro cannot resolve, or any npm package
+        ``extends`` target, may turn either on. Node resolution of a package
+        can pick a different file than lintro's resolver, so lintro does not
+        trust its own reading of one.
     """
     if resolved_options is None:
         info = resolve_extends_chain(base_tsconfig)
-        if info.unresolved_extends:
+        if info.unresolved_extends or info.package_extends:
             return None
         resolved_options = info.compiler_options
     return (
