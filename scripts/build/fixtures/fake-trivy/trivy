@@ -22,7 +22,7 @@ import re
 import sys
 import time
 
-TOKEN = re.compile(r"ghp_[A-Za-z0-9]{36}")
+PATTERN = re.compile(r"ghp_[A-Za-z0-9]{36}")
 
 args = sys.argv[1:]
 if "--version" in args:
@@ -54,7 +54,7 @@ for directory, _dirs, files in os.walk(target):
                 lines = handle.read().splitlines()
         except OSError:
             continue
-        secrets = [
+        findings = [
             {
                 "RuleID": "github-pat",
                 "Category": "GitHub",
@@ -62,17 +62,17 @@ for directory, _dirs, files in os.walk(target):
                 "Title": "GitHub Personal Access Token",
                 "StartLine": number,
                 "EndLine": number,
-                "Match": TOKEN.sub("*" * 40, line),
+                "Match": "<redacted>",
             }
             for number, line in enumerate(lines, start=1)
-            if TOKEN.search(line)
+            if PATTERN.search(line)
         ]
-        if secrets:
+        if findings:
             results.append(
                 {
                     "Target": os.path.relpath(path, target),
                     "Class": "secret",
-                    "Secrets": secrets,
+                    "Secrets": findings,
                 },
             )
 
