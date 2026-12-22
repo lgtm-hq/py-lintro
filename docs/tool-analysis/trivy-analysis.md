@@ -70,8 +70,11 @@ Lintro runs with `--show-suppressed`, so Trivy lists the findings it suppressed 
 JSON `suppressions` metadata as `active`, with its target, source (`.trivyignore`, a VEX
 file) and reason; it does not fail the check. Lintro also reads the ignore file Trivy
 used (`.trivyignore`, or `ignorefile` from `trivy.yaml`, text or YAML format) and flags
-entries that matched nothing as `stale` and lapsed `exp:` entries as `expired`. This
-mirrors osv-scanner's `.osv-scanner.toml` classification without a second scan.
+entries that matched nothing as `stale` and lapsed `exp:` entries as `expired`; an entry
+whose file a failed or rejected scan also used is `not_evaluated`. Lintro reads that
+file only through the planned scan root, once per real file, and only keeps its entries
+from scans that finished. This mirrors osv-scanner's `.osv-scanner.toml` classification
+without a second scan.
 
 ### Native JSON vs SARIF (fidelity checklist)
 

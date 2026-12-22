@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
+from collections.abc import Hashable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -40,8 +41,10 @@ from lintro.models.core.tool_outcome import Checked, NoFiles, TimedOut, ToolOutc
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.trivy import (
     SuppressedFinding,
+    SuppressionEntry,
     TrivyIssue,
     TrivyReport,
+    parse_suppression_text,
     parse_trivy_report,
 )
 from lintro.plugins.base import BaseToolPlugin
@@ -62,12 +65,19 @@ from lintro.tools.trivy.suppressions import SuppressionScan, run_suppression_row
 from lintro.tools.trivy.workspace import (
     ScanRoot,
     ScanScopeError,
+    display_path,
     plan_scan_roots,
+    read_policy_text,
     resolve_scan_roots,
     scan_root_changed,
 )
 from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
+from lintro.utils.yaml_loader import safe_load
+
+#: Ignore entries already read in one run, by ignore-file identity. None
+#: marks a file lintro would not or could not read.
+_PolicyCache = dict[Hashable, tuple[SuppressionEntry, ...] | None]
 
 #: Default timeout. A first run may download the vulnerability database.
 TRIVY_DEFAULT_TIMEOUT: int = 300
@@ -91,6 +101,8 @@ class _RootScan:
         root: The planned root.
         issues: Findings kept, reported under the user's spelling.
         suppressed: Suppressed findings, targets as reported.
+        entries: Entries of the root's ignore file, read after the root
+            passed its pre-scan check; None when not read.
         failure: Why the scan has no complete verdict, or None.
         timed_out: Whether Trivy was stopped on its deadline.
         parse_failures: Malformed report records, or None for no report.
@@ -99,6 +111,7 @@ class _RootScan:
     root: ScanRoot
     issues: list[TrivyIssue] = field(default_factory=list)
     suppressed: list[SuppressedFinding] = field(default_factory=list)
+    entries: tuple[SuppressionEntry, ...] | None = None
     failure: str | None = None
     timed_out: bool = False
     parse_failures: int | None = 0
@@ -235,27 +248,6 @@ class TrivyPlugin(BaseToolPlugin):
             for base in dict.fromkeys((root.shown, str(root.real)))
         )
 
-    @staticmethod
-    def _display_path(shown: str, target: str) -> str:
-        """Return a target under the directory the user gave.
-
-        Args:
-            shown: Absolute directory as the user wrote it.
-            target: Target relative to the scan root.
-
-        Returns:
-            The path relative to the current directory, or the absolute one
-            outside it.
-        """
-        absolute = os.path.normpath(os.path.join(shown, target))
-        cwd = os.getcwd()
-        try:
-            if os.path.commonpath([absolute, cwd]) == cwd:
-                return os.path.relpath(absolute, cwd)
-        except ValueError:
-            pass
-        return absolute
-
     def doc_url(self, code: str) -> str | None:
         """Return the Aqua Vulnerability Database page for a finding id.
 
@@ -313,7 +305,11 @@ class TrivyPlugin(BaseToolPlugin):
                 parse_failures=None,
             )
         anchors = resolve_exclude_anchors(paths)
-        scans = [self._scan(root, timeout=timeout, anchors=anchors) for root in roots]
+        policies: _PolicyCache = {}
+        scans = [
+            self._scan(root, timeout=timeout, anchors=anchors, policies=policies)
+            for root in roots
+        ]
         return self._merge(scans)
 
     def _merge(self, scans: list[_RootScan]) -> ToolResult:
@@ -330,7 +326,10 @@ class TrivyPlugin(BaseToolPlugin):
         issues = [issue for scan in scans for issue in scan.issues]
         rows = run_suppression_rows(
             SuppressionScan(
-                ignorefile=scan.root.ignorefile,
+                key=scan.root.ignorefile.key,
+                source=scan.root.ignorefile.path.name,
+                # A rejected or failed scan contributes no ignore data.
+                entries=scan.entries if scan.failure is None else None,
                 suppressed=tuple(scan.suppressed),
                 complete=scan.failure is None,
             )
@@ -353,7 +352,7 @@ class TrivyPlugin(BaseToolPlugin):
                 parse_failures_count=0,
             )
         reason = " ".join(
-            f"Scan of {self._display_path(scan.root.shown, '')}: {scan.failure}"
+            f"Scan of {display_path(scan.root.shown, '')}: {scan.failure}"
             for scan in failed
         )
         if len(scans) > 1:
@@ -386,18 +385,21 @@ class TrivyPlugin(BaseToolPlugin):
         *,
         timeout: float,
         anchors: tuple[str, ...],
+        policies: _PolicyCache,
     ) -> _RootScan:
         """Run ``trivy fs`` on one planned directory.
 
         The root is checked against its planned identity right before Trivy
         starts and again after it exits. A root that changed is not scanned,
         or its findings are dropped, since they may describe files outside
-        the directory that was checked.
+        the directory that was checked. Its ignore file is read only after
+        the first check passes, once per real file in the run.
 
         Args:
             root: The planned root.
             timeout: Seconds before Trivy is stopped.
             anchors: Directories lintro's exclusion patterns are relative to.
+            policies: Ignore entries already read in this run.
 
         Returns:
             The scan's findings, or the reason it has no complete verdict.
@@ -409,6 +411,7 @@ class TrivyPlugin(BaseToolPlugin):
                 failure=f"{changed} after it was checked; it was not scanned.",
                 parse_failures=None,
             )
+        entries = self._policy_entries(root, policies)
         cmd = self._build_command(root)
         logger.debug(f"[trivy] Running: {' '.join(cmd)} (cwd={root.run_dir})")
         try:
@@ -435,16 +438,16 @@ class TrivyPlugin(BaseToolPlugin):
             )
 
         report = parse_trivy_report(proc.stdout)
-        scan = _RootScan(root=root)
+        scan = _RootScan(root=root, entries=entries)
         if report is not None:
             for issue in report.issues:
                 if self._excluded(issue.target, root=root, anchors=anchors):
                     continue
-                issue.file = self._display_path(root.shown, issue.target)
+                issue.file = display_path(root.shown, issue.target)
                 issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
                 scan.issues.append(issue)
             scan.suppressed = [
-                replace(s, target=self._display_path(root.shown, s.target))
+                replace(s, target=display_path(root.shown, s.target))
                 for s in report.suppressed
                 if not self._excluded(s.target, root=root, anchors=anchors)
             ]
@@ -452,6 +455,37 @@ class TrivyPlugin(BaseToolPlugin):
         if gap is not None:
             scan.failure, scan.parse_failures = gap
         return scan
+
+    @staticmethod
+    def _policy_entries(
+        root: ScanRoot,
+        policies: _PolicyCache,
+    ) -> tuple[SuppressionEntry, ...] | None:
+        """Return the entries of a root's ignore file, reading it at most once.
+
+        Args:
+            root: A planned root that passed its pre-scan check.
+            policies: Ignore entries already read in this run.
+
+        Returns:
+            The entries, or None when the planned file is refused or no
+            longer the file that was planned.
+        """
+        policy = root.ignorefile
+        if policy.key not in policies:
+            text = read_policy_text(policy)
+            policies[policy.key] = (
+                None
+                if text is None
+                else tuple(
+                    parse_suppression_text(
+                        text,
+                        name=policy.path.name,
+                        load_yaml=safe_load,
+                    ),
+                )
+            )
+        return policies[policy.key]
 
     def _gap(
         self,

@@ -1,0 +1,428 @@
+"""The planned roots are the only source of what the Trivy plugin reads.
+
+Round 5 of #1159: ignore data comes only from roots whose scan was accepted
+and finished, each real ignore file is read once and judged once however it
+was spelled, and one finding shows the same path in every output format.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from assertpy import assert_that
+
+from lintro.enums.action import Action
+from lintro.enums.output_format import OutputFormat
+from lintro.formatters.formatter import format_issues
+from lintro.models.core.subprocess_result import SubprocessResult
+from lintro.models.core.tool_result import ToolResult
+from lintro.tools.trivy import definition as trivy_definition
+from lintro.tools.trivy.definition import TrivyPlugin
+from lintro.tools.trivy.workspace import (
+    PolicyFile,
+    plan_scan_roots,
+    read_policy_text,
+)
+from lintro.utils.output.file_writer import render_csv_report, render_markdown_report
+from lintro.utils.output.manager import _repo_relative_path
+from lintro.utils.output.sarif.bridge import standard_issues_from_results
+from lintro.utils.output.sarif.document import to_sarif
+
+from .conftest import FIXTURES
+
+DB_ERROR = (FIXTURES / "db_download_failed.stderr").read_text(encoding="utf-8")
+EMPTY = (FIXTURES / "empty_report.json").read_text(encoding="utf-8")
+
+#: Rules and comments that live only in the external directory.
+EXTERNAL_IGNORE = "# external marker\nCVE-2000-0001 exp:2001-01-01\n"
+
+
+def _proc(stdout: str = "", stderr: str = "", returncode: int = 0) -> SubprocessResult:
+    """Return a finished Trivy process.
+
+    Args:
+        stdout: Report text.
+        stderr: Trivy's log.
+        returncode: Exit code.
+
+    Returns:
+        The process result.
+    """
+    return SubprocessResult(
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        output=stdout + stderr,
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Build a git project with directories ``a`` and ``b`` and chdir into it.
+
+    Args:
+        tmp_path: Temporary directory.
+        monkeypatch: Changes the working directory.
+
+    Returns:
+        The real project root.
+    """
+    root = tmp_path.resolve() / "project"
+    (root / ".git").mkdir(parents=True)
+    (root / "a").mkdir()
+    (root / "b").mkdir()
+    monkeypatch.chdir(root)
+    return root
+
+
+def _check(
+    plugin: TrivyPlugin,
+    paths: list[str],
+    side_effect: list[Any] | Callable[..., SubprocessResult],
+) -> tuple[ToolResult, list[str]]:
+    """Run the plugin, recording every ignore file lintro reads.
+
+    Args:
+        plugin: Plugin under test.
+        paths: Inputs.
+        side_effect: Outcomes in scan order, or a function producing them.
+
+    Returns:
+        The result and the real paths of the ignore files lintro read.
+    """
+    reads: list[str] = []
+
+    def _spy(policy: PolicyFile) -> str | None:
+        reads.append(policy.real)
+        return read_policy_text(policy)
+
+    with (
+        patch.object(plugin, "_run_subprocess_result", side_effect=side_effect),
+        patch.object(trivy_definition, "read_policy_text", side_effect=_spy),
+    ):
+        result = plugin.check(paths, {})
+    return result, reads
+
+
+def _rows(result: ToolResult, status: str | None = None) -> list[dict[str, str]]:
+    """Return the suppression rows, optionally only those with one status.
+
+    Args:
+        result: Check result.
+        status: Status to keep, or None for every row.
+
+    Returns:
+        The rows.
+    """
+    rows: list[dict[str, str]] = result.metadata.get("suppressions", [])
+    return [row for row in rows if status is None or row["status"] == status]
+
+
+# --- A rejected or failed root contributes no ignore data -----------------
+
+
+@pytest.fixture
+def swappable(project: Path) -> tuple[Path, Path]:
+    """Add ``c/sub`` with its own policy and an external ``sub`` beside it.
+
+    ``c/sub`` holds a secret-only ``trivy.yaml`` and its own ``.trivyignore``,
+    so Trivy runs in it. The external ``sub`` holds the same layout with
+    rules and a comment found nowhere in the project.
+
+    Args:
+        project: Project root (cwd).
+
+    Returns:
+        The project's ``c`` and the external directory.
+    """
+    sub = project / "c" / "sub"
+    sub.mkdir(parents=True)
+    (sub / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+    (sub / ".trivyignore").write_text("# own rule\nCVE-2000-0002\n")
+    external = project.parent / "external"
+    (external / "sub").mkdir(parents=True)
+    (external / "sub" / "trivy.yaml").write_text("scan:\n  scanners: [secret]\n")
+    (external / "sub" / ".trivyignore").write_text(EXTERNAL_IGNORE)
+    return project / "c", external
+
+
+def _swap(directory: Path, external: Path) -> None:
+    """Move ``directory`` aside and put a symlink to ``external`` in its place.
+
+    Args:
+        directory: Directory to replace.
+        external: Symlink target.
+    """
+    directory.rename(directory.with_name(f"{directory.name}-moved"))
+    directory.symlink_to(external, target_is_directory=True)
+
+
+def test_root_swapped_before_its_scan_supplies_no_ignore_data(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    swappable: tuple[Path, Path],
+    real_report: str,
+) -> None:
+    """Astra's first input: ``c`` points outside once ``a`` is scanned.
+
+    Neither the external ignore file nor the rejected root's own one is
+    read, and none of their rules or comments appear in the result.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        swappable: The project's ``c`` and the external directory.
+        real_report: Captured report with four findings.
+    """
+    c_dir, external = swappable
+
+    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+        _swap(c_dir, external)
+        return _proc(stdout=real_report)
+
+    result, reads = _check(trivy_plugin, ["a", "c/sub"], _run)
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains("Scan of c/sub:", "not scanned")
+    dumped = json.dumps(result.metadata)
+    assert_that(dumped).does_not_contain("external marker")
+    assert_that(dumped).does_not_contain("CVE-2000-0001")
+    assert_that(dumped).does_not_contain("CVE-2000-0002")
+    assert_that([r for r in reads if "external" in r or "/c/" in r]).is_empty()
+
+
+def test_root_swapped_during_its_scan_supplies_no_ignore_data(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    swappable: tuple[Path, Path],
+    real_report: str,
+) -> None:
+    """Astra's second input: the post-scan guard drops the findings.
+
+    The root's own ignore file was read before Trivy started, but a dropped
+    scan contributes none of it, and nothing is read after the swap.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        swappable: The project's ``c`` and the external directory.
+        real_report: Captured report with four findings.
+    """
+    c_dir, external = swappable
+
+    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+        _swap(c_dir, external)
+        return _proc(stdout=real_report)
+
+    result, reads = _check(trivy_plugin, ["c/sub"], _run)
+
+    assert_that(result.output).contains("while Trivy scanned it")
+    assert_that(result.issues_count).is_equal_to(0)
+    assert_that(_rows(result)).is_empty()
+    assert_that(reads).is_equal_to([str(project / "c" / "sub" / ".trivyignore")])
+    assert_that(reads).does_not_contain(str(external / "sub" / ".trivyignore"))
+
+
+def test_rule_of_a_failed_shared_file_is_not_evaluated(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+) -> None:
+    """A rule in a file a failed scan also used is reported, never stale.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+    """
+    (project / ".trivyignore").write_text("CVE-2000-0001\n")
+
+    result, _ = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=EMPTY), _proc(stderr=DB_ERROR, returncode=1)],
+    )
+
+    assert_that(result.execution_failed).is_true()
+    assert_that(_rows(result, "stale")).is_empty()
+    assert_that([r["id"] for r in _rows(result, "not_evaluated")]).is_equal_to(
+        ["CVE-2000-0001"],
+    )
+
+
+def test_ignore_file_outside_the_project_is_never_read(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+) -> None:
+    """A config pointing ``ignorefile`` outside the project is not followed.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+    """
+    outside = project.parent / "outside"
+    outside.mkdir()
+    (outside / ".trivyignore").write_text("# outside marker\nCVE-2000-0009\n")
+    (project / "a" / "trivy.yaml").write_text(
+        "ignorefile: ../../outside/.trivyignore\n",
+    )
+
+    result, reads = _check(trivy_plugin, ["a"], [_proc(stdout=EMPTY)])
+
+    assert_that(reads).is_length(1)
+    assert_that(json.dumps(result.metadata)).does_not_contain("CVE-2000-0009")
+    assert_that(json.dumps(result.metadata)).does_not_contain("outside marker")
+
+
+def test_ignore_file_replaced_after_planning_is_not_read(project: Path) -> None:
+    """The planned identity guards the read: a replaced file is refused.
+
+    Args:
+        project: Project root (cwd).
+    """
+    ignore = project / "a" / ".trivyignore"
+    ignore.write_text("CVE-2000-0001\n")
+    (root,) = plan_scan_roots(["a"])
+    assert_that(read_policy_text(root.ignorefile)).is_equal_to("CVE-2000-0001\n")
+
+    replacement = project / "replacement"
+    replacement.write_text("# replaced\nCVE-2000-0003\n")
+    os.replace(replacement, ignore)
+
+    assert_that(read_policy_text(root.ignorefile)).is_none()
+
+
+def test_ignore_file_swapped_for_a_symlink_is_not_read(project: Path) -> None:
+    """A symlink put in place of the planned file is never followed.
+
+    Args:
+        project: Project root (cwd).
+    """
+    ignore = project / "a" / ".trivyignore"
+    ignore.write_text("CVE-2000-0001\n")
+    (root,) = plan_scan_roots(["a"])
+    outside = project.parent / "outside-ignore"
+    outside.write_text(EXTERNAL_IGNORE)
+    ignore.unlink()
+    ignore.symlink_to(outside)
+
+    assert_that(read_policy_text(root.ignorefile)).is_none()
+
+
+# --- One real ignore file, one verdict ------------------------------------
+
+
+@pytest.mark.parametrize("spelling", ["config", "symlink"])
+def test_one_file_reached_two_ways_has_one_verdict(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+    spelling: str,
+) -> None:
+    """Astra's P2: ``src`` reaches the project's ignore file another way.
+
+    Through ``ignorefile: ../.trivyignore`` or a symlinked ``.trivyignore``,
+    the rule ``a`` matched is one active row and never also stale.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report that suppresses CVE-2019-14234.
+        spelling: How ``src`` names the project's ignore file.
+    """
+    (project / "trivy.yaml").write_text("scan:\n  scanners: [vuln]\n")
+    (project / ".trivyignore").write_text("CVE-2019-14234\n")
+    src = project / "src"
+    src.mkdir()
+    if spelling == "config":
+        (src / "trivy.yaml").write_text(
+            "scan:\n  scanners: [secret]\nignorefile: ../.trivyignore\n",
+        )
+    else:
+        (src / ".trivyignore").symlink_to(project / ".trivyignore")
+
+    result, reads = _check(
+        trivy_plugin,
+        ["a", "src"],
+        [_proc(stdout=real_report), _proc(stdout=EMPTY)],
+    )
+
+    assert_that(reads).is_equal_to([str(project / ".trivyignore")])
+    assert_that(_rows(result, "stale")).is_empty()
+    assert_that(_rows(result, "not_evaluated")).is_empty()
+    active = [r for r in _rows(result, "active") if r["id"] == "CVE-2019-14234"]
+    assert_that(active).is_length(1)
+
+
+def test_distinct_ignore_files_stay_separate(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+) -> None:
+    """Two local files with the same rule are judged on their own.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+    """
+    (project / "a" / ".trivyignore").write_text("CVE-2000-0001\n")
+    (project / "b" / ".trivyignore").write_text("CVE-2000-0001\n")
+
+    result, reads = _check(
+        trivy_plugin,
+        ["a", "b"],
+        [_proc(stdout=EMPTY), _proc(stdout=EMPTY)],
+    )
+
+    assert_that(reads).is_length(2)
+    assert_that(_rows(result, "stale")).is_length(2)
+
+
+# --- One finding, one path, every format -----------------------------------
+
+
+def test_one_finding_shows_the_same_path_in_every_format(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """Astra's P3: ``alias`` then the real file keeps ``alias/`` everywhere.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with a finding in requirements.txt.
+    """
+    (project / "a" / "requirements.txt").write_text("django==2.2.0\n")
+    (project / "alias").symlink_to(project / "a", target_is_directory=True)
+
+    result, _ = _check(
+        trivy_plugin,
+        ["alias", str(project / "a" / "requirements.txt")],
+        [_proc(stdout=real_report)],
+    )
+    assert_that(result.issues).is_not_empty()
+
+    rendered: dict[str, str] = {
+        str(fmt): format_issues(result.issues, fmt, tool_name="trivy")
+        for fmt in OutputFormat
+        if fmt is not OutputFormat.SARIF
+    }
+    rendered["csv report"] = render_csv_report([result])
+    rendered["markdown report"] = render_markdown_report([result], Action.CHECK)
+    rendered["sarif"] = json.dumps(
+        to_sarif(standard_issues_from_results([result]), tool_name="lintro"),
+    )
+    rendered["report files"] = _repo_relative_path(
+        str(project / "alias" / "requirements.txt"),
+    )
+
+    for name, text in rendered.items():
+        assert_that(text).described_as(name).contains("alias/requirements.txt")
+        remainder = text.replace("alias/requirements.txt", "")
+        assert_that(remainder).described_as(name).does_not_contain(
+            "a/requirements.txt",
+        )

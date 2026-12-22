@@ -3732,11 +3732,35 @@ batch of changes when it is enabled by `--tools trivy` or in the config, and nev
 fix mode.
 
 Lintro resolves each directory to its real path once, finds its Trivy policy there, and
-passes that real path to Trivy. Findings are reported under the path you gave. Right
-before and after each scan lintro checks that the directory and Trivy's working
-directory are still the same directories (no symlink swapped in, nothing replaced). A
-directory that changed before its scan is not scanned; one that changed during its scan
-has its findings dropped. Either way the run is incomplete and names the directory.
+passes that real path to Trivy. Findings are reported under the path you gave, and every
+output format (terminal tables, JSON, CSV, Markdown, HTML, GitHub, SARIF) shows that
+same path; the table formats only add a leading `./`.
+
+**What a directory swap during a run does.** Lintro compares the scanned directory and
+Trivy's working directory with what it planned (real path, device and inode) at two
+moments: right before Trivy starts and right after it exits.
+
+- A change seen right before the scan (a symlink put in place of the directory, or the
+  directory replaced by another) means the directory is not scanned and its ignore file
+  is not read.
+- A change seen right after the scan means its findings are dropped and its ignore file
+  contributes nothing to the suppression report.
+- Either way the run is incomplete and names the directory.
+
+What lintro cannot detect: a directory replaced and put back between those two moments
+passes both checks, and Trivy may have read the other directory's files in the meantime.
+Lintro also does not watch subdirectories below the scanned one, nor files edited in
+place. These checks guard against a working tree that changed by accident during a
+local, same-user scan of a trusted checkout; they do not guarantee what the Trivy
+process read.
+
+Lintro reads only one file of its own: each scan's ignore file, to classify its entries.
+It fixes that file by real path, device and inode when it plans the scan, and the file
+must lie inside the project (or inside a directory you named outside it). Lintro reads
+it once per run, right after the pre-scan check passes, without following a symlink in
+its place, and skips it if it is no longer the planned file. An ignore file outside the
+project, or named by a config that leads outside it, is never read by lintro; Trivy
+still applies it.
 
 With several directories, every one is scanned even when one fails. The result keeps the
 findings of the scans that finished, is marked incomplete, and names each directory
@@ -3764,11 +3788,14 @@ TRIVY_CACHE_DIR=/path/to/cache lintro check --tools trivy
 
 **Suppressions.** Findings suppressed by `.trivyignore` are reported, not dropped: they
 appear in the suppression table and in the JSON `suppressions` metadata as `active`, and
-do not fail the check. Ignore entries that matched nothing are reported as `stale` (with
-several directories, an ignore file they share is judged once: an entry is stale only
-when it matched in none of them, and not at all when one of their scans failed), and
+do not fail the check. Ignore entries that matched nothing are reported as `stale`, and
 entries whose `exp:` date has passed as `expired` (Trivy then reports the finding
-again). Comment lines directly above an entry are shown as its reason.
+again). Comment lines directly above an entry are shown as its reason. With several
+directories, an ignore file is judged once per real file, however each directory reaches
+it (`ignorefile: ../.trivyignore` in a config, or a symlinked `.trivyignore`): an entry
+is stale only when every scan that used the file finished and none matched it. When one
+of those scans failed or its directory was rejected, an entry that matched nothing
+elsewhere is reported as `not_evaluated` instead.
 
 **Exclusions.** Trivy discovers its own targets. Lintro applies `.lintro-ignore` and
 `--exclude` to the targets Trivy reports; to keep Trivy from reading a directory at all,

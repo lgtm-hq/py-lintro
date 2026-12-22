@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
-from lintro.parsers.trivy import parse_trivy_report
+from lintro.parsers.trivy import parse_suppressions, parse_trivy_report
 from lintro.tools.trivy import resolve_ignorefile, suppression_rows
+from lintro.utils.yaml_loader import safe_load
 
 from .conftest import FIXTURES, RunTrivy
 
@@ -71,7 +72,8 @@ def test_stale_and_expired_entries_are_flagged(
 
     rows = suppression_rows(
         suppressed=report.suppressed,
-        ignorefile=ignorefile,
+        entries=parse_suppressions(ignorefile, load_yaml=safe_load),
+        source=ignorefile.name,
         today=date(2026, 12, 22),
     )
 
@@ -95,14 +97,15 @@ def test_suppression_without_ignore_entry_uses_trivy_reason(
 
     Args:
         real_report: Captured Trivy report.
-        tmp_path: Directory without an ignore file.
+        tmp_path: Unused; kept for fixture parity.
     """
     report = parse_trivy_report(real_report)
     assert report is not None
 
     rows = suppression_rows(
         suppressed=report.suppressed,
-        ignorefile=tmp_path / ".trivyignore",
+        entries=[],
+        source=".trivyignore",
     )
 
     assert_that(rows).is_length(2)

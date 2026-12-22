@@ -7,6 +7,7 @@ from lintro.parsers.trivy.suppression_models import (
 )
 from lintro.parsers.trivy.suppression_parser import (
     classify_suppressions,
+    parse_suppression_text,
     parse_suppressions,
 )
 from lintro.parsers.trivy.suppression_status import SuppressionStatus
@@ -31,6 +32,7 @@ __all__ = [
     "classify_suppressions",
     "extract_trivy_payload",
     "finding_aliases",
+    "parse_suppression_text",
     "parse_suppressions",
     "parse_trivy_output",
     "parse_trivy_report",

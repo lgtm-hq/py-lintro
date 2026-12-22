@@ -11,11 +11,18 @@ lintro also chooses the scan roots. An input written through the project
 that leads outside it through a symlink is refused rather than followed, and
 several inputs are scanned one directory each, never widened to a common
 ancestor.
+
+The planned roots are the only source of what lintro itself reads: each one
+fixes its ignore file by real path and device/inode, inside the project (or
+inside a root named directly outside it). :func:`read_policy_text` reads that
+file only if it is still the same file, and :func:`display_path` is the one
+mapping from a reported target back to the path the user gave.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -137,6 +144,185 @@ def _identity(path: Path) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+def _file_identity(path: str) -> tuple[int, int] | None:
+    """Return the device and inode of a regular file, without following it.
+
+    Args:
+        path: Real file path.
+
+    Returns:
+        ``(st_dev, st_ino)``, or None when ``path`` is not a regular file.
+    """
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class PolicyFile:
+    """The ignore file one scan uses, fixed when its root was planned.
+
+    Attributes:
+        path: The ignore file as Trivy is told to read it.
+        real: Its real path when planned.
+        identity: Device and inode when planned; None when it was missing
+            or lintro refuses to read it.
+        refused: Why lintro does not read it (outside the project, or the
+            config naming it lies outside), else None.
+    """
+
+    path: Path
+    real: str
+    identity: tuple[int, int] | None
+    refused: str | None = None
+
+    @property
+    def key(self) -> tuple[int, int] | str:
+        """Return what identifies this file across scans.
+
+        Returns:
+            Device and inode for an existing file, else the real path, so
+            two spellings of one file, or a symlink to it, share a key.
+        """
+        return self.identity if self.identity is not None else self.real
+
+
+def read_policy_text(policy: PolicyFile) -> str | None:
+    """Read a planned ignore file if it is still the file that was planned.
+
+    The real path held no symlink when planned; the file is opened without
+    following a symlink in its last component and its device and inode are
+    compared with the planned ones, so a file swapped since planning is never
+    read.
+
+    Args:
+        policy: The planned ignore file.
+
+    Returns:
+        The text, ``""`` for a file that was missing when planned and still
+        is, or None when lintro will not or cannot read it.
+    """
+    if policy.refused is not None:
+        return None
+    if policy.identity is None:
+        return None if os.path.lexists(policy.real) else ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(policy.real, flags)
+    except OSError as exc:
+        logger.debug("[trivy] Could not open {}: {}", policy.real, exc)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or (info.st_dev, info.st_ino) != policy.identity
+        ):
+            logger.debug("[trivy] {} was replaced after planning", policy.real)
+            return None
+        try:
+            return handle.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.debug("[trivy] Could not read {}: {}", policy.real, exc)
+            return None
+
+
+def _policy_boundary(run_dir: Path, *, project: str) -> str:
+    """Return the directory a run directory's policy files must lie in.
+
+    Args:
+        run_dir: Real directory Trivy runs in.
+        project: Real project directory of the invocation.
+
+    Returns:
+        The invocation's project when ``run_dir`` is inside it, else the
+        project of ``run_dir`` (a root named directly outside the project),
+        else ``run_dir`` itself.
+    """
+    if _is_within(str(run_dir), project):
+        return project
+    own = _project_root(run_dir)
+    if own is not None and _is_within(str(run_dir), str(own)):
+        return str(own)
+    return str(run_dir)
+
+
+def plan_policy_file(
+    run_dir: Path,
+    config: Path | None,
+    *,
+    boundary: str,
+) -> PolicyFile:
+    """Fix the ignore file a scan uses, by real path and identity.
+
+    Args:
+        run_dir: Real directory Trivy runs in.
+        config: The Trivy config file in ``run_dir``, if any.
+        boundary: Directory the config and ignore file must really lie in.
+
+    Returns:
+        The planned ignore file. One lintro will not read carries the reason.
+    """
+    if config is not None:
+        config_real = os.path.realpath(config)
+        if not _is_within(config_real, boundary):
+            return PolicyFile(
+                path=run_dir / DEFAULT_IGNOREFILE,
+                real=os.path.realpath(run_dir / DEFAULT_IGNOREFILE),
+                identity=None,
+                refused=f"{config} leads outside {boundary}, to {config_real}",
+            )
+    path = resolve_ignorefile(run_dir, config)
+    real = os.path.realpath(path)
+    if not _is_within(real, boundary):
+        return PolicyFile(
+            path=path,
+            real=real,
+            identity=None,
+            refused=f"{path} leads outside {boundary}, to {real}",
+        )
+    if not os.path.lexists(real):
+        return PolicyFile(path=path, real=real, identity=None)
+    try:
+        identity = _file_identity(real)
+    except OSError as exc:
+        return PolicyFile(path=path, real=real, identity=None, refused=str(exc))
+    if identity is None:
+        return PolicyFile(
+            path=path,
+            real=real,
+            identity=None,
+            refused=f"{path} is not a regular file",
+        )
+    return PolicyFile(path=path, real=real, identity=identity)
+
+
+def display_path(shown: str, target: str) -> str:
+    """Return a reported target under the directory the user gave.
+
+    This is the one mapping from where Trivy found something back to the
+    user's spelling. Every output format shows the path it returns; none of
+    them resolves it again.
+
+    Args:
+        shown: Absolute directory as the user wrote it.
+        target: Target relative to the scan root.
+
+    Returns:
+        The path relative to the current directory, or the absolute one
+        outside it.
+    """
+    absolute = os.path.normpath(os.path.join(shown, target))
+    cwd = os.getcwd()
+    try:
+        if os.path.commonpath([absolute, cwd]) == cwd:
+            return os.path.relpath(absolute, cwd)
+    except ValueError:
+        pass
+    return absolute
+
+
 @dataclass(frozen=True)
 class ScanRoot:
     """One directory Trivy scans, fixed when the inputs were checked.
@@ -149,7 +335,8 @@ class ScanRoot:
         run_dir: Real directory Trivy runs in, where its policy lives.
         run_dir_identity: Device and inode of ``run_dir``.
         config: The Trivy config file in ``run_dir``, if any.
-        ignorefile: The ignore file Trivy reads in this run.
+        ignorefile: The ignore file Trivy reads in this run, fixed by real
+            path and identity.
     """
 
     real: Path
@@ -158,7 +345,7 @@ class ScanRoot:
     run_dir: Path
     run_dir_identity: tuple[int, int]
     config: Path | None
-    ignorefile: Path
+    ignorefile: PolicyFile
 
 
 def scan_root_changed(root: ScanRoot) -> str | None:
@@ -271,7 +458,11 @@ def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoo
                 run_dir=run_dir,
                 run_dir_identity=run_dir_identity,
                 config=config,
-                ignorefile=resolve_ignorefile(run_dir, config),
+                ignorefile=plan_policy_file(
+                    run_dir,
+                    config,
+                    boundary=_policy_boundary(run_dir, project=project),
+                ),
             ),
         )
     return planned

@@ -161,7 +161,27 @@ def parse_suppressions(
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Failed to read {}: {}", ignore_path, exc)
         return []
-    if ignore_path.suffix.lower() in {".yaml", ".yml"}:
+    return parse_suppression_text(text, name=ignore_path.name, load_yaml=load_yaml)
+
+
+def parse_suppression_text(
+    text: str,
+    *,
+    name: str,
+    load_yaml: YamlLoader,
+) -> list[SuppressionEntry]:
+    """Parse the entries of an ignore file already read by the caller.
+
+    Args:
+        text: The file's contents.
+        name: The file's name; a ``.yaml``/``.yml`` suffix selects the YAML
+            format.
+        load_yaml: Safe YAML loader, as for :func:`parse_suppressions`.
+
+    Returns:
+        The entries.
+    """
+    if Path(name).suffix.lower() in {".yaml", ".yml"}:
         return _parse_yaml(text, load_yaml)
     return _parse_text(text)
 

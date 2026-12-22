@@ -96,6 +96,8 @@ def _print_suppression_table(
             status_display = f"{_YELLOW}⚠ Expired{_RESET}"
         elif status == "stale":
             status_display = f"{_YELLOW}⚠ Stale{_RESET}"
+        elif status == "not_evaluated":
+            status_display = f"{_DIM}Not evaluated{_RESET}"
         else:
             status_display = f"{_DIM}Active{_RESET}  "
 

@@ -455,14 +455,17 @@ def test_normalize_file_path_handles_absolute_path() -> None:
 def test_normalize_file_path_handles_os_error() -> None:
     """Return original path on OSError during path resolution.
 
-    The function catches OSError and returns the original path.
+    The function catches OSError and returns the original path. A path
+    lexically under the current directory never needs resolving, so the
+    path here lies outside it.
     """
     from pathlib import Path
 
+    outside = "/nonexistent-lintro-root/some/path.py"
     with patch.object(Path, "resolve", side_effect=OSError("Error")):
-        result = normalize_file_path_for_display("some/path.py")
+        result = normalize_file_path_for_display(outside)
 
-    assert_that(result).is_equal_to("some/path.py")
+    assert_that(result).is_equal_to(outside)
 
 
 def test_normalize_file_path_adds_dot_slash_prefix(
