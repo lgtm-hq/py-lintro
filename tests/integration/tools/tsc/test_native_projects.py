@@ -606,3 +606,161 @@ def test_native_project_keeps_cache_from_exported_base(
     assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
         before,
     )
+
+
+def _write_symlinked_settings(root: Path, *, include: bool = True) -> None:
+    """Write a root ``tsconfig.json`` that links to ``settings/common.json``.
+
+    ``common.json`` extends ``./base.json``. tsc resolves that from the
+    link's directory, so the root ``base.json`` applies, which turns on
+    ``incremental`` and names the user's cache. ``settings/base.json`` is
+    empty and must not be read in its place.
+
+    Args:
+        root: Temporary project root.
+        include: Whether ``common.json`` scopes the project with ``include``.
+    """
+    _write(root / "package.json", {"name": "app", "private": True})
+    _write(root / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    common: dict[str, Any] = {
+        "extends": "./base.json",
+        "compilerOptions": {"checkJs": True, "noEmit": True},
+    }
+    if include:
+        common["include"] = ["*.js", "*.ts"]
+    _write(root / "settings" / "common.json", common)
+    _write(root / "settings" / "base.json", {})
+    _write(
+        root / "base.json",
+        {
+            "compilerOptions": {
+                "incremental": True,
+                "tsBuildInfoFile": "cache/owned.tsbuildinfo",
+            },
+        },
+    )
+    (root / "tsconfig.json").symlink_to(Path("settings") / "common.json")
+    _write(root / "ok.js", "const ok = 1;\n")
+    _write(root / "settings" / "fine.ts", "export const fine: number = 1;\n")
+
+
+@pytest.mark.parametrize(
+    "run",
+    ["use_project_files", "project", "default-scoped", "default-unscoped"],
+)
+def test_symlinked_tsconfig_keeps_cache_named_by_link_relative_base(
+    tmp_path: Path,
+    run: str,
+) -> None:
+    """A symlinked tsconfig's relative base is read as tsc reads it.
+
+    tsc reads the root ``base.json`` beside the link, so it writes
+    ``cache/owned.tsbuildinfo``. lintro must never rewrite that cache, and
+    reading ``settings/base.json`` beside the link target must not make it
+    think the project writes no build info.
+
+    Args:
+        tmp_path: Temporary project root.
+        run: How the run uses the tsconfig.
+    """
+    _write_symlinked_settings(tmp_path, include=run != "default-unscoped")
+    tsc = shutil.which("tsc")
+    assert tsc is not None
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        [tsc, "--noEmit", "--project", "tsconfig.json"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    cache = tmp_path / "cache" / "owned.tsbuildinfo"
+    before = cache.read_bytes()
+    options: dict[str, object] = {}
+    if run == "use_project_files":
+        options = {"use_project_files": True}
+    elif run == "project":
+        options = {"project": str(tmp_path / "tsconfig.json")}
+
+    result = TscPlugin().check([str(tmp_path / "ok.js")], options)
+
+    assert_that(_tsc_codes(result)).is_empty()
+    assert_that(result.success).is_true()
+    assert_that(cache.read_bytes()).is_equal_to(before)
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
+        ["owned.tsbuildinfo"],
+    )
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+@pytest.mark.parametrize("run", _RUNS)
+def test_project_without_build_info_writes_none(tmp_path: Path, run: str) -> None:
+    """A project that turns no build info on gets no build-info file.
+
+    lintro always names a private build-info path. tsc must accept it
+    without ``incremental`` or ``composite`` (no TS5069) and write nothing.
+
+    Args:
+        tmp_path: Temporary project root.
+        run: How the run uses the tsconfig; see :data:`_RUNS`.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    config: dict[str, Any] = {"compilerOptions": {"checkJs": True, "noEmit": True}}
+    if run != "temp-unscoped":
+        config["include"] = ["*.js"]
+    tsconfig = _write(tmp_path / "tsconfig.json", config)
+    js_file = _write(tmp_path / "ok.js", "const ok = 1;\n")
+    options: dict[str, object] = {}
+    if run == "use_project_files":
+        options = {"use_project_files": True}
+    elif run == "project":
+        options = {"project": str(tsconfig)}
+
+    result = TscPlugin().check([str(js_file)], options)
+
+    assert_that(_tsc_codes(result)).is_empty()
+    assert_that(result.success).is_true()
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_empty()
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+@pytest.mark.parametrize("run", ["use_project_files", "project", "default"])
+def test_nested_symlinked_tsconfig_governs_its_link_directory(
+    tmp_path: Path,
+    run: str,
+) -> None:
+    """A nested symlinked tsconfig governs the directory of the link.
+
+    ``plain/tsconfig.json`` links to ``plain/settings/common.json``. Native
+    ``tsc -p plain/tsconfig.json`` selects ``plain/*.ts`` and reports
+    TS2322 in ``plain/bad.ts``, so ``plain/ok.js`` belongs to that project,
+    not to ``plain/settings``.
+
+    Args:
+        tmp_path: Temporary project root.
+        run: How the run uses the tsconfig.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    plain = tmp_path / "plain"
+    _write(
+        plain / "settings" / "common.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["*.js", "*.ts"],
+        },
+    )
+    (plain / "tsconfig.json").symlink_to(Path("settings") / "common.json")
+    js_file = _write(plain / "ok.js", "const ok = 1;\n")
+    _write(plain / "bad.ts", _BAD_TS)
+    _write(plain / "settings" / "fine.ts", "export const fine = 1;\n")
+    options: dict[str, object] = {}
+    if run == "use_project_files":
+        options = {"use_project_files": True}
+    elif run == "project":
+        options = {"project": str(plain / "tsconfig.json")}
+
+    result = TscPlugin().check([str(js_file)], options)
+
+    assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
+    assert_that(_tsc_codes(result)).is_equal_to(["TS2322"])
+    assert_that(result.success).is_false()

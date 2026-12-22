@@ -110,21 +110,21 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
   file exists. If that call fails or times out, the project is reported as failed rather
   than checked without the exclusion. A solution tsconfig with `"files": []` and
   `references` selects no root files and runs as-is.
-- Temporary tsconfigs keep `incremental` build info in a private file that lintro
-  deletes with them, so no `.tsbuildinfo` is left behind and your own cache is not
-  touched. This also covers `incremental` or `composite` inherited through any npm
-  package `extends` target, since node resolution can pick a different file than the one
-  lintro reads, an `extends` target lintro cannot resolve, or a tsconfig lintro cannot
-  read. A scoped tsconfig, or one run by `tsc:project` or `tsc:use_project_files=True`,
-  that may write build info still runs as-is, with `--tsBuildInfoFile` pointing at a
-  private file outside the project, so its scope, `${configDir}` and `typeRoots` keep
-  their meaning and a read-only project works. If no private file can be made, that
-  project is reported as failed rather than run against your cache. Lintro never turns
-  `incremental` on itself, so `composite` with `incremental: false` still reports
-  TS6379.
-- A symlinked tsconfig runs as the link, so its `include` globs resolve from the link's
-  directory as they do for tsc. A tsconfig that starts with a UTF-8 byte order mark is
-  read as tsc reads it.
+- Every tsc run points build info at a private file, so no `.tsbuildinfo` is left behind
+  and your own cache is never touched. Lintro does not guess from the `extends` chain
+  whether `incremental` or `composite` is on: tsc writes nothing to the private file
+  when neither is, and accepts it without them (no TS5069). Temporary tsconfigs name the
+  file next to themselves and delete it with them. A scoped tsconfig, or one run by
+  `tsc:project` or `tsc:use_project_files=True`, runs as-is with `--tsBuildInfoFile`
+  pointing at a private file outside the project, so its scope, `${configDir}` and
+  `typeRoots` keep their meaning and a read-only project works. If no private file can
+  be made, that project is reported as failed rather than run against your cache. Lintro
+  never turns `incremental` on itself, so `composite` with `incremental: false` still
+  reports TS6379.
+- A symlinked tsconfig is used as the link, as tsc uses it: its `include` globs and
+  relative `extends` targets resolve from the link's directory, and it governs the files
+  in that directory. A tsconfig that starts with a UTF-8 byte order mark is read as tsc
+  reads it.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.

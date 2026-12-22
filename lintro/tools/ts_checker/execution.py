@@ -28,7 +28,6 @@ from lintro.utils.option_paths import option_path_value, option_safe_paths
 from lintro.utils.tsconfig import (
     discover_tsconfigs,
     has_explicit_scoping,
-    may_hide_build_info,
     partition_files,
     remove_temp_tsconfig,
     resolve_extends_chain,
@@ -243,7 +242,7 @@ def _plan_route(
     # preferred config must not short-circuit and route child-package
     # files through the root app config.
     tsconfigs = discover_tsconfigs(discovery_root, plugin.exclude_patterns)
-    distinct_dirs = {info.path.parent.resolve() for info in tsconfigs}
+    distinct_dirs = {info.project_dir.resolve() for info in tsconfigs}
     if len(distinct_dirs) > 1:
         return _Route(kind=_RouteKind.MULTI, tsconfigs=tuple(tsconfigs))
 
@@ -273,7 +272,7 @@ def _plan_route(
     # doesn't have to re-discover it from a potentially different cwd.
     return _Route(
         kind=_RouteKind.SINGLE,
-        discovered_tsconfig=tsconfigs[0].path if tsconfigs else None,
+        discovered_tsconfig=tsconfigs[0].config_path if tsconfigs else None,
     )
 
 
@@ -322,7 +321,11 @@ def _with_ancestor_tsconfigs(
                 break
             directory = directory.parent
     return tuple(
-        sorted(by_path.values(), key=lambda info: len(info.path.parts), reverse=True),
+        sorted(
+            by_path.values(),
+            key=lambda info: len(info.project_dir.parts),
+            reverse=True,
+        ),
     )
 
 
@@ -705,7 +708,6 @@ def _check_single_project(
                         files=narrowed.files,
                         cwd=cwd_path,
                         exact_files=True,
-                        resolved_options=narrowed.compiler_options,
                     )
                     config = _ProjectConfig(
                         str(temp_tsconfig),
@@ -937,7 +939,6 @@ def _sub_project_config(
     if native:
         return _as_is_project(plugin, tsconfig_info)
     scoped = has_explicit_scoping(tsconfig_info)
-    resolved_options: dict[str, Any] | None = None
     if scoped:
         narrowed = _narrow_scoped_project(
             plugin,
@@ -950,15 +951,13 @@ def _sub_project_config(
         if not narrowed.files:
             return None
         files = narrowed.files
-        resolved_options = narrowed.compiler_options
     else:
         files = [os.path.relpath(f, project_dir) for f in project_files]
     temp_tsconfig = plugin._create_temp_tsconfig(
-        tsconfig_info.path,
+        tsconfig_info.config_path,
         files,
         project_dir,
         exact_files=scoped,
-        resolved_options=resolved_options,
     )
     return _ProjectConfig(str(temp_tsconfig), temp_tsconfig=temp_tsconfig)
 
@@ -1054,10 +1053,12 @@ def _as_is_project(
     """Return the config that runs a tsconfig with its own selection.
 
     The tsconfig itself runs, so its scope, ``${configDir}`` and
-    ``typeRoots`` mean exactly what they mean to tsc. When it may write
-    build info, the command line points that at a private file outside the
-    project, so the user's cache is never written and nothing is added to
-    the project directory, even when it is read-only.
+    ``typeRoots`` mean exactly what they mean to tsc. The command line
+    always points build info at a private file outside the project, so the
+    user's cache is never written and nothing is added to the project
+    directory, even when it is read-only. lintro does not guess whether
+    the chain turns build info on: tsc writes nothing there when it does
+    not, and ``--tsBuildInfoFile`` alone changes no other option.
 
     Args:
         plugin: TypeScript-checker plugin instance.
@@ -1065,34 +1066,14 @@ def _as_is_project(
 
     Returns:
         The project config to run.
+        :class:`_ScopedProjectError` from :func:`_private_build_info`
+        propagates when no private build-info file can be made.
     """
     # A symlinked tsconfig runs as the link: tsc resolves its relative
     # paths from the directory of the path it is given.
-    project_path = str(tsconfig_info.source_path or tsconfig_info.path)
-    if not _may_write_build_info(tsconfig_info):
-        return _ProjectConfig(project_path)
     return _ProjectConfig(
-        project_path,
-        build_info_file=_private_build_info(plugin, tsconfig_info.path),
-    )
-
-
-def _may_write_build_info(tsconfig_info: TsconfigInfo) -> bool:
-    """Return whether tsc may write build info for a tsconfig.
-
-    Args:
-        tsconfig_info: Effective tsconfig.
-
-    Returns:
-        ``True`` when ``incremental`` or ``composite`` is on, or when an
-        unreadable tsconfig or an ``extends`` target lintro cannot trust
-        may turn either on.
-    """
-    options = tsconfig_info.compiler_options
-    return (
-        may_hide_build_info(tsconfig_info)
-        or options.get("incremental") is True
-        or options.get("composite") is True
+        str(tsconfig_info.config_path),
+        build_info_file=_private_build_info(plugin, tsconfig_info.config_path),
     )
 
 
@@ -1151,13 +1132,9 @@ class _Selection:
 
     Attributes:
         files: Absolute paths of the root files.
-        compiler_options: Effective ``compilerOptions`` as tsc resolved them,
-            including options inherited through ``extends``, or ``None`` when
-            the listing did not include them.
     """
 
     files: list[str]
-    compiler_options: dict[str, Any] | None
 
 
 class _ScopedProjectError(Exception):
@@ -1233,7 +1210,7 @@ def _narrow_scoped_project(
 
     Returns:
         The files the tsconfig should check (none when it selects nothing
-        else) with tsc's resolved options, or ``None`` when its native
+        else), or ``None`` when its native
         selection can run as-is.
         :class:`_ScopedProjectError` from :func:`_native_project_files`
         propagates when narrowing may be needed but tsc could not list the
@@ -1255,7 +1232,11 @@ def _narrow_scoped_project(
     )
     if not dropped and not child_opts_out:
         return None
-    native = _native_project_files(plugin, tsconfig_info.path, timeout=timeout)
+    native = _native_project_files(
+        plugin,
+        tsconfig_info.config_path,
+        timeout=timeout,
+    )
     narrowed = [
         f
         for f in native.files
@@ -1286,7 +1267,7 @@ def _nested_tsconfigs(
         ``(nested tsconfig, its resolved directory)`` pairs for every
         tsconfig in a subdirectory, in "deepest wins" order.
     """
-    project_dir = tsconfig_info.path.parent.resolve()
+    project_dir = tsconfig_info.project_dir.resolve()
     nested: list[tuple[TsconfigInfo, Path]] = []
     for info in discover_tsconfigs(project_dir):
         child_dir = info.project_dir.resolve()
@@ -1337,7 +1318,7 @@ def _native_project_files(
         timeout: Timeout for the call.
 
     Returns:
-        The selected files as absolute paths, with the resolved options.
+        The selected files as absolute paths.
 
     Raises:
         _ScopedProjectError: When tsc fails, times out, or prints no file list.
@@ -1372,16 +1353,13 @@ def _native_project_files(
         detail = f"failed: {e}"
         config = None
     if isinstance(config, dict):
-        options = config.get("compilerOptions")
-        options = options if isinstance(options, dict) else None
         files = config.get("files")
         if isinstance(files, list) and all(isinstance(f, str) for f in files):
             return _Selection(
                 files=[os.path.normpath(os.path.join(project_dir, f)) for f in files],
-                compiler_options=options,
             )
         if _is_rootless_solution(config):
-            return _Selection(files=[], compiler_options=options)
+            return _Selection(files=[])
     message = (
         f"{plugin._tool_label} --showConfig could not list the files "
         f"{tsconfig_path} selects ({detail}). That project was not checked: "

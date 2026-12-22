@@ -285,21 +285,28 @@ def test_create_temp_tsconfig_exact_files_replaces_inherited_selection(
 
 
 @pytest.mark.parametrize(
-    ("compiler_options", "expect_build_info"),
+    "compiler_options",
     [
-        ({"incremental": True}, True),
-        ({"composite": True}, True),
-        ({"incremental": False}, False),
-        ({}, False),
+        {"incremental": True},
+        {"composite": True},
+        {"incremental": False},
+        {},
     ],
     ids=["incremental", "composite", "incremental-off", "default"],
 )
-def test_create_temp_tsconfig_keeps_build_info_private(
+def test_create_temp_tsconfig_always_keeps_build_info_private(
     tmp_path: Path,
     compiler_options: dict[str, Any],
-    expect_build_info: bool,
 ) -> None:
-    """Incremental bases get a private ``tsBuildInfoFile`` next to the temp file."""
+    """Every temp config points build info at its own private file.
+
+    tsc writes nothing there unless the chain turns build info on, so the
+    path is set without guessing, and ``incremental`` is never forced.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        compiler_options: Options of the base tsconfig.
+    """
     base = write_tsconfig(
         tmp_path / "tsconfig.json",
         {"compilerOptions": compiler_options},
@@ -307,50 +314,33 @@ def test_create_temp_tsconfig_keeps_build_info_private(
     temp = create_temp_tsconfig(base, ["src/app.ts"], tmp_path)
     try:
         options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
-        if expect_build_info:
-            assert_that(options["tsBuildInfoFile"]).is_equal_to(
-                str(temp.with_suffix(".tsbuildinfo")),
-            )
-        else:
-            assert_that(options).does_not_contain_key("tsBuildInfoFile")
+        assert_that(options).does_not_contain_key("incremental")
+        assert_that(options["tsBuildInfoFile"]).is_equal_to(
+            str(temp.with_suffix(".tsbuildinfo")),
+        )
     finally:
         remove_temp_tsconfig(temp)
 
 
-@pytest.mark.parametrize(
-    ("resolved_options", "expect_build_info"),
-    [
-        ({"incremental": True}, True),
-        ({"composite": True}, True),
-        ({}, False),
-    ],
-    ids=["incremental", "composite", "default"],
-)
-def test_create_temp_tsconfig_prefers_resolved_options(
+def test_create_temp_tsconfig_extends_a_symlinked_base_through_the_link(
     tmp_path: Path,
-    resolved_options: dict[str, Any],
-    expect_build_info: bool,
 ) -> None:
-    """Tsc's resolved options decide the private build info over the resolver."""
-    base = write_tsconfig(
-        tmp_path / "tsconfig.json",
-        {"compilerOptions": {"incremental": not expect_build_info}},
-    )
-    temp = create_temp_tsconfig(
-        base,
-        ["src/app.ts"],
-        tmp_path,
-        resolved_options=resolved_options,
-    )
+    """A symlinked base is extended as the link and the temp file sits beside it.
+
+    tsc then resolves the base's own relative ``extends`` from the link's
+    directory, as it does when given the link.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(tmp_path / "settings" / "common.json", {"extends": "./base.json"})
+    link = tmp_path / "tsconfig.json"
+    link.symlink_to(Path("settings") / "common.json")
+    temp = create_temp_tsconfig(link, ["ok.js"], tmp_path)
     try:
-        options = json.loads(temp.read_text(encoding="utf-8"))["compilerOptions"]
-        assert_that(options).does_not_contain_key("incremental")
-        if expect_build_info:
-            assert_that(options["tsBuildInfoFile"]).is_equal_to(
-                str(temp.with_suffix(".tsbuildinfo")),
-            )
-        else:
-            assert_that(options).does_not_contain_key("tsBuildInfoFile")
+        content = json.loads(temp.read_text(encoding="utf-8"))
+        assert_that(content["extends"]).is_equal_to(str(link.absolute()))
+        assert_that(temp.parent).is_equal_to(tmp_path.absolute())
     finally:
         remove_temp_tsconfig(temp)
 

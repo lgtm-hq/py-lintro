@@ -15,7 +15,12 @@ class TsconfigInfo:
     """Absolute path to the tsconfig.json file, with symlinks resolved."""
 
     project_dir: Path
-    """Parent directory of the tsconfig (the project root)."""
+    """Directory of the tsconfig as found (the project root).
+
+    For a symlinked tsconfig this is the link's directory, not its target's:
+    tsc resolves ``include``, ``extends`` and other relative paths from the
+    directory of the path it is given.
+    """
 
     include_patterns: list[str] | None = None
     """Resolved ``include`` glob patterns from the extends chain.
@@ -68,27 +73,24 @@ class TsconfigInfo:
     final even though the chain is incomplete.
     """
 
-    package_extends: bool = False
-    """Whether any ``extends`` target in the chain is an npm package specifier.
-
-    lintro's resolver may pick a different file than tsc's node resolution
-    for one, so options it reads through a package are not authoritative.
-    """
-
-    unreadable: bool = False
-    """Whether lintro could not read a tsconfig in the chain.
-
-    The options of an unreadable file are unknown, so callers that skip
-    work based on compiler options must fail closed when this is ``True``.
-    """
-
     source_path: Path | None = None
     """Absolute path of the tsconfig as found, before symlinks are resolved.
 
     tsc resolves the config's relative paths from the directory of the path
     it is given, so a symlinked tsconfig must run as this path, not as
     :attr:`path`. ``None`` when unknown; callers then use :attr:`path`.
+    Use :attr:`config_path` to get the path to give tsc.
     """
 
     raw_config: dict[str, Any] = field(default_factory=dict)
     """The parsed JSONC content of the tsconfig file itself."""
+
+    @property
+    def config_path(self) -> Path:
+        """Return the path tsc must be given for this tsconfig.
+
+        Returns:
+            :attr:`source_path` when known, so a symlinked tsconfig runs as
+            the link, else :attr:`path`.
+        """
+        return self.source_path or self.path

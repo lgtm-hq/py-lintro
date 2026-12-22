@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from assertpy import assert_that
 
 from lintro.utils.tsconfig import (
-    may_hide_build_info,
     parse_tsconfig,
     resolve_extends_chain,
 )
@@ -115,42 +113,6 @@ def test_parse_tsconfig_with_utf8_bom(tmp_path: Path) -> None:
     )
     info = parse_tsconfig(tsconfig_path)
     assert_that(info.compiler_options).is_equal_to({"incremental": True})
-    assert_that(info.unreadable).is_false()
-    assert_that(may_hide_build_info(info)).is_false()
-
-
-@pytest.mark.parametrize(
-    "content",
-    [b"not valid json", b'["not", "a", "dict"]', b"\xff\xfe{}"],
-    ids=["malformed", "non-dict", "not-utf8"],
-)
-def test_unreadable_tsconfig_may_hide_build_info(
-    tmp_path: Path,
-    content: bytes,
-) -> None:
-    """A tsconfig lintro cannot read is treated as possibly writing build info.
-
-    Args:
-        tmp_path: Pytest temporary directory.
-        content: Raw bytes of the tsconfig.
-    """
-    tsconfig_path = tmp_path / "tsconfig.json"
-    tsconfig_path.write_bytes(content)
-    info = parse_tsconfig(tsconfig_path)
-    assert_that(info.unreadable).is_true()
-    assert_that(may_hide_build_info(info)).is_true()
-
-
-def test_unreadable_extends_parent_may_hide_build_info(tmp_path: Path) -> None:
-    """An unreadable ``extends`` parent makes the whole chain uncertain."""
-    (tmp_path / "base.json").write_text("not valid json", encoding="utf-8")
-    child = write_tsconfig(
-        tmp_path / "tsconfig.json",
-        {"extends": "./base.json", "compilerOptions": {"noEmit": True}},
-    )
-    info = resolve_extends_chain(child)
-    assert_that(info.unreadable).is_true()
-    assert_that(may_hide_build_info(info)).is_true()
 
 
 def test_parse_tsconfig_keeps_symlink_source_path(tmp_path: Path) -> None:
@@ -161,3 +123,76 @@ def test_parse_tsconfig_keeps_symlink_source_path(tmp_path: Path) -> None:
     info = resolve_extends_chain(link)
     assert_that(info.path).is_equal_to(target.resolve())
     assert_that(info.source_path).is_equal_to(link.absolute())
+    assert_that(info.project_dir).is_equal_to(tmp_path.absolute())
+    assert_that(info.config_path).is_equal_to(link.absolute())
+
+
+def test_symlinked_tsconfig_extends_from_the_link_directory(tmp_path: Path) -> None:
+    """A relative ``extends`` in a symlinked tsconfig resolves from the link.
+
+    tsc reads ``./base.json`` beside ``tsconfig.json``, not beside the file
+    the link points to, so the root base's options are the effective ones.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(
+        tmp_path / "settings" / "common.json",
+        {"extends": "./base.json", "compilerOptions": {"noEmit": True}},
+    )
+    write_tsconfig(tmp_path / "settings" / "base.json", {})
+    write_tsconfig(
+        tmp_path / "base.json",
+        {"compilerOptions": {"incremental": True}},
+    )
+    link = tmp_path / "tsconfig.json"
+    link.symlink_to(Path("settings") / "common.json")
+
+    info = resolve_extends_chain(link)
+
+    assert_that(info.compiler_options).is_equal_to(
+        {"incremental": True, "noEmit": True},
+    )
+
+
+def test_symlinked_parent_extends_from_its_link_directory(tmp_path: Path) -> None:
+    """A symlinked ``extends`` parent keeps the link's directory for its own.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(tmp_path / "shared" / "base.json", {"extends": "./root.json"})
+    write_tsconfig(tmp_path / "shared" / "root.json", {})
+    write_tsconfig(
+        tmp_path / "config" / "root.json",
+        {"compilerOptions": {"composite": True}},
+    )
+    (tmp_path / "config" / "base.json").symlink_to(
+        Path("..") / "shared" / "base.json",
+    )
+    child = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": "./config/base.json"},
+    )
+
+    info = resolve_extends_chain(child)
+
+    assert_that(info.compiler_options).is_equal_to({"composite": True})
+
+
+def test_symlink_extends_cycle_terminates(tmp_path: Path) -> None:
+    """A cycle through symlinked configs stops at the first repeated file.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(
+        tmp_path / "settings" / "common.json",
+        {"extends": "./tsconfig.json", "compilerOptions": {"noEmit": True}},
+    )
+    link = tmp_path / "tsconfig.json"
+    link.symlink_to(Path("settings") / "common.json")
+
+    info = resolve_extends_chain(link)
+
+    assert_that(info.compiler_options).is_equal_to({"noEmit": True})

@@ -371,9 +371,6 @@ def test_narrowing_removes_dropped_files_from_native_selection(
     assert_that(narrowed.files).is_equal_to(
         [str(tmp_path / "ok.js"), str(tmp_path / "other.js")],
     )
-    assert_that(narrowed.compiler_options).is_equal_to(
-        {"checkJs": True, "incremental": True},
-    )
 
 
 def test_native_selection_of_rootless_solution_is_empty(
@@ -413,39 +410,6 @@ def test_native_selection_of_rootless_solution_is_empty(
 
     run.assert_called_once()
     assert_that(narrowed).is_none()
-
-
-def test_native_selection_without_compiler_options_keeps_them_unknown(
-    tsc_plugin: TscPlugin,
-    tmp_path: Path,
-) -> None:
-    """A listing without ``compilerOptions`` leaves the options unknown.
-
-    ``None`` lets the temp config fall back to lintro's resolver and its
-    build-info guard instead of reading the options as empty.
-
-    Args:
-        tsc_plugin: The TscPlugin instance to test.
-        tmp_path: Temporary project directory.
-    """
-    info = _scoped_info(tmp_path, {"checkJs": True})
-    listing = json.dumps({"files": ["./ok.js", "./plain/bad.js"]})
-
-    with patch.object(
-        tsc_plugin,
-        "_run_subprocess_result",
-        return_value=_show_config(0, listing),
-    ):
-        narrowed = _narrow_scoped_project(
-            tsc_plugin,
-            info,
-            dropped=frozenset({str(tmp_path / "plain" / "bad.js")}),
-            timeout=5,
-        )
-
-    assert narrowed is not None
-    assert_that(narrowed.files).is_equal_to([str(tmp_path / "ok.js")])
-    assert_that(narrowed.compiler_options).is_none()
 
 
 @pytest.mark.parametrize(
@@ -499,23 +463,24 @@ def test_malformed_rootless_solution_listing_fails_closed(
 
 
 @pytest.mark.parametrize(
-    ("compiler_options", "writes"),
-    [({}, False), ({"incremental": True}, True), ({"composite": True}, True)],
+    "compiler_options",
+    [{}, {"incremental": True}, {"composite": True}],
     ids=["no-build-info", "incremental", "composite"],
 )
 def test_as_is_project_isolates_build_info_outside_the_project(
     tsc_plugin: TscPlugin,
     tmp_path: Path,
     compiler_options: dict[str, Any],
-    writes: bool,
 ) -> None:
-    """A scoped tsconfig runs itself, with build info kept out of the project.
+    """A scoped tsconfig runs itself, with build info always kept private.
+
+    lintro does not guess whether the chain turns build info on: tsc writes
+    nothing to the private path when it does not.
 
     Args:
         tsc_plugin: The TscPlugin instance to test.
         tmp_path: Temporary project directory.
         compiler_options: Effective options of the scoped tsconfig.
-        writes: Whether tsc would write build info for it.
     """
     info = _scoped_info(tmp_path, compiler_options)
 
@@ -523,19 +488,13 @@ def test_as_is_project_isolates_build_info_outside_the_project(
     try:
         assert_that(config.project_path).is_equal_to(str(info.path))
         assert_that(config.temp_tsconfig).is_none()
-        if writes:
-            assert config.build_info_file is not None
-            assert_that(config.build_info_file.parent.is_dir()).is_true()
-            assert_that(
-                config.build_info_file.is_relative_to(tmp_path),
-            ).is_false()
-        else:
-            assert_that(config.build_info_file).is_none()
+        assert config.build_info_file is not None
+        assert_that(config.build_info_file.parent.is_dir()).is_true()
+        assert_that(config.build_info_file.is_relative_to(tmp_path)).is_false()
     finally:
         config.cleanup(tsc_plugin)
 
-    if config.build_info_file is not None:
-        assert_that(config.build_info_file.parent.exists()).is_false()
+    assert_that(config.build_info_file.parent.exists()).is_false()
     assert_that(list(tmp_path.iterdir())).is_empty()
 
 

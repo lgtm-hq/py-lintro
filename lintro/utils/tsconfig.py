@@ -18,7 +18,6 @@ import fnmatch
 import json
 import os
 import tempfile
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +36,6 @@ __all__ = [
     "remove_temp_tsconfig",
     "discover_tsconfigs",
     "has_explicit_scoping",
-    "may_hide_build_info",
     "parse_tsconfig",
     "partition_files",
     "resolve_extends_chain",
@@ -67,10 +65,13 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
 
     Returns:
         Populated :class:`TsconfigInfo` (without ``extends`` resolution).
+        Its ``project_dir`` is the directory of *path* as given: tsc
+        resolves a symlinked tsconfig's relative paths from the link, not
+        from the file it points to.
     """
     abs_path = path.resolve()
-    project_dir = abs_path.parent
     source_path = Path(os.path.abspath(path))
+    project_dir = source_path.parent
 
     try:
         # tsc accepts a UTF-8 byte order mark; ``utf-8-sig`` drops it.
@@ -83,7 +84,6 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
         return TsconfigInfo(
             path=abs_path,
             project_dir=project_dir,
-            unreadable=True,
             source_path=source_path,
         )
 
@@ -138,7 +138,9 @@ def resolve_extends_chain(
     semantics). ``compilerOptions`` is merged per-key; later entries in a
     TS 5.0+ array ``extends`` list override earlier ones.
 
-    Circular references are detected and short-circuited. Unresolvable
+    Relative ``extends`` targets resolve from the directory of the path a
+    config was reached by, with symlinks kept, as tsc resolves them. Cycles
+    are detected on resolved paths and short-circuited. Unresolvable
     ``extends`` targets set :attr:`TsconfigInfo.unresolved_extends`, and
     :attr:`TsconfigInfo.settled_options` then names the options a later
     config sets, which no unresolved target can override.
@@ -156,7 +158,10 @@ def resolve_extends_chain(
     abs_path = str(path.resolve())
     if abs_path in _seen:
         logger.warning("[tsconfig] Circular extends detected: {}", abs_path)
-        return TsconfigInfo(path=Path(abs_path), project_dir=Path(abs_path).parent)
+        return TsconfigInfo(
+            path=Path(abs_path),
+            project_dir=Path(os.path.abspath(path)).parent,
+        )
 
     _seen.add(abs_path)
 
@@ -176,8 +181,6 @@ def resolve_extends_chain(
     merged_files: list[str] | None = None
     merged_compiler: dict[str, Any] = {}
     unresolved_extends = False
-    package_extends = False
-    unreadable = info.unreadable
     # Options set after the last unresolved target; tsc applies a target
     # before every later ``extends`` entry and before the child itself.
     settled: set[str] = set()
@@ -187,8 +190,6 @@ def resolve_extends_chain(
             extends=ext,
             base_dir=info.project_dir,
         )
-        if not ext.startswith((".", "/")):
-            package_extends = True
         if parent_path is None:
             unresolved_extends = True
             settled = set()
@@ -200,8 +201,6 @@ def resolve_extends_chain(
             settled = set(parent_info.settled_options)
         else:
             settled.update(parent_info.compiler_options)
-        package_extends = package_extends or parent_info.package_extends
-        unreadable = unreadable or parent_info.unreadable
         # Parent values become the base (None means parent didn't set it)
         if parent_info.include_patterns is not None:
             merged_include = parent_info.include_patterns
@@ -232,8 +231,6 @@ def resolve_extends_chain(
         compiler_options=merged_compiler,
         unresolved_extends=unresolved_extends,
         settled_options=frozenset(settled) if unresolved_extends else frozenset(),
-        package_extends=package_extends,
-        unreadable=unreadable,
         source_path=info.source_path,
         raw_config=info.raw_config,
     )
@@ -258,16 +255,22 @@ def _extends_targets(extends_val: object) -> list[str]:
 def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     """Resolve an ``extends`` value to an absolute path.
 
+    A relative or absolute target is normalised but not resolved through
+    symlinks, as tsc does, so a symlinked parent's own relative ``extends``
+    resolves from the link's directory. A package target follows node
+    resolution, which resolves symlinks.
+
     Args:
         extends: The extends value (relative path or package name).
-        base_dir: Directory of the config file containing the extends.
+        base_dir: Directory of the config file containing the extends, as
+            reached (symlinks kept).
 
     Returns:
-        Resolved path or ``None`` if unresolvable.
+        Absolute path of the target, or ``None`` if unresolvable.
     """
     # Relative paths
     if extends.startswith((".", "/")):
-        candidate = (base_dir / extends).resolve()
+        candidate = Path(os.path.normpath(base_dir / extends))
         if candidate.is_file():
             return candidate
         with_json = _with_json_extension(candidate)
@@ -510,8 +513,9 @@ def discover_tsconfigs(
             continue
         result.append(info)
 
-    # Phase 5: Sort deepest-first (more path parts = deeper)
-    result.sort(key=lambda info: len(info.path.parts), reverse=True)
+    # Phase 5: Sort deepest-first (more path parts = deeper). Depth is the
+    # directory the config governs, not where a symlinked config points.
+    result.sort(key=lambda info: len(info.project_dir.parts), reverse=True)
 
     return result
 
@@ -752,21 +756,6 @@ def has_explicit_scoping(info: TsconfigInfo) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def may_hide_build_info(info: TsconfigInfo) -> bool:
-    """Return whether a chain may turn on build info lintro cannot see.
-
-    Args:
-        info: Effective tsconfig from :func:`resolve_extends_chain`.
-
-    Returns:
-        ``True`` when a tsconfig in the chain is unreadable, or an
-        ``extends`` target is unresolved or is an npm package. Node
-        resolution of a package can pick a different file than lintro's
-        resolver, so lintro does not trust its own reading of one.
-    """
-    return info.unreadable or info.unresolved_extends or info.package_extends
-
-
 def create_temp_tsconfig(
     base_tsconfig: Path,
     files: list[str],
@@ -775,7 +764,6 @@ def create_temp_tsconfig(
     prefix: str = ".lintro-tsc-",
     tool_label: str = "tsc",
     exact_files: bool = False,
-    resolved_options: Mapping[str, Any] | None = None,
 ) -> Path:
     """Create a temporary tsconfig.json extending a base config.
 
@@ -786,14 +774,17 @@ def create_temp_tsconfig(
     Creates the temp file next to the base config when possible, falling
     back to the system temp directory for read-only filesystems.
 
+    A symlinked base is extended through the link, and the temp file goes
+    next to the link, so tsc resolves the base's relative paths as it does
+    when given the link itself.
+
     When the base enables ``incremental`` or ``composite``, tsc writes build
-    info even with ``noEmit``. The temp config then points
+    info even with ``noEmit``. The temp config always points
     ``tsBuildInfoFile`` at a private path next to itself, which
     :func:`remove_temp_tsconfig` deletes, so no stray file is left and the
-    user's own build-info cache is not touched. The decision uses
-    *resolved_options* when given. Otherwise it uses lintro's ``extends``
-    resolver, and when that cannot follow the chain the private path is set
-    anyway; tsc ignores it unless the chain turns build info on.
+    user's own build-info cache is never touched. tsc writes nothing there
+    when the chain turns no build info on, so lintro never needs to know
+    whether it does.
 
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
@@ -804,8 +795,6 @@ def create_temp_tsconfig(
         exact_files: List *files* as the exact root files (``files``) and
             clear ``include``, so neither an inherited ``include`` nor an
             inherited ``files`` list can add another root file.
-        resolved_options: The base's effective ``compilerOptions`` as tsc
-            resolved them (``--showConfig``), when already known.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -813,7 +802,10 @@ def create_temp_tsconfig(
     Raises:
         OSError: If the temporary file cannot be created or written.
     """
-    abs_base = base_tsconfig.resolve()
+    # Keep a symlinked base as the link: tsc resolves the base's relative
+    # ``extends``, ``typeRoots`` and ``paths`` from the directory of the
+    # path it is given.
+    abs_base = Path(os.path.abspath(base_tsconfig))
 
     # Convert relative file paths to absolute paths since the temp tsconfig
     # may be in a different directory than cwd
@@ -852,7 +844,6 @@ def create_temp_tsconfig(
         temp_config["include"] = abs_files
         temp_config["exclude"] = []
     temp_config["compilerOptions"] = compiler_options
-    writes_build_info = _writes_build_info(abs_base, resolved_options)
 
     # Create temp file next to the base tsconfig so TypeScript can resolve
     # types/typeRoots by walking up from the temp file to node_modules.
@@ -890,11 +881,10 @@ def create_temp_tsconfig(
             existing_type_roots.append(default_root)
         compiler_options["typeRoots"] = existing_type_roots
 
-    if writes_build_info is not False:
-        # Never set ``incremental``: it would override an inherited
-        # ``incremental: false`` and hide TS6379 on a composite project.
-        # tsc ignores ``tsBuildInfoFile`` when it writes no build info.
-        compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
+    # Always private, never ``incremental``: setting that would override an
+    # inherited ``incremental: false`` and hide TS6379 on a composite
+    # project. tsc ignores ``tsBuildInfoFile`` when it writes no build info.
+    compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
 
     try:
         with open(fd, "w", encoding="utf-8") as f:
@@ -912,35 +902,6 @@ def create_temp_tsconfig(
         len(files),
     )
     return Path(temp_path)
-
-
-def _writes_build_info(
-    base_tsconfig: Path,
-    resolved_options: Mapping[str, Any] | None,
-) -> bool | None:
-    """Return whether tsc writes build info for a base tsconfig.
-
-    Args:
-        base_tsconfig: Resolved path of the base tsconfig.
-        resolved_options: The base's effective ``compilerOptions`` from tsc,
-            or ``None`` to use lintro's ``extends`` resolver.
-
-    Returns:
-        Whether ``incremental`` or ``composite`` is on, or ``None`` when an
-        ``extends`` target lintro cannot resolve, or any npm package
-        ``extends`` target, may turn either on. Node resolution of a package
-        can pick a different file than lintro's resolver, so lintro does not
-        trust its own reading of one.
-    """
-    if resolved_options is None:
-        info = resolve_extends_chain(base_tsconfig)
-        if may_hide_build_info(info):
-            return None
-        resolved_options = info.compiler_options
-    return (
-        resolved_options.get("incremental") is True
-        or resolved_options.get("composite") is True
-    )
 
 
 def _build_info_path(temp_tsconfig: Path) -> Path:

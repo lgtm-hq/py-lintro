@@ -206,7 +206,6 @@ def test_package_exports_resolve_to_their_target(
     info = resolve_extends_chain(tmp_path / "tsconfig.json")
 
     assert_that(info.unresolved_extends).is_false()
-    assert_that(info.package_extends).is_true()
     assert_that(info.compiler_options).is_equal_to({"checkJs": True})
     assert_that(info.include_patterns).is_equal_to(["src/**/*.ts"])
 
@@ -307,8 +306,8 @@ def test_scoped_package_with_exports_is_unresolved(tmp_path: Path) -> None:
     assert_that(info.unresolved_extends).is_true()
 
 
-def test_relative_extends_is_not_a_package_extends(tmp_path: Path) -> None:
-    """A relative ``extends`` chain is resolved and not marked as a package.
+def test_relative_extends_chain_is_resolved(tmp_path: Path) -> None:
+    """A relative ``extends`` chain is resolved with the parent's options.
 
     Args:
         tmp_path: Pytest temporary directory.
@@ -319,4 +318,4 @@ def test_relative_extends_is_not_a_package_extends(tmp_path: Path) -> None:
     info = resolve_extends_chain(tmp_path / "tsconfig.json")
 
     assert_that(info.unresolved_extends).is_false()
-    assert_that(info.package_extends).is_false()
+    assert_that(info.compiler_options).is_equal_to({"strict": True})

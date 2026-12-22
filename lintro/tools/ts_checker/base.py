@@ -22,7 +22,6 @@ the same behavior the standalone definitions had before extraction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, NoReturn
@@ -151,7 +150,6 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
         cwd: Path,
         *,
         exact_files: bool = False,
-        resolved_options: Mapping[str, Any] | None = None,
     ) -> Path:
         """Create a temporary tsconfig.json that extends the base config.
 
@@ -164,8 +162,6 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             cwd: Working directory for resolving paths.
             exact_files: Make *files* the exact root list, replacing any
                 inherited ``include`` and ``files``.
-            resolved_options: The base's effective ``compilerOptions`` from
-                tsc, when already known.
 
         Returns:
             Path to the temporary tsconfig.json file.
@@ -176,7 +172,6 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             files=files,
             cwd=cwd,
             exact_files=exact_files,
-            resolved_options=resolved_options,
         )
 
     def _build_command(

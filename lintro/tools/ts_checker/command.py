@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from lintro.enums.doc_url_template import DocUrlTemplate
 from lintro.utils.option_paths import option_path_value
 from lintro.utils.tsconfig import create_temp_tsconfig
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from lintro.tools.ts_checker.base import TypeScriptCheckerPlugin
 
 __all__ = [
@@ -77,7 +76,8 @@ def _preferred_candidate_tsconfig(
             break
         candidate_path = discovery_root / candidate
         if candidate_path.exists():
-            return candidate_path.resolve()
+            # Keep a symlinked config as the link, as tsc resolves it.
+            return Path(os.path.abspath(candidate_path))
     return None
 
 
@@ -88,7 +88,6 @@ def _create_temp_tsconfig(
     cwd: Path,
     *,
     exact_files: bool = False,
-    resolved_options: Mapping[str, Any] | None = None,
 ) -> Path:
     """Create a temporary tsconfig.json that extends the base config.
 
@@ -102,8 +101,6 @@ def _create_temp_tsconfig(
         cwd: Working directory for resolving paths.
         exact_files: Make *files* the exact root list, replacing any
             inherited ``include`` and ``files``.
-        resolved_options: The base's effective ``compilerOptions`` from
-            tsc, when already known.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -115,7 +112,6 @@ def _create_temp_tsconfig(
         prefix=plugin._temp_config_prefix,
         tool_label=plugin._tool_label,
         exact_files=exact_files,
-        resolved_options=resolved_options,
     )
 
 
