@@ -508,3 +508,39 @@ def test_resolve_base_tsconfig_maps_project_directory_to_its_tsconfig(
 
     assert_that(resolved).is_not_none()
     assert_that(str(resolved)).is_equal_to(str(tsconfig.resolve()))
+
+
+def test_ancestor_lookup_keeps_a_link_beside_its_discovered_target(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """An ancestor link to a discovered tsconfig is added as its own project.
+
+    ``tsconfig.json`` links to ``pkg/tsconfig.json``. Both resolve to the
+    same file, but tsc reads the link from the root, so ``ok.js`` needs the
+    root project even though ``pkg/tsconfig.json`` was already discovered.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    from lintro.tools.ts_checker.execution import _with_ancestor_tsconfigs
+    from lintro.utils.tsconfig import resolve_extends_chain
+
+    root = tmp_path.resolve()
+    target = root / "pkg" / "tsconfig.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    (root / "tsconfig.json").symlink_to(Path("pkg") / "tsconfig.json")
+    (root / "ok.js").write_text("const ok = 1;\n", encoding="utf-8")
+
+    result = _with_ancestor_tsconfigs(
+        tsc_plugin,
+        root,
+        [str(root / "ok.js")],
+        [resolve_extends_chain(target)],
+    )
+
+    assert_that([info.project_dir for info in result]).is_equal_to(
+        [root / "pkg", root],
+    )

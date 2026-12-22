@@ -31,6 +31,7 @@ from lintro.utils.tsconfig import (
     partition_files,
     remove_temp_tsconfig,
     resolve_extends_chain,
+    tsconfig_key,
 )
 from lintro.utils.tsconfig_info import TsconfigInfo
 
@@ -298,7 +299,9 @@ def _with_ancestor_tsconfigs(
         The discovered configs plus the ancestor configs, deepest-first.
     """
     root = cwd_path.resolve()
-    by_path = {str(info.path.resolve()): info for info in discovered}
+    # Key by tsconfig identity so a symlinked tsconfig stays separate from
+    # the file it points at in another directory.
+    by_path = {tsconfig_key(info.config_path): info for info in discovered}
     for raw_path in paths:
         resolved = Path(raw_path).resolve()
         directory = resolved if resolved.is_dir() else resolved.parent
@@ -313,7 +316,7 @@ def _with_ancestor_tsconfigs(
             )
             if candidate is not None:
                 by_path.setdefault(
-                    str(candidate.resolve()),
+                    tsconfig_key(candidate),
                     resolve_extends_chain(candidate),
                 )
                 break

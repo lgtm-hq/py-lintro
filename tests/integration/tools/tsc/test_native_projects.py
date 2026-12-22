@@ -764,3 +764,80 @@ def test_nested_symlinked_tsconfig_governs_its_link_directory(
     assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
     assert_that(_tsc_codes(result)).is_equal_to(["TS2322"])
     assert_that(result.success).is_false()
+
+
+def test_root_link_to_nested_tsconfig_runs_both_projects(tmp_path: Path) -> None:
+    """A root link and the nested tsconfig it points at are two projects.
+
+    ``tsconfig.json`` links to ``pkg/tsconfig.json``. tsc resolves each
+    path's ``include`` from its own directory, so the root link selects
+    ``ok.js`` and ``pkg/tsconfig.json`` selects ``pkg/bad.js``. Both run,
+    and TS2322 in ``pkg/bad.js`` is reported.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        tmp_path / "pkg" / "tsconfig.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["*.js", "*.ts"],
+        },
+    )
+    (tmp_path / "tsconfig.json").symlink_to(Path("pkg") / "tsconfig.json")
+    _write(tmp_path / "ok.js", "const ok = 1;\n")
+    _write(
+        tmp_path / "pkg" / "bad.js",
+        '/** @type {number} */\nconst x = "oops";\nexport { x };\n',
+    )
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["bad.js"])
+    assert_that(_tsc_codes(result)).is_equal_to(["TS2322"])
+    assert_that(result.success).is_false()
+
+
+def test_nested_symlinked_tsconfig_runs_as_linked_beside_a_sibling(
+    tmp_path: Path,
+) -> None:
+    """A nested link keeps its directory when a sibling project also runs.
+
+    ``plain/tsconfig.json`` links to ``plain/settings/common.json`` and
+    ``other/tsconfig.json`` is a separate project. With inputs in both, the
+    link still runs as ``plain/tsconfig.json`` and reports TS2322 in
+    ``plain/bad.ts``, as ``tsc -p plain/tsconfig.json`` does.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    plain = tmp_path / "plain"
+    _write(
+        plain / "settings" / "common.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["*.js", "*.ts"],
+        },
+    )
+    (plain / "tsconfig.json").symlink_to(Path("settings") / "common.json")
+    plain_js = _write(plain / "ok.js", "const ok = 1;\n")
+    _write(plain / "bad.ts", _BAD_TS)
+    _write(plain / "settings" / "fine.ts", "export const fine = 1;\n")
+    _write(
+        tmp_path / "other" / "tsconfig.json",
+        {"compilerOptions": {"checkJs": True, "noEmit": True}},
+    )
+    other_js = _write(tmp_path / "other" / "ok.js", "const fine = 1;\n")
+
+    result = TscPlugin().check(
+        [str(plain_js), str(other_js)],
+        {"use_project_files": True},
+    )
+
+    assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
+    assert_that(_tsc_codes(result)).is_equal_to(["TS2322"])
+    assert_that(result.success).is_false()

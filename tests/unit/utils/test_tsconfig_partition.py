@@ -124,6 +124,26 @@ def test_partition_resolves_symlinked_file_paths(tmp_path: Path) -> None:
 # =============================================================================
 
 
+def test_partition_keeps_a_link_and_its_target_separate(tmp_path: Path) -> None:
+    """A root link and its nested target each keep their own files.
+
+    Both resolve to ``pkg/tsconfig.json``; keying partitions by that file
+    merged them and lost one project's files.
+    """
+    root = tmp_path.resolve()
+    target = write_tsconfig(root / "pkg" / "tsconfig.json", {})
+    link = root / "tsconfig.json"
+    link.symlink_to(Path("pkg") / "tsconfig.json")
+    nested = TsconfigInfo(path=target, project_dir=root / "pkg", source_path=target)
+    top = TsconfigInfo(path=target, project_dir=root, source_path=link)
+    ok = str(root / "ok.js")
+    bad = str(root / "pkg" / "bad.js")
+
+    result = partition_files([ok, bad], [nested, top])
+
+    assert_that(result).is_equal_to([(nested, [bad]), (top, [ok])])
+
+
 def test_has_explicit_scoping_with_include() -> None:
     """Returns True when include is non-empty."""
     info = TsconfigInfo(

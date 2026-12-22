@@ -39,7 +39,12 @@ __all__ = [
     "parse_tsconfig",
     "partition_files",
     "resolve_extends_chain",
+    "tsconfig_key",
 ]
+
+#: Identity of a tsconfig as tsc runs it: ``(resolved file, resolved
+#: directory of the path it was reached by)``. See :func:`tsconfig_key`.
+TsconfigKey = tuple[str, str]
 
 # Config file names that are NOT used for type-checking by default.
 # These are only included when explicitly referenced via ``references``.
@@ -50,6 +55,33 @@ _NON_CHECKING_CONFIGS: frozenset[str] = frozenset(
         "tsconfig.emit.json",
     },
 )
+
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+
+
+def tsconfig_key(path: Path) -> TsconfigKey:
+    """Return the identity of a tsconfig reached by *path*.
+
+    tsc resolves a tsconfig's relative paths from the directory of the path
+    it is given, so a link and the file it points at are separate projects
+    when they sit in different directories: ``tsconfig.json ->
+    pkg/tsconfig.json`` selects files from the root, ``pkg/tsconfig.json``
+    from ``pkg``. Keying by the resolved file alone merged them. Two paths
+    are the same project only when both the file and the directory they are
+    read from resolve to the same place, which also makes the key set
+    finite, so walks through symlinked directory cycles terminate.
+
+    Args:
+        path: The tsconfig as reached, symlinks kept.
+
+    Returns:
+        ``(resolved file, resolved directory of the path as reached)``.
+    """
+    logical = Path(os.path.abspath(path))
+    return (str(logical.resolve()), str(logical.parent.resolve()))
 
 
 # ---------------------------------------------------------------------------
@@ -477,15 +509,17 @@ def discover_tsconfigs(
     root = root.resolve()
     exclude_patterns = exclude_patterns or []
 
+    # Configs are keyed by :func:`tsconfig_key`, so a symlinked tsconfig
+    # and the file it points at stay separate projects.
     # Phase 1: Follow references from root tsconfig
-    ref_configs: dict[str, TsconfigInfo] = {}
-    ref_seen: set[str] = set()
+    ref_configs: dict[TsconfigKey, TsconfigInfo] = {}
+    ref_seen: set[TsconfigKey] = set()
     root_tsconfig = root / "tsconfig.json"
     if root_tsconfig.exists():
         _collect_references(root_tsconfig, ref_configs, _seen=ref_seen)
 
     # Phase 2: Walk the directory tree
-    walked_configs: dict[str, TsconfigInfo] = {}
+    walked_configs: dict[TsconfigKey, TsconfigInfo] = {}
     _walk_for_tsconfigs(
         root,
         walked_configs,
@@ -496,19 +530,20 @@ def discover_tsconfigs(
     # Phase 2b: Collect references from each walked tsconfig too.  Without
     # this, a non-checking config (e.g. ``tsconfig.build.json``) referenced
     # only by a sub-project would be filtered out in Phase 4 because it was
-    # never recorded as ref-discovered.
-    for walked_path in list(walked_configs):
-        _collect_references(Path(walked_path), ref_configs, _seen=ref_seen)
+    # never recorded as ref-discovered.  Each walk starts from the path the
+    # config was found at, so a symlinked config keeps its link directory.
+    for walked_info in list(walked_configs.values()):
+        _collect_references(walked_info.config_path, ref_configs, _seen=ref_seen)
 
     # Phase 3: Merge — references take precedence
-    all_configs: dict[str, TsconfigInfo] = {}
+    all_configs: dict[TsconfigKey, TsconfigInfo] = {}
     all_configs.update(walked_configs)
     all_configs.update(ref_configs)  # overwrite with ref versions
 
     # Phase 4: Filter non-checking configs (unless found via references)
     result: list[TsconfigInfo] = []
     for key, info in all_configs.items():
-        filename = info.path.name
+        filename = info.config_path.name
         if filename in _NON_CHECKING_CONFIGS and key not in ref_configs:
             continue
         result.append(info)
@@ -522,24 +557,24 @@ def discover_tsconfigs(
 
 def _collect_references(
     tsconfig_path: Path,
-    result: dict[str, TsconfigInfo],
+    result: dict[TsconfigKey, TsconfigInfo],
     *,
-    _seen: set[str],
+    _seen: set[TsconfigKey],
 ) -> None:
     """Recursively collect tsconfigs from ``references`` arrays.
 
     Args:
-        tsconfig_path: Path to a tsconfig.json file.
-        result: Accumulator dict keyed by resolved path string.
-        _seen: Cycle detection set.
+        tsconfig_path: Path to a tsconfig.json file, as reached.
+        result: Accumulator dict keyed by :func:`tsconfig_key`.
+        _seen: Cycle detection set of :func:`tsconfig_key` values.
     """
-    abs_path = str(tsconfig_path.resolve())
-    if abs_path in _seen:
+    key = tsconfig_key(tsconfig_path)
+    if key in _seen:
         return
-    _seen.add(abs_path)
+    _seen.add(key)
 
     info = resolve_extends_chain(tsconfig_path)
-    result[abs_path] = info
+    result[key] = info
 
     for ref_path in info.references:
         _collect_references(ref_path, result, _seen=_seen)
@@ -547,7 +582,7 @@ def _collect_references(
 
 def _walk_for_tsconfigs(
     root: Path,
-    result: dict[str, TsconfigInfo],
+    result: dict[TsconfigKey, TsconfigInfo],
     exclude_patterns: list[str],
     *,
     basenames: list[str] | None = None,
@@ -559,7 +594,7 @@ def _walk_for_tsconfigs(
 
     Args:
         root: Root directory to walk.
-        result: Accumulator dict keyed by resolved path string.
+        result: Accumulator dict keyed by :func:`tsconfig_key`.
         exclude_patterns: Patterns to exclude.
         basenames: Filenames to look for. Defaults to
             ``["tsconfig.json", "tsconfig.app.json"]``.  Callers (e.g. the
@@ -599,9 +634,9 @@ def _walk_for_tsconfigs(
         for basename in basenames:
             if basename in filenames:
                 tsconfig_path = Path(dirpath) / basename
-                abs_key = str(tsconfig_path.resolve())
-                if abs_key not in result:
-                    result[abs_key] = resolve_extends_chain(tsconfig_path)
+                key = tsconfig_key(tsconfig_path)
+                if key not in result:
+                    result[key] = resolve_extends_chain(tsconfig_path)
 
 
 # ---------------------------------------------------------------------------
@@ -636,12 +671,12 @@ def partition_files(
         List of ``(tsconfig_info_or_none, files)`` tuples.
     """
     claimed: set[str] = set()
-    partitions: dict[str | None, list[str]] = {}
-    tsconfig_map: dict[str | None, TsconfigInfo | None] = {}
+    # Key by tsconfig identity, not the resolved file: a symlinked tsconfig
+    # and its target in another directory are separate projects.
+    partitions: dict[TsconfigKey | None, list[str]] = {}
+    project_keys = [tsconfig_key(info.config_path) for info in tsconfigs]
 
-    for info in tsconfigs:
-        project_key = str(info.path)
-        tsconfig_map[project_key] = info
+    for project_key in project_keys:
         partitions[project_key] = []
 
     # Compare resolved paths: discovery resolves project dirs, so a file
@@ -654,12 +689,11 @@ def partition_files(
         abs_file = os.path.abspath(filepath)
         resolved_file = Path(abs_file).resolve()
         assigned = False
-        for info, project_dir in zip(tsconfigs, project_dirs, strict=True):
+        for project_key, project_dir in zip(project_keys, project_dirs, strict=True):
             if not resolved_file.is_relative_to(project_dir):
                 continue
             # This file is under this tsconfig's project_dir
             if abs_file not in claimed:
-                project_key = str(info.path)
                 partitions[project_key].append(abs_file)
                 claimed.add(abs_file)
                 assigned = True
@@ -669,8 +703,7 @@ def partition_files(
             partitions.setdefault(None, []).append(abs_file)
 
     # Log overlap stripping
-    for info in tsconfigs:
-        project_key = str(info.path)
+    for info, project_key in zip(tsconfigs, project_keys, strict=True):
         assigned_files = partitions.get(project_key, [])
         if not assigned_files:
             continue
@@ -687,17 +720,16 @@ def partition_files(
                 logger.info(
                     "[{}] {} — skipping {} file(s) under {} (governed by {})",
                     log_label,
-                    parent_info.path,
+                    parent_info.config_path,
                     len(assigned_files),
                     info.project_dir,
-                    info.path,
+                    info.config_path,
                 )
             break
 
     # Build result list
     result: list[tuple[TsconfigInfo | None, list[str]]] = []
-    for info in tsconfigs:
-        project_key = str(info.path)
+    for info, project_key in zip(tsconfigs, project_keys, strict=True):
         files_for_project = partitions.get(project_key, [])
         result.append((info, files_for_project))
 
