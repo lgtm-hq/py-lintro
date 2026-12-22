@@ -258,7 +258,7 @@ def test_input_replaced_after_the_walk_is_not_scanned(
     outside = secret_project.parent / "outside.ini"
     outside.write_text(f"token = {FAKE_GITHUB_TOKEN}\n")
     monkeypatch.chdir(secret_project)
-    real_walk = workspace._walk_input
+    real_walk = workspace.walk_input
 
     def _walk(*args: Any, **kwargs: Any) -> Any:
         walked = real_walk(*args, **kwargs)
@@ -266,7 +266,7 @@ def test_input_replaced_after_the_walk_is_not_scanned(
         src.symlink_to(outside)
         return walked
 
-    monkeypatch.setattr(workspace, "_walk_input", _walk)
+    monkeypatch.setattr(workspace, "walk_input", _walk)
 
     result = get_plugin("trivy").check(["src"], {})
 

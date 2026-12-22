@@ -22,19 +22,20 @@ from lintro.enums.output_format import OutputFormat
 from lintro.formatters.formatter import format_issues
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.models.core.tool_result import ToolResult
-from lintro.tools.trivy import definition as trivy_definition
+from lintro.tools.trivy import workspace
 from lintro.tools.trivy.definition import TrivyPlugin
 from lintro.tools.trivy.workspace import (
     PolicyFile,
+    ScanScopeError,
+    pin_scan_root,
     plan_scan_roots,
-    read_policy_text,
 )
 from lintro.utils.output.file_writer import render_csv_report, render_markdown_report
 from lintro.utils.output.manager import _repo_relative_path
 from lintro.utils.output.sarif.bridge import standard_issues_from_results
 from lintro.utils.output.sarif.document import to_sarif
 
-from .conftest import FIXTURES
+from .conftest import FIXTURES, Launch, record_launch
 
 DB_ERROR = (FIXTURES / "db_download_failed.stderr").read_text(encoding="utf-8")
 EMPTY = (FIXTURES / "empty_report.json").read_text(encoding="utf-8")
@@ -86,7 +87,7 @@ def _check(
     paths: list[str],
     side_effect: list[Any] | Callable[..., SubprocessResult],
 ) -> tuple[ToolResult, list[str]]:
-    """Run the plugin, recording every ignore file lintro reads.
+    """Run the plugin, recording every ignore file lintro classifies.
 
     Args:
         plugin: Plugin under test.
@@ -94,17 +95,23 @@ def _check(
         side_effect: Outcomes in scan order, or a function producing them.
 
     Returns:
-        The result and the real paths of the ignore files lintro read.
+        The result and the real paths of the ignore files whose entries
+        lintro took up, once per file.
     """
     reads: list[str] = []
+    real_entries = TrivyPlugin._policy_entries
 
-    def _spy(policy: PolicyFile) -> str | None:
-        reads.append(policy.real)
-        return read_policy_text(policy)
+    def _spy(
+        policy: PolicyFile,
+        policies: dict[Any, Any],
+    ) -> tuple[Any, ...] | None:
+        if policy.key not in policies:
+            reads.append(policy.real)
+        return real_entries(policy, policies)
 
     with (
         patch.object(plugin, "_run_subprocess_result", side_effect=side_effect),
-        patch.object(trivy_definition, "read_policy_text", side_effect=_spy),
+        patch.object(TrivyPlugin, "_policy_entries", staticmethod(_spy)),
     ):
         result = plugin.check(paths, {})
     return result, reads
@@ -197,16 +204,17 @@ def test_root_swapped_before_its_scan_supplies_no_ignore_data(
     assert_that([r for r in reads if "external" in r or "/c/" in r]).is_empty()
 
 
-def test_root_swapped_during_its_scan_supplies_no_ignore_data(
+def test_root_swapped_during_its_scan_keeps_its_own_ignore_data(
     trivy_plugin: TrivyPlugin,
     project: Path,
     swappable: tuple[Path, Path],
     real_report: str,
 ) -> None:
-    """Astra's second input: the post-scan guard drops the findings.
+    """Astra's second input: ``c`` swapped while Trivy runs.
 
-    The root's own ignore file was read before Trivy started, but a dropped
-    scan contributes none of it, and nothing is read after the swap.
+    The root's own ignore file was read through the held directories before
+    Trivy started, and that is the file Trivy received. Nothing of the
+    external directory is read, received or reported.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -215,18 +223,23 @@ def test_root_swapped_during_its_scan_supplies_no_ignore_data(
         real_report: Captured report with four findings.
     """
     c_dir, external = swappable
+    launches: list[Launch] = []
+    record = record_launch(launches, lambda: _proc(stdout=real_report))
 
-    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+    def _run(cmd: list[str], **kwargs: Any) -> SubprocessResult:
         _swap(c_dir, external)
-        return _proc(stdout=real_report)
+        return record(cmd, **kwargs)
 
     result, reads = _check(trivy_plugin, ["c/sub"], _run)
 
-    assert_that(result.output).contains("while Trivy scanned it")
-    assert_that(result.issues_count).is_equal_to(0)
-    assert_that(_rows(result)).is_empty()
+    assert_that(result.execution_failed).is_false()
+    assert_that(launches[0].copies["--ignorefile"]).is_equal_to(
+        b"# own rule\nCVE-2000-0002\n",
+    )
     assert_that(reads).is_equal_to([str(project / "c" / "sub" / ".trivyignore")])
-    assert_that(reads).does_not_contain(str(external / "sub" / ".trivyignore"))
+    dumped = json.dumps(result.metadata)
+    assert_that(dumped).does_not_contain("external marker")
+    assert_that(dumped).does_not_contain("CVE-2000-0001")
 
 
 def test_rule_of_a_failed_shared_file_is_not_evaluated(
@@ -258,7 +271,10 @@ def test_ignore_file_outside_the_project_is_never_read(
     trivy_plugin: TrivyPlugin,
     project: Path,
 ) -> None:
-    """A config pointing ``ignorefile`` outside the project is not followed.
+    """A config pointing ``ignorefile`` outside the project is not reported.
+
+    Trivy still receives it, as it would read it itself; lintro reports
+    none of its rules or comments.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -271,15 +287,21 @@ def test_ignore_file_outside_the_project_is_never_read(
         "ignorefile: ../../outside/.trivyignore\n",
     )
 
-    result, reads = _check(trivy_plugin, ["a"], [_proc(stdout=EMPTY)])
+    launches: list[Launch] = []
+    result, reads = _check(
+        trivy_plugin,
+        ["a"],
+        record_launch(launches, lambda: _proc(stdout=EMPTY)),
+    )
 
     assert_that(reads).is_length(1)
+    assert_that(launches[0].copies["--ignorefile"]).contains(b"CVE-2000-0009")
     assert_that(json.dumps(result.metadata)).does_not_contain("CVE-2000-0009")
     assert_that(json.dumps(result.metadata)).does_not_contain("outside marker")
 
 
-def test_ignore_file_replaced_after_planning_is_not_read(project: Path) -> None:
-    """The planned identity guards the read: a replaced file is refused.
+def test_ignore_file_replaced_after_planning_is_not_used(project: Path) -> None:
+    """The planned identity guards the scan: a replaced file stops it.
 
     Args:
         project: Project root (cwd).
@@ -287,17 +309,20 @@ def test_ignore_file_replaced_after_planning_is_not_read(project: Path) -> None:
     ignore = project / "a" / ".trivyignore"
     ignore.write_text("CVE-2000-0001\n")
     (root,) = plan_scan_roots(["a"])
-    assert_that(read_policy_text(root.ignorefile)).is_equal_to("CVE-2000-0001\n")
+    with pin_scan_root(root) as pinned:
+        assert_that(pinned.policy.ignorefile.data).is_equal_to(b"CVE-2000-0001\n")
 
     replacement = project / "replacement"
     replacement.write_text("# replaced\nCVE-2000-0003\n")
     os.replace(replacement, ignore)
 
-    assert_that(read_policy_text(root.ignorefile)).is_none()
+    with pytest.raises(ScanScopeError, match="was replaced after it was checked"):
+        with pin_scan_root(root):
+            pass
 
 
-def test_ignore_file_swapped_for_a_symlink_is_not_read(project: Path) -> None:
-    """A symlink put in place of the planned file is never followed.
+def test_ignore_file_swapped_for_a_symlink_is_not_used(project: Path) -> None:
+    """A symlink put in place of the planned file is another file: refused.
 
     Args:
         project: Project root (cwd).
@@ -310,7 +335,9 @@ def test_ignore_file_swapped_for_a_symlink_is_not_read(project: Path) -> None:
     ignore.unlink()
     ignore.symlink_to(outside)
 
-    assert_that(read_policy_text(root.ignorefile)).is_none()
+    with pytest.raises(ScanScopeError, match="was replaced after it was checked"):
+        with pin_scan_root(root):
+            pass
 
 
 # --- One real ignore file, one verdict ------------------------------------
@@ -460,7 +487,7 @@ def test_input_with_a_symlink_component_runs_and_reads_nothing(
 
     with (
         patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
-        patch.object(trivy_definition, "read_policy_text") as read,
+        patch.object(workspace, "_plan_policy") as read,
     ):
         result = trivy_plugin.check(["b", given.format(project=project)], {})
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 - only for TimeoutExpired in a mocked run
 import time
 from collections.abc import Callable
@@ -17,7 +18,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.tools.trivy.definition import TrivyPlugin
 from lintro.tools.trivy.workspace import _outermost, resolve_scan_roots
 
-from .conftest import FIXTURES
+from .conftest import FIXTURES, Launch, record_launch
 
 DB_ERROR = (FIXTURES / "db_download_failed.stderr").read_text(encoding="utf-8")
 
@@ -442,20 +443,23 @@ def test_root_swapped_for_a_symlink_before_its_scan_is_refused(
     result, cmds = _check(trivy_plugin, ["a", "c/sub"], _run)
 
     assert_that(cmds).is_length(1)
-    assert_that(cmds[0][-1]).is_equal_to(str(project / "a"))
     assert_that(result.execution_failed).is_true()
     assert_that(result.issues_count).is_equal_to(4)
     assert_that(result.output).contains("Scan of c/sub:", "not scanned")
     assert_that(result.output).does_not_contain("Scan of a:")
 
 
-def test_root_swapped_during_its_scan_drops_its_findings(
+def test_root_swapped_during_its_scan_keeps_the_held_directory(
     trivy_plugin: TrivyPlugin,
     project: Path,
     swappable: tuple[Path, Path],
     real_report: str,
 ) -> None:
-    """A root that changed while Trivy read it keeps none of its findings.
+    """``c`` swapped for a link once Trivy runs changes nothing it scans.
+
+    Trivy started inside the held ``c/sub``, so its report describes that
+    directory and is kept under ``c/sub``. The real-Trivy tests show the
+    report's content follows the held directory.
 
     Args:
         trivy_plugin: Plugin under test.
@@ -464,17 +468,22 @@ def test_root_swapped_during_its_scan_drops_its_findings(
         real_report: Captured report with four findings.
     """
     c_dir, external = swappable
+    launches: list[Launch] = []
+    record = record_launch(launches, lambda: _proc(stdout=real_report))
 
-    def _run(cmd: list[str], **_: Any) -> SubprocessResult:
+    def _run(cmd: list[str], **kwargs: Any) -> SubprocessResult:
+        held = os.fstat(kwargs["cwd_fd"])
         _swap(c_dir, external)
-        return _proc(stdout=real_report)
+        assert_that(os.fstat(kwargs["cwd_fd"]).st_ino).is_equal_to(held.st_ino)
+        return record(cmd, **kwargs)
 
-    result, cmds = _check(trivy_plugin, ["c/sub"], _run)
+    result, _ = _check(trivy_plugin, ["c/sub"], _run)
 
-    assert_that(cmds[0][-1]).is_equal_to(str(project / "c" / "sub"))
-    assert_that(result.execution_failed).is_true()
-    assert_that(result.issues_count).is_equal_to(0)
-    assert_that(result.output).contains("while Trivy scanned it")
+    assert_that(launches[0].cmd[-1]).is_equal_to(".")
+    assert_that(launches[0].cwd).is_equal_to(str(project / "c-moved" / "sub"))
+    assert_that(result.execution_failed).is_false()
+    assert_that(result.issues_count).is_equal_to(4)
+    assert_that({i.file.split("/")[0] for i in result.issues}).is_equal_to({"c"})
 
 
 def test_alias_is_refused_so_a_repoint_cannot_misattribute(
@@ -522,9 +531,16 @@ def test_findings_are_reported_under_the_scanned_directory(
         project: Project root (cwd).
         real_report: Captured report with four findings.
     """
-    result, cmds = _check(trivy_plugin, ["./a"], [_proc(stdout=real_report)])
+    launches: list[Launch] = []
+    with patch.object(
+        trivy_plugin,
+        "_run_subprocess_result",
+        side_effect=record_launch(launches, lambda: _proc(stdout=real_report)),
+    ):
+        result = trivy_plugin.check(["./a"], {})
 
-    assert_that(cmds[0][-1]).is_equal_to(str(project / "a"))
+    assert_that(launches[0].cmd[-1]).is_equal_to(".")
+    assert_that(launches[0].cwd).is_equal_to(str(project / "a"))
     files = {issue.file for issue in result.issues}
     assert_that(files).is_not_empty()
     assert_that(all(f.startswith("a/") for f in files)).is_true()

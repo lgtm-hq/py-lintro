@@ -6,6 +6,7 @@ This module provides safe subprocess execution with validation and streaming.
 from __future__ import annotations
 
 import contextlib
+import functools
 import locale
 import os
 import subprocess  # nosec B404 - subprocess used safely with shell=False
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -312,6 +313,7 @@ def _run_captured(
     stdin: int | None,
     decode_errors: str | None,
     input_bytes: bytes | None,
+    cwd_fd: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``cmd`` capturing text output, feeding ``input_bytes`` when given.
 
@@ -327,10 +329,16 @@ def _run_captured(
         stdin: Stdin handle, used only when ``input_bytes`` is None.
         decode_errors: The ``errors`` handler for decoding output.
         input_bytes: Bytes to write to the tool's stdin, or None.
+        cwd_fd: Descriptor of a directory the child starts in, or None.
 
     Returns:
         The completed process with decoded stdout and stderr.
     """
+    # Only a caller holding its working directory open passes one, so every
+    # other call is made exactly as before.
+    extra: dict[str, Any] = {}
+    if cwd_fd is not None:
+        extra["preexec_fn"] = functools.partial(os.fchdir, cwd_fd)
     if input_bytes is None:
         return subprocess.run(  # nosec B603 - args list, shell=False
             cmd,
@@ -341,6 +349,7 @@ def _run_captured(
             cwd=cwd,
             env=env,
             stdin=stdin,
+            **extra,
         )
     raw = subprocess.run(  # nosec B603 - args list, shell=False
         cmd,
@@ -349,6 +358,7 @@ def _run_captured(
         timeout=timeout,
         cwd=cwd,
         env=env,
+        **extra,
     )
     return subprocess.CompletedProcess(
         args=raw.args,
@@ -361,7 +371,7 @@ def _run_captured(
 def run_subprocess(
     cmd: list[str],
     timeout: float,
-    cwd: str | None = None,
+    cwd: str | int | None = None,
     env: dict[str, str] | None = None,
     stdin: int | None = None,
     *,
@@ -374,7 +384,11 @@ def run_subprocess(
     Args:
         cmd: Command and arguments to run.
         timeout: Timeout in seconds.
-        cwd: Working directory for command execution.
+        cwd: Working directory for command execution. An ``int`` is the
+            descriptor of an open directory the child starts in, for a
+            caller that must bind the directory itself rather than its name
+            (Trivy, #423): the child calls ``fchdir`` on it before ``exec``,
+            the only code run between fork and exec. POSIX only.
         env: Environment variables for the subprocess. These are merged with
             os.environ to preserve PATH and other essential variables.
         stdin: Optional stdin handle for the subprocess. Defaults to ``None``
@@ -404,6 +418,8 @@ def run_subprocess(
     validate_subprocess_command(cmd)
     if stdin is not None and input_bytes is not None:
         raise ValueError("stdin and input_bytes cannot both be given")
+    cwd_fd = cwd if isinstance(cwd, int) else None
+    cwd_path = None if isinstance(cwd, int) else cwd
 
     cmd_str = " ".join(redact_argv(cmd[:5])) + ("..." if len(cmd) > 5 else "")
     logger.debug(f"Running subprocess: {cmd_str} (timeout={timeout}s, cwd={cwd})")
@@ -434,11 +450,12 @@ def run_subprocess(
             result = _run_captured(
                 spawn_cmd,
                 timeout=child_timeout(cmd, timeout, started),
-                cwd=cwd,
+                cwd=cwd_path,
                 env=effective_env,
                 stdin=stdin,
                 decode_errors=decode_errors,
                 input_bytes=input_bytes,
+                cwd_fd=cwd_fd,
             )
             npx_exit.record(result.returncode, result.stderr)
 
@@ -458,7 +475,7 @@ def run_subprocess(
                     returncode=result.returncode,
                     stdout=result.stdout or "",
                     stderr=result.stderr or "",
-                    cwd=cwd,
+                    cwd=cwd_path,
                     timeout=timeout,
                 )
                 logger.warning(combined)

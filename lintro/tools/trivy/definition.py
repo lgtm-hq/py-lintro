@@ -17,12 +17,17 @@ report, or prints one lintro cannot read, the result is an incomplete run.
 Several inputs are scanned one directory at a time. Every scan runs; a scan
 that fails is named in the result, which is then incomplete, and the findings
 of the scans that finished are kept beside it.
+
+Each scan directory is held open by descriptor and Trivy is started inside it
+(see :mod:`lintro.tools.trivy.workspace`), so Trivy scans the directory lintro
+checked even if names above it change during the run.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - used safely with shell disabled
+import tempfile
 from collections.abc import Hashable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -63,15 +68,16 @@ from lintro.tools.core.option_validators import validate_positive_int
 from lintro.tools.trivy.database import DB_MISSING_HELP, is_db_error
 from lintro.tools.trivy.suppressions import SuppressionScan, run_suppression_rows
 from lintro.tools.trivy.workspace import (
+    PinnedRoot,
+    PolicyFile,
     ScanRoot,
     ScanScopeError,
     display_path,
+    pin_scan_root,
     plan_scan_roots,
-    read_policy_text,
+    policy_arguments,
     resolve_scan_roots,
-    scan_root_changed,
 )
-from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
 from lintro.utils.yaml_loader import safe_load
 
@@ -101,8 +107,8 @@ class _RootScan:
         root: The planned root.
         issues: Findings kept, reported under the scanned directory.
         suppressed: Suppressed findings, targets as reported.
-        entries: Entries of the root's ignore file, read after the root
-            passed its pre-scan check; None when not read.
+        entries: Entries of the ignore file Trivy received, read through the
+            held root; None when not read.
         failure: Why the scan has no complete verdict, or None.
         timed_out: Whether Trivy was stopped on its deadline.
         parse_failures: Malformed report records, or None for no report.
@@ -181,26 +187,28 @@ class TrivyPlugin(BaseToolPlugin):
             validate_positive_int(kwargs["timeout"], "timeout")
         super().set_options(**kwargs)
 
-    def _build_command(self, root: ScanRoot) -> list[str]:
+    def _build_command(self, pinned: PinnedRoot, private: Path) -> list[str]:
         """Build the ``trivy fs`` command.
 
-        ``trivy.yaml`` and ``.trivyignore`` are read by Trivy from its working
-        directory. Only ``.trivy.yaml``, which Trivy does not look for, is
-        passed with ``--config``. The target is the root's directory, which
-        holds no symlink.
+        Trivy starts inside the held scan directory and scans ``.``. Its
+        config and ignore file are private copies of the bytes lintro read
+        through the held directories, so no name in the user's tree decides
+        what Trivy reads.
 
         Args:
-            root: The planned root.
+            pinned: The held root and its policy.
+            private: A directory private to this scan for the copies.
 
         Returns:
             Command list.
         """
-        cmd = [*self._get_executable_command("trivy"), "fs", *_SCAN_FLAGS]
-        config = root.config
-        if config is not None and config.name != "trivy.yaml":
-            cmd.extend(["--config", option_safe_path(str(config))])
-        cmd.append(option_safe_path(str(root.real)))
-        return cmd
+        return [
+            *self._get_executable_command("trivy"),
+            "fs",
+            *_SCAN_FLAGS,
+            *policy_arguments(pinned.policy, private),
+            ".",
+        ]
 
     @staticmethod
     def _resolve_scan_roots(paths: list[str]) -> list[Path]:
@@ -322,8 +330,8 @@ class TrivyPlugin(BaseToolPlugin):
         issues = [issue for scan in scans for issue in scan.issues]
         rows = run_suppression_rows(
             SuppressionScan(
-                key=scan.root.ignorefile.key,
-                source=scan.root.ignorefile.path.name,
+                key=scan.root.ignorefile_key,
+                source=scan.root.ignorefile_name,
                 # A rejected or failed scan contributes no ignore data.
                 entries=scan.entries if scan.failure is None else None,
                 suppressed=tuple(scan.suppressed),
@@ -385,11 +393,10 @@ class TrivyPlugin(BaseToolPlugin):
     ) -> _RootScan:
         """Run ``trivy fs`` on one planned directory.
 
-        The root is checked against its planned identity right before Trivy
-        starts and again after it exits. A root that changed is not scanned,
-        or its findings are dropped, since they may describe files outside
-        the directory that was checked. Its ignore file is read only after
-        the first check passes, once per real file in the run.
+        The root is opened again by descriptor, every directory down to it
+        checked against its planned identity, and held open while Trivy runs
+        inside it. A root that changed since planning is not scanned. Its
+        ignore entries are parsed once per real file in the run.
 
         Args:
             root: The planned root.
@@ -400,36 +407,35 @@ class TrivyPlugin(BaseToolPlugin):
         Returns:
             The scan's findings, or the reason it has no complete verdict.
         """
-        changed = scan_root_changed(root)
-        if changed is not None:
+        try:
+            with (
+                pin_scan_root(root) as pinned,
+                tempfile.TemporaryDirectory(prefix="lintro-trivy-") as private,
+            ):
+                entries = self._policy_entries(pinned.policy.ignorefile, policies)
+                cmd = self._build_command(pinned, Path(private))
+                # Trivy names the private copy as what suppressed a finding;
+                # report the user's own ignore file instead.
+                sources = {
+                    cmd[cmd.index("--ignorefile") + 1]: pinned.policy.ignorefile.name,
+                }
+                logger.debug(f"[trivy] Running: {' '.join(cmd)} (in {root.real})")
+                proc = self._run_subprocess_result(
+                    cmd,
+                    timeout=timeout,
+                    cwd_fd=pinned.fd,
+                )
+        except ScanScopeError as exc:
             return _RootScan(
                 root=root,
-                failure=f"{changed} after it was checked; it was not scanned.",
+                failure=f"{exc}; it was not scanned.",
                 parse_failures=None,
-            )
-        entries = self._policy_entries(root, policies)
-        cmd = self._build_command(root)
-        logger.debug(f"[trivy] Running: {' '.join(cmd)} (cwd={root.run_dir})")
-        try:
-            proc = self._run_subprocess_result(
-                cmd,
-                timeout=timeout,
-                cwd=str(root.run_dir),
             )
         except subprocess.TimeoutExpired:
             return _RootScan(
                 root=root,
                 failure=f"Trivy timed out after {timeout}s.",
                 timed_out=True,
-                parse_failures=None,
-            )
-        changed = scan_root_changed(root)
-        if changed is not None:
-            return _RootScan(
-                root=root,
-                failure=(
-                    f"{changed} while Trivy scanned it; its findings were dropped."
-                ),
                 parse_failures=None,
             )
 
@@ -443,7 +449,11 @@ class TrivyPlugin(BaseToolPlugin):
                 issue.doc_url = issue.primary_url or (self.doc_url(issue.rule_id) or "")
                 scan.issues.append(issue)
             scan.suppressed = [
-                replace(s, target=display_path(root.real, s.target))
+                replace(
+                    s,
+                    target=display_path(root.real, s.target),
+                    source=sources.get(s.source, s.source),
+                )
                 for s in report.suppressed
                 if not self._excluded(s.target, root=root, anchors=anchors)
             ]
@@ -454,22 +464,21 @@ class TrivyPlugin(BaseToolPlugin):
 
     @staticmethod
     def _policy_entries(
-        root: ScanRoot,
+        policy: PolicyFile,
         policies: _PolicyCache,
     ) -> tuple[SuppressionEntry, ...] | None:
-        """Return the entries of a root's ignore file, reading it at most once.
+        """Return the entries of an ignore file, parsing it at most once.
 
         Args:
-            root: A planned root that passed its pre-scan check.
+            policy: The ignore file Trivy receives, read through a held root.
             policies: Ignore entries already read in this run.
 
         Returns:
-            The entries, or None when the planned file is refused or no
-            longer the file that was planned.
+            The entries, or None when lintro does not report this file's
+            entries (outside the project) or cannot decode it.
         """
-        policy = root.ignorefile
         if policy.key not in policies:
-            text = read_policy_text(policy)
+            text = policy.text
             policies[policy.key] = (
                 None
                 if text is None

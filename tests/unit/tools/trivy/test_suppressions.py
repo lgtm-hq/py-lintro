@@ -10,7 +10,8 @@ import pytest
 from assertpy import assert_that
 
 from lintro.parsers.trivy import parse_suppressions, parse_trivy_report
-from lintro.tools.trivy import resolve_ignorefile, suppression_rows
+from lintro.tools.trivy import suppression_rows
+from lintro.tools.trivy.workspace import Policy, pin_scan_root, plan_scan_roots
 from lintro.utils.yaml_loader import safe_load
 
 from .conftest import FIXTURES, RunTrivy
@@ -113,21 +114,39 @@ def test_suppression_without_ignore_entry_uses_trivy_reason(
     assert_that(rows[0]["reason"]).is_not_empty()
 
 
+def _policy(directory: Path) -> Policy:
+    """Return the policy lintro reads for a scan of ``directory``.
+
+    Args:
+        directory: Real directory to scan.
+
+    Returns:
+        The policy, read through the held directory.
+    """
+    (root,) = plan_scan_roots([str(directory)])
+    with pin_scan_root(root) as pinned:
+        return pinned.policy
+
+
 def test_ignorefile_follows_trivy_config(tmp_path: Path) -> None:
     """The ignore file lintro classifies is the one trivy.yaml names.
 
     Args:
         tmp_path: Project root.
     """
-    config = tmp_path / "trivy.yaml"
-    config.write_text("ignorefile: policy/.trivyignore.yaml\n")
+    root = tmp_path.resolve()
+    (root / ".trivyignore").write_text("CVE-2000-0001\n")
+    (root / "policy").mkdir()
+    (root / "policy" / ".trivyignore.yaml").write_text("vulnerabilities: []\n")
+    assert_that(_policy(root).ignorefile.path).is_equal_to(root / ".trivyignore")
 
-    assert_that(resolve_ignorefile(tmp_path, config)).is_equal_to(
-        tmp_path / "policy" / ".trivyignore.yaml",
+    (root / "trivy.yaml").write_text("ignorefile: policy/.trivyignore.yaml\n")
+
+    policy = _policy(root)
+    assert_that(policy.ignorefile.path).is_equal_to(
+        root / "policy" / ".trivyignore.yaml",
     )
-    assert_that(resolve_ignorefile(tmp_path, None)).is_equal_to(
-        tmp_path / ".trivyignore",
-    )
+    assert_that(policy.ignorefile.data).is_equal_to(b"vulnerabilities: []\n")
 
 
 def test_unreadable_trivy_config_falls_back_to_default(tmp_path: Path) -> None:
@@ -136,12 +155,10 @@ def test_unreadable_trivy_config_falls_back_to_default(tmp_path: Path) -> None:
     Args:
         tmp_path: Project root.
     """
-    config = tmp_path / "trivy.yaml"
-    config.write_text(": : [ not yaml\n")
+    root = tmp_path.resolve()
+    (root / "trivy.yaml").write_text(": : [ not yaml\n")
 
-    assert_that(resolve_ignorefile(tmp_path, config)).is_equal_to(
-        tmp_path / ".trivyignore",
-    )
+    assert_that(_policy(root).ignorefile.path).is_equal_to(root / ".trivyignore")
 
 
 def test_suppression_table_names_the_trivy_source(

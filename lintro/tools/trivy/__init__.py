@@ -12,9 +12,7 @@ from lintro.tools.trivy.suppressions import suppression_rows
 from lintro.tools.trivy.workspace import (
     CONFIG_NAMES,
     DEFAULT_IGNOREFILE,
-    find_config,
     find_run_dir,
-    resolve_ignorefile,
 )
 
 __all__ = [
@@ -23,9 +21,7 @@ __all__ = [
     "DEFAULT_IGNOREFILE",
     "TRIVY_DEFAULT_TIMEOUT",
     "TrivyPlugin",
-    "find_config",
     "find_run_dir",
     "is_db_error",
-    "resolve_ignorefile",
     "suppression_rows",
 ]

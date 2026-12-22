@@ -21,7 +21,7 @@ from lintro.tools.trivy.workspace import (
     resolve_scan_roots,
 )
 
-from .conftest import FIXTURES
+from .conftest import FIXTURES, Launch, record_launch
 
 
 @pytest.fixture
@@ -550,17 +550,22 @@ def test_check_scans_each_root_once_and_merges(
         output="",
     )
 
+    launches: list[Launch] = []
     with patch.object(
         trivy_plugin,
         "_run_subprocess_result",
-        return_value=proc,
+        side_effect=record_launch(launches, lambda: proc),
     ) as mocked:
         result = trivy_plugin.check(["src", "docs"], {})
 
-    targets = [call.args[0][-1] for call in mocked.call_args_list]
-    assert_that(targets).is_equal_to([str(project / "docs"), str(project / "src")])
-    for call in mocked.call_args_list:
-        assert_that(call.kwargs["cwd"]).is_equal_to(str(project))
+    assert_that([call.args[0][-1] for call in mocked.call_args_list]).is_equal_to(
+        [".", "."],
+    )
+    assert_that([launch.cwd for launch in launches]).is_equal_to(
+        [str(project / "docs"), str(project / "src")],
+    )
+    for launch in launches:
+        assert_that(launch.copies["--ignorefile"]).is_equal_to(b"CVE-2019-14234\n")
     assert_that(result.success).is_true()
 
 
@@ -583,7 +588,7 @@ def test_static_scan_roots_delegates(layout: tuple[Path, Path]) -> None:
 def _replace_after_walk(
     action: Callable[[], None],
 ) -> Callable[..., object]:
-    """Return a ``_walk_input`` that runs ``action`` once the walk is done.
+    """Return a ``walk_input`` that runs ``action`` once the walk is done.
 
     Args:
         action: What happens to the tree right after the walk.
@@ -591,7 +596,7 @@ def _replace_after_walk(
     Returns:
         The wrapped walk.
     """
-    real_walk = workspace._walk_input
+    real_walk = workspace.walk_input
 
     def _walk(*args: object, **kwargs: object) -> object:
         walked = real_walk(*args, **kwargs)  # type: ignore[arg-type]
@@ -635,9 +640,9 @@ def test_input_changed_after_the_walk_is_never_widened(
             src.mkdir()
 
     with (
-        patch.object(workspace, "_walk_input", side_effect=_replace_after_walk(_swap)),
+        patch.object(workspace, "walk_input", side_effect=_replace_after_walk(_swap)),
         patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
-        patch.object(trivy_definition, "read_policy_text") as read,
+        patch.object(workspace, "_plan_policy") as read,
     ):
         result = trivy_plugin.check(["src"], {})
 

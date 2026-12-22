@@ -9,14 +9,19 @@ from unittest.mock import patch
 from assertpy import assert_that
 
 from lintro.enums.action import Action
+from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.trivy.definition import TrivyPlugin
 from lintro.utils.meaningful_run import baseline_is_eligible
 
-from .conftest import FIXTURES, RunTrivy
+from .conftest import FIXTURES, Launch, RunTrivy, record_launch
 
 
 def test_command_is_pure_pass_through(run_trivy: RunTrivy, tmp_path: Path) -> None:
-    """Only output flags are passed; no scanner, severity or ignore flag.
+    """Only output flags and the user's own policy files are passed.
+
+    Trivy starts inside the held scan directory and scans ``.``. Its config
+    and ignore file are private copies of the user's own files; lintro adds
+    no scanner, severity, skip or exit-code flag.
 
     Args:
         run_trivy: Runs the plugin with a canned process.
@@ -26,42 +31,59 @@ def test_command_is_pure_pass_through(run_trivy: RunTrivy, tmp_path: Path) -> No
 
     assert_that(cmd[:2]).is_equal_to(["trivy", "fs"])
     assert_that(cmd).contains("--format", "json", "--quiet", "--show-suppressed")
-    assert_that(cmd[-1]).is_equal_to(str(tmp_path.resolve()))
-    for policy_flag in (
-        "--scanners",
-        "--severity",
-        "--ignorefile",
-        "--skip-dirs",
-        "--exit-code",
-        "--config",
-    ):
+    assert_that(cmd[-1]).is_equal_to(".")
+    for policy_flag in ("--scanners", "--severity", "--skip-dirs", "--exit-code"):
         assert_that(cmd).does_not_contain(policy_flag)
+    for private in (cmd[cmd.index("--config") + 1], cmd[cmd.index("--ignorefile") + 1]):
+        assert_that(private.startswith(str(tmp_path.resolve()))).is_false()
     assert_that(cwd).is_equal_to(str(tmp_path.resolve()))
 
 
-def test_runs_where_the_project_trivy_config_lives(
-    run_trivy: RunTrivy,
+def test_project_policy_reaches_a_subdirectory_scan(
+    trivy_plugin: TrivyPlugin,
     tmp_path: Path,
 ) -> None:
-    """A subdirectory scan runs Trivy beside the project's trivy.yaml.
+    """A subdirectory scan gets the project's trivy.yaml and ignore file.
+
+    Trivy starts inside the scanned subdirectory; the project's policy,
+    read through the held directories, is passed as private copies.
 
     Args:
-        run_trivy: Runs the plugin with a canned process.
+        trivy_plugin: Plugin under test.
         tmp_path: Project root.
     """
     (tmp_path / ".git").mkdir()
     (tmp_path / "trivy.yaml").write_text("scan:\n  scanners: [vuln]\n")
+    (tmp_path / ".trivyignore").write_text("CVE-2019-14234\n")
     sub = tmp_path / "service"
     sub.mkdir()
+    launches: list[Launch] = []
+    empty = (FIXTURES / "empty_report.json").read_text()
 
-    _, cmd, cwd = run_trivy(
-        stdout=(FIXTURES / "empty_report.json").read_text(),
-        paths=[str(sub)],
+    with patch.object(
+        trivy_plugin,
+        "_run_subprocess_result",
+        side_effect=record_launch(
+            launches,
+            lambda: SubprocessResult(
+                returncode=0,
+                stdout=empty,
+                stderr="",
+                output=empty,
+            ),
+        ),
+    ):
+        trivy_plugin.check([str(sub)], {})
+
+    (launch,) = launches
+    assert_that(launch.cwd).is_equal_to(str(sub.resolve()))
+    assert_that(launch.cmd[-1]).is_equal_to(".")
+    assert_that(launch.copies).is_equal_to(
+        {
+            "--config": b"scan:\n  scanners: [vuln]\n",
+            "--ignorefile": b"CVE-2019-14234\n",
+        },
     )
-
-    assert_that(cwd).is_equal_to(str(tmp_path.resolve()))
-    assert_that(cmd[-1]).is_equal_to(str(sub.resolve()))
-    assert_that(cmd).does_not_contain("--config")
 
 
 def test_dot_trivy_yaml_is_passed_with_config(

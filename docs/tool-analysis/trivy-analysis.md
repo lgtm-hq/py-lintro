@@ -26,7 +26,8 @@ analysis compares Lintro's wrapper with the native CLI.
 
 - ✅ Every scanner Trivy runs in `fs` mode: vulnerabilities, misconfigurations, secrets
   and licenses all become issues
-- ✅ All policy from `trivy.yaml` and `.trivyignore`, read by Trivy itself
+- ✅ All policy from `trivy.yaml`, `.trivy.yaml` and the ignore file they name
+  (`.trivyignore` by default), applied by Trivy itself
 - ✅ Trivy's own target discovery (lockfiles, IaC files, every file for secrets)
 - ✅ Five-level severity (CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN) kept on each issue
 
@@ -34,12 +35,24 @@ analysis compares Lintro's wrapper with the native CLI.
 
 - ⚠️ **Opt-in**: `default_enabled=False`. Enable with `tools: { trivy: true }`,
   `execution.enabled_tools`, or `--tools trivy`
-- ⚠️ **Pure pass-through**: lintro adds only `--format json --quiet --show-suppressed`;
-  it never passes `--scanners`, `--severity`, `--skip-dirs`, `--ignorefile` or
+- ⚠️ **Pure pass-through**: lintro adds only `--format json --quiet --show-suppressed`,
+  plus `--config` and `--ignorefile` pointing at private copies of the user's own policy
+  files (below); it never passes `--scanners`, `--severity`, `--skip-dirs` or
   `--exit-code`
-- ⚠️ Runs Trivy in the nearest directory at or above the scan root that holds
-  `trivy.yaml`, `.trivy.yaml` or `.trivyignore`; `.trivy.yaml` (not a Trivy default) is
-  passed with `--config`
+- ⚠️ Trivy starts inside the scanned directory and scans `.`. Its policy comes from the
+  nearest directory at or above it, up to the project root, that holds `trivy.yaml`,
+  `.trivy.yaml` or `.trivyignore`. lintro reads those files and the ignore file the
+  config names (`.trivyignore` by default) and passes Trivy exact private copies, so
+  Trivy applies the bytes lintro reports on
+- ⚠️ When that policy directory is an ancestor of the scanned directory, any other
+  relative path inside the config (for example `secret.config`, or the default
+  `trivy-secret.yaml`) resolves against the scanned directory, where Trivy runs, not
+  against the config's directory. Use an absolute path there, or scan the policy
+  directory itself
+- ⚠️ A config that names an ignore file which does not exist, or one that is not a
+  regular file, makes that directory's scan incomplete (Trivy itself stops on a missing
+  configured ignore file). An ignore file outside the project is still given to Trivy,
+  but lintro does not report its rules
 - ⚠️ Scans each requested directory separately, never their common parent; refuses the
   whole run when an input has a symlink component (inside or outside the project, even
   one a later `..` cancels), does not exist, or is neither a directory nor a regular
@@ -50,10 +63,10 @@ analysis compares Lintro's wrapper with the native CLI.
   exactly as typed, so an absolute path spelled through a symlinked checkout (for
   example `"$PWD/src"` there) is refused; use `src` or the real path. Only root-owned
   `/tmp`, `/var` and `/etc` links (macOS) are resolved in an absolute input
-- ⚠️ A file input scans its directory. If an input, or the directory Trivy would run in,
-  changes between the check and the scan (renamed, replaced, or swapped for a link), the
-  run is incomplete and that directory is not scanned; lintro never falls back to the
-  parent directory
+- ⚠️ A file input scans its directory. If an input, a directory above it, or its ignore
+  file is replaced before its scan starts, that directory is not scanned and the run is
+  incomplete; lintro never falls back to the parent directory. Once Trivy has started,
+  renaming or swapping names changes nothing it scans (see below)
 - ⚠️ A directory named outside the current directory (such as `../outside`) is reported
   as `../outside/...` on screen (table formats, formatted JSON, GitHub annotations), as
   Ruff does. SARIF artifact URIs, the raw JSON results and the report files keep the
@@ -63,6 +76,20 @@ analysis compares Lintro's wrapper with the native CLI.
 - ⚠️ Default timeout 300 seconds (a first run downloads the database)
 - ⚠️ A non-zero exit beside findings (from `exit-code` in `trivy.yaml`) is a normal
   verdict; a non-zero exit with no finding is an incomplete run
+
+### 🔒 What lintro guarantees about the scanned directory
+
+lintro guarantees that Trivy scans exactly the directory that was validated when the run
+started, with exactly the policy lintro read, even if names above it change during the
+run. Every directory is opened one component at a time from `/` with `O_NOFOLLOW`, held
+by descriptor, checked against the device and inode seen when the inputs were checked,
+and Trivy is started inside it (`fchdir`). lintro does not protect against someone who
+can modify files inside the scanned tree during the scan; that changes what is scanned
+by definition.
+
+This needs `dir_fd`, `O_NOFOLLOW` and `fchdir` (Linux, macOS and other POSIX systems).
+Windows has none of them, so lintro refuses to run Trivy there rather than fall back to
+path checks that cannot give the guarantee.
 
 ### 🔒 Missing vulnerability database: fail-closed
 

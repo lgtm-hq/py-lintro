@@ -7,7 +7,7 @@ longer honours it, so its finding is reported as an issue again) or
 ``not_evaluated`` (a scan that used the file has no complete verdict).
 
 This module opens no file. Ignore entries arrive already read, through the
-planned roots (:func:`lintro.tools.trivy.workspace.read_policy_text`), and
+held scan directories (:func:`lintro.tools.trivy.workspace.pin_scan_root`), and
 only from scans whose root was accepted and finished.
 """
 
