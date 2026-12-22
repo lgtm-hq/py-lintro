@@ -59,6 +59,15 @@ class TsconfigInfo:
     as-yet-uninstalled package).
     """
 
+    settled_options: frozenset[str] = frozenset()
+    """``compilerOptions`` keys no unresolved ``extends`` target can change.
+
+    Only meaningful when :attr:`unresolved_extends` is ``True``: these keys
+    are set by a config that tsc applies after every unresolved target, such
+    as the child itself, so their values in :attr:`compiler_options` are
+    final even though the chain is incomplete.
+    """
+
     package_extends: bool = False
     """Whether any ``extends`` target in the chain is an npm package specifier.
 

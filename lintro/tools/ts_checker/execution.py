@@ -27,6 +27,7 @@ from lintro.utils.option_paths import option_path_value, option_safe_paths
 from lintro.utils.tsconfig import (
     discover_tsconfigs,
     has_explicit_scoping,
+    may_hide_build_info,
     partition_files,
     remove_temp_tsconfig,
     resolve_extends_chain,
@@ -602,7 +603,10 @@ def _check_single_project(
                 except _SelectionError as e:
                     return e.result(plugin)
                 if narrowed is None:
-                    project_path = str(base_tsconfig)
+                    project_path, temp_tsconfig = _as_is_project(
+                        plugin,
+                        tsconfig_info,
+                    )
                     logger.info(
                         "[{}] Respecting native tsconfig scoping: {}",
                         plugin._tool_label,
@@ -850,7 +854,7 @@ def _sub_project_config(
             timeout=timeout,
         )
         if narrowed is None:
-            return str(tsconfig_info.path), None
+            return _as_is_project(plugin, tsconfig_info)
         if not narrowed.files:
             return None
         files = narrowed.files
@@ -864,6 +868,44 @@ def _sub_project_config(
         exact_files=scoped,
         resolved_options=resolved_options,
     )
+    return str(temp_tsconfig), temp_tsconfig
+
+
+def _as_is_project(
+    plugin: TypeScriptCheckerPlugin,
+    tsconfig_info: TsconfigInfo,
+) -> tuple[str, Path | None]:
+    """Return the config that runs a scoped tsconfig with its own selection.
+
+    When an ``extends`` target may turn on build info lintro cannot see,
+    the run goes through a temp tsconfig that keeps the tsconfig's scope
+    and points build info at a private file, so the user's cache is never
+    written. Without that risk, or when no temp file fits next to the
+    tsconfig, the tsconfig itself runs.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        tsconfig_info: Effective scoped tsconfig.
+
+    Returns:
+        ``(project path, temp tsconfig to delete or None)``.
+    """
+    if not may_hide_build_info(tsconfig_info):
+        return str(tsconfig_info.path), None
+    try:
+        temp_tsconfig = plugin._create_temp_tsconfig(
+            tsconfig_info.path,
+            None,
+            tsconfig_info.project_dir,
+        )
+    except OSError as e:
+        logger.debug(
+            "[{}] No temp tsconfig next to {}: {}",
+            plugin._tool_label,
+            tsconfig_info.path,
+            e,
+        )
+        return str(tsconfig_info.path), None
     return str(temp_tsconfig), temp_tsconfig
 
 

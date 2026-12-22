@@ -42,7 +42,9 @@ Lintro chooses the checker configuration before constructing the native command:
    selection.
 2. An auto-discovered `tsconfig.json` with explicit `include`, `files` or `exclude`
    scoping also uses the native project configuration. This scoping can come through an
-   `extends` chain. Supplying a smaller set of paths does not narrow that project.
+   `extends` chain. Supplying a smaller set of paths does not narrow that project. A
+   chain with an `extends` target lintro cannot resolve counts as scoped too, because
+   that target may set the scope.
 3. Otherwise, a discovered config is extended by a temporary config targeting the
    selected files. With no config, file arguments are passed directly to the checker.
 
@@ -109,14 +111,20 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
   deletes with them, so no `.tsbuildinfo` is left behind and your own cache is not
   touched. This also covers `incremental` or `composite` inherited through any npm
   package `extends` target, since node resolution can pick a different file than the one
-  lintro reads, or through an `extends` target lintro cannot resolve.
+  lintro reads, or through an `extends` target lintro cannot resolve. A scoped tsconfig
+  with such a target runs through a temporary tsconfig that keeps its own scope, rather
+  than as-is, for the same reason.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.
 - A tsconfig whose `extends` target is not installed yet keeps its JavaScript, so
-  `--auto-install` can fetch the parent; the files are then judged again. An `extends`
-  into a package that declares `exports` also keeps its JavaScript, because lintro does
-  not follow export maps.
+  `--auto-install` can fetch the parent; the files are then judged again. For a package
+  that declares `exports`, lintro follows a subpath mapped to a single file, or to a
+  conditions object whose first condition is `default`. Any other export map is left to
+  tsc and treated like a target that is not installed.
+- A `checkJs` set after every unresolved `extends` target, for example in the tsconfig
+  itself, is final. `checkJs: false` there drops the JavaScript even though the parent
+  is unknown.
 - With `tsc:project` or `tsc:use_project_files=True` the tsconfig selects the files, so
   a JavaScript path still runs that project.
 

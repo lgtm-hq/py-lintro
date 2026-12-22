@@ -89,6 +89,18 @@ FRAMEWORK_CONFIGS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+def _drop_javascript(files: list[str]) -> list[str]:
+    """Return the files that are not JavaScript.
+
+    Args:
+        files: File paths.
+
+    Returns:
+        *files* without JavaScript extensions, in input order.
+    """
+    return [f for f in files if not f.lower().endswith(_JS_EXTENSIONS)]
+
+
 @register_tool
 @dataclass
 class TscPlugin(TypeScriptCheckerPlugin):
@@ -172,7 +184,8 @@ class TscPlugin(TypeScriptCheckerPlugin):
         tsc would load it but report no type errors. A tsconfig whose
         ``extends`` chain is not fully resolved keeps its JavaScript (fail
         closed), because the missing parent may enable ``checkJs`` once its
-        npm package is installed.
+        npm package is installed, unless a config applied after every
+        unresolved parent, such as the tsconfig itself, sets ``checkJs``.
 
         Args:
             files: Absolute paths of discovered files governed by *tsconfig*.
@@ -182,12 +195,15 @@ class TscPlugin(TypeScriptCheckerPlugin):
         Returns:
             TypeScript files, plus JavaScript files when ``checkJs`` applies.
         """
-        if tsconfig is not None and (
-            tsconfig.compiler_options.get("checkJs") is True
-            or tsconfig.unresolved_extends
-        ):
+        if tsconfig is None:
+            return _drop_javascript(files)
+        check_js = tsconfig.compiler_options.get("checkJs")
+        unknown = tsconfig.unresolved_extends and not (
+            "checkJs" in tsconfig.settled_options and isinstance(check_js, bool)
+        )
+        if check_js is True or unknown:
             return files
-        return [f for f in files if not f.lower().endswith(_JS_EXTENSIONS)]
+        return _drop_javascript(files)
 
     def _get_tsc_command(self, cwd: Path | None = None) -> list[str]:
         """Get the command to run tsc.

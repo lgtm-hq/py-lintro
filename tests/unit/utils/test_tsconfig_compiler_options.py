@@ -126,3 +126,47 @@ def test_parse_tsconfig_reads_only_local_compiler_options(tmp_path: Path) -> Non
     )
 
     assert_that(parse_tsconfig(path).compiler_options).is_equal_to({"strict": True})
+
+
+@pytest.mark.parametrize(
+    ("extends", "child_options", "settled"),
+    [
+        ("missing-config/base", {"checkJs": False}, {"checkJs"}),
+        (["./base.json", "missing-config/base"], {}, set()),
+        (
+            ["missing-config/base", "./base.json"],
+            {"noEmit": True},
+            {"noEmit", "strict"},
+        ),
+        ("./base-with-missing-parent.json", {}, {"allowJs"}),
+    ],
+    ids=["child-sets", "after-resolved-sibling", "later-sibling", "nested"],
+)
+def test_resolve_extends_chain_settles_options_set_after_unresolved_targets(
+    tmp_path: Path,
+    extends: str | list[str],
+    child_options: dict[str, Any],
+    settled: set[str],
+) -> None:
+    """Options set after every unresolved target cannot be overridden by one.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        extends: ``extends`` value whose chain holds a missing target.
+        child_options: The child's own ``compilerOptions``.
+        settled: Keys expected in ``settled_options``.
+    """
+    write_tsconfig(tmp_path / "base.json", {"compilerOptions": {"strict": True}})
+    write_tsconfig(
+        tmp_path / "base-with-missing-parent.json",
+        {"extends": "missing-config/base", "compilerOptions": {"allowJs": True}},
+    )
+    path = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {"extends": extends, "compilerOptions": child_options},
+    )
+
+    info = resolve_extends_chain(path)
+
+    assert_that(info.unresolved_extends).is_true()
+    assert_that(set(info.settled_options)).is_equal_to(settled)

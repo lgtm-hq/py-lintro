@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import pytest
 from assertpy import assert_that
 
 from lintro.utils.tsconfig import resolve_extends_chain
@@ -169,31 +171,121 @@ def test_resolve_dotted_package_json_tsconfig_field(tmp_path: Path) -> None:
     assert_that(info.compiler_options).is_equal_to({"strict": True})
 
 
-def test_package_with_exports_is_unresolved_despite_physical_file(
+@pytest.mark.parametrize(
+    "exports",
+    [
+        {"./base": "./settings.json"},
+        {"./base": {"default": "./settings.json", "node": "./base.json"}},
+    ],
+    ids=["string-target", "default-first"],
+)
+def test_package_exports_resolve_to_their_target(
     tmp_path: Path,
+    exports: dict[str, Any],
 ) -> None:
-    """A package declaring ``exports`` is not resolved by its physical files.
+    """A deterministic ``exports`` target is followed, not the physical file.
 
     tsc follows ``exports`` to ``settings.json``, so the ``base.json`` at the
     specifier's path is not what tsc reads. Taking it would hide inherited
-    options such as ``incremental``.
+    options such as ``incremental``. The package stays marked as one, so
+    the build-info guard still applies.
 
     Args:
         tmp_path: Pytest temporary directory.
+        exports: The package's ``exports`` map.
     """
     package = tmp_path / "node_modules" / "my-config"
+    write_tsconfig(package / "package.json", {"name": "my-config", "exports": exports})
     write_tsconfig(
-        package / "package.json",
-        {"name": "my-config", "exports": {"./base": "./settings.json"}},
+        package / "settings.json",
+        {"compilerOptions": {"checkJs": True}, "include": ["src/**/*.ts"]},
     )
-    write_tsconfig(package / "settings.json", {"compilerOptions": {"checkJs": True}})
     write_tsconfig(package / "base.json", {"compilerOptions": {}})
     write_tsconfig(tmp_path / "tsconfig.json", {"extends": "my-config/base"})
 
     info = resolve_extends_chain(tmp_path / "tsconfig.json")
 
-    assert_that(info.unresolved_extends).is_true()
+    assert_that(info.unresolved_extends).is_false()
     assert_that(info.package_extends).is_true()
+    assert_that(info.compiler_options).is_equal_to({"checkJs": True})
+    assert_that(info.include_patterns).is_equal_to(["src/**/*.ts"])
+
+
+@pytest.mark.parametrize(
+    ("extends", "exports"),
+    [
+        ("my-config", "./base.json"),
+        ("my-config", {"default": "./base.json"}),
+    ],
+    ids=["string", "conditions"],
+)
+def test_package_root_export_resolves(
+    tmp_path: Path,
+    extends: str,
+    exports: object,
+) -> None:
+    """An ``exports`` value without subpath keys exports the package root.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        extends: The bare package specifier.
+        exports: The package's ``exports`` value.
+    """
+    package = tmp_path / "node_modules" / "my-config"
+    write_tsconfig(package / "package.json", {"exports": exports})
+    write_tsconfig(package / "base.json", {"compilerOptions": {"strict": True}})
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": extends})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.unresolved_extends).is_false()
+    assert_that(info.compiler_options).is_equal_to({"strict": True})
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [
+        {"./base": {"types": "./base.json", "node": "./base.json"}},
+        {"./base": ["./base.json"]},
+        {"./other": "./base.json"},
+        {"./base": "./missing.json"},
+        {"./base": "../outside.json"},
+        {"./base": "./base.json", "default": "./base.json"},
+        ["./base.json"],
+    ],
+    ids=[
+        "conditional",
+        "fallback-array",
+        "not-exported",
+        "missing-target",
+        "outside-package",
+        "mixed-keys",
+        "array-map",
+    ],
+)
+def test_ambiguous_package_exports_stay_unresolved(
+    tmp_path: Path,
+    exports: object,
+) -> None:
+    """An ``exports`` map lintro cannot follow exactly leaves ``extends`` open.
+
+    The physical ``base.json`` at the specifier's path is never used in its
+    place, because tsc may read a different file.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        exports: The package's ``exports`` value.
+    """
+    package = tmp_path / "node_modules" / "my-config"
+    write_tsconfig(package / "package.json", {"exports": exports})
+    write_tsconfig(package / "base.json", {"compilerOptions": {"strict": True}})
+    write_tsconfig(tmp_path / "node_modules" / "outside.json", {})
+    write_tsconfig(tmp_path / "tsconfig.json", {"extends": "my-config/base"})
+
+    info = resolve_extends_chain(tmp_path / "tsconfig.json")
+
+    assert_that(info.unresolved_extends).is_true()
+    assert_that(info.compiler_options).is_empty()
 
 
 def test_scoped_package_with_exports_is_unresolved(tmp_path: Path) -> None:

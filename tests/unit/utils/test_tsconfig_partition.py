@@ -162,6 +162,16 @@ def test_has_explicit_scoping_with_neither() -> None:
     assert_that(has_explicit_scoping(info)).is_false()
 
 
+def test_has_explicit_scoping_with_unresolved_extends() -> None:
+    """Returns True when an unresolved ``extends`` target may set the scope."""
+    info = TsconfigInfo(
+        path=Path("/fake/tsconfig.json"),
+        project_dir=Path("/fake"),
+        unresolved_extends=True,
+    )
+    assert_that(has_explicit_scoping(info)).is_true()
+
+
 def test_has_explicit_scoping_with_both() -> None:
     """Returns True when both include and files are set."""
     info = TsconfigInfo(
@@ -365,6 +375,67 @@ def test_create_temp_tsconfig_guards_build_info_of_unresolved_extends(
         )
     finally:
         remove_temp_tsconfig(temp)
+
+
+def test_create_temp_tsconfig_without_files_keeps_base_scope(
+    tmp_path: Path,
+) -> None:
+    """With no file list the temp config inherits the base's own scope.
+
+    It sets no ``include``, ``files`` or ``exclude``, and carries the base's
+    ``references`` with absolute paths, since ``extends`` drops them.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    write_tsconfig(
+        tmp_path / "node_modules" / "my-config" / "base.json",
+        {"include": ["src/**/*.ts"]},
+    )
+    base = write_tsconfig(
+        tmp_path / "tsconfig.json",
+        {
+            "extends": "my-config/base",
+            "references": [{"path": "./lib"}, {"prepend": True}],
+        },
+    )
+    temp = create_temp_tsconfig(base, None, tmp_path)
+    try:
+        config = json.loads(temp.read_text(encoding="utf-8"))
+        assert_that(temp.parent).is_equal_to(base.parent.resolve())
+        assert_that(config).does_not_contain_key("include", "files", "exclude")
+        assert_that(config["references"]).is_equal_to(
+            [{"path": str((tmp_path / "lib").resolve())}, {"prepend": True}],
+        )
+        assert_that(config["compilerOptions"]["tsBuildInfoFile"]).is_equal_to(
+            str(temp.with_suffix(".tsbuildinfo")),
+        )
+    finally:
+        remove_temp_tsconfig(temp)
+
+
+def test_create_temp_tsconfig_without_files_must_sit_next_to_base(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope-keeping temp config is not moved to the system temp directory.
+
+    ``${configDir}`` and the default ``include`` would then name another
+    directory, so creation fails instead.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    base = write_tsconfig(tmp_path / "tsconfig.json", {"extends": "my-config/base"})
+
+    def read_only(**_kwargs: Any) -> tuple[int, str]:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("lintro.utils.tsconfig.tempfile.mkstemp", read_only)
+
+    with pytest.raises(OSError, match="read-only"):
+        create_temp_tsconfig(base, None, tmp_path)
 
 
 @pytest.mark.parametrize(

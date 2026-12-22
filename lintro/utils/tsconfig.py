@@ -37,6 +37,7 @@ __all__ = [
     "remove_temp_tsconfig",
     "discover_tsconfigs",
     "has_explicit_scoping",
+    "may_hide_build_info",
     "parse_tsconfig",
     "partition_files",
     "resolve_extends_chain",
@@ -130,7 +131,9 @@ def resolve_extends_chain(
     TS 5.0+ array ``extends`` list override earlier ones.
 
     Circular references are detected and short-circuited. Unresolvable
-    ``extends`` targets set :attr:`TsconfigInfo.unresolved_extends`.
+    ``extends`` targets set :attr:`TsconfigInfo.unresolved_extends`, and
+    :attr:`TsconfigInfo.settled_options` then names the options a later
+    config sets, which no unresolved target can override.
 
     Args:
         path: Path to the tsconfig.json file.
@@ -155,12 +158,7 @@ def resolve_extends_chain(
     if extends_val is None:
         return info
 
-    # Collect parent configs (TS 5.0+ supports array extends)
-    extends_list: list[str] = []
-    if isinstance(extends_val, str):
-        extends_list = [extends_val]
-    elif isinstance(extends_val, list):
-        extends_list = [v for v in extends_val if isinstance(v, str)]
+    extends_list = _extends_targets(extends_val)
 
     # Resolve parents and merge (later parents override earlier ones,
     # child overrides everything).  None means "not set"; [] means
@@ -171,6 +169,9 @@ def resolve_extends_chain(
     merged_compiler: dict[str, Any] = {}
     unresolved_extends = False
     package_extends = False
+    # Options set after the last unresolved target; tsc applies a target
+    # before every later ``extends`` entry and before the child itself.
+    settled: set[str] = set()
 
     for ext in extends_list:
         parent_path = _resolve_extends_path(
@@ -181,10 +182,15 @@ def resolve_extends_chain(
             package_extends = True
         if parent_path is None:
             unresolved_extends = True
+            settled = set()
             continue
         # Pass a copy so sibling extends branches don't share visited state
         parent_info = resolve_extends_chain(parent_path, _seen=set(_seen))
-        unresolved_extends = unresolved_extends or parent_info.unresolved_extends
+        if parent_info.unresolved_extends:
+            unresolved_extends = True
+            settled = set(parent_info.settled_options)
+        else:
+            settled.update(parent_info.compiler_options)
         package_extends = package_extends or parent_info.package_extends
         # Parent values become the base (None means parent didn't set it)
         if parent_info.include_patterns is not None:
@@ -203,6 +209,7 @@ def resolve_extends_chain(
     if info.files_list is not None:
         merged_files = info.files_list
     merged_compiler.update(info.compiler_options)
+    settled.update(info.compiler_options)
 
     return TsconfigInfo(
         path=info.path,
@@ -214,9 +221,26 @@ def resolve_extends_chain(
         is_composite=info.is_composite,
         compiler_options=merged_compiler,
         unresolved_extends=unresolved_extends,
+        settled_options=frozenset(settled) if unresolved_extends else frozenset(),
         package_extends=package_extends,
         raw_config=info.raw_config,
     )
+
+
+def _extends_targets(extends_val: object) -> list[str]:
+    """Return the ``extends`` targets of a tsconfig in application order.
+
+    Args:
+        extends_val: The raw ``extends`` value: a string, or a TS 5.0+ list.
+
+    Returns:
+        The string targets; anything else is ignored.
+    """
+    if isinstance(extends_val, str):
+        return [extends_val]
+    if isinstance(extends_val, list):
+        return [v for v in extends_val if isinstance(v, str)]
+    return []
 
 
 def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
@@ -248,10 +272,16 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     package_name = _package_name(extends)
     ancestor = base_dir
     while True:
-        if _declares_exports(ancestor / "node_modules" / package_name):
+        package_dir = ancestor / "node_modules" / package_name
+        package_json = _read_package_json(package_dir)
+        if package_json is not None and "exports" in package_json:
             # tsc follows the package's ``exports`` map, which can point the
             # specifier at a different file than the one at the same path.
-            return None
+            return _resolve_export(
+                package_dir,
+                subpath="." + extends[len(package_name) :],
+                exports=package_json["exports"],
+            )
         node_modules = ancestor / "node_modules" / extends
         if node_modules.is_file():
             return node_modules.resolve()
@@ -286,21 +316,63 @@ def _package_name(specifier: str) -> str:
     return "/".join(parts[:count])
 
 
-def _declares_exports(package_dir: Path) -> bool:
-    """Return whether an installed package's ``package.json`` has ``exports``.
+def _read_package_json(package_dir: Path) -> dict[str, Any] | None:
+    """Read an installed package's ``package.json``.
 
     Args:
         package_dir: Directory of an installed node package.
 
     Returns:
-        ``True`` when its ``package.json`` declares ``exports``. lintro does
-        not evaluate export maps, so such a package resolves only with tsc.
+        The parsed object, or ``None`` when it is missing, unreadable, or
+        not a JSON object.
     """
     try:
         data = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return False
-    return isinstance(data, dict) and "exports" in data
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _resolve_export(package_dir: Path, *, subpath: str, exports: object) -> Path | None:
+    """Resolve an ``extends`` subpath through a package's ``exports`` map.
+
+    Only a target every resolver agrees on is followed: a string, or a
+    conditions object whose first condition is ``default``. Other conditions
+    depend on the resolver's condition set, so lintro leaves them to tsc.
+
+    Args:
+        package_dir: Directory of the installed package.
+        subpath: The exported subpath, such as ``./base`` or ``.``.
+        exports: The package's ``exports`` value.
+
+    Returns:
+        The exported file, or ``None`` when the map does not export
+        *subpath* to one deterministic file inside the package.
+    """
+    if isinstance(exports, str):
+        mapping: dict[Any, Any] = {".": exports}
+    elif isinstance(exports, dict) and exports:
+        subpaths = {str(key).startswith(".") for key in exports}
+        if subpaths == {True}:
+            mapping = exports
+        elif subpaths == {False}:
+            # A conditions object exports the package root.
+            mapping = {".": exports}
+        else:
+            # Mixing subpaths and conditions is an invalid map.
+            return None
+    else:
+        return None
+    target = mapping.get(subpath)
+    if isinstance(target, dict) and next(iter(target), None) == "default":
+        target = target["default"]
+    if not isinstance(target, str) or not target.startswith("./") or "*" in target:
+        return None
+    root = package_dir.resolve()
+    resolved = (root / target).resolve()
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        return None
+    return resolved
 
 
 def _with_json_extension(path: Path) -> Path | None:
@@ -642,18 +714,24 @@ def has_explicit_scoping(info: TsconfigInfo) -> bool:
     The check uses ``is not None`` rather than truthiness so that an
     explicit empty list is distinguished from an absent field.
 
+    A chain with an unresolved ``extends`` target also counts: the target
+    may set any of the three, and a temp tsconfig would replace that
+    unknown scope with the discovered files, so tsc's own selection is used.
+
     Args:
         info: Parsed tsconfig metadata.
 
     Returns:
         ``True`` if ``include_patterns``, ``files_list``, or
         ``exclude_patterns`` is not ``None`` (i.e. was explicitly set,
-        possibly to an empty list).
+        possibly to an empty list), or an unresolved ``extends`` target
+        may set one.
     """
     return (
         info.include_patterns is not None
         or info.files_list is not None
         or info.exclude_patterns is not None
+        or info.unresolved_extends
     )
 
 
@@ -662,9 +740,23 @@ def has_explicit_scoping(info: TsconfigInfo) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def may_hide_build_info(info: TsconfigInfo) -> bool:
+    """Return whether a chain may turn on build info lintro cannot see.
+
+    Args:
+        info: Effective tsconfig from :func:`resolve_extends_chain`.
+
+    Returns:
+        ``True`` when an ``extends`` target is unresolved or is an npm
+        package. Node resolution of a package can pick a different file than
+        lintro's resolver, so lintro does not trust its own reading of one.
+    """
+    return info.unresolved_extends or info.package_extends
+
+
 def create_temp_tsconfig(
     base_tsconfig: Path,
-    files: list[str],
+    files: list[str] | None,
     cwd: Path,
     *,
     prefix: str = ".lintro-tsc-",
@@ -690,9 +782,16 @@ def create_temp_tsconfig(
     resolver, and when that cannot follow the chain it also sets
     ``incremental``, because tsc rejects ``tsBuildInfoFile`` without it.
 
+    With *files* ``None`` the temp config keeps the base's own scope: it
+    sets no ``include``, ``files`` or ``exclude``, and copies the base's
+    ``references``, which ``extends`` does not inherit. It must then sit
+    next to the base, so ``${configDir}`` and the default ``include`` mean
+    the same directory.
+
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
-        files: File paths to include (relative to *cwd*).
+        files: File paths to include (relative to *cwd*), or ``None`` to
+            keep the base's own scope.
         cwd: Working directory for resolving paths.
         prefix: Filename prefix for the temp file.
         tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
@@ -706,13 +805,14 @@ def create_temp_tsconfig(
         Path to the temporary tsconfig.json file.
 
     Raises:
-        OSError: If the temporary file cannot be created or written.
+        OSError: If the temporary file cannot be created or written, or
+            cannot sit next to the base when *files* is ``None``.
     """
     abs_base = base_tsconfig.resolve()
 
     # Convert relative file paths to absolute paths since the temp tsconfig
     # may be in a different directory than cwd
-    abs_files = [str((cwd / f).resolve()) for f in files]
+    abs_files = [str((cwd / f).resolve()) for f in files or []]
 
     compiler_options: dict[str, Any] = {
         # Ensure noEmit is set (type checking only)
@@ -739,12 +839,17 @@ def create_temp_tsconfig(
         compiler_options["typeRoots"] = resolved_roots
 
     temp_config: dict[str, Any] = {"extends": str(abs_base)}
-    if exact_files:
+    if files is None:
+        references = _absolute_references(abs_base)
+        if references is not None:
+            temp_config["references"] = references
+    elif exact_files:
         temp_config["files"] = abs_files
         temp_config["include"] = []
+        temp_config["exclude"] = []
     else:
         temp_config["include"] = abs_files
-    temp_config["exclude"] = []
+        temp_config["exclude"] = []
     temp_config["compilerOptions"] = compiler_options
     writes_build_info = _writes_build_info(abs_base, resolved_options)
 
@@ -759,6 +864,8 @@ def create_temp_tsconfig(
             dir=abs_base.parent,
         )
     except OSError:
+        if files is None:
+            raise
         fd, temp_path = tempfile.mkstemp(
             suffix=".json",
             prefix=prefix.lstrip("."),
@@ -802,9 +909,32 @@ def create_temp_tsconfig(
         tool_label,
         temp_path,
         abs_base,
-        len(files),
+        "its own" if files is None else len(files),
     )
     return Path(temp_path)
+
+
+def _absolute_references(base_tsconfig: Path) -> list[Any] | None:
+    """Return a tsconfig's ``references`` with absolute paths.
+
+    Args:
+        base_tsconfig: Resolved path of the tsconfig.
+
+    Returns:
+        Its ``references`` list with each string ``path`` made absolute, or
+        ``None`` when it has none or cannot be read.
+    """
+    references = parse_tsconfig(base_tsconfig).raw_config.get("references")
+    if not isinstance(references, list):
+        return None
+    return [
+        (
+            {**ref, "path": str((base_tsconfig.parent / ref["path"]).resolve())}
+            if isinstance(ref, dict) and isinstance(ref.get("path"), str)
+            else ref
+        )
+        for ref in references
+    ]
 
 
 def _writes_build_info(
@@ -827,7 +957,7 @@ def _writes_build_info(
     """
     if resolved_options is None:
         info = resolve_extends_chain(base_tsconfig)
-        if info.unresolved_extends or info.package_extends:
+        if may_hide_build_info(info):
             return None
         resolved_options = info.compiler_options
     return (

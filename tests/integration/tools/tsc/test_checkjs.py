@@ -680,22 +680,32 @@ def test_solution_config_without_root_files_passes(tmp_path: Path) -> None:
     assert_that(result.issues_count).is_equal_to(0)
 
 
-def _write_exported_base(root: Path, option: str) -> None:
+#: ``exports`` maps that send ``my-config/base`` to ``settings.json``: a
+#: plain target lintro follows, and a conditional one it leaves to tsc.
+_SETTINGS_EXPORTS: dict[str, Any] = {
+    "redirect": {"./base": "./settings.json"},
+    "conditional": {
+        "./base": {"types": "./settings.json", "node": "./settings.json"},
+    },
+}
+
+
+def _write_exported_base(root: Path, option: str, exports: dict[str, Any]) -> None:
     """Install a shared base config that a package ``exports`` map exposes.
 
-    Lintro's own ``extends`` resolver does not follow ``exports``, so only
-    tsc sees the option the base sets.
+    The package also ships a physical ``base.json`` at the specifier's own
+    path that leaves the option off, so reading it instead of the exported
+    file would miss the option.
 
     Args:
         root: Temporary project root.
         option: Compiler option the base enables.
+        exports: The package's ``exports`` map.
     """
     package = root / "node_modules" / "my-config"
-    _write(
-        package / "package.json",
-        {"name": "my-config", "exports": {"./base": "./settings.json"}},
-    )
+    _write(package / "package.json", {"name": "my-config", "exports": exports})
     _write(package / "settings.json", {"compilerOptions": {option: True}})
+    _write(package / "base.json", {"compilerOptions": {}})
 
 
 def _build_owned_cache(root: Path) -> bytes:
@@ -721,12 +731,14 @@ def _build_owned_cache(root: Path) -> bytes:
     return (root / "owned.tsbuildinfo").read_bytes()
 
 
+@pytest.mark.parametrize("exports", sorted(_SETTINGS_EXPORTS))
 @pytest.mark.parametrize("option", ["incremental", "composite"])
 @pytest.mark.parametrize("scoped", [True, False], ids=["scoped", "unscoped"])
 def test_temp_project_keeps_cache_from_exported_base(
     tmp_path: Path,
     option: str,
     scoped: bool,
+    exports: str,
 ) -> None:
     """A base reached through package ``exports`` cannot expose the user cache.
 
@@ -739,8 +751,9 @@ def test_temp_project_keeps_cache_from_exported_base(
         option: Compiler option the exported base enables.
         scoped: Whether the root tsconfig lists ``include`` (narrowed run)
             or not (file-targeted run).
+        exports: Key of the ``exports`` map in :data:`_SETTINGS_EXPORTS`.
     """
-    _write_exported_base(tmp_path, option)
+    _write_exported_base(tmp_path, option, _SETTINGS_EXPORTS[exports])
     config: dict[str, Any] = {
         "extends": "my-config/base",
         "compilerOptions": {
@@ -761,4 +774,191 @@ def test_temp_project_keeps_cache_from_exported_base(
     assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
         ["owned.tsbuildinfo"],
     )
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+#: An ``extends`` parent lintro cannot read: a conditional ``exports`` map
+#: or a package that is not installed.
+_UNRESOLVED_PARENTS = ["conditional-exports", "missing-package"]
+
+
+def _write_config_package(root: Path, kind: str, base: dict[str, Any]) -> None:
+    """Install ``my-config/base`` as a package whose ``exports`` maps it.
+
+    Args:
+        root: Temporary project root.
+        kind: ``exports`` for a plain map lintro follows,
+            ``conditional-exports`` for one only tsc resolves, or
+            ``missing-package`` to install nothing.
+        base: Content of the exported ``base.json``.
+    """
+    if kind == "missing-package":
+        return
+    target: Any = "./base.json"
+    if kind == "conditional-exports":
+        target = {"types": "./base.json", "node": "./base.json"}
+    package = root / "node_modules" / "my-config"
+    _write(
+        package / "package.json",
+        {"name": "my-config", "exports": {"./base": target}},
+    )
+    _write(package / "base.json", base)
+
+
+@pytest.mark.parametrize("parent", ["exports", *_UNRESOLVED_PARENTS])
+def test_child_checkjs_opt_out_wins_over_its_package_parent(
+    tmp_path: Path,
+    parent: str,
+) -> None:
+    """A child's own ``checkJs: false`` holds whatever its parent resolves to.
+
+    The child sets ``checkJs`` after its ``extends`` target, so no parent can
+    turn it back on, and the root project must not check the child's
+    JavaScript even when lintro cannot read that parent.
+
+    Args:
+        tmp_path: Temporary project root.
+        parent: How the child's ``extends`` package is installed.
+    """
+    _write_config_package(tmp_path, parent, {})
+    _write(
+        tmp_path / "tsconfig.json",
+        {"compilerOptions": {"checkJs": True, "noEmit": True}, "include": ["**/*.js"]},
+    )
+    _write(tmp_path / "ok.js", _OK_SCRIPT)
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {"extends": "my-config/base", **_CHILD_OPT_OUT},
+    )
+    _write(tmp_path / "plain" / "bad.js", _CHILD_BAD_SCRIPT)
+
+    result = TscPlugin().check([str(tmp_path / "ok.js")], {})
+
+    assert_that(_issue_files(result)).does_not_contain("bad.js")
+    assert_that(result.success).is_true()
+
+
+@pytest.mark.parametrize("parent", _UNRESOLVED_PARENTS)
+def test_local_checkjs_false_skips_javascript_despite_unresolved_parent(
+    tmp_path: Path,
+    parent: str,
+) -> None:
+    """A tsconfig's own ``checkJs: false`` drops JavaScript before tsc runs.
+
+    Args:
+        tmp_path: Temporary project root.
+        parent: How the ``extends`` package is installed.
+    """
+    _write_config_package(tmp_path, parent, {})
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "extends": "my-config/base",
+            "compilerOptions": {"checkJs": False, "noEmit": True},
+        },
+    )
+    _write(tmp_path / "app.ts", "export const app: number = 1;\n")
+    _write(tmp_path / "script.js", _OK_SCRIPT)
+
+    result = TscPlugin().check([str(tmp_path / "script.js")], {})
+
+    assert_that(result.no_files).is_true()
+    assert_that(result.output or "").does_not_contain("TS18003")
+
+
+#: A base that limits the project to ``src``, as a shared config package might.
+_SRC_ONLY = {"include": ["${configDir}/src/**/*.ts"]}
+
+
+@pytest.mark.parametrize("parent", ["exports", "conditional-exports"])
+def test_package_parent_scope_excludes_files_outside_it(
+    tmp_path: Path,
+    parent: str,
+) -> None:
+    """An ``include`` inherited through package ``exports`` keeps its scope.
+
+    Native tsc checks only ``src``, so a broken file outside it must not be
+    reported.
+
+    Args:
+        tmp_path: Temporary project root.
+        parent: How the ``extends`` package exports its base.
+    """
+    _write_config_package(tmp_path, parent, _SRC_ONLY)
+    _write(
+        tmp_path / "tsconfig.json",
+        {"extends": "my-config/base", "compilerOptions": {"noEmit": True}},
+    )
+    _write(tmp_path / "src" / "ok.ts", "export const ok = 1;\n")
+    _write(tmp_path / "outside.ts", _BAD_TS)
+
+    result = TscPlugin().check([str(tmp_path)], {})
+
+    assert_that(_issue_files(result)).is_empty()
+    assert_that(result.success).is_true()
+
+
+@pytest.mark.parametrize("parent", ["exports", "conditional-exports"])
+def test_package_parent_scope_checks_its_own_files(
+    tmp_path: Path,
+    parent: str,
+) -> None:
+    """Targeting any file runs the inherited scope, as native tsc would.
+
+    Args:
+        tmp_path: Temporary project root.
+        parent: How the ``extends`` package exports its base.
+    """
+    _write_config_package(tmp_path, parent, _SRC_ONLY)
+    _write(
+        tmp_path / "tsconfig.json",
+        {"extends": "my-config/base", "compilerOptions": {"noEmit": True}},
+    )
+    _write(tmp_path / "ok.ts", "export const ok = 1;\n")
+    _write(tmp_path / "src" / "bad.ts", _BAD_TS)
+
+    result = TscPlugin().check([str(tmp_path / "ok.ts")], {})
+
+    assert_that(_issue_files(result)).contains("bad.ts")
+    assert_that(result.success).is_false()
+
+
+@pytest.mark.parametrize("parent", ["exports", "conditional-exports"])
+@pytest.mark.parametrize("option", ["incremental", "composite"])
+def test_package_parent_keeps_scope_and_cache(
+    tmp_path: Path,
+    option: str,
+    parent: str,
+) -> None:
+    """A package base keeps both its scope and the user's build-info cache.
+
+    The base limits the project to ``src`` and turns on build info. The run
+    keeps that scope through a temp tsconfig whose build info is private,
+    whether or not lintro can read the base.
+
+    Args:
+        tmp_path: Temporary project root.
+        option: Compiler option the base enables.
+        parent: How the ``extends`` package exports its base.
+    """
+    _write_config_package(
+        tmp_path,
+        parent,
+        {**_SRC_ONLY, "compilerOptions": {option: True}},
+    )
+    _write(
+        tmp_path / "tsconfig.json",
+        {
+            "extends": "my-config/base",
+            "compilerOptions": {"noEmit": True, "tsBuildInfoFile": "owned.tsbuildinfo"},
+        },
+    )
+    _write(tmp_path / "ok.ts", _BAD_TS)
+    _write(tmp_path / "src" / "bad.ts", _BAD_TS)
+    before = _build_owned_cache(tmp_path)
+
+    result = TscPlugin().check([str(tmp_path / "ok.ts")], {})
+
+    assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
+    assert_that((tmp_path / "owned.tsbuildinfo").read_bytes()).is_equal_to(before)
     assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()

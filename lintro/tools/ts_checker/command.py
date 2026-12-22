@@ -84,7 +84,7 @@ def _preferred_candidate_tsconfig(
 def _create_temp_tsconfig(
     plugin: TypeScriptCheckerPlugin,
     base_tsconfig: Path,
-    files: list[str],
+    files: list[str] | None,
     cwd: Path,
     *,
     exact_files: bool = False,
@@ -98,7 +98,8 @@ def _create_temp_tsconfig(
     Args:
         plugin: TypeScript-checker plugin instance.
         base_tsconfig: Path to the original tsconfig.json to extend.
-        files: List of file paths to include (relative to cwd).
+        files: List of file paths to include (relative to cwd), or
+            ``None`` to keep the base's own scope.
         cwd: Working directory for resolving paths.
         exact_files: Make *files* the exact root list, replacing any
             inherited ``include`` and ``files``.
