@@ -4,11 +4,10 @@
 makes sure the pull request learns when no review was produced.
 `actions/review/finalize` is the matching step for the caller's finalizer job.
 
-> The committed [runtime manifest](../runtime.json) pins lintro 0.188.2, which has no
-> `--result-file` or `--expect-head-sha`. The action refuses that runtime
-> (`unsupported_runtime`). The install step also checks that the pinned lintro offers
-> both flags, so the action works once the manifest pins the first release that ships
-> them.
+The action runs the lintro release pinned in the committed
+[runtime manifest](../runtime.json). Its install step checks that this release's
+`review` command offers `--result-file` and `--expect-head-sha`, and refuses a runtime
+without either flag (`unsupported_runtime`).
 
 ## Usage
 
