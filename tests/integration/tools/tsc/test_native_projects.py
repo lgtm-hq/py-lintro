@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from assertpy import assert_that
 
+from lintro.parsers.tsc.tsc_issue import TscIssue
 from lintro.tools.tsc.definition import TscPlugin
 from tests.integration._tools import require_tool
 
@@ -214,4 +215,154 @@ def test_read_only_project_keeps_writable_cache(
     assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
         ["owned.tsbuildinfo"],
     )
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+def test_use_project_files_runs_ancestor_project_of_javascript_input(
+    tmp_path: Path,
+) -> None:
+    """A JavaScript input below its tsconfig's directory runs that tsconfig.
+
+    The input sits in ``plain/sub``, so a downward walk from its directory
+    never sees ``plain/tsconfig.json``. The ancestor config governs it, as it
+    does for native tsc and ``project=plain/tsconfig.json``.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    _write(tmp_path / "package.json", {"name": "app", "private": True})
+    _write(tmp_path / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        tmp_path / "plain" / "tsconfig.json",
+        {
+            "compilerOptions": {"checkJs": True, "noEmit": True},
+            "include": ["sub/*.js", "*.ts"],
+        },
+    )
+    js_file = _write(tmp_path / "plain" / "sub" / "ok.js", "const ok = 1;\n")
+    _write(tmp_path / "plain" / "bad.ts", _BAD_TS)
+
+    result = TscPlugin().check([str(js_file)], {"use_project_files": True})
+
+    assert_that(result.no_files).is_false()
+    assert_that(_issue_files(result)).is_equal_to(["bad.ts"])
+    codes = [issue.code for issue in result.issues or [] if isinstance(issue, TscIssue)]
+    assert_that(codes).is_equal_to(["TS2322"])
+    assert_that(result.success).is_false()
+
+
+def _write_cached_native_project(root: Path, option: str) -> Path:
+    """Write ``plain/`` with a build-info cache tsc has already filled.
+
+    Args:
+        root: Temporary project root.
+        option: Compiler option that turns on build info.
+
+    Returns:
+        The cache file the tsconfig names.
+    """
+    _write(root / "package.json", {"name": "app", "private": True})
+    _write(root / "node_modules" / "dep" / "package.json", {"name": "dep"})
+    _write(
+        root / "plain" / "tsconfig.json",
+        {
+            "compilerOptions": {
+                "checkJs": True,
+                "noEmit": True,
+                option: True,
+                "tsBuildInfoFile": "cache/owned.tsbuildinfo",
+            },
+            "include": ["*.js"],
+        },
+    )
+    _write(root / "plain" / "ok.js", "const ok = 1;\n")
+    tsc = shutil.which("tsc")
+    assert tsc is not None
+    subprocess.run(  # nosec B603 - fixed argv, no shell
+        [tsc, "--project", "tsconfig.json"],
+        cwd=root / "plain",
+        check=True,
+        capture_output=True,
+    )
+    cache = root / "plain" / "cache" / "owned.tsbuildinfo"
+    # Make the cache stale so a run that writes it changes its bytes.
+    cache.write_text("{}", encoding="utf-8")
+    return cache
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root ignores directory write permission",
+)
+@pytest.mark.parametrize("option", ["incremental", "composite"])
+@pytest.mark.parametrize("native", ["use_project_files", "project"])
+def test_native_project_keeps_writable_cache(
+    tmp_path: Path,
+    option: str,
+    native: str,
+) -> None:
+    """A tsconfig run with its own selection never rewrites its cache.
+
+    Args:
+        tmp_path: Temporary project root.
+        option: Compiler option that turns on build info.
+        native: Option that runs the tsconfig with its own selection.
+    """
+    cache = _write_cached_native_project(tmp_path, option)
+    before = cache.read_bytes()
+    plain = tmp_path / "plain"
+    options: dict[str, object] = (
+        {"use_project_files": True}
+        if native == "use_project_files"
+        else {"project": str(plain / "tsconfig.json")}
+    )
+
+    with _read_only(plain):
+        result = TscPlugin().check([str(plain / "ok.js")], options)
+
+    assert_that(result.success).is_true()
+    assert_that(cache.read_bytes()).is_equal_to(before)
+    assert_that(sorted(p.name for p in tmp_path.rglob("*.tsbuildinfo"))).is_equal_to(
+        ["owned.tsbuildinfo"],
+    )
+    assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root ignores directory write permission",
+)
+@pytest.mark.parametrize("option", ["incremental", "composite"])
+def test_native_project_fails_without_private_build_info(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    option: str,
+) -> None:
+    """No private build-info directory fails the run instead of using the cache.
+
+    Args:
+        tmp_path: Temporary project root.
+        monkeypatch: Pytest fixture that makes temp directory creation fail.
+        option: Compiler option that turns on build info.
+    """
+    cache = _write_cached_native_project(tmp_path, option)
+    before = cache.read_bytes()
+    plain = tmp_path / "plain"
+
+    def _no_temp_dir(*_args: object, **_kwargs: object) -> str:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(
+        "lintro.tools.ts_checker.execution.tempfile.mkdtemp",
+        _no_temp_dir,
+    )
+    with _read_only(plain):
+        result = TscPlugin().check(
+            [str(plain / "ok.js")],
+            {"use_project_files": True},
+        )
+
+    assert_that(result.success).is_false()
+    assert_that(result.output or "").contains("private build-info file")
+    assert_that(cache.read_bytes()).is_equal_to(before)
     assert_that(sorted(p.name for p in tmp_path.rglob(".lintro-tsc-*"))).is_empty()

@@ -227,11 +227,13 @@ def _plan_route(
             return _Route(kind=_RouteKind.NATIVE, explicit_project=explicit_project)
         # No tsconfig governs the working directory, so the tsconfigs the
         # inputs live under select the files, each run as native tsc would.
+        # A tsconfig above an input's directory governs it too, so the walk
+        # down from the discovery root is joined by each input's nearest
+        # ancestor config.
+        discovered = discover_tsconfigs(discovery_root, plugin.exclude_patterns)
         return _Route(
             kind=_RouteKind.NATIVE,
-            tsconfigs=tuple(
-                discover_tsconfigs(discovery_root, plugin.exclude_patterns),
-            ),
+            tsconfigs=_with_ancestor_tsconfigs(plugin, cwd_path, paths, discovered),
         )
 
     # Discover tsconfigs for multi-project support. When the discovered
@@ -272,6 +274,55 @@ def _plan_route(
     return _Route(
         kind=_RouteKind.SINGLE,
         discovered_tsconfig=tsconfigs[0].path if tsconfigs else None,
+    )
+
+
+def _with_ancestor_tsconfigs(
+    plugin: TypeScriptCheckerPlugin,
+    cwd_path: Path,
+    paths: list[str],
+    discovered: list[TsconfigInfo],
+) -> tuple[TsconfigInfo, ...]:
+    """Add each input's nearest ancestor tsconfig to the discovered ones.
+
+    Discovery walks down from the inputs' common directory, so it misses a
+    tsconfig in a directory above an input, such as ``plain/tsconfig.json``
+    for ``plain/sub/ok.js``. The search stops at the working directory.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        cwd_path: Prepared execution working directory.
+        paths: Original input paths.
+        discovered: Configs found by walking down, deepest-first.
+
+    Returns:
+        The discovered configs plus the ancestor configs, deepest-first.
+    """
+    root = cwd_path.resolve()
+    by_path = {str(info.path.resolve()): info for info in discovered}
+    for raw_path in paths:
+        resolved = Path(raw_path).resolve()
+        directory = resolved if resolved.is_dir() else resolved.parent
+        while directory.is_relative_to(root):
+            candidate = next(
+                (
+                    directory / name
+                    for name in plugin._tsconfig_candidates
+                    if (directory / name).is_file()
+                ),
+                None,
+            )
+            if candidate is not None:
+                by_path.setdefault(
+                    str(candidate.resolve()),
+                    resolve_extends_chain(candidate),
+                )
+                break
+            if directory == root:
+                break
+            directory = directory.parent
+    return tuple(
+        sorted(by_path.values(), key=lambda info: len(info.path.parts), reverse=True),
     )
 
 
@@ -604,9 +655,15 @@ def _check_single_project(
             )
 
         if use_project_files or explicit_project:
-            config = _ProjectConfig(
-                explicit_project or (str(base_tsconfig) if base_tsconfig else None),
-            )
+            try:
+                config = _native_project(
+                    plugin,
+                    cwd_path,
+                    base_tsconfig=base_tsconfig,
+                    explicit_project=explicit_project,
+                )
+            except _ScopedProjectError as e:
+                return e.result(plugin)
             logger.debug(
                 "[{}] Using native tsconfig file selection: {}",
                 plugin._tool_label,
@@ -878,7 +935,7 @@ def _sub_project_config(
     if tsconfig_info is None:
         return _ProjectConfig(None)
     if native:
-        return _ProjectConfig(str(tsconfig_info.path))
+        return _as_is_project(plugin, tsconfig_info)
     scoped = has_explicit_scoping(tsconfig_info)
     resolved_options: dict[str, Any] | None = None
     if scoped:
@@ -933,11 +990,68 @@ class _ProjectConfig:
             _remove_private_build_info(plugin, self.build_info_file)
 
 
+def _native_project(
+    plugin: TypeScriptCheckerPlugin,
+    cwd_path: Path,
+    *,
+    base_tsconfig: Path | None,
+    explicit_project: str | None,
+) -> _ProjectConfig:
+    """Return the config that runs a tsconfig with its own file selection.
+
+    Args:
+        plugin: TypeScript-checker plugin instance.
+        cwd_path: Working directory.
+        base_tsconfig: The tsconfig the run is based on, if any.
+        explicit_project: Explicit ``--project`` path, if any.
+
+    Returns:
+        The project config to run. Its project path is ``explicit_project``
+        as given when there is one, so tsc resolves it as the user wrote it.
+        :class:`_ScopedProjectError` from :func:`_as_is_project` propagates
+        when no private build-info file can be made.
+    """
+    if base_tsconfig is None:
+        return _ProjectConfig(explicit_project)
+    if explicit_project and not _names_tsconfig(
+        cwd_path,
+        explicit_project,
+        base_tsconfig,
+    ):
+        # The base tsconfig is not the one tsc will run, so its build-info
+        # options say nothing about this run.
+        return _ProjectConfig(explicit_project)
+    config = _as_is_project(plugin, resolve_extends_chain(base_tsconfig))
+    if explicit_project:
+        return replace(config, project_path=explicit_project)
+    return config
+
+
+def _names_tsconfig(cwd_path: Path, project: str, tsconfig_path: Path) -> bool:
+    """Return whether a ``--project`` value names a given tsconfig.
+
+    Args:
+        cwd_path: Working directory a relative ``project`` resolves from.
+        project: ``--project`` value as given.
+        tsconfig_path: tsconfig to compare with.
+
+    Returns:
+        ``True`` when ``project`` is that file or the directory holding it
+        as ``tsconfig.json``.
+    """
+    project_path = Path(project)
+    if not project_path.is_absolute():
+        project_path = cwd_path / project_path
+    if project_path.is_dir():
+        project_path = project_path / "tsconfig.json"
+    return project_path.resolve() == tsconfig_path.resolve()
+
+
 def _as_is_project(
     plugin: TypeScriptCheckerPlugin,
     tsconfig_info: TsconfigInfo,
 ) -> _ProjectConfig:
-    """Return the config that runs a scoped tsconfig with its own selection.
+    """Return the config that runs a tsconfig with its own selection.
 
     The tsconfig itself runs, so its scope, ``${configDir}`` and
     ``typeRoots`` mean exactly what they mean to tsc. When it may write
@@ -947,7 +1061,7 @@ def _as_is_project(
 
     Args:
         plugin: TypeScript-checker plugin instance.
-        tsconfig_info: Effective scoped tsconfig.
+        tsconfig_info: Effective tsconfig.
 
     Returns:
         The project config to run.
@@ -1110,7 +1224,7 @@ def _narrow_scoped_project(
 
     Args:
         plugin: TypeScript-checker plugin instance.
-        tsconfig_info: Effective scoped tsconfig.
+        tsconfig_info: Effective tsconfig.
         dropped: Resolved paths of discovered files that gating removed.
         timeout: Timeout for the ``--showConfig`` call.
 

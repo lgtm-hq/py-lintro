@@ -21,6 +21,7 @@ from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.tools.ts_checker.execution import (
     _as_is_project,
     _narrow_scoped_project,
+    _native_project,
     _ScopedProjectError,
 )
 from lintro.tools.tsc.definition import TscPlugin
@@ -561,3 +562,61 @@ def test_as_is_project_fails_when_build_info_cannot_be_isolated(
 
     assert_that(raised.value.message).contains("build-info", "not checked")
     assert_that(raised.value.timed_out).is_false()
+
+
+@pytest.mark.parametrize(
+    "project",
+    [None, "other/tsconfig.json"],
+    ids=["no_tsconfig", "other_project"],
+)
+def test_native_project_without_base_build_info_runs_as_given(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+    project: str | None,
+) -> None:
+    """A native run whose base tsconfig is not the one tsc runs is left as given.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary working directory.
+        project: ``project`` option, or ``None`` for ``use_project_files``.
+    """
+    base = tmp_path / "tsconfig.json"
+    base.write_text('{"compilerOptions": {"incremental": true}}', encoding="utf-8")
+
+    config = _native_project(
+        tsc_plugin,
+        tmp_path,
+        base_tsconfig=None if project is None else base,
+        explicit_project=project,
+    )
+
+    assert_that(config.project_path).is_equal_to(project)
+    assert_that(config.build_info_file).is_none()
+
+
+def test_native_project_keeps_project_path_as_given(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A ``project`` directory keeps its spelling and gets private build info.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary working directory.
+    """
+    base = tmp_path / "app" / "tsconfig.json"
+    base.parent.mkdir()
+    base.write_text('{"compilerOptions": {"composite": true}}', encoding="utf-8")
+
+    config = _native_project(
+        tsc_plugin,
+        tmp_path,
+        base_tsconfig=base,
+        explicit_project="app",
+    )
+    try:
+        assert_that(config.project_path).is_equal_to("app")
+        assert_that(config.build_info_file).is_not_none()
+    finally:
+        config.cleanup(tsc_plugin)

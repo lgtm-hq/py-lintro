@@ -41,7 +41,8 @@ Lintro chooses the checker configuration before constructing the native command:
 1. An explicit `tsc:project`, or `tsc:use_project_files=True`, uses native project file
    selection. With `tsc:use_project_files=True` and no tsconfig in the working
    directory, each tsconfig that governs an input runs natively, as `tsc` would from its
-   directory.
+   directory. That includes the nearest tsconfig above an input, so `plain/sub/ok.js`
+   runs `plain/tsconfig.json`.
 2. An auto-discovered `tsconfig.json` with explicit `include`, `files` or `exclude`
    scoping also uses the native project configuration. This scoping can come through an
    `extends` chain. Supplying a smaller set of paths does not narrow that project. A
@@ -113,11 +114,12 @@ JavaScript file to tsc only when the tsconfig that governs it sets `checkJs: tru
   deletes with them, so no `.tsbuildinfo` is left behind and your own cache is not
   touched. This also covers `incremental` or `composite` inherited through any npm
   package `extends` target, since node resolution can pick a different file than the one
-  lintro reads, or through an `extends` target lintro cannot resolve. A scoped tsconfig
-  that may write build info still runs as-is, with `--incremental --tsBuildInfoFile`
-  pointing at a private file outside the project, so its scope, `${configDir}` and
-  `typeRoots` keep their meaning and a read-only project works. If no private file can
-  be made, that project is reported as failed rather than run against your cache.
+  lintro reads, or through an `extends` target lintro cannot resolve. A scoped tsconfig,
+  or one run by `tsc:project` or `tsc:use_project_files=True`, that may write build info
+  still runs as-is, with `--incremental --tsBuildInfoFile` pointing at a private file
+  outside the project, so its scope, `${configDir}` and `typeRoots` keep their meaning
+  and a read-only project works. If no private file can be made, that project is
+  reported as failed rather than run against your cache.
 - `allowJs` alone does not count: tsc would load the files but report no type errors.
 - A per-file `// @ts-check` pragma without `checkJs` in the tsconfig is not honoured.
 - When nothing is left to check, tsc is not run and no dependencies are installed.
