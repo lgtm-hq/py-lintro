@@ -8,11 +8,13 @@ The upward search stops at the project root, so a policy file in a far
 ancestor such as ``/tmp`` or ``/`` is never picked up.
 
 lintro also chooses the scan roots, under one rule: a Trivy scan input may
-not contain a symlink component. Inputs are taken relative to the real
-invocation directory and every component the input names is checked without
-following links, so the path the user typed is the path Trivy scans, and
-findings are reported under it. Several inputs are scanned one directory
-each, never widened to a common ancestor.
+not contain a symlink component. Relative inputs are taken from the real
+invocation directory (``os.getcwd()``; ``$PWD`` is never read) and absolute
+ones from ``/`` exactly as typed. Every component the input names is checked
+without following links, and its type and device/inode are recorded, so the
+path the user typed is the path Trivy scans, and findings are reported under
+it. Several inputs are scanned one directory each, never widened to a common
+ancestor.
 
 The planned roots are the only source of what lintro itself reads: each one
 fixes its ignore file by real path and device/inode, inside the project (or
@@ -111,86 +113,136 @@ def _system_links() -> dict[str, str]:
     return links
 
 
-def _rebase(path: str, old: str, new: str) -> str:
-    """Return ``path`` with a leading directory ``old`` replaced by ``new``.
+def _rebase_system(path: str, links: dict[str, str]) -> str:
+    """Return ``path`` with a leading root-owned system link replaced.
 
     Args:
-        path: Absolute path, as written.
-        old: Directory prefix to replace.
-        new: Its replacement.
+        path: Absolute path, as typed.
+        links: The root-owned system links and their real paths.
 
     Returns:
-        The rewritten path, or ``path`` when it does not start with ``old``.
+        The rewritten path, or ``path`` when it starts with no such link.
     """
-    if old == new:
-        return path
-    if path == old:
-        return new
-    prefix = old.rstrip(os.sep) + os.sep
-    return new + os.sep + path[len(prefix) :] if path.startswith(prefix) else path
-
-
-def _rebase_all(path: str, prefixes: dict[str, str]) -> str:
-    """Return ``path`` with each matching leading directory rewritten.
-
-    Args:
-        path: Absolute path, as written.
-        prefixes: Leading directories and their replacements.
-
-    Returns:
-        The rewritten path.
-    """
-    for old, new in prefixes.items():
-        path = _rebase(path, old, new)
+    for link, real in links.items():
+        if path == link:
+            return real
+        if path.startswith(link + os.sep):
+            return real + path[len(link) :]
     return path
 
 
-def _real_input(raw: str, *, base: str, prefixes: dict[str, str]) -> str:
-    """Return the path an input names, refusing any symlink component.
+#: Device and inode of a walked component.
+Identity = tuple[int, int]
 
-    The input is walked one component at a time from ``base`` (or from
-    ``/`` when absolute): ``.`` is skipped, ``..`` steps to the lexical
-    parent, and every other component is checked with ``lstat``. Since no
-    checked component is a link, the lexical parent is also the real one,
-    and the result is a real path. A ``..`` that cancels a link, as in
-    ``out/..``, still names that link and is refused.
+
+@dataclass(frozen=True)
+class _Walked:
+    """What the component walk of one input observed.
+
+    Attributes:
+        directory: Directory to scan: the input itself when it is a
+            directory, else the directory holding the regular file it names.
+        chain: Device and inode of ``directory`` and of every directory
+            above it, as ``lstat`` saw them during the walk.
+    """
+
+    directory: str
+    chain: dict[str, Identity]
+
+
+def _lstat_component(raw: str, path: str) -> os.stat_result:
+    """Return ``lstat`` of one input component, refusing a symlink.
+
+    Args:
+        raw: The input as given, for the message.
+        path: The component's path.
+
+    Returns:
+        Its ``lstat`` result.
+
+    Raises:
+        ScanScopeError: It is missing or a symlink.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise ScanScopeError(
+            f"Trivy input {raw} does not exist ({path}: {exc.strerror}); "
+            "nothing was scanned.",
+        ) from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ScanScopeError(
+            f"Trivy input {raw} goes through the symlink {path} "
+            f"(-> {os.path.realpath(path)}); nothing was scanned. "
+            "lintro scans only paths without symlinks: pass the real path "
+            "instead.",
+        )
+    return info
+
+
+def _walk_input(raw: str, *, base: str, system: dict[str, str]) -> _Walked:
+    """Walk an input one component at a time, refusing any symlink.
+
+    The walk starts at ``/`` and, for a relative input, first descends to
+    ``base``. An absolute input is walked exactly as typed; only a leading
+    root-owned system link is replaced. ``.`` is skipped, ``..`` returns to
+    the directory the walk came from, and every other component is checked
+    with ``lstat``. Since no component is a link, the lexical parent is the
+    real one. A ``..`` that cancels a link, as in ``out/..``, still names
+    that link and is refused.
+
+    Every component followed by more of the input must be a directory. The
+    last one must be a directory, which is scanned, or a regular file, whose
+    containing directory is scanned. That choice uses the type seen here;
+    nothing is looked up again by following links.
 
     Args:
         raw: The input as given.
         base: Real invocation directory.
-        prefixes: Leading directories rewritten before the walk: the
-            system links, and the invocation directory as written.
+        system: Root-owned system links and their real paths.
 
     Returns:
-        The real absolute path of the input.
+        The directory to scan and the identities seen on the way.
 
     Raises:
-        ScanScopeError: A component is a symlink, or does not exist.
+        ScanScopeError: A component is a symlink, missing, or of the wrong
+            type.
     """
-    written = _rebase_all(raw, prefixes) if os.path.isabs(raw) else raw
-    current = os.sep if os.path.isabs(written) else base
-    for part in written.split(os.sep):
+    stack: list[tuple[str, os.stat_result]] = [(os.sep, os.lstat(os.sep))]
+    if os.path.isabs(raw):
+        parts = _rebase_system(raw, system).split(os.sep)
+    else:
+        for part in base.split(os.sep):
+            if part:
+                path = os.path.join(stack[-1][0], part)
+                stack.append((path, _lstat_component(raw, path)))
+        parts = raw.split(os.sep)
+    for index, part in enumerate(parts):
         if part in ("", "."):
             continue
         if part == "..":
-            current = os.path.dirname(current)
+            if len(stack) > 1:
+                stack.pop()
             continue
-        current = os.path.join(current, part)
-        try:
-            info = os.lstat(current)
-        except OSError as exc:
+        path = os.path.join(stack[-1][0], part)
+        stack.append((path, _lstat_component(raw, path)))
+        if index < len(parts) - 1 and not stat.S_ISDIR(stack[-1][1].st_mode):
             raise ScanScopeError(
-                f"Trivy input {raw} does not exist ({current}: {exc.strerror}); "
-                "nothing was scanned.",
-            ) from exc
-        if stat.S_ISLNK(info.st_mode):
-            raise ScanScopeError(
-                f"Trivy input {raw} goes through the symlink {current} "
-                f"(-> {os.path.realpath(current)}); nothing was scanned. "
-                "lintro scans only paths without symlinks: pass the real path "
-                "instead.",
+                f"Trivy input {raw} goes through {path}, which is not a "
+                "directory; nothing was scanned.",
             )
-    return current
+    path, info = stack[-1]
+    if stat.S_ISREG(info.st_mode):
+        stack.pop()
+    elif not stat.S_ISDIR(info.st_mode):
+        raise ScanScopeError(
+            f"Trivy input {raw} names {path}, which is neither a directory "
+            "nor a regular file; nothing was scanned.",
+        )
+    return _Walked(
+        directory=stack[-1][0],
+        chain={p: (i.st_dev, i.st_ino) for p, i in stack},
+    )
 
 
 def _outermost(dirs: list[str]) -> list[str]:
@@ -214,17 +266,29 @@ def _outermost(dirs: list[str]) -> list[str]:
     return sorted(kept)
 
 
-def _identity(path: Path) -> tuple[int, int]:
-    """Return the device and inode of a directory.
+def _unchanged(path: str | Path, identity: Identity) -> str | None:
+    """Return why a walked directory no longer is the one that was walked.
+
+    It held no symlink when walked, so a path that now resolves elsewhere
+    was swapped. It is checked with ``lstat`` and never followed.
 
     Args:
-        path: Real directory.
+        path: Directory as walked.
+        identity: Device and inode seen during the walk.
 
     Returns:
-        ``(st_dev, st_ino)``.
+        The reason, or None when it is the same directory.
     """
-    info = os.stat(path)
-    return info.st_dev, info.st_ino
+    now = os.path.realpath(path)
+    if now != str(path):
+        return f"{path} now leads to {now} through a symlink"
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return f"{path} no longer exists"
+    if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != identity:
+        return f"{path} was replaced by another directory"
+    return None
 
 
 def _file_identity(path: str) -> tuple[int, int] | None:
@@ -411,27 +475,43 @@ class ScanRoot:
     Attributes:
         real: Real directory passed to ``trivy fs``; the input named it
             without any symlink, so findings are reported under it.
-        identity: Device and inode of ``real``.
+        identity: Device and inode of ``real``, as the input walk saw it.
         run_dir: Real directory Trivy runs in, where its policy lives.
-        run_dir_identity: Device and inode of ``run_dir``.
+        run_dir_identity: Device and inode of ``run_dir``, as the input walk
+            saw it (``real`` or a directory above it).
         config: The Trivy config file in ``run_dir``, if any.
         ignorefile: The ignore file Trivy reads in this run, fixed by real
             path and identity.
     """
 
     real: Path
-    identity: tuple[int, int]
+    identity: Identity
     run_dir: Path
-    run_dir_identity: tuple[int, int]
+    run_dir_identity: Identity
     config: Path | None
     ignorefile: PolicyFile
 
 
-def scan_root_changed(root: ScanRoot) -> str | None:
-    """Return why a planned scan root no longer is what was checked.
+def _require_unchanged(path: str | Path, identity: Identity) -> None:
+    """Refuse the run when a walked directory changed during planning.
 
-    The real paths held no symlink when they were planned, so a path that
-    now resolves elsewhere, or names another directory, was swapped.
+    Args:
+        path: Directory as walked.
+        identity: Device and inode seen during the walk.
+
+    Raises:
+        ScanScopeError: It is no longer the directory that was walked.
+    """
+    changed = _unchanged(path, identity)
+    if changed is not None:
+        raise ScanScopeError(
+            f"Trivy input {path} changed while it was checked ({changed}); "
+            "nothing was scanned.",
+        )
+
+
+def scan_root_changed(root: ScanRoot) -> str | None:
+    """Return why a planned scan root no longer is what was walked.
 
     Args:
         root: The planned root.
@@ -439,58 +519,32 @@ def scan_root_changed(root: ScanRoot) -> str | None:
     Returns:
         The reason, or None when both directories are unchanged.
     """
-    for path, identity in (
-        (root.real, root.identity),
-        (root.run_dir, root.run_dir_identity),
-    ):
-        now = os.path.realpath(path)
-        if now != str(path):
-            return f"{path} now leads to {now} through a symlink"
-        try:
-            if not os.path.isdir(path) or _identity(path) != identity:
-                return f"{path} was replaced by another directory"
-        except OSError:
-            return f"{path} no longer exists"
-    return None
-
-
-def _invocation_dirs(cwd: str | None) -> tuple[str, str]:
-    """Return the invocation directory as written and as its real path.
-
-    Args:
-        cwd: Invocation directory, or None for the current one.
-
-    Returns:
-        ``(written, real)``. Without ``cwd`` the written form is ``$PWD``
-        when it names the current directory, so ``"$PWD/src"`` works in a
-        checkout reached through a symlink.
-    """
-    if cwd is not None:
-        return os.path.normpath(os.path.abspath(cwd)), os.path.realpath(cwd)
-    real = os.path.realpath(os.getcwd())
-    logical = os.environ.get("PWD", "")
-    if os.path.isabs(logical) and os.path.realpath(logical) == real:
-        return os.path.normpath(logical), real
-    return real, real
+    return _unchanged(root.real, root.identity) or _unchanged(
+        root.run_dir,
+        root.run_dir_identity,
+    )
 
 
 def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoot]:
     """Return the directories ``trivy fs`` scans for the given inputs.
 
-    The invocation directory is resolved once to its real path (so a
-    checkout reached through a symlink, or macOS's ``/var`` ->
-    ``/private/var``, still works), and relative inputs start there. An
-    absolute input that starts with the invocation directory as written, or
-    with a root-owned ``/tmp``, ``/var`` or ``/etc`` link, has that prefix
-    replaced by its real path. After that, no component of any input may be
-    a symlink, inside the project or outside it: such an input, or a missing
-    one, refuses the whole run before Trivy starts. The typed path is
-    therefore the scanned path. A real directory named outside the project
-    is scanned as given.
+    The invocation directory is ``os.getcwd()`` resolved once to its real
+    path; ``$PWD`` is never read. Relative inputs start there, so a checkout
+    reached through a symlink works for every relative input. An absolute
+    input is walked from ``/`` exactly as typed: only a leading root-owned
+    ``/tmp``, ``/var`` or ``/etc`` link is replaced by its real path. An
+    absolute input spelled through any other symlink, including a symlinked
+    spelling of the checkout itself, is refused; pass the real path. No
+    component of any input may be a symlink, inside the project or outside
+    it: such an input, or a missing one, refuses the whole run before Trivy
+    starts. The typed path is therefore the scanned path. A real directory
+    named outside the project is scanned as given.
 
-    A file input is scanned through its directory. Inputs are never widened
-    to a common ancestor: each distinct directory is scanned on its own, and
-    one that lies inside another is dropped.
+    A regular file input is scanned through its directory. Inputs are never
+    widened to a common ancestor: each distinct directory is scanned on its
+    own, and one that lies inside another is dropped. Each selected
+    directory, and the directory Trivy runs in, must still have the identity
+    the walk recorded before its policy is planned.
 
     Args:
         paths: Input file or directory paths (non-empty).
@@ -500,35 +554,44 @@ def plan_scan_roots(paths: list[str], *, cwd: str | None = None) -> list[ScanRoo
         The planned roots, outermost only, sorted by path.
 
     Raises:
-        ScanScopeError: An input is missing or has a symlink component.
+        ScanScopeError: An input is missing, has a symlink component, is
+            neither a directory nor a regular file, or changed while it was
+            planned.
     """
-    written_cwd, base = _invocation_dirs(cwd)
+    base = os.path.realpath(cwd if cwd is not None else os.getcwd())
     system = _system_links()
-    prefixes = {**system, _rebase_all(written_cwd, system): base}
     root = _project_root(Path(base))
     project = str(root) if root is not None else base
 
+    chain: dict[str, Identity] = {}
     dirs: list[str] = []
     for raw in paths:
-        real = _real_input(raw, base=base, prefixes=prefixes)
-        dirs.append(real if os.path.isdir(real) else os.path.dirname(real))
+        walked = _walk_input(raw, base=base, system=system)
+        for path, identity in walked.chain.items():
+            if chain.setdefault(path, identity) != identity:
+                raise ScanScopeError(
+                    f"Trivy input {raw}: {path} changed while the inputs were "
+                    "checked; nothing was scanned.",
+                )
+        dirs.append(walked.directory)
 
     planned: list[ScanRoot] = []
     for directory in _outermost(dirs):
-        real_path = Path(directory)
-        run_dir = find_run_dir(real_path)
-        config = find_config(run_dir)
-        try:
-            identity = _identity(real_path)
-            run_dir_identity = _identity(run_dir)
-        except OSError as exc:
+        identity = chain[directory]
+        _require_unchanged(directory, identity)
+        run_dir = find_run_dir(Path(directory))
+        run_dir_identity = chain.get(str(run_dir))
+        if run_dir_identity is None:
             raise ScanScopeError(
-                f"Trivy input {directory} vanished while it was checked ({exc}); "
+                f"Trivy input {directory} changed while it was checked "
+                f"({run_dir} is not a directory the input walk saw); "
                 "nothing was scanned.",
-            ) from exc
+            )
+        _require_unchanged(run_dir, run_dir_identity)
+        config = find_config(run_dir)
         planned.append(
             ScanRoot(
-                real=real_path,
+                real=Path(directory),
                 identity=identity,
                 run_dir=run_dir,
                 run_dir_identity=run_dir_identity,

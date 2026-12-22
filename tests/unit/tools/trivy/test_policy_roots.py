@@ -480,3 +480,50 @@ def test_plan_has_no_alias_bookkeeping(project: Path) -> None:
 
     assert_that(root.real).is_equal_to(project / "b")
     assert_that(hasattr(root, "shown")).is_false()
+
+
+def test_explicit_outside_directory_paths_by_format(
+    trivy_plugin: TrivyPlugin,
+    project: Path,
+    real_report: str,
+) -> None:
+    """``../outside`` shows relative on screen and absolute in files.
+
+    As with Ruff, the console formats (table, GitHub annotations, the
+    formatted JSON) show ``../outside/requirements.txt``. SARIF artifact
+    URIs, the report files and the issue itself (raw JSON results) keep the
+    absolute path. Both spellings name the same file; the shared formatters
+    are unchanged.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        project: Project root (cwd).
+        real_report: Captured report with a finding in requirements.txt.
+    """
+    outside = project.parent / "outside"
+    outside.mkdir()
+    (outside / "requirements.txt").write_text("django==2.2.0\n")
+    absolute = str(outside / "requirements.txt")
+
+    result, _ = _check(trivy_plugin, ["../outside"], [_proc(stdout=real_report)])
+    assert_that(result.issues).is_not_empty()
+
+    for fmt in OutputFormat:
+        if fmt is OutputFormat.SARIF:
+            continue
+        text = format_issues(result.issues, fmt, tool_name="trivy")
+        assert_that(text).described_as(str(fmt)).contains(
+            "../outside/requirements.txt",
+        )
+    absolute_forms: dict[str, str] = {
+        "issue": result.issues[0].file,
+        "sarif": json.dumps(
+            to_sarif(standard_issues_from_results([result]), tool_name="lintro"),
+        ),
+        "csv report": render_csv_report([result]),
+        "markdown report": render_markdown_report([result], Action.CHECK),
+        "report files": _repo_relative_path(result.issues[0].file),
+    }
+    for name, text in absolute_forms.items():
+        assert_that(text).described_as(name).contains(absolute)
+        assert_that(text).described_as(name).does_not_contain("../outside")

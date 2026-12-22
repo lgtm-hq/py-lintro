@@ -280,6 +280,16 @@ class TrivyPlugin(BaseToolPlugin):
                 name=self.definition.name,
                 output="No paths to check.",
             )
+        # Inputs are checked first, so a refused run starts no Trivy process,
+        # not even the version probe.
+        try:
+            roots = plan_scan_roots(paths)
+        except ScanScopeError as exc:
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=str(exc),
+                parse_failures=None,
+            )
         version_result = verify_tool_version(self.definition)
         if version_result is not None:
             return version_result
@@ -290,14 +300,6 @@ class TrivyPlugin(BaseToolPlugin):
             options=merged,
             default_timeout=self.definition.default_timeout,
         )
-        try:
-            roots = plan_scan_roots(paths)
-        except ScanScopeError as exc:
-            return incomplete_run_result(
-                name=self.definition.name,
-                reason=str(exc),
-                parse_failures=None,
-            )
         anchors = resolve_exclude_anchors(paths)
         policies: _PolicyCache = {}
         scans = [

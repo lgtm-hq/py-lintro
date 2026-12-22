@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,10 +11,13 @@ import pytest
 from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
+from lintro.tools.trivy import definition as trivy_definition
+from lintro.tools.trivy import workspace
 from lintro.tools.trivy.definition import TrivyPlugin
 from lintro.tools.trivy.workspace import (
     ScanScopeError,
     find_run_dir,
+    plan_scan_roots,
     resolve_scan_roots,
 )
 
@@ -63,36 +67,42 @@ def aliased(tmp_path: Path) -> tuple[Path, Path, Path]:
     return project, root / "alias", external
 
 
+@pytest.mark.parametrize("logical_dir", ["alias", "project", "unset"])
 def test_absolute_path_through_an_aliased_checkout_is_refused(
     aliased: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
+    logical_dir: str,
 ) -> None:
-    """``cd alias; lintro chk "$PWD/out"`` refuses rather than scan external.
+    """``cd alias; lintro chk "$PWD/out"`` refuses at ``alias``, whatever PWD.
 
-    Real chdir, and no ``cwd`` passed to the helper, as in the CLI. With
-    ``$PWD`` naming the alias, the alias prefix is the invocation directory
-    and ``out`` is the refused link; without it, ``alias`` itself is.
+    Real chdir, and no ``cwd`` passed to the helper, as in the CLI. An
+    absolute input is walked from ``/`` as typed, so ``alias`` itself is
+    the refused link; ``$PWD`` is never read.
 
     Args:
         aliased: Project, alias and external directory.
-        monkeypatch: Changes the working directory.
+        monkeypatch: Changes the working directory and ``$PWD``.
+        logical_dir: What ``$PWD`` holds.
     """
     project, alias, _ = aliased
     monkeypatch.chdir(alias)
+    if logical_dir == "unset":
+        monkeypatch.delenv("PWD", raising=False)
+    else:
+        monkeypatch.setenv("PWD", str(alias if logical_dir == "alias" else project))
 
-    monkeypatch.setenv("PWD", str(alias))
-    with pytest.raises(ScanScopeError, match=f"symlink {project / 'out'} "):
-        resolve_scan_roots([str(alias / "out")])
-    monkeypatch.delenv("PWD")
     with pytest.raises(ScanScopeError, match=f"symlink {alias} "):
         resolve_scan_roots([str(alias / "out")])
 
 
-def test_pwd_spelling_of_a_symlinked_checkout_is_scanned(
+def test_symlinked_checkout_works_for_relative_inputs_only(
     aliased: tuple[Path, Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``"$PWD/src"`` in a checkout reached through a symlink scans ``src``.
+    """In a checkout reached through ``alias``, ``src`` is scanned.
+
+    ``alias/src`` typed as an absolute path is refused with the message
+    asking for the real path, even when ``$PWD`` is ``alias``.
 
     Args:
         aliased: Project, alias and external directory.
@@ -102,9 +112,46 @@ def test_pwd_spelling_of_a_symlinked_checkout_is_scanned(
     monkeypatch.chdir(alias)
     monkeypatch.setenv("PWD", str(alias))
 
-    assert_that(resolve_scan_roots([str(alias / "src"), "src"])).is_equal_to(
+    assert_that(resolve_scan_roots(["src", "./src/."])).is_equal_to(
         [project / "src"],
     )
+    with pytest.raises(ScanScopeError, match="pass the real path instead"):
+        resolve_scan_roots([str(alias / "src")])
+
+
+@pytest.mark.parametrize(
+    "logical_dir",
+    ["{b}/pivot/..", "{b}/pivot", "{b}", "/", "relative/dir", "{b}/missing"],
+)
+def test_crafted_or_stale_pwd_has_no_effect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    logical_dir: str,
+) -> None:
+    """Astra's Round 7 P1: ``PWD=$B/pivot/..`` never redirects ``$B/clean``.
+
+    From ``B/project``, with ``B/pivot -> B/project/src`` and both
+    ``B/clean`` and ``B/project/clean`` present, the absolute input
+    ``B/clean`` is scanned whatever ``$PWD`` holds, and relative ``clean``
+    is always ``B/project/clean``.
+
+    Args:
+        tmp_path: Temporary directory (``B``).
+        monkeypatch: Changes the working directory and ``$PWD``.
+        logical_dir: The crafted ``$PWD``, with ``{b}`` for ``B``.
+    """
+    b = tmp_path.resolve()
+    project = b / "project"
+    (project / ".git").mkdir(parents=True)
+    (project / "src").mkdir()
+    (project / "clean").mkdir()
+    (b / "clean").mkdir()
+    (b / "pivot").symlink_to(project / "src", target_is_directory=True)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PWD", logical_dir.format(b=b))
+
+    assert_that(resolve_scan_roots([str(b / "clean")])).is_equal_to([b / "clean"])
+    assert_that(resolve_scan_roots(["clean"])).is_equal_to([project / "clean"])
 
 
 def test_adding_src_never_widens_to_the_common_parent(
@@ -149,17 +196,19 @@ def test_project_reached_through_a_symlink_is_the_same_project(
 ) -> None:
     """A cwd written through a symlink (like macOS ``/var``) keeps its project.
 
+    Relative and real absolute inputs work; the symlinked absolute spelling
+    of the same directory is refused.
+
     Args:
         aliased: Project, alias and external directory.
     """
     project, alias, _ = aliased
 
-    roots = resolve_scan_roots(
-        ["src", str(alias / "src"), str(project / "src")],
-        cwd=str(alias),
-    )
+    roots = resolve_scan_roots(["src", str(project / "src")], cwd=str(alias))
 
     assert_that(roots).is_equal_to([project / "src"])
+    with pytest.raises(ScanScopeError, match=f"symlink {alias} "):
+        resolve_scan_roots([str(alias / "src")], cwd=str(alias))
 
 
 def test_relative_and_absolute_inputs_are_scanned_separately(
@@ -526,3 +575,150 @@ def test_static_scan_roots_delegates(layout: tuple[Path, Path]) -> None:
     assert_that(TrivyPlugin._resolve_scan_roots([str(project / "src")])).is_equal_to(
         [project / "src"],
     )
+
+
+# --- Round 8: types come from the walk; a change during planning refuses ---
+
+
+def _replace_after_walk(
+    action: Callable[[], None],
+) -> Callable[..., object]:
+    """Return a ``_walk_input`` that runs ``action`` once the walk is done.
+
+    Args:
+        action: What happens to the tree right after the walk.
+
+    Returns:
+        The wrapped walk.
+    """
+    real_walk = workspace._walk_input
+
+    def _walk(*args: object, **kwargs: object) -> object:
+        walked = real_walk(*args, **kwargs)  # type: ignore[arg-type]
+        action()
+        return walked
+
+    return _walk
+
+
+@pytest.mark.parametrize("change", ["file-link", "rename", "new-directory"])
+def test_input_changed_after_the_walk_is_never_widened(
+    trivy_plugin: TrivyPlugin,
+    layout: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Astra's Round 7 P1: ``src`` replaced after the walk scans nothing.
+
+    ``src`` is renamed away right after its walk and, in turn, replaced by a
+    symlink to an outside file, left missing, or replaced by a new
+    directory. The run is incomplete, Trivy never starts, no ignore file is
+    read, and the project (``src``'s parent) is never scanned.
+
+    Args:
+        trivy_plugin: Plugin under test.
+        layout: Project and outside directory.
+        monkeypatch: Changes the working directory.
+        change: What replaces ``src``.
+    """
+    project, outside = layout
+    (project / ".trivyignore").write_text("CVE-2019-14234\n")
+    (outside / "settings.ini").write_text("x\n")
+    src = project / "src"
+    monkeypatch.chdir(project)
+
+    def _swap() -> None:
+        src.rename(project / "src-moved")
+        if change == "file-link":
+            src.symlink_to(outside / "settings.ini")
+        elif change == "new-directory":
+            src.mkdir()
+
+    with (
+        patch.object(workspace, "_walk_input", side_effect=_replace_after_walk(_swap)),
+        patch.object(trivy_plugin, "_run_subprocess_result") as mocked,
+        patch.object(trivy_definition, "read_policy_text") as read,
+    ):
+        result = trivy_plugin.check(["src"], {})
+
+    mocked.assert_not_called()
+    read.assert_not_called()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.output).contains(f"{src} changed while it was checked")
+
+
+def test_final_regular_file_scans_its_directory(
+    layout: tuple[Path, Path],
+) -> None:
+    """A regular file input scans the directory the walk found it in.
+
+    Args:
+        layout: Project and outside directory.
+    """
+    project, _ = layout
+    (project / "src" / "a.py").write_text("x = 1\n")
+
+    (root,) = plan_scan_roots(["src/a.py"], cwd=str(project))
+
+    assert_that(root.real).is_equal_to(project / "src")
+    assert_that(root.identity).is_equal_to(
+        (os.lstat(project / "src").st_dev, os.lstat(project / "src").st_ino),
+    )
+
+
+@pytest.mark.parametrize("given", ["src/a.py/", "src/a.py/.", "src/a.py/../src"])
+def test_file_used_as_a_directory_is_refused(
+    layout: tuple[Path, Path],
+    given: str,
+) -> None:
+    """A regular file followed by more of the input is refused.
+
+    Args:
+        layout: Project and outside directory.
+        given: Input naming ``a.py`` as a directory.
+    """
+    project, _ = layout
+    (project / "src" / "a.py").write_text("x = 1\n")
+
+    with pytest.raises(ScanScopeError, match="which is not a directory"):
+        resolve_scan_roots([given], cwd=str(project))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_special_file_is_refused(layout: tuple[Path, Path]) -> None:
+    """A named pipe is neither a directory nor a regular file: refused.
+
+    Args:
+        layout: Project and outside directory.
+    """
+    project, _ = layout
+    os.mkfifo(project / "src" / "pipe")
+
+    with pytest.raises(ScanScopeError, match="neither a directory nor a regular"):
+        resolve_scan_roots(["src/pipe"], cwd=str(project))
+
+
+def test_refused_run_starts_no_trivy_process(
+    layout: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Astra's Round 7 P3: a refused input starts not even ``trivy --version``.
+
+    Args:
+        layout: Project and outside directory.
+        monkeypatch: Changes the working directory.
+    """
+    project, outside = layout
+    (project / "out").symlink_to(outside, target_is_directory=True)
+    monkeypatch.chdir(project)
+    plugin = TrivyPlugin()
+
+    with (
+        patch.object(trivy_definition, "verify_tool_version") as version,
+        patch.object(plugin, "_run_subprocess_result") as mocked,
+    ):
+        result = plugin.check(["src", "out/.."], {})
+
+    version.assert_not_called()
+    mocked.assert_not_called()
+    assert_that(result.execution_failed).is_true()

@@ -42,9 +42,22 @@ analysis compares Lintro's wrapper with the native CLI.
   passed with `--config`
 - ⚠️ Scans each requested directory separately, never their common parent; refuses the
   whole run when an input has a symlink component (inside or outside the project, even
-  one a later `..` cancels) or does not exist. Pass the real path instead. Only the
-  invocation directory as typed and root-owned `/tmp`, `/var` and `/etc` links are
-  resolved first
+  one a later `..` cancels), does not exist, or is neither a directory nor a regular
+  file. Pass the real path instead. The refusal comes before Trivy starts at all, even
+  before `trivy --version`
+- ⚠️ Relative inputs start at the real current directory, so a checkout reached through
+  a symlink works for them. `$PWD` is never read: an absolute input is walked from `/`
+  exactly as typed, so an absolute path spelled through a symlinked checkout (for
+  example `"$PWD/src"` there) is refused; use `src` or the real path. Only root-owned
+  `/tmp`, `/var` and `/etc` links (macOS) are resolved in an absolute input
+- ⚠️ A file input scans its directory. If an input, or the directory Trivy would run in,
+  changes between the check and the scan (renamed, replaced, or swapped for a link), the
+  run is incomplete and that directory is not scanned; lintro never falls back to the
+  parent directory
+- ⚠️ A directory named outside the current directory (such as `../outside`) is reported
+  as `../outside/...` on screen (table formats, formatted JSON, GitHub annotations), as
+  Ruff does. SARIF artifact URIs, the raw JSON results and the report files keep the
+  absolute path. Both name the same file
 - ⚠️ Bypasses lintro's file discovery; `.lintro-ignore` and `--exclude` filter the
   reported targets afterwards. Use `scan.skip-dirs` to keep Trivy out of a directory
 - ⚠️ Default timeout 300 seconds (a first run downloads the database)
