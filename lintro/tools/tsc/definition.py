@@ -1,8 +1,9 @@
 """Tsc (TypeScript Compiler) tool definition.
 
 Tsc is the TypeScript compiler which performs static type checking on
-TypeScript files. It helps catch type-related bugs before runtime by
-analyzing type annotations and inferences.
+TypeScript files and, when a project's tsconfig enables ``checkJs``, on
+JSDoc-typed JavaScript as well. It helps catch type-related bugs before
+runtime by analyzing type annotations and inferences.
 
 File Targeting Behavior:
     By default, lintro respects your file selection even when tsconfig.json exists.
@@ -10,6 +11,18 @@ File Targeting Behavior:
     config but overrides the `include` pattern to target only the specified files.
 
     To use native tsconfig.json file selection instead, set `use_project_files=True`.
+
+JavaScript:
+    JavaScript files (``*.js``, ``*.mjs``, ``*.cjs``, ``*.jsx``) are discovered
+    so JSDoc-typed projects activate the plugin. Each JavaScript file is handed
+    to tsc only when the tsconfig governing it (after ``extends``) sets
+    ``checkJs: true``. The decision is made per tsconfig, so in a monorepo one
+    package's ``checkJs`` never turns on JavaScript checking for a sibling.
+    ``allowJs`` alone does not count, and a per-file ``// @ts-check`` pragma
+    without ``checkJs`` in the tsconfig is not honoured. When no file is left
+    to check, tsc is not run. A tsconfig whose ``extends`` target cannot be
+    resolved yet keeps its JavaScript, so an npm-provided parent can be
+    installed and decide.
 
 Example:
     # Check only specific files (default behavior)
@@ -21,8 +34,9 @@ Example:
 Most of the orchestration (command construction, tsconfig discovery, single- and
 multi-project execution, output shaping) lives in the shared
 :class:`lintro.tools.ts_checker.base.TypeScriptCheckerPlugin` base.
-This module supplies the tsc-specific deltas: the binary command, TypeScript file
-extensions, tsc output parsing, framework detection, and error-message copy.
+This module supplies the tsc-specific deltas: the binary command, TypeScript and
+JavaScript file extensions, per-tsconfig ``checkJs`` gating, tsc output parsing,
+framework detection, and error-message copy.
 """
 
 from __future__ import annotations
@@ -47,10 +61,14 @@ from lintro.parsers.tsc.tsc_parser import (
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.ts_checker.base import TypeScriptCheckerPlugin
+from lintro.utils.tsconfig_info import TsconfigInfo
 
 # Constants for Tsc configuration
 TSC_DEFAULT_TIMEOUT: int = 60
-TSC_FILE_PATTERNS: list[str] = ["*.ts", "*.tsx", "*.mts", "*.cts"]
+# One table per language drives both discovery globs and suffix checks.
+_TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts")
+_JS_EXTENSIONS: tuple[str, ...] = (".js", ".mjs", ".cjs", ".jsx")
+TSC_FILE_PATTERNS: list[str] = [f"*{ext}" for ext in (*_TS_EXTENSIONS, *_JS_EXTENSIONS)]
 
 # Framework config files that indicate tsc should defer to framework-specific checker
 # Note: vite.config.ts is NOT included for Vue because it's used by many
@@ -71,18 +89,35 @@ FRAMEWORK_CONFIGS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+def _drop_javascript(files: list[str]) -> list[str]:
+    """Return the files that are not JavaScript.
+
+    Args:
+        files: File paths.
+
+    Returns:
+        *files* without JavaScript extensions, in input order.
+    """
+    return [f for f in files if not f.lower().endswith(_JS_EXTENSIONS)]
+
+
 @register_tool
 @dataclass
 class TscPlugin(TypeScriptCheckerPlugin):
     """TypeScript Compiler (tsc) type checking plugin.
 
     This plugin integrates the TypeScript compiler with Lintro for static
-    type checking of TypeScript files.
+    type checking of TypeScript files, and of JSDoc-typed JavaScript governed
+    by a tsconfig that enables ``checkJs``.
     """
 
     _tool_label: ClassVar[str] = "tsc"
-    _file_kind: ClassVar[str] = "TypeScript"
-    _no_files_message: ClassVar[str] = "No TypeScript files to check."
+    _file_kind: ClassVar[str] = "TypeScript/JavaScript"
+    _no_files_message: ClassVar[str] = "No TypeScript or JavaScript files to check."
+    _no_checkable_files_message: ClassVar[str] = (
+        "No TypeScript files to check, and no JavaScript file is governed by "
+        "a tsconfig that enables checkJs."
+    )
     _temp_config_prefix: ClassVar[str] = ".lintro-tsc-"
     _fix_error_message: ClassVar[str] = (
         "Tsc cannot automatically fix issues. Type errors require manual code changes."
@@ -98,7 +133,10 @@ class TscPlugin(TypeScriptCheckerPlugin):
         """
         return ToolDefinition(
             name="tsc",
-            description="TypeScript compiler for static type checking",
+            description=(
+                "TypeScript compiler for static type checking "
+                "(including JSDoc JavaScript when checkJs is enabled)"
+            ),
             can_fix=False,
             tool_type=ToolType.LINTER | ToolType.TYPE_CHECKER,
             file_patterns=TSC_FILE_PATTERNS,
@@ -133,6 +171,39 @@ class TscPlugin(TypeScriptCheckerPlugin):
                 ),
             },
         )
+
+    def _checkable_files(
+        self,
+        files: list[str],
+        tsconfig: TsconfigInfo | None,
+    ) -> list[str]:
+        """Drop JavaScript unless the governing tsconfig enables ``checkJs``.
+
+        Called once per tsconfig partition, so the decision never leaks from
+        one package to a sibling. ``allowJs`` alone does not keep JavaScript:
+        tsc would load it but report no type errors. A tsconfig whose
+        ``extends`` chain is not fully resolved keeps its JavaScript (fail
+        closed), because the missing parent may enable ``checkJs`` once its
+        npm package is installed, unless a config applied after every
+        unresolved parent, such as the tsconfig itself, sets ``checkJs``.
+
+        Args:
+            files: Absolute paths of discovered files governed by *tsconfig*.
+            tsconfig: Effective governing tsconfig, or ``None`` when no
+                tsconfig governs these files.
+
+        Returns:
+            TypeScript files, plus JavaScript files when ``checkJs`` applies.
+        """
+        if tsconfig is None:
+            return _drop_javascript(files)
+        check_js = tsconfig.compiler_options.get("checkJs")
+        unknown = tsconfig.unresolved_extends and not (
+            "checkJs" in tsconfig.settled_options and isinstance(check_js, bool)
+        )
+        if check_js is True or unknown:
+            return files
+        return _drop_javascript(files)
 
     def _get_tsc_command(self, cwd: Path | None = None) -> list[str]:
         """Get the command to run tsc.

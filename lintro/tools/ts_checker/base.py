@@ -34,6 +34,7 @@ from lintro.tools.core.option_validators import (
 )
 from lintro.tools.ts_checker import command as ts_cmd
 from lintro.tools.ts_checker import execution as ts_exec
+from lintro.utils.tsconfig_info import TsconfigInfo
 
 __all__ = [
     "TypeScriptCheckerPlugin",
@@ -66,6 +67,9 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
     _file_kind: ClassVar[str] = "TypeScript"
     #: Message emitted when no matching files are discovered.
     _no_files_message: ClassVar[str] = "No TypeScript files to check."
+    #: Message emitted when :meth:`_checkable_files` drops every discovered
+    #: file (for ``tsc``: JavaScript with no ``checkJs`` tsconfig governing it).
+    _no_checkable_files_message: ClassVar[str] = "No TypeScript files to check."
     #: Prefix used for temporary tsconfig files created for file targeting.
     _temp_config_prefix: ClassVar[str] = ".lintro-ts-"
     #: Message raised by :meth:`fix` (type checkers cannot auto-fix).
@@ -144,6 +148,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
         base_tsconfig: Path,
         files: list[str],
         cwd: Path,
+        *,
+        exact_files: bool = False,
     ) -> Path:
         """Create a temporary tsconfig.json that extends the base config.
 
@@ -154,6 +160,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             base_tsconfig: Path to the original tsconfig.json to extend.
             files: List of file paths to include (relative to cwd).
             cwd: Working directory for resolving paths.
+            exact_files: Make *files* the exact root list, replacing any
+                inherited ``include`` and ``files``.
 
         Returns:
             Path to the temporary tsconfig.json file.
@@ -163,6 +171,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             base_tsconfig=base_tsconfig,
             files=files,
             cwd=cwd,
+            exact_files=exact_files,
         )
 
     def _build_command(
@@ -171,6 +180,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
         project_path: str | Path | None = None,
         options: dict[str, object] | None = None,
         cwd: Path | None = None,
+        build_info_file: Path | None = None,
     ) -> list[str]:
         """Build the checker invocation command.
 
@@ -180,6 +190,8 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             options: Options dict to use for flags. Defaults to self.options.
             cwd: Directory the checker will run in, used to resolve a
                 project-local install (#1727).
+            build_info_file: Private path the checker writes build info to,
+                in place of any ``tsBuildInfoFile`` the tsconfig names.
 
         Returns:
             A list of command arguments ready to be executed.
@@ -190,6 +202,7 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             project_path=project_path,
             options=options,
             cwd=cwd,
+            build_info_file=build_info_file,
         )
 
     def doc_url(self, code: str) -> str | None:
@@ -481,3 +494,25 @@ class TypeScriptCheckerPlugin(BaseToolPlugin):
             Directory to scan for tsconfigs.
         """
         return cwd_path
+
+    def _checkable_files(
+        self,
+        files: list[str],
+        tsconfig: TsconfigInfo | None,
+    ) -> list[str]:
+        """Return the files the checker should receive for one tsconfig.
+
+        Called once per tsconfig partition before dependencies are installed
+        and before the checker runs. The default keeps every file. ``tsc``
+        overrides this to drop JavaScript unless the governing tsconfig
+        enables ``checkJs``.
+
+        Args:
+            files: Absolute paths of discovered files governed by *tsconfig*.
+            tsconfig: Effective (``extends``-resolved) governing tsconfig, or
+                ``None`` when no tsconfig governs these files.
+
+        Returns:
+            The subset of *files* to hand the checker, in input order.
+        """
+        return files

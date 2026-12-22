@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -11,7 +12,6 @@ from lintro.enums.tool_type import ToolType
 from lintro.tools.core.node_fallback import npx_runner_options
 from lintro.tools.tsc.definition import (
     TSC_DEFAULT_TIMEOUT,
-    TSC_FILE_PATTERNS,
     TscPlugin,
 )
 
@@ -59,14 +59,22 @@ def test_definition_tool_type(tsc_plugin: TscPlugin) -> None:
 
 
 def test_definition_file_patterns(tsc_plugin: TscPlugin) -> None:
-    """Plugin handles TypeScript files.
+    """Plugin handles TypeScript and JavaScript files.
 
     Args:
         tsc_plugin: The TscPlugin instance to test.
     """
     patterns = tsc_plugin.definition.file_patterns
-    assert_that(patterns).is_equal_to(TSC_FILE_PATTERNS)
-    assert_that(patterns).contains("*.ts", "*.tsx", "*.mts", "*.cts")
+    assert_that(patterns).contains(
+        "*.ts",
+        "*.tsx",
+        "*.mts",
+        "*.cts",
+        "*.js",
+        "*.mjs",
+        "*.cjs",
+        "*.jsx",
+    )
 
 
 def test_definition_native_configs(tsc_plugin: TscPlugin) -> None:
@@ -327,6 +335,42 @@ def test_build_command_with_project(tsc_plugin: TscPlugin) -> None:
 
     assert_that(cmd).contains("--project")
     assert_that(cmd).contains("tsconfig.build.json")
+
+
+def test_build_command_with_private_build_info(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """A private build-info path is passed without ``--incremental``.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory holding the build-info path.
+    """
+    build_info = tmp_path / "lintro.tsbuildinfo"
+    with patch.object(tsc_plugin, "_get_tsc_command", return_value=["tsc"]):
+        cmd = tsc_plugin._build_command(
+            files=[],
+            project_path="tsconfig.json",
+            build_info_file=build_info,
+        )
+
+    index = cmd.index("--tsBuildInfoFile")
+    assert_that(cmd).does_not_contain("--incremental")
+    assert_that(cmd[index + 1]).is_equal_to(str(build_info))
+
+
+def test_build_command_without_private_build_info(tsc_plugin: TscPlugin) -> None:
+    """No build-info flags are added unless a private path is given.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+    """
+    with patch.object(tsc_plugin, "_get_tsc_command", return_value=["tsc"]):
+        cmd = tsc_plugin._build_command(files=[], project_path="tsconfig.json")
+
+    assert_that(cmd).does_not_contain("--incremental")
+    assert_that(cmd).does_not_contain("--tsBuildInfoFile")
 
 
 def test_build_command_with_strict(tsc_plugin: TscPlugin) -> None:

@@ -189,7 +189,13 @@ def _project_paths_from_check(
     """
     calls: list[list[str]] = []
 
-    def _record(*, cmd: list[str], timeout: int, cwd: str) -> tuple[bool, str]:
+    def _record(
+        *,
+        cmd: list[str],
+        timeout: int,
+        cwd: str,
+        env: dict[str, str] | None = None,
+    ) -> tuple[bool, str]:
         calls.append(cmd)
         return (True, "")
 

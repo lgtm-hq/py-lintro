@@ -3986,7 +3986,9 @@ coverage/
 #### TypeScript Compiler (tsc) Configuration
 
 The TypeScript Compiler provides static type checking for TypeScript projects. Lintro
-wraps `tsc --noEmit` to check types without generating output files.
+wraps `tsc --noEmit` to check types without generating output files. JSDoc-typed
+JavaScript is checked too when the tsconfig governing it sets `checkJs: true`; see the
+[tsc analysis](tool-analysis/tsc-analysis.md).
 
 **Installation:**
 

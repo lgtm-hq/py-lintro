@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,7 +76,8 @@ def _preferred_candidate_tsconfig(
             break
         candidate_path = discovery_root / candidate
         if candidate_path.exists():
-            return candidate_path.resolve()
+            # Keep a symlinked config as the link, as tsc resolves it.
+            return Path(os.path.abspath(candidate_path))
     return None
 
 
@@ -84,6 +86,8 @@ def _create_temp_tsconfig(
     base_tsconfig: Path,
     files: list[str],
     cwd: Path,
+    *,
+    exact_files: bool = False,
 ) -> Path:
     """Create a temporary tsconfig.json that extends the base config.
 
@@ -95,6 +99,8 @@ def _create_temp_tsconfig(
         base_tsconfig: Path to the original tsconfig.json to extend.
         files: List of file paths to include (relative to cwd).
         cwd: Working directory for resolving paths.
+        exact_files: Make *files* the exact root list, replacing any
+            inherited ``include`` and ``files``.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -105,6 +111,7 @@ def _create_temp_tsconfig(
         cwd,
         prefix=plugin._temp_config_prefix,
         tool_label=plugin._tool_label,
+        exact_files=exact_files,
     )
 
 
@@ -114,6 +121,7 @@ def _build_command(
     project_path: str | Path | None = None,
     options: dict[str, object] | None = None,
     cwd: Path | None = None,
+    build_info_file: Path | None = None,
 ) -> list[str]:
     """Build the checker invocation command.
 
@@ -124,6 +132,9 @@ def _build_command(
         options: Options dict to use for flags. Defaults to plugin.options.
         cwd: Directory the checker will run in, used to resolve a
             project-local install (#1727).
+        build_info_file: Private path the checker writes build info to. It
+            overrides any ``tsBuildInfoFile`` the tsconfig names and leaves
+            ``incremental`` and ``composite`` as the tsconfig sets them.
 
     Returns:
         A list of command arguments ready to be executed.
@@ -139,6 +150,14 @@ def _build_command(
     # Project flag (uses tsconfig.json - temp, explicit, or auto-discovered)
     if project_path:
         cmd.extend(["--project", option_path_value(str(project_path))])
+
+    if build_info_file is not None:
+        # No ``--incremental``: it would override ``incremental: false`` and
+        # hide TS6379 on a composite project. tsc ignores the path when the
+        # tsconfig turns no build info on.
+        cmd.extend(
+            ["--tsBuildInfoFile", option_path_value(str(build_info_file))],
+        )
 
     # Strict mode override (--strict is off by default)
     if options.get("strict") is True:

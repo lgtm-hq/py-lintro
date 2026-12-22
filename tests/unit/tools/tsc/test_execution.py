@@ -145,7 +145,9 @@ def test_check_with_no_typescript_files(
         result = tsc_plugin.check([str(non_ts_file)], {})
 
     assert_that(result.success).is_true()
-    assert_that(result.output).is_not_none().contains("No .ts/.tsx/.mts/.cts files")
+    assert_that(result.output).is_not_none().contains(
+        "No .ts/.tsx/.mts/.cts/.js/.mjs/.cjs/.jsx files",
+    )
 
 
 def test_check_parses_multiple_issues(
@@ -467,3 +469,127 @@ def test_fix_raises_not_implemented(tsc_plugin: TscPlugin) -> None:
     """
     with pytest.raises(NotImplementedError, match="cannot automatically fix"):
         tsc_plugin.fix(paths=["src"], options={})
+
+
+# =============================================================================
+# _resolve_base_tsconfig: a project option naming a directory
+# =============================================================================
+
+
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+def test_resolve_base_tsconfig_maps_project_directory_to_its_tsconfig(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+    absolute: bool,
+) -> None:
+    """A ``project`` directory resolves to the ``tsconfig.json`` inside it.
+
+    tsc accepts a directory for ``--project``; callers that parse the base
+    tsconfig need the file, not the directory.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+        absolute: Whether the project option is an absolute path.
+    """
+    from lintro.tools.ts_checker.execution import _resolve_base_tsconfig
+
+    tsconfig = tmp_path / "typed" / "tsconfig.json"
+    tsconfig.parent.mkdir()
+    tsconfig.write_text("{}", encoding="utf-8")
+    project = str(tsconfig.parent) if absolute else "typed"
+
+    resolved = _resolve_base_tsconfig(
+        tsc_plugin,
+        tmp_path,
+        discovered_tsconfig=None,
+        explicit_project=project,
+    )
+
+    assert_that(resolved).is_not_none()
+    assert_that(str(resolved)).is_equal_to(str(tsconfig.resolve()))
+
+
+def test_ancestor_lookup_keeps_a_link_beside_its_discovered_target(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """An ancestor link to a discovered tsconfig is added as its own project.
+
+    ``tsconfig.json`` links to ``pkg/tsconfig.json``. Both resolve to the
+    same file, but tsc reads the link from the root, so ``ok.js`` needs the
+    root project even though ``pkg/tsconfig.json`` was already discovered.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    from lintro.tools.ts_checker.execution import _with_ancestor_tsconfigs
+    from lintro.utils.tsconfig import resolve_extends_chain
+
+    root = tmp_path.resolve()
+    target = root / "pkg" / "tsconfig.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    (root / "tsconfig.json").symlink_to(Path("pkg") / "tsconfig.json")
+    (root / "ok.js").write_text("const ok = 1;\n", encoding="utf-8")
+
+    result = _with_ancestor_tsconfigs(
+        tsc_plugin,
+        root,
+        [str(root / "ok.js")],
+        [resolve_extends_chain(target)],
+    )
+
+    assert_that([info.project_dir for info in result]).is_equal_to(
+        [root / "pkg", root],
+    )
+
+
+def test_multi_project_rebases_paths_inside_a_symlinked_workspace(
+    tsc_plugin: TscPlugin,
+    tmp_path: Path,
+) -> None:
+    """Issues stay inside a workspace that is reached through a symlink.
+
+    ``ws_link`` links to ``real_ws``, which holds the ``pkg`` and ``other``
+    projects. tsc runs in the resolved ``real_ws/pkg`` and prints ``bad.js``
+    relative to it. The invocation directory keeps the link, so rebasing
+    against it unresolved named ``../real_ws/pkg/bad.js``.
+
+    Args:
+        tsc_plugin: The TscPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    real = tmp_path.resolve() / "real_ws"
+    for name in ("pkg", "other"):
+        (real / name).mkdir(parents=True)
+        (real / name / "tsconfig.json").write_text(
+            json.dumps({"compilerOptions": {"checkJs": True}}),
+            encoding="utf-8",
+        )
+    (real / "pkg" / "bad.js").write_text("const x = 1;\n", encoding="utf-8")
+    (real / "other" / "ok.js").write_text("const y = 1;\n", encoding="utf-8")
+    link = tmp_path / "ws_link"
+    link.symlink_to(real, target_is_directory=True)
+
+    def mock_run(
+        cmd: list[str],
+        timeout: float = 60,
+        cwd: str | None = None,
+        **kwargs: object,
+    ) -> tuple[bool, str]:
+        if cwd is not None and Path(cwd).name == "pkg":
+            return (False, "bad.js(1,7): error TS2322: Type mismatch.")
+        return (True, "")
+
+    with patch(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        return_value=None,
+    ):
+        with patch.object(tsc_plugin, "_run_subprocess", side_effect=mock_run):
+            result = tsc_plugin.check([str(link)], {})
+
+    assert_that(
+        [Path(issue.file).as_posix() for issue in result.issues or []],
+    ).is_equal_to(["pkg/bad.js"])

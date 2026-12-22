@@ -242,3 +242,26 @@ def test_extract_tsconfig_fields_array_extends() -> None:
     content = {"extends": ["./base1.json", "./base2.json"]}
     result = extract_tsconfig_fields(content, Path("/fake"))
     assert_that(result["extends"]).is_equal_to(["./base1.json", "./base2.json"])
+
+
+def test_extract_tsconfig_fields_keeps_a_linked_reference(tmp_path: Path) -> None:
+    """A reference to a symlinked config keeps the link's path.
+
+    tsc reads a referenced config from the directory of the path as
+    written, so the link must not be resolved to its target.
+
+    Args:
+        tmp_path: Temporary project root.
+    """
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "common.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "pkg").mkdir()
+    link = tmp_path / "pkg" / "tsconfig.build.json"
+    link.symlink_to(Path("..") / "cfg" / "common.json")
+
+    result = extract_tsconfig_fields(
+        {"references": [{"path": "./pkg/../pkg/tsconfig.build.json"}]},
+        tmp_path,
+    )
+
+    assert_that(result["references"]).is_equal_to([str(link)])

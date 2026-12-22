@@ -33,12 +33,19 @@ from lintro.utils.tsconfig_info import TsconfigInfo
 __all__ = [
     "TsconfigInfo",
     "create_temp_tsconfig",
+    "remove_temp_tsconfig",
     "discover_tsconfigs",
     "has_explicit_scoping",
     "parse_tsconfig",
     "partition_files",
+    "project_precedence",
     "resolve_extends_chain",
+    "tsconfig_key",
 ]
+
+#: Identity of a tsconfig as tsc runs it: ``(resolved file, resolved
+#: directory of the path it was reached by)``. See :func:`tsconfig_key`.
+TsconfigKey = tuple[str, str]
 
 # Config file names that are NOT used for type-checking by default.
 # These are only included when explicitly referenced via ``references``.
@@ -49,6 +56,53 @@ _NON_CHECKING_CONFIGS: frozenset[str] = frozenset(
         "tsconfig.emit.json",
     },
 )
+
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+
+
+def tsconfig_key(path: Path) -> TsconfigKey:
+    """Return the identity of a tsconfig reached by *path*.
+
+    tsc resolves a tsconfig's relative paths from the directory of the path
+    it is given, so a link and the file it points at are separate projects
+    when they sit in different directories: ``tsconfig.json ->
+    pkg/tsconfig.json`` selects files from the root, ``pkg/tsconfig.json``
+    from ``pkg``. Keying by the resolved file alone merged them. Two paths
+    are the same project only when both the file and the directory they are
+    read from resolve to the same place, which also makes the key set
+    finite, so walks through symlinked directory cycles terminate.
+
+    Args:
+        path: The tsconfig as reached, symlinks kept.
+
+    Returns:
+        ``(resolved file, resolved directory of the path as reached)``.
+    """
+    logical = Path(os.path.abspath(path))
+    return (str(logical.resolve()), str(logical.parent.resolve()))
+
+
+def project_precedence(info: TsconfigInfo) -> tuple[int, str]:
+    """Return the sort key that orders tsconfigs deepest-first.
+
+    Depth is that of the resolved project directory, the one whose files a
+    config selects. Discovery, partitioning and the ancestor lookup all
+    compare resolved directories, so depth must be measured the same way:
+    through ``lib -> packages/lib``, ``lib/tsconfig.json`` governs
+    ``packages/lib`` and must sort ahead of ``packages/tsconfig.json``.
+    The written directory breaks ties so the order does not depend on
+    discovery order.
+
+    Args:
+        info: A discovered tsconfig.
+
+    Returns:
+        ``(negated resolved directory depth, written directory)``.
+    """
+    return (-len(info.project_dir.resolve().parts), str(info.project_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -64,18 +118,27 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
 
     Returns:
         Populated :class:`TsconfigInfo` (without ``extends`` resolution).
+        Its ``project_dir`` is the directory of *path* as given: tsc
+        resolves a symlinked tsconfig's relative paths from the link, not
+        from the file it points to.
     """
     abs_path = path.resolve()
-    project_dir = abs_path.parent
+    source_path = Path(os.path.abspath(path))
+    project_dir = source_path.parent
 
     try:
-        content = load_jsonc(abs_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        # tsc accepts a UTF-8 byte order mark; ``utf-8-sig`` drops it.
+        content = load_jsonc(abs_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.debug("[tsconfig] Failed to parse {}: {}", abs_path, exc)
-        return TsconfigInfo(path=abs_path, project_dir=project_dir)
+        content = None
 
     if not isinstance(content, dict):
-        return TsconfigInfo(path=abs_path, project_dir=project_dir)
+        return TsconfigInfo(
+            path=abs_path,
+            project_dir=project_dir,
+            source_path=source_path,
+        )
 
     fields = extract_tsconfig_fields(content, project_dir)
 
@@ -87,8 +150,27 @@ def parse_tsconfig(path: Path) -> TsconfigInfo:
         files_list=fields["files"],
         references=[Path(r) for r in fields["references"]],
         is_composite=fields["composite"],
+        compiler_options=_compiler_options_from_raw(content),
+        source_path=source_path,
         raw_config=content,
     )
+
+
+def _compiler_options_from_raw(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Copy ``compilerOptions`` from a parsed tsconfig dict.
+
+    Args:
+        raw: Parsed tsconfig content, or ``None``.
+
+    Returns:
+        A shallow copy of ``compilerOptions``, or ``{}`` when absent.
+    """
+    if not raw:
+        return {}
+    opts = raw.get("compilerOptions")
+    if isinstance(opts, dict):
+        return dict(opts)
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -104,10 +186,17 @@ def resolve_extends_chain(
     """Recursively resolve the ``extends`` chain for a tsconfig.
 
     Walks up the ``extends`` hierarchy to compute the effective
-    ``include``, ``exclude``, and ``files`` fields.  The child's values
-    override the parent's (matching TypeScript semantics).
+    ``include``, ``exclude``, ``files``, and ``compilerOptions`` fields.
+    The child's values override the parent's (matching TypeScript
+    semantics). ``compilerOptions`` is merged per-key; later entries in a
+    TS 5.0+ array ``extends`` list override earlier ones.
 
-    Circular references are detected and short-circuited.
+    Relative ``extends`` targets resolve from the directory of the path a
+    config was reached by, with symlinks kept, as tsc resolves them. Cycles
+    are detected on resolved paths and short-circuited. Unresolvable
+    ``extends`` targets set :attr:`TsconfigInfo.unresolved_extends`, and
+    :attr:`TsconfigInfo.settled_options` then names the options a later
+    config sets, which no unresolved target can override.
 
     Args:
         path: Path to the tsconfig.json file.
@@ -122,7 +211,10 @@ def resolve_extends_chain(
     abs_path = str(path.resolve())
     if abs_path in _seen:
         logger.warning("[tsconfig] Circular extends detected: {}", abs_path)
-        return TsconfigInfo(path=Path(abs_path), project_dir=Path(abs_path).parent)
+        return TsconfigInfo(
+            path=Path(abs_path),
+            project_dir=Path(os.path.abspath(path)).parent,
+        )
 
     _seen.add(abs_path)
 
@@ -132,12 +224,7 @@ def resolve_extends_chain(
     if extends_val is None:
         return info
 
-    # Collect parent configs (TS 5.0+ supports array extends)
-    extends_list: list[str] = []
-    if isinstance(extends_val, str):
-        extends_list = [extends_val]
-    elif isinstance(extends_val, list):
-        extends_list = [v for v in extends_val if isinstance(v, str)]
+    extends_list = _extends_targets(extends_val)
 
     # Resolve parents and merge (later parents override earlier ones,
     # child overrides everything).  None means "not set"; [] means
@@ -145,13 +232,28 @@ def resolve_extends_chain(
     merged_include: list[str] | None = None
     merged_exclude: list[str] | None = None
     merged_files: list[str] | None = None
+    merged_compiler: dict[str, Any] = {}
+    unresolved_extends = False
+    # Options set after the last unresolved target; tsc applies a target
+    # before every later ``extends`` entry and before the child itself.
+    settled: set[str] = set()
 
     for ext in extends_list:
-        parent_path = _resolve_extends_path(ext, info.project_dir)
+        parent_path = _resolve_extends_path(
+            extends=ext,
+            base_dir=info.project_dir,
+        )
         if parent_path is None:
+            unresolved_extends = True
+            settled = set()
             continue
         # Pass a copy so sibling extends branches don't share visited state
         parent_info = resolve_extends_chain(parent_path, _seen=set(_seen))
+        if parent_info.unresolved_extends:
+            unresolved_extends = True
+            settled = set(parent_info.settled_options)
+        else:
+            settled.update(parent_info.compiler_options)
         # Parent values become the base (None means parent didn't set it)
         if parent_info.include_patterns is not None:
             merged_include = parent_info.include_patterns
@@ -159,6 +261,7 @@ def resolve_extends_chain(
             merged_exclude = parent_info.exclude_patterns
         if parent_info.files_list is not None:
             merged_files = parent_info.files_list
+        merged_compiler.update(parent_info.compiler_options)
 
     # Child overrides parent if it explicitly set the field ([] clears parent)
     if info.include_patterns is not None:
@@ -167,6 +270,8 @@ def resolve_extends_chain(
         merged_exclude = info.exclude_patterns
     if info.files_list is not None:
         merged_files = info.files_list
+    merged_compiler.update(info.compiler_options)
+    settled.update(info.compiler_options)
 
     return TsconfigInfo(
         path=info.path,
@@ -176,28 +281,53 @@ def resolve_extends_chain(
         files_list=merged_files,
         references=info.references,
         is_composite=info.is_composite,
+        compiler_options=merged_compiler,
+        unresolved_extends=unresolved_extends,
+        settled_options=frozenset(settled) if unresolved_extends else frozenset(),
+        source_path=info.source_path,
         raw_config=info.raw_config,
     )
+
+
+def _extends_targets(extends_val: object) -> list[str]:
+    """Return the ``extends`` targets of a tsconfig in application order.
+
+    Args:
+        extends_val: The raw ``extends`` value: a string, or a TS 5.0+ list.
+
+    Returns:
+        The string targets; anything else is ignored.
+    """
+    if isinstance(extends_val, str):
+        return [extends_val]
+    if isinstance(extends_val, list):
+        return [v for v in extends_val if isinstance(v, str)]
+    return []
 
 
 def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     """Resolve an ``extends`` value to an absolute path.
 
+    A relative or absolute target is normalised but not resolved through
+    symlinks, as tsc does, so a symlinked parent's own relative ``extends``
+    resolves from the link's directory. A package target follows node
+    resolution, which resolves symlinks.
+
     Args:
         extends: The extends value (relative path or package name).
-        base_dir: Directory of the config file containing the extends.
+        base_dir: Directory of the config file containing the extends, as
+            reached (symlinks kept).
 
     Returns:
-        Resolved path or ``None`` if unresolvable.
+        Absolute path of the target, or ``None`` if unresolvable.
     """
     # Relative paths
     if extends.startswith((".", "/")):
-        candidate = (base_dir / extends).resolve()
-        # TypeScript appends .json if missing
-        if candidate.exists():
+        candidate = Path(os.path.normpath(base_dir / extends))
+        if candidate.is_file():
             return candidate
-        with_json = candidate.with_suffix(".json")
-        if with_json.exists():
+        with_json = _with_json_extension(candidate)
+        if with_json is not None and with_json.is_file():
             return with_json
         return None
 
@@ -207,8 +337,19 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
     # behaviour: read package.json's ``tsconfig`` field if present, else
     # fall back to ``<package>/tsconfig.json``.  Always return a file
     # path — never a directory — so callers can read it directly.
+    package_name = _package_name(extends)
     ancestor = base_dir
     while True:
+        package_dir = ancestor / "node_modules" / package_name
+        package_json = _read_package_json(package_dir)
+        if package_json is not None and "exports" in package_json:
+            # tsc follows the package's ``exports`` map, which can point the
+            # specifier at a different file than the one at the same path.
+            return _resolve_export(
+                package_dir,
+                subpath="." + extends[len(package_name) :],
+                exports=package_json["exports"],
+            )
         node_modules = ancestor / "node_modules" / extends
         if node_modules.is_file():
             return node_modules.resolve()
@@ -216,8 +357,8 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
             resolved = _resolve_package_tsconfig(node_modules)
             if resolved is not None:
                 return resolved
-        with_json = node_modules.with_suffix(".json")
-        if with_json.is_file():
+        with_json = _with_json_extension(node_modules)
+        if with_json is not None and with_json.is_file():
             return with_json.resolve()
         parent = ancestor.parent
         if parent == ancestor:
@@ -225,6 +366,100 @@ def _resolve_extends_path(extends: str, base_dir: Path) -> Path | None:
         ancestor = parent
 
     return None
+
+
+def _package_name(specifier: str) -> str:
+    """Return the npm package name of a bare ``extends`` specifier.
+
+    Args:
+        specifier: A package specifier such as ``my-config/base`` or
+            ``@scope/config/tsconfig.json``.
+
+    Returns:
+        The package name: the first path segment, or the first two for a
+        scoped package.
+    """
+    parts = specifier.split("/")
+    count = 2 if specifier.startswith("@") else 1
+    return "/".join(parts[:count])
+
+
+def _read_package_json(package_dir: Path) -> dict[str, Any] | None:
+    """Read an installed package's ``package.json``.
+
+    Args:
+        package_dir: Directory of an installed node package.
+
+    Returns:
+        The parsed object, or ``None`` when it is missing, unreadable, or
+        not a JSON object.
+    """
+    try:
+        data = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _resolve_export(package_dir: Path, *, subpath: str, exports: object) -> Path | None:
+    """Resolve an ``extends`` subpath through a package's ``exports`` map.
+
+    Only a target every resolver agrees on is followed: a string, or a
+    conditions object whose first condition is ``default``. Other conditions
+    depend on the resolver's condition set, so lintro leaves them to tsc.
+
+    Args:
+        package_dir: Directory of the installed package.
+        subpath: The exported subpath, such as ``./base`` or ``.``.
+        exports: The package's ``exports`` value.
+
+    Returns:
+        The exported file, or ``None`` when the map does not export
+        *subpath* to one deterministic file inside the package.
+    """
+    if isinstance(exports, str):
+        mapping: dict[Any, Any] = {".": exports}
+    elif isinstance(exports, dict) and exports:
+        subpaths = {str(key).startswith(".") for key in exports}
+        if subpaths == {True}:
+            mapping = exports
+        elif subpaths == {False}:
+            # A conditions object exports the package root.
+            mapping = {".": exports}
+        else:
+            # Mixing subpaths and conditions is an invalid map.
+            return None
+    else:
+        return None
+    target = mapping.get(subpath)
+    if isinstance(target, dict) and next(iter(target), None) == "default":
+        target = target["default"]
+    if not isinstance(target, str) or not target.startswith("./") or "*" in target:
+        return None
+    root = package_dir.resolve()
+    resolved = (root / target).resolve()
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def _with_json_extension(path: Path) -> Path | None:
+    """Append ``.json`` to a whole ``extends`` target, as TypeScript does.
+
+    ``Path.with_suffix`` would replace a dotted basename's last part, so
+    ``tsconfig.base`` became ``tsconfig.json`` instead of
+    ``tsconfig.base.json``.
+
+    Args:
+        path: The ``extends`` target as written, made absolute.
+
+    Returns:
+        *path* with ``.json`` appended, or ``None`` when it already ends in
+        ``.json``.
+    """
+    if path.name.endswith(".json"):
+        return None
+    return path.with_name(f"{path.name}.json")
 
 
 def _resolve_package_tsconfig(package_dir: Path) -> Path | None:
@@ -251,8 +486,8 @@ def _resolve_package_tsconfig(package_dir: Path) -> Path | None:
                 candidate = (package_dir / tsconfig_field).resolve()
                 if candidate.is_file():
                     return candidate
-                with_json = candidate.with_suffix(".json")
-                if with_json.is_file():
+                with_json = _with_json_extension(candidate)
+                if with_json is not None and with_json.is_file():
                     return with_json
     fallback = package_dir / "tsconfig.json"
     if fallback.is_file():
@@ -295,15 +530,17 @@ def discover_tsconfigs(
     root = root.resolve()
     exclude_patterns = exclude_patterns or []
 
+    # Configs are keyed by :func:`tsconfig_key`, so a symlinked tsconfig
+    # and the file it points at stay separate projects.
     # Phase 1: Follow references from root tsconfig
-    ref_configs: dict[str, TsconfigInfo] = {}
-    ref_seen: set[str] = set()
+    ref_configs: dict[TsconfigKey, TsconfigInfo] = {}
+    ref_seen: set[TsconfigKey] = set()
     root_tsconfig = root / "tsconfig.json"
     if root_tsconfig.exists():
         _collect_references(root_tsconfig, ref_configs, _seen=ref_seen)
 
     # Phase 2: Walk the directory tree
-    walked_configs: dict[str, TsconfigInfo] = {}
+    walked_configs: dict[TsconfigKey, TsconfigInfo] = {}
     _walk_for_tsconfigs(
         root,
         walked_configs,
@@ -314,49 +551,51 @@ def discover_tsconfigs(
     # Phase 2b: Collect references from each walked tsconfig too.  Without
     # this, a non-checking config (e.g. ``tsconfig.build.json``) referenced
     # only by a sub-project would be filtered out in Phase 4 because it was
-    # never recorded as ref-discovered.
-    for walked_path in list(walked_configs):
-        _collect_references(Path(walked_path), ref_configs, _seen=ref_seen)
+    # never recorded as ref-discovered.  Each walk starts from the path the
+    # config was found at, so a symlinked config keeps its link directory.
+    for walked_info in list(walked_configs.values()):
+        _collect_references(walked_info.config_path, ref_configs, _seen=ref_seen)
 
     # Phase 3: Merge — references take precedence
-    all_configs: dict[str, TsconfigInfo] = {}
+    all_configs: dict[TsconfigKey, TsconfigInfo] = {}
     all_configs.update(walked_configs)
     all_configs.update(ref_configs)  # overwrite with ref versions
 
     # Phase 4: Filter non-checking configs (unless found via references)
     result: list[TsconfigInfo] = []
     for key, info in all_configs.items():
-        filename = info.path.name
+        filename = info.config_path.name
         if filename in _NON_CHECKING_CONFIGS and key not in ref_configs:
             continue
         result.append(info)
 
-    # Phase 5: Sort deepest-first (more path parts = deeper)
-    result.sort(key=lambda info: len(info.path.parts), reverse=True)
+    # Phase 5: Sort deepest-first by the resolved directory the config
+    # governs, not where a symlinked config file points.
+    result.sort(key=project_precedence)
 
     return result
 
 
 def _collect_references(
     tsconfig_path: Path,
-    result: dict[str, TsconfigInfo],
+    result: dict[TsconfigKey, TsconfigInfo],
     *,
-    _seen: set[str],
+    _seen: set[TsconfigKey],
 ) -> None:
     """Recursively collect tsconfigs from ``references`` arrays.
 
     Args:
-        tsconfig_path: Path to a tsconfig.json file.
-        result: Accumulator dict keyed by resolved path string.
-        _seen: Cycle detection set.
+        tsconfig_path: Path to a tsconfig.json file, as reached.
+        result: Accumulator dict keyed by :func:`tsconfig_key`.
+        _seen: Cycle detection set of :func:`tsconfig_key` values.
     """
-    abs_path = str(tsconfig_path.resolve())
-    if abs_path in _seen:
+    key = tsconfig_key(tsconfig_path)
+    if key in _seen:
         return
-    _seen.add(abs_path)
+    _seen.add(key)
 
     info = resolve_extends_chain(tsconfig_path)
-    result[abs_path] = info
+    result[key] = info
 
     for ref_path in info.references:
         _collect_references(ref_path, result, _seen=_seen)
@@ -364,7 +603,7 @@ def _collect_references(
 
 def _walk_for_tsconfigs(
     root: Path,
-    result: dict[str, TsconfigInfo],
+    result: dict[TsconfigKey, TsconfigInfo],
     exclude_patterns: list[str],
     *,
     basenames: list[str] | None = None,
@@ -376,7 +615,7 @@ def _walk_for_tsconfigs(
 
     Args:
         root: Root directory to walk.
-        result: Accumulator dict keyed by resolved path string.
+        result: Accumulator dict keyed by :func:`tsconfig_key`.
         exclude_patterns: Patterns to exclude.
         basenames: Filenames to look for. Defaults to
             ``["tsconfig.json", "tsconfig.app.json"]``.  Callers (e.g. the
@@ -416,9 +655,9 @@ def _walk_for_tsconfigs(
         for basename in basenames:
             if basename in filenames:
                 tsconfig_path = Path(dirpath) / basename
-                abs_key = str(tsconfig_path.resolve())
-                if abs_key not in result:
-                    result[abs_key] = resolve_extends_chain(tsconfig_path)
+                key = tsconfig_key(tsconfig_path)
+                if key not in result:
+                    result[key] = resolve_extends_chain(tsconfig_path)
 
 
 # ---------------------------------------------------------------------------
@@ -453,26 +692,29 @@ def partition_files(
         List of ``(tsconfig_info_or_none, files)`` tuples.
     """
     claimed: set[str] = set()
-    partitions: dict[str | None, list[str]] = {}
-    tsconfig_map: dict[str | None, TsconfigInfo | None] = {}
+    # Key by tsconfig identity, not the resolved file: a symlinked tsconfig
+    # and its target in another directory are separate projects.
+    partitions: dict[TsconfigKey | None, list[str]] = {}
+    project_keys = [tsconfig_key(info.config_path) for info in tsconfigs]
 
-    for info in tsconfigs:
-        project_key = str(info.path)
-        tsconfig_map[project_key] = info
+    for project_key in project_keys:
         partitions[project_key] = []
+
+    # Compare resolved paths: discovery resolves project dirs, so a file
+    # reached through a symlinked directory (macOS ``/var`` is
+    # ``/private/var``) must be resolved too or it matches no tsconfig.
+    project_dirs = [info.project_dir.resolve() for info in tsconfigs]
 
     # Assign files to deepest matching tsconfig
     for filepath in files:
         abs_file = os.path.abspath(filepath)
+        resolved_file = Path(abs_file).resolve()
         assigned = False
-        for info in tsconfigs:
-            try:
-                Path(abs_file).relative_to(info.project_dir)
-            except ValueError:
+        for project_key, project_dir in zip(project_keys, project_dirs, strict=True):
+            if not resolved_file.is_relative_to(project_dir):
                 continue
             # This file is under this tsconfig's project_dir
             if abs_file not in claimed:
-                project_key = str(info.path)
                 partitions[project_key].append(abs_file)
                 claimed.add(abs_file)
                 assigned = True
@@ -482,35 +724,34 @@ def partition_files(
             partitions.setdefault(None, []).append(abs_file)
 
     # Log overlap stripping
-    for info in tsconfigs:
-        project_key = str(info.path)
+    for info, project_key, project_dir in zip(
+        tsconfigs,
+        project_keys,
+        project_dirs,
+        strict=True,
+    ):
         assigned_files = partitions.get(project_key, [])
         if not assigned_files:
             continue
         # Check if a parent tsconfig also covers this directory
-        for parent_info in tsconfigs:
-            if parent_info is info:
-                continue
-            try:
-                info.project_dir.relative_to(parent_info.project_dir)
-            except ValueError:
+        for parent_info, parent_dir in zip(tsconfigs, project_dirs, strict=True):
+            if parent_info is info or not project_dir.is_relative_to(parent_dir):
                 continue
             # parent_info is a parent of info
             if assigned_files:
                 logger.info(
                     "[{}] {} — skipping {} file(s) under {} (governed by {})",
                     log_label,
-                    parent_info.path,
+                    parent_info.config_path,
                     len(assigned_files),
                     info.project_dir,
-                    info.path,
+                    info.config_path,
                 )
             break
 
     # Build result list
     result: list[tuple[TsconfigInfo | None, list[str]]] = []
-    for info in tsconfigs:
-        project_key = str(info.path)
+    for info, project_key in zip(tsconfigs, project_keys, strict=True):
         files_for_project = partitions.get(project_key, [])
         result.append((info, files_for_project))
 
@@ -543,18 +784,24 @@ def has_explicit_scoping(info: TsconfigInfo) -> bool:
     The check uses ``is not None`` rather than truthiness so that an
     explicit empty list is distinguished from an absent field.
 
+    A chain with an unresolved ``extends`` target also counts: the target
+    may set any of the three, and a temp tsconfig would replace that
+    unknown scope with the discovered files, so tsc's own selection is used.
+
     Args:
         info: Parsed tsconfig metadata.
 
     Returns:
         ``True`` if ``include_patterns``, ``files_list``, or
         ``exclude_patterns`` is not ``None`` (i.e. was explicitly set,
-        possibly to an empty list).
+        possibly to an empty list), or an unresolved ``extends`` target
+        may set one.
     """
     return (
         info.include_patterns is not None
         or info.files_list is not None
         or info.exclude_patterns is not None
+        or info.unresolved_extends
     )
 
 
@@ -570,6 +817,7 @@ def create_temp_tsconfig(
     *,
     prefix: str = ".lintro-tsc-",
     tool_label: str = "tsc",
+    exact_files: bool = False,
 ) -> Path:
     """Create a temporary tsconfig.json extending a base config.
 
@@ -580,12 +828,27 @@ def create_temp_tsconfig(
     Creates the temp file next to the base config when possible, falling
     back to the system temp directory for read-only filesystems.
 
+    A symlinked base is extended through the link, and the temp file goes
+    next to the link, so tsc resolves the base's relative paths as it does
+    when given the link itself.
+
+    When the base enables ``incremental`` or ``composite``, tsc writes build
+    info even with ``noEmit``. The temp config always points
+    ``tsBuildInfoFile`` at a private path next to itself, which
+    :func:`remove_temp_tsconfig` deletes, so no stray file is left and the
+    user's own build-info cache is never touched. tsc writes nothing there
+    when the chain turns no build info on, so lintro never needs to know
+    whether it does.
+
     Args:
         base_tsconfig: Path to the original tsconfig.json to extend.
         files: File paths to include (relative to *cwd*).
         cwd: Working directory for resolving paths.
         prefix: Filename prefix for the temp file.
         tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
+        exact_files: List *files* as the exact root files (``files``) and
+            clear ``include``, so neither an inherited ``include`` nor an
+            inherited ``files`` list can add another root file.
 
     Returns:
         Path to the temporary tsconfig.json file.
@@ -593,7 +856,10 @@ def create_temp_tsconfig(
     Raises:
         OSError: If the temporary file cannot be created or written.
     """
-    abs_base = base_tsconfig.resolve()
+    # Keep a symlinked base as the link: tsc resolves the base's relative
+    # ``extends``, ``typeRoots`` and ``paths`` from the directory of the
+    # path it is given.
+    abs_base = Path(os.path.abspath(base_tsconfig))
 
     # Convert relative file paths to absolute paths since the temp tsconfig
     # may be in a different directory than cwd
@@ -611,9 +877,9 @@ def create_temp_tsconfig(
     # lives in a different directory.
     resolved_roots: list[str] | None = None
     try:
-        base_content = load_jsonc(abs_base.read_text(encoding="utf-8"))
+        base_content = load_jsonc(abs_base.read_text(encoding="utf-8-sig"))
         resolved_roots = extract_type_roots(base_content, abs_base.parent)
-    except (json.JSONDecodeError, OSError) as exc:
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.debug(
             "[{}] Could not read typeRoots from {}: {}",
             tool_label,
@@ -623,12 +889,15 @@ def create_temp_tsconfig(
     if resolved_roots is not None:
         compiler_options["typeRoots"] = resolved_roots
 
-    temp_config = {
-        "extends": str(abs_base),
-        "include": abs_files,
-        "exclude": [],
-        "compilerOptions": compiler_options,
-    }
+    temp_config: dict[str, Any] = {"extends": str(abs_base)}
+    if exact_files:
+        temp_config["files"] = abs_files
+        temp_config["include"] = []
+        temp_config["exclude"] = []
+    else:
+        temp_config["include"] = abs_files
+        temp_config["exclude"] = []
+    temp_config["compilerOptions"] = compiler_options
 
     # Create temp file next to the base tsconfig so TypeScript can resolve
     # types/typeRoots by walking up from the temp file to node_modules.
@@ -666,6 +935,11 @@ def create_temp_tsconfig(
             existing_type_roots.append(default_root)
         compiler_options["typeRoots"] = existing_type_roots
 
+    # Always private, never ``incremental``: setting that would override an
+    # inherited ``incremental: false`` and hide TS6379 on a composite
+    # project. tsc ignores ``tsBuildInfoFile`` when it writes no build info.
+    compiler_options["tsBuildInfoFile"] = str(_build_info_path(Path(temp_path)))
+
     try:
         with open(fd, "w", encoding="utf-8") as f:
             json.dump(temp_config, f, indent=2)
@@ -682,3 +956,36 @@ def create_temp_tsconfig(
         len(files),
     )
     return Path(temp_path)
+
+
+def _build_info_path(temp_tsconfig: Path) -> Path:
+    """Return the private build-info path of a temporary tsconfig.
+
+    Args:
+        temp_tsconfig: Temporary tsconfig created by
+            :func:`create_temp_tsconfig`.
+
+    Returns:
+        The ``.tsbuildinfo`` path next to it, sharing its unique name.
+    """
+    return temp_tsconfig.with_suffix(".tsbuildinfo")
+
+
+def remove_temp_tsconfig(temp_tsconfig: Path, *, tool_label: str = "tsc") -> None:
+    """Delete a temporary tsconfig and the private build info it names.
+
+    Args:
+        temp_tsconfig: Temporary tsconfig created by
+            :func:`create_temp_tsconfig`.
+        tool_label: Label used in log messages (``"tsc"`` or ``"vue-tsc"``).
+    """
+    for path in (temp_tsconfig, _build_info_path(temp_tsconfig)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(
+                "[{}] Failed to clean up temp file {}: {}",
+                tool_label,
+                path,
+                e,
+            )

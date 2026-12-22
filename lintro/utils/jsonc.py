@@ -8,6 +8,7 @@ JSONC text (as used in tsconfig.json, .markdownlint.jsonc, etc.).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -174,8 +175,17 @@ def strip_trailing_commas(content: str) -> str:
     return "".join(result)
 
 
+#: TypeScript's template for the directory of the tsconfig being compiled.
+#: It is only expanded at the start of a path.
+_CONFIG_DIR = "${configDir}"
+
+
 def extract_type_roots(base_content: Any, base_dir: Path) -> list[str] | None:
     """Extract and resolve typeRoots from parsed tsconfig content.
+
+    An entry starting with ``${configDir}`` names the base tsconfig's own
+    directory, so the template is replaced by *base_dir* rather than kept as
+    a literal path segment.
 
     Args:
         base_content: Parsed tsconfig content (expected to be a dict).
@@ -199,6 +209,8 @@ def extract_type_roots(base_content: Any, base_dir: Path) -> list[str] | None:
     for r in base_roots:
         if not isinstance(r, str):
             continue
+        if r.startswith(_CONFIG_DIR):
+            r = f"{base_dir}{r[len(_CONFIG_DIR) :]}"
         try:
             resolved.append(str((base_dir / r).resolve()))
         except (ValueError, OSError):
@@ -255,7 +267,10 @@ def extract_tsconfig_fields(
     if isinstance(comp_opts, dict):
         result["composite"] = bool(comp_opts.get("composite", False))
 
-    # references — resolve paths relative to base_dir
+    # references — absolute paths relative to base_dir, symlinks kept. tsc
+    # reads a referenced config from the directory of the path as written,
+    # so a link must not be resolved to its target here; cycle detection
+    # keys the path with ``tsconfig_key``.
     refs = content.get("references")
     if isinstance(refs, list):
         resolved_refs: list[str] = []
@@ -263,14 +278,14 @@ def extract_tsconfig_fields(
             if isinstance(ref, dict):
                 ref_path = ref.get("path")
                 if isinstance(ref_path, str):
-                    resolved = base_dir / ref_path
+                    resolved = Path(os.path.abspath(base_dir / ref_path))
                     # If the path points to a directory, look for tsconfig.json inside
                     tsconfig_at = resolved / "tsconfig.json"
                     try:
                         if tsconfig_at.exists():
-                            resolved_refs.append(str(tsconfig_at.resolve()))
+                            resolved_refs.append(str(tsconfig_at))
                         elif resolved.exists():
-                            resolved_refs.append(str(resolved.resolve()))
+                            resolved_refs.append(str(resolved))
                     except OSError:
                         continue
         result["references"] = resolved_refs

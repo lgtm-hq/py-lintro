@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"]
+  },
+  "include": ["lib/**/*.js"]
+}

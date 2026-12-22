@@ -20,6 +20,7 @@
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
     "@stoplight/spectral-cli": "6.17.1",
+    "@types/node": "26.6.12",
     "astro": "7.5.2",
     "html-validate": "11.29.0",
     "markdownlint-cli2": "0.24.2",
