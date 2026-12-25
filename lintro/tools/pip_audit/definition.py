@@ -195,14 +195,18 @@ def _normalize_no_resolve_files(value: object) -> list[str]:
         raise ValueError(msg)
     entries = list(dict.fromkeys(entry.strip() for entry in raw))
     for entry in entries:
-        if Path(entry).is_absolute() or ".." in Path(entry).parts:
+        if Path(entry).anchor or ".." in Path(entry).parts:
             msg = f"no_resolve_files entry {entry!r} must stay inside the project"
             raise ValueError(msg)
     return entries
 
 
-#: A PEP 263 declaration, which pip and uv may honour and which would let them
-#: read the file differently from how it is parsed here.
+#: A line break other than LF or CRLF. pip splits lines on LF only when it looks
+#: for a coding declaration, so these would make the two readings disagree.
+_OTHER_BREAK_RE = re.compile(r"\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+#: A PEP 263 declaration, which pip honours and which would let it read the file
+#: differently from how it is parsed here.
 _CODING_COOKIE_RE = re.compile(r"coding[:=]\s*[-\w.]+")
 
 _HASH = r"--hash=sha(?:256|384|512):[0-9a-f]+"
@@ -232,15 +236,20 @@ def _read_pins(requirements: Path) -> tuple[list[str], str | None]:
         was not understood (or None).
     """
     try:
-        lines = requirements.read_text(encoding="utf-8").splitlines()
+        # Bytes, so that no newline is translated before it is checked.
+        content = requirements.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         return [], str(error)
+    other_break = _OTHER_BREAK_RE.search(content)
+    if other_break:
+        return [], f"the line break {other_break[0]!r}"
+    lines = content.split("\n")
     pins: list[list[str]] = []
     continuing = False
-    for number, line in enumerate(line.rstrip() for line in lines):
+    for line in (line.rstrip() for line in lines):
         text = line.strip()
         if text.startswith("#"):
-            declares_coding = number < 2 and _CODING_COOKIE_RE.search(text)
+            declares_coding = _CODING_COOKIE_RE.search(text)
             if continuing or declares_coding or text.endswith("\\"):
                 return [], line
             continue
@@ -532,66 +541,64 @@ class PipAuditPlugin(BaseToolPlugin):
             )
 
         base_cmd = self._build_command()
-        scratch = tempfile.TemporaryDirectory(prefix="lintro-pip-audit-")
-        audits, refusals = _plan_audits(
-            targets,
-            self._no_resolve_paths(),
-            Path(scratch.name),
-        )
-        issues: list[PipAuditIssue] = []
-        output_chunks: list[str] = list(refusals)
-        all_success = not refusals
-        parse_failures_count = 0
-        any_timed_out = False
-
-        for target, arguments in audits:
-            source = _target_source(target)
-            # Run from the target's own directory: requirements files may
-            # reference relative paths (editable installs, -r includes) that
-            # must resolve against the file's location, not lintro's cwd.
-            source_path = Path(source).resolve()
-            target_cwd = str(
-                source_path if source_path.is_dir() else source_path.parent,
+        with tempfile.TemporaryDirectory(prefix="lintro-pip-audit-") as scratch:
+            audits, refusals = _plan_audits(
+                targets,
+                self._no_resolve_paths(),
+                Path(scratch),
             )
-            try:
-                proc = self._run_subprocess_result(
-                    base_cmd + arguments,
-                    timeout=timeout,
-                    cwd=target_cwd,
+            issues: list[PipAuditIssue] = []
+            output_chunks: list[str] = list(refusals)
+            all_success = not refusals
+            parse_failures_count = 0
+            any_timed_out = False
+
+            for target, arguments in audits:
+                source = _target_source(target)
+                # Run from the target's own directory: requirements files may
+                # reference relative paths (editable installs, -r includes) that
+                # must resolve against the file's location, not lintro's cwd.
+                source_path = Path(source).resolve()
+                target_cwd = str(
+                    source_path if source_path.is_dir() else source_path.parent,
                 )
-            except subprocess.TimeoutExpired:
-                # A slow target must not end the scan: record the timeout as a
-                # failure for this target and keep auditing the rest, so a
-                # timeout can never silently skip coverage of later targets.
-                all_success = False
-                any_timed_out = True
-                output_chunks.append(
-                    f"pip-audit timed out after {timeout}s for {source}",
+                try:
+                    proc = self._run_subprocess_result(
+                        base_cmd + arguments,
+                        timeout=timeout,
+                        cwd=target_cwd,
+                    )
+                except subprocess.TimeoutExpired:
+                    # A slow target must not end the scan: record the timeout as a
+                    # failure for this target and keep auditing the rest, so a
+                    # timeout can never silently skip coverage of later targets.
+                    all_success = False
+                    any_timed_out = True
+                    output_chunks.append(
+                        f"pip-audit timed out after {timeout}s for {source}",
+                    )
+                    continue
+
+                # pip-audit writes its JSON report to stdout; parse stdout only so a
+                # stderr warning cannot corrupt parsing (see #1043).
+                payload = extract_pip_audit_payload(proc.stdout)
+                issues.extend(
+                    parse_pip_audit_output(proc.stdout, source=source, data=payload),
                 )
-                continue
 
-            # pip-audit writes its JSON report to stdout; parse stdout only so a
-            # stderr warning cannot corrupt parsing (see #1043).
-            payload = extract_pip_audit_payload(proc.stdout)
-            issues.extend(
-                parse_pip_audit_output(proc.stdout, source=source, data=payload),
-            )
+                # Fail closed on missing or unparseable output. pip-audit is a
+                # security scanner: with --format json a successful run always
+                # writes a JSON report, so no payload — whether stdout held
+                # garbage or nothing at all — must never be reported as a clean
+                # pass (see #1044).
+                if payload is None:
+                    all_success = False
+                    parse_failures_count += 1
 
-            # Fail closed on missing or unparseable output. pip-audit is a
-            # security scanner: with --format json a successful run always
-            # writes a JSON report, so no payload — whether stdout held
-            # garbage or nothing at all — must never be reported as a clean
-            # pass (see #1044).
-            if payload is None:
-                all_success = False
-                parse_failures_count += 1
-
-            if not proc.success:
-                all_success = False
-            if proc.output.strip():
-                output_chunks.append(proc.output.strip())
-
-        scratch.cleanup()
+                if not proc.success:
+                    all_success = False
+                if proc.output.strip():
+                    output_chunks.append(proc.output.strip())
 
         # Overall success: every invocation succeeded AND no issues found.
         overall_success = all_success and len(issues) == 0

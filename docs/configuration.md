@@ -3864,7 +3864,7 @@ suppressions reviewed and time-bounded.
 A lock compiled with a resolver override holds a package outside a dependency's declared
 range, so pip cannot resolve it and its audit fails. Name the file, relative to the
 config file's directory, in `no_resolve_files` to audit its pins without resolution
-(`--disable-pip`):
+(`--disable-pip`). Without a config file nothing is skipped:
 
 ```toml
 [tool.lintro.pip_audit]

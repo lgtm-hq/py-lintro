@@ -787,6 +787,10 @@ def test_check_audits_only_the_parsed_pins_of_a_listed_lock(
         f"other==1.0 \\\nhidden==1.0 {_H}\n",
         f"other==1.0 {_H} \\\n",
         "# nothing pinned\n",
+        f"# a\r# b\n# coding: utf-7\nother==1.0 {_H}\n",
+        f"# a\x0c# coding: utf-7\nother==1.0 {_H}\n",
+        f"# a\u2028other==1.0 {_H}\nother==1.0 {_H}\n",
+        f"# one\n# two\n# coding: utf-7\nother==1.0 {_H}\n",
     ],
     ids=[
         "include",
@@ -802,6 +806,10 @@ def test_check_audits_only_the_parsed_pins_of_a_listed_lock(
         "pin-as-continuation",
         "truncated",
         "empty",
+        "bare-carriage-return",
+        "form-feed",
+        "unicode-line-separator",
+        "late-coding-cookie",
     ],
 )
 def test_check_refuses_a_listed_lock_it_cannot_fully_read(
@@ -817,7 +825,7 @@ def test_check_refuses_a_listed_lock_it_cannot_fully_read(
         text: Contents that must not be audited without resolution.
     """
     req = tmp_path / "requirements-lock.txt"
-    req.write_text(text)
+    req.write_bytes(text.encode("utf-8"))
     pip_audit_plugin.set_options(no_resolve_files="requirements-lock.txt")
 
     commands, _, result = _run_check(pip_audit_plugin, req, tmp_path)
@@ -871,3 +879,22 @@ def test_set_options_no_resolve_files_refuses_other_values(
     """
     with pytest.raises(ValueError, match="no_resolve_files"):
         pip_audit_plugin.set_options(no_resolve_files=value)
+
+
+def test_check_audits_a_listed_lock_with_crlf_line_endings(
+    pip_audit_plugin: PipAuditPlugin,
+    tmp_path: Path,
+) -> None:
+    """A Windows checkout of a pinned lock is still audited.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        tmp_path: Temporary directory path.
+    """
+    req = tmp_path / "requirements-lock.txt"
+    req.write_bytes(_PINNED.replace("\n", "\r\n").encode("utf-8"))
+    pip_audit_plugin.set_options(no_resolve_files=["requirements-lock.txt"])
+
+    _, audited, _ = _run_check(pip_audit_plugin, req, tmp_path)
+
+    assert_that(audited).is_equal_to([f"packaging==25.0 {_H} {_H}\n"])
