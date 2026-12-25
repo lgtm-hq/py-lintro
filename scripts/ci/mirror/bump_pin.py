@@ -20,9 +20,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tomllib
 from pathlib import Path
+
+# The mirror may pin extras (``lintro[full]==X``); a bump keeps them.
+_PIN = re.compile(r"lintro(\[[A-Za-z0-9._,-]+\])?==")
 
 
 def _read(*, path: Path) -> str:
@@ -38,13 +42,14 @@ def _read(*, path: Path) -> str:
 
 
 def _find_lintro_requirement(*, data: dict[str, object]) -> str:
-    """Return the ``lintro==`` requirement from parsed ``pyproject.toml`` data.
+    """Return the lintro pin from parsed ``pyproject.toml`` data.
 
     Args:
         data: Parsed TOML document.
 
     Returns:
-        The exact requirement string (for example ``lintro==0.69.0``).
+        The exact requirement string (for example ``lintro==0.69.0`` or
+        ``lintro[full]==0.69.0``).
 
     Raises:
         ValueError: If no ``lintro==`` dependency is present.
@@ -58,9 +63,7 @@ def _find_lintro_requirement(*, data: dict[str, object]) -> str:
     dependencies = project.get("dependencies", [])
     if isinstance(dependencies, list):
         matches.extend(
-            dep
-            for dep in dependencies
-            if isinstance(dep, str) and dep.startswith("lintro==")
+            dep for dep in dependencies if isinstance(dep, str) and _PIN.match(dep)
         )
 
     optional = project.get("optional-dependencies", {})
@@ -69,9 +72,7 @@ def _find_lintro_requirement(*, data: dict[str, object]) -> str:
             if not isinstance(group_deps, list):
                 continue
             matches.extend(
-                dep
-                for dep in group_deps
-                if isinstance(dep, str) and dep.startswith("lintro==")
+                dep for dep in group_deps if isinstance(dep, str) and _PIN.match(dep)
             )
 
     if not matches:
@@ -120,7 +121,7 @@ def bump(*, path: Path, version: str) -> bool:
     if current == version:
         return False
 
-    new_requirement = f"lintro=={version}"
+    new_requirement = f"{requirement.split('==', 1)[0]}=={version}"
     if content.count(requirement) != 1:
         msg = (
             "Expected exactly one occurrence of the pinned requirement "

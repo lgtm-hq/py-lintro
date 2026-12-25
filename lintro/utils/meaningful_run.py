@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from lintro.enums.action import Action
+from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, Unavailable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -32,6 +33,7 @@ __all__ = [
     "result_inspected_files",
     "run_has_unreported_failure",
     "run_inspected_files",
+    "tools_that_left_run_unchecked",
 ]
 
 
@@ -60,6 +62,33 @@ def run_inspected_files(results: Sequence[ToolResult]) -> bool:
         bool: ``True`` when at least one result inspected files.
     """
     return any(result_inspected_files(result) is True for result in results)
+
+
+def tools_that_left_run_unchecked(results: Sequence[ToolResult]) -> list[str]:
+    """Name the tools that could not start in a run where no tool ran (#3859).
+
+    Such a run had work to do and checked nothing, so it must not pass. A run
+    in which at least one tool ran is not covered here: its missing tools are
+    governed by ``execution.strict_missing_tools``.
+
+    Args:
+        results: Every result the run produced, skipped placeholders included.
+
+    Returns:
+        list[str]: The tools that could not start, in run order. Empty when any
+        tool ran, or when nothing was prevented from running (no matching
+        files, or every skip was deliberate).
+    """
+    blocked: list[str] = []
+    for result in results:
+        match result.outcome.execution:
+            case TimedOut():
+                return []
+            case Checked(inspected_files=inspected) if inspected is not False:
+                return []
+            case Unavailable() | Skipped(could_not_start=True):
+                blocked.append(result.name)
+    return blocked
 
 
 def run_has_unreported_failure(results: Sequence[ToolResult]) -> bool:

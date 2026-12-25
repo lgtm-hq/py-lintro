@@ -31,6 +31,7 @@ REQUIRED_KEYS = {"id", "name", "entry", "language"}
 # isolated env (Python-based tools only).
 EXPECTED_HOOK_IDS = {
     "lintro-check",
+    "lintro-check-strict",
     "lintro-format",
     "lintro-check-python",
     "lintro-format-python",
@@ -41,6 +42,7 @@ EXPECTED_HOOK_IDS = {
 # stay `python` so pre-commit provisions the isolated env.
 EXPECTED_HOOK_LANGUAGES = {
     "lintro-check": "system",
+    "lintro-check-strict": "system",
     "lintro-format": "system",
     "lintro-check-python": "python",
     "lintro-format-python": "python",
@@ -128,7 +130,12 @@ def test_hook_entries_resolve_to_real_cli_commands(
         assert_that(tokens).is_not_empty()
         assert_that(tokens[0]).is_equal_to("lintro")
         command = "check" if str(hook["id"]).startswith("lintro-check") else "format"
-        assert_that(entry).is_equal_to(f"lintro {command}")
+        flag = (
+            "--strict-missing-tools"
+            if str(hook["id"]).endswith("strict")
+            else "--fail-if-no-tool-could-run"
+        )
+        assert_that(entry).is_equal_to(f"lintro {command} {flag}")
         assert_that(hook["args"]).is_equal_to(["--"])
         assert_that(known_commands).contains(tokens[1])
 
@@ -141,3 +148,13 @@ def test_hooks_use_serial_execution(hooks: list[dict[str, object]]) -> None:
     """
     for hook in hooks:
         assert_that(hook.get("require_serial")).is_true()
+
+
+def test_hooks_show_output_when_they_pass(hooks: list[dict[str, object]]) -> None:
+    """A tool that did not run must be visible without ``--verbose`` (#3859).
+
+    pre-commit hides the output of a passing hook, so every hook that can pass
+    with a tool missing sets ``verbose``. The strict hook fails instead.
+    """
+    quiet = {str(hook["id"]) for hook in hooks if not hook.get("verbose")}
+    assert_that(quiet).is_equal_to({"lintro-check-strict"})

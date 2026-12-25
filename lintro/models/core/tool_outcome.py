@@ -82,13 +82,20 @@ class Checked:
 
 @dataclass(frozen=True)
 class Skipped:
-    """A tool did not run, for a required non-empty reason."""
+    """A tool did not run, for a required non-empty reason.
+
+    ``could_not_start`` separates a tool that had work but could not run (an
+    outdated binary, missing Node dependencies) from a deliberate skip such as
+    one disabled in config (#3859).
+    """
 
     reason: str
+    could_not_start: bool = False
 
     def __post_init__(self) -> None:
         """Require a reason for skipping."""
         _validate_reason(self.reason)
+        _validate_boolean(self.could_not_start)
 
 
 @dataclass(frozen=True)
@@ -303,6 +310,9 @@ class ToolOutcome:
             "issues_count": self.issues_count,
             "skipped": isinstance(execution, Skipped),
             "skip_reason": execution.reason if isinstance(execution, Skipped) else None,
+            "could_not_start": (
+                execution.could_not_start if isinstance(execution, Skipped) else False
+            ),
             "unavailable_reason": (
                 execution.reason if isinstance(execution, Unavailable) else None
             ),
@@ -345,6 +355,23 @@ def _reject_probe_evidence_without_unavailability(result: ToolResult) -> None:
         raise ValueError("probe_failure and probe_seconds require unavailability")
 
 
+def _reject_skip_evidence_without_skip(result: ToolResult) -> None:
+    """Keep the skip reason and its cause on skipped results only.
+
+    Args:
+        result: The result to validate.
+
+    Raises:
+        ValueError: If skip evidence is present on a result that was not skipped.
+    """
+    if result.skipped:
+        return
+    if result.skip_reason is not None:
+        raise ValueError("skip_reason requires a skipped outcome")
+    if result.could_not_start:
+        raise ValueError("could_not_start requires a skipped outcome")
+
+
 def _execution_from_result(result: ToolResult) -> ExecutionOutcome:
     """Read execution evidence without silently normalizing contradictory flags.
 
@@ -362,8 +389,7 @@ def _execution_from_result(result: ToolResult) -> ExecutionOutcome:
         _validate_boolean(flag)
     if sum(inactive) > 1:
         raise ValueError("skipped, no_files and timed_out are mutually exclusive")
-    if not result.skipped and result.skip_reason is not None:
-        raise ValueError("skip_reason requires a skipped outcome")
+    _reject_skip_evidence_without_skip(result)
     _reject_probe_evidence_without_unavailability(result)
     if result.unavailable_reason is not None:
         if any(inactive) or result.inspected_files is not False:
@@ -384,7 +410,10 @@ def _execution_from_result(result: ToolResult) -> ExecutionOutcome:
     if result.skipped:
         if result.skip_reason is None:
             raise ValueError("a non-empty skip reason is required")
-        return Skipped(reason=result.skip_reason)
+        return Skipped(
+            reason=result.skip_reason,
+            could_not_start=result.could_not_start,
+        )
     if result.no_files:
         return NoFiles()
     if result.timed_out:

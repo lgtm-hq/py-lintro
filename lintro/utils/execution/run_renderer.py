@@ -15,11 +15,13 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any
 
+import click
 from loguru import logger
 
 from lintro.enums.action import Action
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
+from lintro.utils.meaningful_run import tools_that_left_run_unchecked
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -865,6 +867,27 @@ def _record_severity_baseline(artifact: RunArtifact, *, ctx: RunContext) -> None
     )
 
 
+def _report_unchecked_run(artifact: RunArtifact) -> None:
+    """Say on stderr why a run that checked nothing failed (#3859).
+
+    Stderr keeps machine-readable stdout intact, so every format shows it.
+
+    Args:
+        artifact: The completed run artifact.
+    """
+    blocked = tools_that_left_run_unchecked(artifact.tool_results)
+    if not artifact.fail_if_no_tool_could_run or not blocked:
+        return
+    click.echo(
+        click.style(
+            "Nothing was checked: no tool could run. Could not start: "
+            f"{', '.join(blocked)}. Run `lintro doctor` to see why.",
+            fg="red",
+        ),
+        err=True,
+    )
+
+
 def render_run(
     artifact: RunArtifact,
     *,
@@ -932,3 +955,4 @@ def render_run(
         ai_enrichment=ai_enrichment,
         warn_func=_warn,
     )
+    _report_unchecked_run(artifact)

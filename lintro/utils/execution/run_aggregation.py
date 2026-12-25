@@ -74,6 +74,7 @@ def finalize_artifact(
             total_issues=total_issues,
             total_remaining=total_remaining,
             detail=ctx.exit_code_detail,
+            fail_unchecked=ctx.fail_if_no_tool_could_run,
         ),
     )
 
@@ -114,6 +115,7 @@ def finalize_artifact(
         paths=tuple(paths),
         partial_scan=partial_scan,
         exit_code_detail=ctx.exit_code_detail,
+        fail_if_no_tool_could_run=ctx.fail_if_no_tool_could_run,
     )
 
 

@@ -37,3 +37,29 @@ def strict_missing_tools_option(func: _F) -> _F:
         help=_HELP,
     )
     return decorator(func)
+
+
+def fail_if_no_tool_could_run_option(func: _F) -> _F:
+    """Attach ``--fail-if-no-tool-could-run`` and its negation to a command.
+
+    The default is ``None`` so an absent flag leaves the configured
+    ``execution.fail_if_no_tool_could_run`` value in charge.
+
+    Args:
+        func: Click command callback to decorate.
+
+    Returns:
+        The decorated callback, receiving ``fail_if_no_tool_could_run``.
+    """
+    decorator = click.option(
+        "--fail-if-no-tool-could-run/--no-fail-if-no-tool-could-run",
+        "fail_if_no_tool_could_run",
+        default=None,
+        help=(
+            "Fail the run when no tool ran although at least one could not "
+            "start (not installed, too old or missing dependencies). A run "
+            "with nothing to check still passes. Overrides "
+            "execution.fail_if_no_tool_could_run for this run."
+        ),
+    )
+    return decorator(func)

@@ -114,6 +114,7 @@ def apply_baseline(artifact: RunArtifact, baseline: FingerprintBaseline) -> None
             artifact.total_issues,
             artifact.total_remaining,
             detail=artifact.exit_code_detail,
+            fail_unchecked=artifact.fail_if_no_tool_could_run,
         )
     )
     independent_exit = artifact.exit_code if forced_failure else 0
@@ -182,6 +183,7 @@ def apply_baseline(artifact: RunArtifact, baseline: FingerprintBaseline) -> None
         totals[0],
         totals[2],
         detail=artifact.exit_code_detail,
+        fail_unchecked=artifact.fail_if_no_tool_could_run,
     )
     if forced_failure:
         # Keep the highest severity: a forced failure is at least 1, and a
