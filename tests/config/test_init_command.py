@@ -11,6 +11,7 @@ from lintro.cli_utils.commands.init import (
     MINIMAL_CONFIG_TEMPLATE,
     init_command,
 )
+from lintro.config.config_loader import load_config
 
 
 @pytest.fixture
@@ -217,3 +218,26 @@ def test_init_omits_the_notice_when_nothing_contends(
         # that crashed before reaching the notice.
         assert_that(result.exit_code).is_equal_to(0)
         assert_that(result.output).does_not_contain("Format ownership:")
+
+
+@pytest.mark.parametrize("args", [["--minimal"], ["--minimal", "--static"]])
+def test_minimal_presets_load(
+    runner: CliRunner,
+    tmp_path: Path,
+    args: list[str],
+) -> None:
+    """Both minimal presets round-trip through the real config loader.
+
+    Args:
+        runner: Click test runner instance.
+        tmp_path: Temporary directory path for test files.
+        args: Options selecting the preset.
+    """
+    config_file = tmp_path / ".lintro-config.yaml"
+
+    result = runner.invoke(init_command, [*args, "--output", str(config_file)])
+
+    assert_that(result.exit_code).is_equal_to(0)
+    config = load_config(config_path=config_file)
+    assert_that(config.config_path).is_equal_to(str(config_file))
+    assert_that(config.enforce.line_length).is_equal_to(88)

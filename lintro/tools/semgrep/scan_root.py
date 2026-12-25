@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 from pathlib import PurePath
 
+import pathspec
+
 from lintro.rules import rule_pack_info
 from lintro.utils.execution_paths import has_project_marker, project_root_markers
 
@@ -48,8 +50,8 @@ def _is_within(path: str, ancestor: str) -> bool:
         return False
 
 
-def _scoped_directories(target: str, cwd: str, scopes: list[str]) -> set[str]:
-    """Name the in-scope directories at or above Semgrep's working directory.
+def _omitted_prefix(target: str, cwd: str, scopes: list[str]) -> str:
+    """Name the in-scope directories that Semgrep's relative paths omit.
 
     The scope starts at the directory lintro was started in when that contains
     the scanned path, so it covers the invocation directory itself and every
@@ -64,18 +66,19 @@ def _scoped_directories(target: str, cwd: str, scopes: list[str]) -> set[str]:
         scopes: Paths the user asked lintro to scan, as typed.
 
     Returns:
-        Directory names in the scan scope that Semgrep's relative paths omit.
+        Path from the scope's start to ``cwd``, or an empty string when ``cwd``
+        lies above that start and so omits nothing.
     """
     roots = [root for scope in scopes if _is_within(target, root := _scope_root(scope))]
     if not roots:
-        return {PurePath(cwd).name}
+        return PurePath(cwd).name
     # The widest covering scope: every directory the user asked to scan counts.
     root = min(roots, key=len)
     invoked = os.path.abspath(os.getcwd())
     start = invoked if _is_within(root, invoked) else root
-    # When cwd lies above ``start``, this adds only "..": the target's relative
-    # path then passes through ``start``, so a pack directory there is visible.
-    return {PurePath(start).name, *PurePath(os.path.relpath(cwd, start)).parts}
+    if not _is_within(cwd, start):
+        return ""
+    return PurePath(start).name + "/" + PurePath(os.path.relpath(cwd, start)).as_posix()
 
 
 def hidden_pack_targets(
@@ -88,10 +91,10 @@ def hidden_pack_targets(
     """Explain targets that enabled directory-scoped packs cannot match.
 
     With a project marker in ``cwd``, or with no directory-scoped pack enabled,
-    nothing is hidden. Otherwise a target is hidden when a directory a pack's
-    glob names (``scripts`` for ``**/scripts/**``) lies in the scan scope at or
-    above ``cwd``, so Semgrep sees the target without it, and no such directory
-    appears in the relative path Semgrep does see.
+    nothing is hidden. Otherwise a target is hidden when one of a pack's rules
+    would match it below the directories in the scan scope at or above ``cwd``,
+    but none of that rule's globs match the relative path Semgrep sees. A file
+    another glob selects by name (``**/*.mjs``) is therefore not hidden.
 
     Args:
         packs: Validated, enabled pack names.
@@ -102,33 +105,40 @@ def hidden_pack_targets(
     Returns:
         The reason the run is incomplete, or None when nothing is hidden.
     """
-    affected = [name for name in packs if rule_pack_info(name).anchored_directories]
-    if not affected or has_project_marker(cwd):
+    anchored = [name for name in packs if rule_pack_info(name).anchored_directories]
+    if not anchored or has_project_marker(cwd):
         return None
-    directories = list(
-        dict.fromkeys(
-            directory
-            for name in affected
-            for directory in rule_pack_info(name).anchored_directories
-        ),
-    )
-    # A deeper glob such as ``tools/scripts/`` is reduced to its last name.
-    anchors = frozenset(PurePath(directory).name for directory in directories)
     base = os.path.abspath(cwd)
-    hidden = [
-        path
-        for path in files
-        if not anchors.intersection(PurePath(path).parent.parts)
-        and anchors.intersection(
-            _scoped_directories(os.path.join(base, path), base, scopes),
-        )
-    ]
+    specs = {
+        name: [
+            pathspec.GitIgnoreSpec.from_lines(globs)
+            for globs in rule_pack_info(name).rule_includes
+        ]
+        for name in anchored
+    }
+    hidden: dict[str, None] = {}
+    affected: dict[str, None] = {}
+    for path in files:
+        prefix = _omitted_prefix(os.path.join(base, path), base, scopes)
+        visible = PurePath(path).as_posix()
+        scoped = PurePath(prefix, path).as_posix().lstrip("/")
+        for name, rules in specs.items():
+            if any(
+                rule.match_file(scoped) and not rule.match_file(visible)
+                for rule in rules
+            ):
+                hidden[path] = affected[name] = None
     if not hidden:
         return None
+    directories = dict.fromkeys(
+        directory
+        for name in affected
+        for directory in rule_pack_info(name).anchored_directories
+    )
     return (
         f"[semgrep] {', '.join(affected)}: {len(hidden)} file(s) under "
         f"{', '.join(directories)} were not checked by these packs (first: "
-        f"{hidden[0]}) because no project marker was found in {cwd}, so Semgrep "
-        f"ran from inside that directory. Add one of "
+        f"{next(iter(hidden))}) because no project marker was found in {cwd}, so "
+        f"Semgrep ran from inside that directory. Add one of "
         f"{', '.join(project_root_markers())} at the project root."
     )
