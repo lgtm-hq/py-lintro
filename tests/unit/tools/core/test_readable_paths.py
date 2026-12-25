@@ -8,13 +8,15 @@ from assertpy import assert_that
 from lintro.models.core.tool_outcome import (
     Checked,
     FixMeasured,
+    FixUnmeasured,
     NoFiles,
     Skipped,
+    TimedOut,
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import PreparedExecution
-from lintro.tools.core.readable_paths import run_on_readable_paths
+from lintro.tools.core.readable_paths import run_on_readable_paths, with_unread_paths
 
 
 def _ctx(rel_files: list[str], *, relative: bool = True) -> PreparedExecution:
@@ -152,3 +154,56 @@ def test_all_readable_runs_unchanged_and_skip_passes_through() -> None:
     assert_that(seen[0].rel_files).is_equal_to(["ok.css"])
     assert_that(unchanged).is_same_as(CLEAN)
     assert_that(passed_on).is_same_as(skipped)
+
+
+_METADATA = {
+    "notes": [{"summary": "a note", "message": "a note in full"}],
+    "suppressions": [{"id": "GHSA-1", "status": "expired"}],
+    "diagnostics": [{"path": "a.py", "type": "Timeout", "message": "slow"}],
+}
+
+
+def test_unread_paths_keep_everything_but_the_verdict() -> None:
+    """Metadata, residual and uninspected codes survive the rebuild (#3613)."""
+    result = ToolResult.from_outcome(
+        ToolOutcome(
+            execution=Checked(success=False, inspected_files=True),
+            accounting=FixUnmeasured(initial=2, reason="verify pass crashed"),
+        ),
+        name="tool",
+        output="tool output",
+        metadata=_METADATA,
+        uninspected_codes=frozenset({"X1"}),
+        cwd="/repo",
+        parse_failures_count=1,
+    )
+
+    final = with_unread_paths(result=result, reason="withheld b.py")
+
+    assert_that(final.metadata).is_equal_to(_METADATA)
+    assert_that(final.uninspected_codes).is_equal_to(frozenset({"X1"}))
+    assert_that(final.residual_unknown).is_true()
+    assert_that(final.residual_unknown_reason).is_equal_to("verify pass crashed")
+    assert_that(final.cwd).is_equal_to("/repo")
+    assert_that(final.parse_failures_count).is_equal_to(1)
+    assert_that(final.output).is_equal_to("withheld b.py\ntool output")
+    assert_that(
+        (final.success, final.execution_failed, final.inspected_files),
+    ).is_equal_to((False, True, None))
+    assert_that(final.findings_complete).is_false()
+
+
+def test_unread_paths_keep_a_timeout_and_what_failed_beside_it() -> None:
+    """A timed-out result stays timed out, with its other failure (#3613)."""
+    result = ToolResult.from_outcome(
+        ToolOutcome(execution=TimedOut("batch 2 timed out")),
+        name="tool",
+        execution_failed=True,
+        failure_besides_timeout="batch 3 crashed",
+    )
+
+    final = with_unread_paths(result=result, reason="withheld b.py")
+
+    assert_that(final.timed_out).is_true()
+    assert_that(final.failure_besides_timeout).is_equal_to("batch 3 crashed")
+    assert_that(final.output).is_equal_to("withheld b.py\nbatch 2 timed out")
