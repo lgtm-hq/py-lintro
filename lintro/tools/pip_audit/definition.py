@@ -170,6 +170,33 @@ def _build_targets(files: list[str]) -> list[list[str]]:
     return requirement_targets + [[project_dir] for project_dir in project_dirs]
 
 
+def _compiled_with_overrides(requirements: Path) -> bool:
+    """Whether a hashed lock's compile header records a resolver override.
+
+    Such a lock deliberately holds a package outside a dependency's declared
+    range, so pip cannot resolve it again and pip-audit would audit nothing.
+    Its pins are already complete and hashed, so they are audited as written.
+
+    Args:
+        requirements: The requirements file about to be audited.
+
+    Returns:
+        True when the leading comments name ``uv pip compile`` with both
+        ``--generate-hashes`` and ``--override``.
+    """
+    try:
+        with requirements.open(encoding="utf-8") as handle:
+            for line in handle:
+                if not line.startswith("#"):
+                    return False
+                words = line.lstrip("# ").split()
+                if words[:3] == ["uv", "pip", "compile"]:
+                    return "--generate-hashes" in words and "--override" in words
+    except (OSError, UnicodeDecodeError):
+        return False
+    return False
+
+
 def _target_source(target: list[str]) -> str:
     """Return the display source for an audit target.
 
@@ -393,9 +420,15 @@ class PipAuditPlugin(BaseToolPlugin):
             target_cwd = str(
                 source_path if source_path.is_dir() else source_path.parent,
             )
+            # ``--disable-pip`` still refuses a file with any unhashed pin.
+            flags = (
+                ["--disable-pip"]
+                if target[:1] == ["-r"] and _compiled_with_overrides(source_path)
+                else []
+            )
             try:
                 proc = self._run_subprocess_result(
-                    base_cmd + target,
+                    base_cmd + flags + target,
                     timeout=timeout,
                     cwd=target_cwd,
                 )
