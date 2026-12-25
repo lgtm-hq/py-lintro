@@ -19,6 +19,7 @@ from lintro._tool_versions import get_min_version
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
 from lintro.enums.semgrep_enums import (
+    SemgrepIncompleteMode,
     SemgrepMetrics,
     SemgrepSeverity,
     normalize_semgrep_severity,
@@ -47,6 +48,12 @@ from lintro.tools.semgrep.batching import (
     run_batches,
     split_batches,
     summarize_batches,
+)
+from lintro.tools.semgrep.coverage import (
+    SemgrepError,
+    apply_coverage,
+    parse_semgrep_error,
+    read_fixpoint_timeouts,
 )
 from lintro.tools.semgrep.rule_source import (
     RuleSource,
@@ -379,42 +386,46 @@ def _extract_semgrep_json(raw_text: str) -> dict[str, Any]:
     return parsed
 
 
-def _extract_semgrep_errors(data: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
-    """Extract error objects and count malformed containers or entries.
+def _extract_semgrep_errors(
+    data: dict[str, Any],
+    remote_urls: tuple[str, ...] = (),
+) -> tuple[list[SemgrepError], int]:
+    """Extract error entries and count malformed containers or entries.
 
     Args:
         data: Parsed Semgrep report.
+        remote_urls: Rule URLs to scrub from each entry.
 
     Returns:
-        Valid error objects and the number of error parse failures.
+        The parsed error entries and the number of error parse failures.
     """
     raw_errors = data.get("errors", [])
     if not isinstance(raw_errors, list):
         return [], 1
-    errors = [error for error in raw_errors if isinstance(error, dict)]
+    errors = [
+        parse_semgrep_error(error, remote_urls=remote_urls)
+        for error in raw_errors
+        if isinstance(error, dict)
+    ]
     return errors, len(raw_errors) - len(errors)
 
 
-def _is_partial_parsing(err: dict[str, Any]) -> bool:
-    """Check if error is a PartialParsing warning.
-
-    Semgrep's error type can be either a string or a list where the first
-    element is the error type name.
+def _validate_incomplete_mode(updates: dict[str, Any]) -> None:
+    """Validate and normalize the ``incomplete`` option in place.
 
     Args:
-        err: One entry of Semgrep's ``errors`` list.
+        updates: Options being set now; a valid value is lowercased.
 
-    Returns:
-        Whether the entry is a PartialParsing warning.
+    Raises:
+        ValueError: If the value is not ``fail`` or ``warn``.
     """
-    if err.get("level") != "warn":
-        return False
-    err_type = err.get("type")
-    if isinstance(err_type, str):
-        return err_type == "PartialParsing"
-    if isinstance(err_type, list) and len(err_type) > 0:
-        return str(err_type[0]) == "PartialParsing"
-    return False
+    mode = updates.get("incomplete")
+    if mode is None:
+        return
+    value = mode.strip().lower() if isinstance(mode, str) else None
+    if value not in set(SemgrepIncompleteMode):
+        raise ValueError("semgrep option incomplete must be one of: fail, warn")
+    updates["incomplete"] = SemgrepIncompleteMode(value).value
 
 
 @dataclass(frozen=True)
@@ -525,6 +536,7 @@ class SemgrepPlugin(BaseToolPlugin):
                 "exclude_rule": None,
                 "max_target_bytes": None,
                 "metrics": None,
+                "incomplete": SemgrepIncompleteMode.FAIL.value,
                 "jobs": None,
                 "verbose": False,
                 "quiet": False,
@@ -551,6 +563,9 @@ class SemgrepPlugin(BaseToolPlugin):
                 ),
                 "max_target_bytes": RUN,
                 "metrics": RUN,
+                "incomplete": RUN.because(
+                    "failure policy for a scan Semgrep could not complete",
+                ),
                 "jobs": RUN,
                 "verbose": RUN,
                 "quiet": RUN,
@@ -591,7 +606,9 @@ class SemgrepPlugin(BaseToolPlugin):
                 timeouts before a file is skipped), ``exclude_rule`` (rule ids
                 for ``--exclude-rule``), ``max_target_bytes`` (files larger
                 than this are not handed to Semgrep; lintro applies it with
-                Semgrep's size grammar) and ``metrics`` (``--metrics``).
+                Semgrep's size grammar), ``metrics`` (``--metrics``) and
+                ``incomplete`` (``fail``, the default, fails a scan Semgrep
+                could not fully complete; ``warn`` reports it as a note).
 
         Raises:
             ValueError: If an option value is invalid.
@@ -609,6 +626,7 @@ class SemgrepPlugin(BaseToolPlugin):
         if timeout_threshold is not None:
             kwargs["timeout_threshold"] = timeout_threshold
         _validate_native_options(self.options, kwargs)
+        _validate_incomplete_mode(kwargs)
 
         if jobs is not None and (not isinstance(jobs, int) or jobs < 1):
             raise ValueError("jobs must be a positive integer")
@@ -912,9 +930,19 @@ class SemgrepPlugin(BaseToolPlugin):
         # account is needed for batches, and for links' coverage.
         scan = self._summarize(runs) if len(runs) > 1 or targets.links else None
         if scan is None or len(runs) == 1:
-            result = self._single_result(runs[0], ctx=ctx, paths=paths)
+            result = self._single_result(
+                runs[0],
+                ctx=ctx,
+                paths=paths,
+                remote_urls=source.remote_urls,
+            )
         else:
-            result = self._batched_result(scan, ctx=ctx, paths=paths)
+            result = self._batched_result(
+                scan,
+                ctx=ctx,
+                paths=paths,
+                remote_urls=source.remote_urls,
+            )
         # Name the rule source on every outcome, so a clean result shows
         # which rules it is clean against (#3614).
         metadata = with_tool_notes(
@@ -1031,6 +1059,7 @@ class SemgrepPlugin(BaseToolPlugin):
         *,
         ctx: PreparedExecution,
         paths: list[str],
+        remote_urls: tuple[str, ...],
     ) -> ToolResult:
         """Classify a scan that fit one command line.
 
@@ -1038,6 +1067,7 @@ class SemgrepPlugin(BaseToolPlugin):
             run: The only invocation.
             ctx: Prepared execution context.
             paths: Paths the user asked to scan.
+            remote_urls: Rule URLs kept out of what the report entries show.
 
         Returns:
             The scan's ToolResult.
@@ -1078,6 +1108,7 @@ class SemgrepPlugin(BaseToolPlugin):
             empty_findings_fail=run.returncode == 1,
             ctx=ctx,
             paths=paths,
+            remote_urls=remote_urls,
         )
 
     def _batched_result(
@@ -1086,6 +1117,7 @@ class SemgrepPlugin(BaseToolPlugin):
         *,
         ctx: PreparedExecution,
         paths: list[str],
+        remote_urls: tuple[str, ...],
     ) -> ToolResult:
         """Turn a scan that ran in several batches into one result.
 
@@ -1096,6 +1128,7 @@ class SemgrepPlugin(BaseToolPlugin):
             scan: Every batch, merged by :meth:`_summarize`.
             ctx: Prepared execution context.
             paths: Paths the user asked to scan.
+            remote_urls: Rule URLs kept out of what the report entries show.
 
         Returns:
             The merged ToolResult: timed out when the deadline left files
@@ -1112,6 +1145,7 @@ class SemgrepPlugin(BaseToolPlugin):
                 ctx=ctx,
                 paths=paths,
                 unreadable_reports=scan.parse_failures,
+                remote_urls=remote_urls,
             )
         issues, parse_failures = self._parse_report(scan.report)
         besides_timeout = (
@@ -1126,13 +1160,18 @@ class SemgrepPlugin(BaseToolPlugin):
             "failed); findings from every batch that reported are kept.\n"
             f"{scan.failure_output}"
         )
-        return ToolResult.from_outcome(
-            ToolOutcome(execution=TimedOut(message), issues_count=len(issues)),
-            name=self.definition.name,
-            execution_failed=besides_timeout is not None,
-            failure_besides_timeout=besides_timeout,
-            issues=issues,
-            parse_failures_count=(parse_failures + scan.parse_failures) or None,
+        # Batches that did report may name coverage losses of their own.
+        return self._with_coverage(
+            ToolResult.from_outcome(
+                ToolOutcome(execution=TimedOut(message), issues_count=len(issues)),
+                name=self.definition.name,
+                execution_failed=besides_timeout is not None,
+                failure_besides_timeout=besides_timeout,
+                issues=issues,
+                parse_failures_count=(parse_failures + scan.parse_failures) or None,
+            ),
+            scan.report,
+            remote_urls,
         )
 
     def _parse_report(self, report: dict[str, Any]) -> tuple[list[Any], int]:
@@ -1169,6 +1208,7 @@ class SemgrepPlugin(BaseToolPlugin):
         ctx: PreparedExecution,
         paths: list[str],
         unreadable_reports: int = 0,
+        remote_urls: tuple[str, ...] = (),
     ) -> ToolResult:
         """Turn a decoded (possibly merged) Semgrep report into a result.
 
@@ -1181,6 +1221,7 @@ class SemgrepPlugin(BaseToolPlugin):
             ctx: Prepared execution context.
             paths: Paths the user asked to scan.
             unreadable_reports: Batch reports that could not be decoded.
+            remote_urls: Rule URLs kept out of what the report entries show.
 
         Returns:
             The scan's ToolResult.
@@ -1202,22 +1243,12 @@ class SemgrepPlugin(BaseToolPlugin):
             empty_findings_fail and issues_count == 0
         )
 
-        # Check for errors in the response
-        # Partial parsing errors (e.g., TypeScript 4.9+ 'satisfies' keyword)
-        # are warnings, not fatal errors. Only fail on actual errors.
-        fatal_errors = [e for e in errors if e.get("level", "error") == "error"]
-        parsing_warnings = [e for e in errors if _is_partial_parsing(e)]
-
-        # Log parsing warnings but don't fail
-        if parsing_warnings:
-            logger.warning(
-                "[semgrep] {} file(s) partially parsed (may use unsupported "
-                "syntax like TypeScript 4.9+ 'satisfies')",
-                len(parsing_warnings),
-            )
-
+        # Error-level entries fail the run; warn-level entries are coverage
+        # loss, handled by ``apply_coverage`` below (#3613).
         execution_success = not (
-            fatal_errors or execution_failure or parse_failures_count
+            any(error.fatal for error in errors)
+            or execution_failure
+            or parse_failures_count
         )
         reported_paths = report.get("paths")
         scanned = (
@@ -1231,32 +1262,59 @@ class SemgrepPlugin(BaseToolPlugin):
             else True if issues else None
         )
 
+        result = ToolResult.from_outcome(
+            ToolOutcome(
+                execution=Checked(
+                    # Findings fail the check, as in most tools.
+                    success=execution_success and issues_count == 0,
+                    inspected_files=inspected_files,
+                ),
+                issues_count=issues_count,
+            ),
+            name=self.definition.name,
+            # Keep an incomplete run distinguishable from findings.
+            execution_failed=not execution_success,
+            # A completed scan accounts for every result (drops are
+            # parse failures above), so its findings can be baselined.
+            findings_complete=execution_success,
+            output=_failure_output(
+                output,
+                complete=execution_success,
+                parse_failures=parse_failures_count,
+            ),
+            issues=issues,
+            parse_failures_count=parse_failures_count or None,
+        )
         # A pack that could not see some targets is not a clean pass.
         return _withhold_hidden(
-            ToolResult.from_outcome(
-                ToolOutcome(
-                    execution=Checked(
-                        # Findings fail the check, as in most tools.
-                        success=execution_success and issues_count == 0,
-                        inspected_files=inspected_files,
-                    ),
-                    issues_count=issues_count,
-                ),
-                name=self.definition.name,
-                # Keep an incomplete run distinguishable from findings.
-                execution_failed=not execution_success,
-                # A completed scan accounts for every result (drops are
-                # parse failures above), so its findings can be baselined.
-                findings_complete=execution_success,
-                output=_failure_output(
-                    output,
-                    complete=execution_success,
-                    parse_failures=parse_failures_count,
-                ),
-                issues=issues,
-                parse_failures_count=parse_failures_count or None,
-            ),
+            self._with_coverage(result, report, remote_urls),
             self._hidden_pack_reason(ctx, paths),
+        )
+
+    def _with_coverage(
+        self,
+        result: ToolResult,
+        report: dict[str, Any],
+        remote_urls: tuple[str, ...],
+    ) -> ToolResult:
+        """Say on a result what its report shows Semgrep did not analyse.
+
+        Args:
+            result: The result built from the report.
+            report: Decoded (possibly merged) Semgrep report.
+            remote_urls: Rule URLs kept out of diagnostics and notes.
+
+        Returns:
+            The result as the ``incomplete`` option says (see ``coverage``).
+        """
+        errors, _ = _extract_semgrep_errors(report, remote_urls)
+        return apply_coverage(
+            result,
+            errors=errors,
+            fixpoints=read_fixpoint_timeouts(report, remote_urls=remote_urls),
+            mode=SemgrepIncompleteMode(
+                str(self.options.get("incomplete") or SemgrepIncompleteMode.FAIL),
+            ),
         )
 
     def fix(self, paths: list[str], options: dict[str, object]) -> ToolResult:

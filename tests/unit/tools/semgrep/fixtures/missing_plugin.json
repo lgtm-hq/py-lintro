@@ -1,0 +1,19 @@
+{
+  "version": "1.189.0",
+  "results": [],
+  "errors": [
+    {
+      "code": 0,
+      "level": "info",
+      "type": "Missing plugin",
+      "rule_id": "apex-rule",
+      "message": "Missing plugin for rule apex-rule:\n Missing Semgrep extension needed for parsing Apex target. Try adding `--pro-languages` to your command.",
+      "path": "rules.json"
+    }
+  ],
+  "paths": {
+    "scanned": ["A.cls"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}

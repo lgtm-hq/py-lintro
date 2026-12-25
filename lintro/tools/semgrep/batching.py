@@ -232,7 +232,7 @@ def _merge_paths(reports: Sequence[dict[str, Any]]) -> object:
     return merged
 
 
-def _merge_time(reports: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+def _merge_time(reports: Sequence[dict[str, Any]]) -> object:
     """Merge Semgrep's profiling block, keeping every fixpoint timeout.
 
     Args:
@@ -240,16 +240,19 @@ def _merge_time(reports: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
 
     Returns:
         None when no report carries ``time``; otherwise the first block with
-        ``fixpoint_timeouts`` concatenated across batches. A malformed list
-        in any batch is kept as-is so its reader can flag it.
+        ``fixpoint_timeouts`` concatenated across batches. A malformed block
+        or list in any batch is kept as-is so its reader can flag it.
     """
     blocks = [report.get("time") for report in reports if "time" in report]
     if not blocks:
         return None
-    merged: dict[str, Any] = dict(blocks[0]) if isinstance(blocks[0], dict) else {}
+    for block in blocks:
+        if block is not None and not isinstance(block, dict):
+            return block
+    merged: dict[str, Any] = dict(blocks[0] or {})
     timeouts: list[Any] = []
     for block in blocks:
-        raw = block.get("fixpoint_timeouts") if isinstance(block, dict) else None
+        raw = block.get("fixpoint_timeouts") if block else None
         if raw is None:
             continue
         if not isinstance(raw, list):

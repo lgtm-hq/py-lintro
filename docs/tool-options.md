@@ -333,6 +333,7 @@ until rule options are removed from Lintro's configuration (#1745).
 | `exclude`                | run                      | `tools.semgrep.exclude`                | scopes the files lintro hands the tool                      |
 | `exclude_rule`           | rule-without-native-home | `tools.semgrep.exclude_rule`           | no semgrep config file can drop a rule from a registry pack |
 | `include`                | run                      | `tools.semgrep.include`                | scopes the files lintro hands the tool                      |
+| `incomplete`             | run                      | `tools.semgrep.incomplete`             | failure policy for a scan Semgrep could not complete        |
 | `jobs`                   | run                      | `tools.semgrep.jobs`                   |                                                             |
 | `max_target_bytes`       | run                      | `tools.semgrep.max_target_bytes`       |                                                             |
 | `metrics`                | run                      | `tools.semgrep.metrics`                |                                                             |

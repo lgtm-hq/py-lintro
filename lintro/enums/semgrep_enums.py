@@ -42,3 +42,14 @@ class SemgrepMetrics(StrEnum):
     AUTO = auto()
     ON = auto()
     OFF = auto()
+
+
+class SemgrepIncompleteMode(StrEnum):
+    """What a scan Semgrep could not fully complete does to the result (#3613).
+
+    ``FAIL`` fails the result as incomplete. ``WARN`` leaves pass or fail to
+    the findings and reports the coverage loss as a note.
+    """
+
+    FAIL = auto()
+    WARN = auto()

@@ -104,7 +104,11 @@ acknowledged. For `semgrep`, `bandit`, and `pylint` a report counts as complete 
 when every record in it parsed: a report with even one record lintro had to drop is an
 incomplete run (execution failed, findings not complete) that names the dropped records,
 keeps the findings it could read, and cannot be baselined. The same holds for a Bandit
-report naming files it could not scan.
+report naming files it could not scan, and for a Semgrep scan Semgrep could not fully
+complete. That includes a Semgrep scan with taint fixpoint timeouts, which never fails
+the run but is not accepted either, so a baseline write on a busy machine can be
+refused: retry it with fewer jobs (`semgrep:jobs` 1 or 2). See
+[Incomplete Semgrep scans](../configuration.md#incomplete-semgrep-scans).
 
 A `pylint` run is complete only when pylint finished and analysed every file it was
 handed. Its exit status is a bit field: the finding bits (2 error, 4 warning, 8

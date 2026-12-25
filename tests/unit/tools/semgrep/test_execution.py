@@ -107,8 +107,10 @@ def test_inspection_uses_reported_scanned_paths(
 @pytest.mark.parametrize("results", [[], [_VALID_FINDING]], ids=["empty", "finding"])
 @pytest.mark.parametrize(
     "errors",
-    [[], [{"level": "warn", "type": "PartialParsing"}]],
-    ids=["no-errors", "partial-parsing-warning"],
+    # A warn-level entry is coverage loss and fails the scan since #3613
+    # (tests/unit/tools/semgrep/test_coverage.py); an info-level one does not.
+    [[], [{"level": "info", "type": "SemgrepWarning", "message": "fyi"}]],
+    ids=["no-errors", "info-note"],
 )
 @pytest.mark.parametrize(
     ("prefix", "suffix"),
@@ -136,7 +138,7 @@ def test_check_with_mocked_subprocess_success(
         semgrep_plugin: The SemgrepPlugin instance to test.
         tmp_path: Temporary directory path for test files.
         results: Empty scan or a valid finding.
-        errors: No errors or a supported nonfatal warning.
+        errors: No errors or an info-level note, which says nothing failed.
         prefix: Informational text before the report.
         suffix: Informational text after the report.
     """
@@ -457,20 +459,26 @@ def test_check_counts_dropped_findings(
 
 @pytest.mark.parametrize("returncode", [0, 1, 2])
 @pytest.mark.parametrize(
-    ("results", "expected_count", "finding_drops"),
-    [([], 0, 0), ([_VALID_FINDING, None], 1, 1)],
+    ("results", "expected_count"),
+    [([], 0), ([_VALID_FINDING, None], 1)],
     ids=["empty-results", "mixed-results"],
 )
 @pytest.mark.parametrize(
-    ("errors", "dropped"),
+    ("errors", "dropped", "lead"),
     [
-        (None, 1),
-        ({}, 1),
-        ("invalid", 1),
-        (42, 1),
-        ([None, 42], 2),
-        ([None, {"level": "warn", "type": "PartialParsing"}], 1),
-        ([42, {"message": "fatal error"}], 1),
+        (None, 1, ""),
+        ({}, 1, ""),
+        ("invalid", 1, ""),
+        (42, 1, ""),
+        ([None, 42], 2, ""),
+        # Coverage loss leads the output since #3613.
+        (
+            [None, {"level": "warn", "type": "PartialParsing"}],
+            1,
+            "Semgrep could not fully analyse 1 other part(s): 1 partial parse\n"
+            "  PartialParsing: PartialParsing\n",
+        ),
+        ([42, {"message": "fatal error"}], 1, ""),
     ],
     ids=[
         "null",
@@ -488,9 +496,9 @@ def test_check_counts_malformed_errors(
     returncode: int,
     errors: object,
     dropped: int,
+    lead: str,
     results: list[object],
     expected_count: int,
-    finding_drops: int,
 ) -> None:
     """Malformed error records fail gracefully without losing parsed findings.
 
@@ -500,10 +508,12 @@ def test_check_counts_malformed_errors(
         returncode: Successful, findings, or execution error exit status.
         errors: Malformed errors field or entries.
         dropped: Number of malformed error containers or entries.
+        lead: The coverage-loss reason leading the output, if any.
         results: Empty scan or mixed valid and malformed findings.
-        expected_count: Number of findings to retain.
-        finding_drops: Number of malformed findings to count alongside errors.
+        expected_count: Number of findings to retain; every other result is
+            a malformed finding counted alongside the errors.
     """
+    finding_drops = len(results) - expected_count
     source = tmp_path / "scan.py"
     source.write_text("pass\n", encoding="utf-8")
     report = json.dumps({"results": results, "errors": errors})
@@ -522,7 +532,7 @@ def test_check_counts_malformed_errors(
         assert_that(issue.message).is_equal_to("[test.rule] WARNING: Test finding")
     assert_that(result.parse_failures_count).is_equal_to(dropped + finding_drops)
     assert_that(result.output).is_equal_to(
-        _reason_led(report, dropped=dropped + finding_drops),
+        lead + _reason_led(report, dropped=dropped + finding_drops),
     )
 
 
