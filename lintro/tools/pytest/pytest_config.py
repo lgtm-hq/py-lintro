@@ -54,7 +54,10 @@ class PytestConfiguration:
         list_markers: List all available markers.
         parametrize_help: Show help for parametrized tests.
         show_progress: Show progress during test execution (default: True).
-        timeout: Timeout in seconds for individual tests (pytest-timeout plugin).
+        timeout: Timeout in seconds for the whole pytest run. Also the per-test
+            deadline when ``test_timeout`` is unset.
+        test_timeout: Timeout in seconds for individual tests (pytest-timeout
+            plugin), independent of the whole-run ``timeout``.
         reruns: Number of times to retry failed tests (pytest-rerunfailures plugin).
         reruns_delay: Delay in seconds between retries (pytest-rerunfailures plugin).
     """
@@ -100,6 +103,7 @@ class PytestConfiguration:
     parametrize_help: bool | None = field(default=None)
     show_progress: bool | None = field(default=None)
     timeout: int | None = field(default=None)
+    test_timeout: int | None = field(default=None)
     reruns: int | None = field(default=None)
     reruns_delay: int | None = field(default=None)
 

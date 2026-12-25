@@ -259,6 +259,37 @@ class PytestPlugin(BaseToolPlugin):
         seconds = self._get_effective_timeout(options.get("timeout"))
         return int(seconds) if seconds.is_integer() else seconds
 
+    def _resolve_test_timeout_seconds(
+        self,
+        options: dict[str, object],
+    ) -> int | None:
+        """Resolve the per-test deadline for one invocation.
+
+        Runtime overrides and pytest config files bypass :meth:`set_options`,
+        so the value is checked again before it can reach pytest's argv.
+
+        Args:
+            options: Runtime options that override the persisted ones.
+
+        Returns:
+            int | None: A positive integer number of seconds, or ``None`` when
+                the value is unset or invalid, in which case the run timeout is
+                also the per-test deadline. A ``None`` override falls through
+                to the persisted options.
+        """
+        value = options.get("test_timeout")
+        if value is None:
+            value = self.options.get("test_timeout")
+        if value is None:
+            return None
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        logger.warning(
+            f"Invalid test_timeout value {value!r} (type {type(value).__name__}), "
+            "using the run timeout for each test",
+        )
+        return None
+
     def _parse_output(
         self,
         output: str,
@@ -313,6 +344,8 @@ class PytestPlugin(BaseToolPlugin):
         # deadline still enforced the persisted value.
         timeout_val = self._resolve_timeout_seconds(merged_options)
         merged_options["timeout"] = timeout_val
+        test_timeout_val = self._resolve_test_timeout_seconds(options)
+        merged_options["test_timeout"] = test_timeout_val
 
         # Check version requirements
         version_result = self._verify_tool_version()
@@ -367,6 +400,12 @@ class PytestPlugin(BaseToolPlugin):
                 return handle_parametrize_help(self)
 
         # Normal test execution
+        if test_timeout_val is not None and test_timeout_val > timeout_val:
+            logger.warning(
+                f"test_timeout ({test_timeout_val}s) exceeds timeout "
+                f"({timeout_val}s); the run deadline will expire first",
+            )
+
         cmd, auto_junitxml_path = build_check_command(
             self,
             target_files,

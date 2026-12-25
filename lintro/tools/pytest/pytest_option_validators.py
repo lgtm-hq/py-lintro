@@ -41,6 +41,7 @@ def validate_pytest_options(
     parametrize_help: object = None,
     show_progress: object = None,
     timeout: object = None,
+    test_timeout: object = None,
     reruns: object = None,
     reruns_delay: object = None,
 ) -> None:
@@ -79,7 +80,8 @@ def validate_pytest_options(
         list_markers: List all available markers.
         parametrize_help: Show help for parametrized tests.
         show_progress: Show progress during test execution.
-        timeout: Timeout in seconds for individual tests (pytest-timeout plugin).
+        timeout: Timeout in seconds for the whole pytest run.
+        test_timeout: Timeout in seconds for individual tests (pytest-timeout plugin).
         reruns: Number of times to retry failed tests (pytest-rerunfailures plugin).
         reruns_delay: Delay in seconds between retries (pytest-rerunfailures plugin).
 
@@ -206,8 +208,19 @@ def validate_pytest_options(
         raise ValueError("show_progress must be a boolean")
 
     # Validate plugin-specific options
-    if timeout is not None and (not isinstance(timeout, int) or timeout <= 0):
+    # ``bool`` subclasses ``int``, so ``True`` would reach pytest as
+    # ``--timeout True``.
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0
+    ):
         raise ValueError("timeout must be a positive integer (seconds)")
+
+    if test_timeout is not None and (
+        isinstance(test_timeout, bool)
+        or not isinstance(test_timeout, int)
+        or test_timeout <= 0
+    ):
+        raise ValueError("test_timeout must be a positive integer (seconds)")
 
     if reruns is not None and (not isinstance(reruns, int) or reruns < 0):
         raise ValueError("reruns must be a non-negative integer")
