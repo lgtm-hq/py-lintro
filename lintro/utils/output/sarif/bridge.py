@@ -11,12 +11,14 @@ summary) needs :mod:`lintro.ai.models`, so it lives in
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from lintro.enums.tool_result_status import ToolResultStatus
 from lintro.utils.findings import Finding, finding_from_issue
 from lintro.utils.json_output import status_for_tool_result
 from lintro.utils.output.sarif.document import StandardIssue
 from lintro.utils.result_reason import verdict_gap
+from lintro.utils.tool_metadata import tool_diagnostics
 
 if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
@@ -69,28 +71,77 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
         it fails the run, ``note`` for a tool whose file discovery matched
         nothing (#3579), ``warning`` otherwise. ``properties.status`` is the
         tool's ``status`` from the JSON report (``not_run``, ``skipped``,
-        ...). Empty when every tool completed.
+        ...). Then one per diagnostic a tool reported about a part it could
+        not fully analyse (#3613), located at its file and line when it names
+        them: ``error`` beside a failing gap, otherwise ``warning``. Empty
+        when every tool completed and none reported a diagnostic.
     """
     notifications: list[dict[str, Any]] = []
     for result in all_results:
         gap = verdict_gap(result)
-        if gap is None:
-            continue
-        status = status_for_tool_result(result)
-        if not result.success:
-            level = "error"
-        elif status == ToolResultStatus.NOT_RUN:
-            level = "note"
-        else:
-            level = "warning"
-        notifications.append(
-            {
-                "level": level,
-                "message": {"text": " ".join(gap)},
-                "properties": {"tool": result.name, "status": str(status)},
-            },
+        if gap is not None:
+            status = status_for_tool_result(result)
+            if not result.success:
+                level = "error"
+            elif status == ToolResultStatus.NOT_RUN:
+                level = "note"
+            else:
+                level = "warning"
+            notifications.append(
+                {
+                    "level": level,
+                    "message": {"text": " ".join(gap)},
+                    "properties": {"tool": result.name, "status": str(status)},
+                },
+            )
+        diagnostic_level = (
+            "error" if gap is not None and not result.success else "warning"
+        )
+        notifications.extend(
+            _diagnostic_notification(
+                entry,
+                tool=result.name,
+                level=diagnostic_level,
+            )
+            for entry in tool_diagnostics(result.metadata)
         )
     return notifications
+
+
+def _diagnostic_notification(
+    diagnostic: dict[str, str | int],
+    *,
+    tool: str,
+    level: str,
+) -> dict[str, Any]:
+    """Build the SARIF notification for one tool diagnostic.
+
+    Args:
+        diagnostic: A diagnostic as :func:`tool_diagnostics` returns it.
+        tool: The tool that reported it.
+        level: SARIF notification level.
+
+    Returns:
+        The notification, with a location when the diagnostic names a file
+        (and its line, when it names one) and the rule id among its
+        properties when it names a rule.
+    """
+    notification: dict[str, Any] = {
+        "level": level,
+        "message": {"text": f"{diagnostic['type']}: {diagnostic['message']}"},
+        "properties": {
+            "tool": tool,
+            **({"rule_id": diagnostic["rule_id"]} if "rule_id" in diagnostic else {}),
+        },
+    }
+    if "path" in diagnostic:
+        # A URI reference: a raw "#" would start a fragment (#3613).
+        uri = quote(str(diagnostic["path"]))
+        physical: dict[str, Any] = {"artifactLocation": {"uri": uri}}
+        if "line" in diagnostic:
+            physical["region"] = {"startLine": diagnostic["line"]}
+        notification["locations"] = [{"physicalLocation": physical}]
+    return notification
 
 
 def _to_standard_issue(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["quote_first_line"]
+__all__ = ["clean_line", "quote_first_line"]
 
 #: Any terminal escape sequence, for text that is quoted back to the user
 #: rather than parsed. In order: control strings (OSC window titles and
@@ -22,6 +22,22 @@ _ANSI_CONTROL_PATTERN: re.Pattern[str] = re.compile(
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[ -/]*[0-~]",
 )
+
+
+def clean_line(text: str) -> str:
+    """Return text as one printable line, without cutting it.
+
+    Args:
+        text: Raw text from a tool.
+
+    Returns:
+        The text with escape sequences and other non-printable characters
+        removed and whitespace controls, newlines included, as spaces.
+    """
+    return "".join(
+        char if char.isprintable() else " " if char.isspace() else ""
+        for char in _ANSI_CONTROL_PATTERN.sub("", text)
+    )
 
 
 def quote_first_line(text: str | None, *, limit: int) -> str:

@@ -1,0 +1,74 @@
+{
+  "version": "1.189.0",
+  "results": [
+    {
+      "check_id": "ts-eval",
+      "path": "partial.ts",
+      "start": {
+        "line": 2,
+        "col": 36,
+        "offset": 88
+      },
+      "end": {
+        "line": 2,
+        "col": 50,
+        "offset": 102
+      },
+      "extra": {
+        "message": "eval",
+        "metadata": {},
+        "severity": "WARNING",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 3,
+      "level": "warn",
+      "type": [
+        "PartialParsing",
+        [
+          {
+            "path": "partial.ts",
+            "start": {
+              "line": 4,
+              "col": 10,
+              "offset": 0
+            },
+            "end": {
+              "line": 4,
+              "col": 11,
+              "offset": 1
+            }
+          }
+        ]
+      ],
+      "message": "Syntax error at line partial.ts:4:\n `z` was unexpected",
+      "path": "partial.ts",
+      "spans": [
+        {
+          "file": "partial.ts",
+          "start": {
+            "line": 4,
+            "col": 10,
+            "offset": 0
+          },
+          "end": {
+            "line": 4,
+            "col": 11,
+            "offset": 1
+          }
+        }
+      ]
+    }
+  ],
+  "paths": {
+    "scanned": ["partial.ts"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}

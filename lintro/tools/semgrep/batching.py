@@ -41,6 +41,7 @@ from typing import Any
 from loguru import logger
 
 from lintro.tools.core.argv_batching import argv_cost, chunk_paths
+from lintro.tools.semgrep.coverage import parse_semgrep_error
 
 __all__ = [
     "BatchRun",
@@ -50,6 +51,11 @@ __all__ = [
     "run_batches",
     "summarize_batches",
 ]
+
+
+#: Stands in a merged timeout list for a block lintro could not read; its
+#: reader counts any entry that is not an object as unreadable.
+_UNREADABLE_TIMEOUTS: str = "unreadable"
 
 
 @dataclass(frozen=True)
@@ -239,24 +245,30 @@ def _merge_time(reports: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
         reports: Parsed reports in batch order.
 
     Returns:
-        None when no report carries ``time``; otherwise the first block with
-        ``fixpoint_timeouts`` concatenated across batches. A malformed list
-        in any batch is kept as-is so its reader can flag it.
+        None when no report carries ``time``; otherwise the first readable
+        block with ``fixpoint_timeouts`` concatenated across batches. A
+        malformed block or list adds one unreadable entry beside the others,
+        so its reader flags it without losing what the other batches said.
     """
-    blocks = [report.get("time") for report in reports if "time" in report]
+    blocks = [report["time"] for report in reports if report.get("time") is not None]
     if not blocks:
         return None
-    merged: dict[str, Any] = dict(blocks[0]) if isinstance(blocks[0], dict) else {}
+    merged: dict[str, Any] = next(
+        (dict(block) for block in blocks if isinstance(block, dict)),
+        {},
+    )
     timeouts: list[Any] = []
+    listed = False
     for block in blocks:
-        raw = block.get("fixpoint_timeouts") if isinstance(block, dict) else None
-        if raw is None:
+        raw = block.get("fixpoint_timeouts") if isinstance(block, dict) else block
+        if isinstance(block, dict) and raw is None:
             continue
-        if not isinstance(raw, list):
-            merged["fixpoint_timeouts"] = raw
-            return merged
-        timeouts.extend(raw)
-    if timeouts or "fixpoint_timeouts" in merged:
+        listed = True
+        if isinstance(block, dict) and isinstance(raw, list):
+            timeouts.extend(raw)
+        else:
+            timeouts.append(_UNREADABLE_TIMEOUTS)
+    if listed:
         merged["fixpoint_timeouts"] = timeouts
     return merged
 
@@ -338,9 +350,9 @@ def _shape_error(report: dict[str, Any]) -> str | None:
 def _error_failure(report: dict[str, Any]) -> str | None:
     """Say whether a well-shaped report's ``errors`` fail its batch.
 
-    Uses the rule a single invocation applies: an entry without a ``level``
-    counts as an error, and an entry that is not an object cannot be read,
-    so it cannot be shown to be harmless.
+    Uses the rule the result applies: an entry whose ``level`` is missing,
+    blank or unknown counts as an error, and an entry that is not an object
+    cannot be read, so it cannot be shown to be harmless.
 
     Args:
         report: One batch's report, already checked by :func:`_shape_error`.
@@ -353,7 +365,7 @@ def _error_failure(report: dict[str, Any]) -> str | None:
     fatal = sum(
         1
         for error in errors
-        if isinstance(error, dict) and error.get("level", "error") == "error"
+        if isinstance(error, dict) and parse_semgrep_error(error).fatal
     )
     if fatal:
         return f"Semgrep reported {fatal} error-level error(s)"

@@ -75,6 +75,15 @@ defaults:
 # Full tool configs are in native files (pyproject.toml, etc.)
 # or in the defaults section above.
 tools:
+  # Semgrep runs with two parallel jobs. This is a determinism setting, not a
+  # weakened gate: Semgrep gives each function's taint analysis a fixed CPU
+  # budget, so on a busy machine many parallel jobs cause load-dependent
+  # fixpoint timeouts. Lintro shows those but does not fail on them (#3613);
+  # fewer jobs keep them rare, so the gate's output stays stable. Every rule
+  # still runs.
+  semgrep:
+    jobs: 2
+
   # Ruff - Python linter and formatter (config in pyproject.toml [tool.ruff])
   ruff:
     enabled: true
