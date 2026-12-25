@@ -589,49 +589,7 @@ jobs:
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
       egress-policy: block
-      # The reusable's enforcing harden-runner step consumes this input
-      # verbatim (the preset+append merge is only exposed as an output), so the
-      # caller repeats the `quality` preset baseline here.
-      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
-      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
-      # #2488).
-      # append (not replace) is deliberate: the merge is deduped first-seen, so
-      # it is a no-op against today's identical `quality` preset, and a host the
-      # preset gains later still reaches the resolved allowlist. It does NOT
-      # make the enforcing step append — this list must stay complete.
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        release-assets.githubusercontent.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
-        github-releases.githubusercontent.com:443
-        ghcr.io:443
-        pkg-containers.githubusercontent.com:443
-        docker.io:443
-        registry-1.docker.io:443
-        auth.docker.io:443
-        production.cloudflare.docker.com:443
-        production.cloudfront.docker.com:443
-        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
-        pypi.org:443
-        files.pythonhosted.org:443
-        static.rust-lang.org:443
-        bun.sh:443
-        astral.sh:443
-        releases.astral.sh:443
-        sh.rustup.rs:443
-        deb.debian.org:80
-        registry.npmjs.org:443
-        crates.io:443
-        static.crates.io:443
-        index.crates.io:443
-        semgrep.dev:443
-        metrics.semgrep.dev:443
-        api.osv.dev:443
-        api.deps.dev:443
+      egress-preset: quality
       allowed-endpoints-mode: append
       # Same-repo PRs: lint with the image built in this workflow run.
       # Fork PRs: CI images are not pushed to GHCR (artifact tarball only), so
@@ -997,49 +955,7 @@ jobs:
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
       egress-policy: block
-      # The reusable's enforcing harden-runner step consumes this input
-      # verbatim (the preset+append merge is only exposed as an output), so the
-      # caller repeats the `quality` preset baseline here.
-      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
-      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
-      # #2488).
-      # append (not replace) is deliberate: the merge is deduped first-seen, so
-      # it is a no-op against today's identical `quality` preset, and a host the
-      # preset gains later still reaches the resolved allowlist. It does NOT
-      # make the enforcing step append — this list must stay complete.
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        release-assets.githubusercontent.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
-        github-releases.githubusercontent.com:443
-        ghcr.io:443
-        pkg-containers.githubusercontent.com:443
-        docker.io:443
-        registry-1.docker.io:443
-        auth.docker.io:443
-        production.cloudflare.docker.com:443
-        production.cloudfront.docker.com:443
-        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
-        pypi.org:443
-        files.pythonhosted.org:443
-        static.rust-lang.org:443
-        bun.sh:443
-        astral.sh:443
-        releases.astral.sh:443
-        sh.rustup.rs:443
-        deb.debian.org:80
-        registry.npmjs.org:443
-        crates.io:443
-        static.crates.io:443
-        index.crates.io:443
-        semgrep.dev:443
-        metrics.semgrep.dev:443
-        api.osv.dev:443
-        api.deps.dev:443
+      egress-preset: quality
       allowed-endpoints-mode: append
       # Same image selection as dogfooding-lint: CI-built image for
       # same-repo PRs, pinned release digest for forks (no CI push).

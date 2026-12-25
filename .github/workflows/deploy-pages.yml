@@ -53,24 +53,14 @@ jobs:
       bundle-manifest: .github/pages-bundle-manifest.json
       commit-sha: ${{ github.event.workflow_run.head_sha || github.sha }}
       fallback-ref: main
-      # Since lgtm-ci v0.50.0 the enforcing harden-runner step runs before
-      # preset resolution, and harden-runner splits allowed-endpoints on
-      # spaces, so the reusable's newline-separated per-job defaults collapse
-      # into one unmatchable token — even github.com is dropped at checkout
-      # (#1299, class of #1287 / lgtm-hq/lgtm-ci#512). Pass the complete
-      # lists explicitly as space-separated folded scalars; contents mirror
-      # the playwright (build) and github-pages (deploy) presets that
-      # governed these jobs when they last passed (v0.48.0). Playwright moved
-      # browser downloads to cdn.playwright.dev, so the old
-      # playwright*.azureedge.net hosts are gone.
+      # The site build uses the same GitHub baseline as deployment. The
+      # playwright preset would also grant Google Storage and extra apt hosts,
+      # so only the toolchain hosts the build needs are appended (build only).
+      egress-build-preset: github-pages
+      egress-deploy-preset: github-pages
+      allowed-endpoints-mode: append
       allowed-endpoints-build: >-
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
         raw.githubusercontent.com:443
-        release-assets.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
         pypi.org:443
         files.pythonhosted.org:443
         registry.npmjs.org:443
@@ -78,13 +68,6 @@ jobs:
         cdn.playwright.dev:443
         archive.ubuntu.com:80
         security.ubuntu.com:80
-      allowed-endpoints-deploy: >-
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        release-assets.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
       build-job-name: Build site and bundle reports
       deploy-job-name: Deploy to GitHub Pages
       runner-image: ubuntu-26.04

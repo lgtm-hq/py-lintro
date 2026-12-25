@@ -74,20 +74,9 @@ jobs:
       timeout-minutes: 30
       dry-run: ${{ inputs.dry_run == true }}
       egress-policy: block
-      egress-preset: github-tooling
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the github-tooling baseline.
-      allowed-endpoints-mode: replace
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        uploads.github.com:443
-        pipelines.actions.githubusercontent.com:443
-        ghcr.io:443
+      egress-preset: ghcr-cleanup
+      allowed-endpoints-mode: append
+      allowed-endpoints: >-
         pkg-containers.githubusercontent.com:443
       runner-image: ubuntu-26.04
     secrets:
@@ -265,20 +254,9 @@ jobs:
       timeout-minutes: 30
       dry-run: ${{ inputs.dry_run == true }}
       egress-policy: block
-      egress-preset: github-tooling
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the github-tooling baseline.
-      allowed-endpoints-mode: replace
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        uploads.github.com:443
-        pipelines.actions.githubusercontent.com:443
-        ghcr.io:443
+      egress-preset: ghcr-cleanup
+      allowed-endpoints-mode: append
+      allowed-endpoints: >-
         pkg-containers.githubusercontent.com:443
       runner-image: ubuntu-26.04
     secrets:
