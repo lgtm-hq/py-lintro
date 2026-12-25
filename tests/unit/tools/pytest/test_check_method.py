@@ -437,6 +437,34 @@ def test_timeout_configured_through_set_options_reaches_the_subprocess(
     assert_that(enforced).is_equal_to([600])
 
 
+def test_test_timeout_bounds_each_test_without_changing_the_run_deadline(
+    sample_pytest_plugin: PytestPlugin,
+) -> None:
+    """``test_timeout`` goes to pytest-timeout and ``timeout`` to the run.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+    """
+    sample_pytest_plugin.set_options(timeout=900, test_timeout=300)
+    commands: list[list[str]] = []
+    enforced: list[int | float | None] = []
+    record = _record_subprocess_timeout(enforced)
+
+    def run(cmd: list[str], timeout: int | float | None = None) -> tuple[bool, str]:
+        commands.append(cmd)
+        return record(cmd, timeout)
+
+    with (
+        _configured_check(sample_pytest_plugin),
+        patch.object(sample_pytest_plugin, "_run_subprocess", new=run),
+    ):
+        sample_pytest_plugin.check(["tests"], {})
+
+    argv = commands[0]
+    assert_that(argv[argv.index("--timeout") + 1]).is_equal_to("300")
+    assert_that(enforced).is_equal_to([900])
+
+
 def test_timeout_configured_through_set_options_names_itself_on_timeout(
     sample_pytest_plugin: PytestPlugin,
 ) -> None:
