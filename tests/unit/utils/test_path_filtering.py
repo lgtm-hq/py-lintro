@@ -683,21 +683,32 @@ def test_unreadable_directory_is_not_skipped(locked_directory: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("pattern", ["locked", "locked/", "locked/**", "/locked/"])
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["locked"],
+        ["locked/"],
+        ["locked/**"],
+        ["/locked/"],
+        ["locked/", "!src/keep.py"],
+        ["locked/", "!/keep.py"],
+        ["locked/", "!src/**/*.py"],
+    ],
+)
 def test_unreadable_excluded_directory_is_ignored(
     locked_directory: Path,
-    pattern: str,
+    patterns: list[str],
 ) -> None:
     """Excluding an unreadable directory lets the scan complete.
 
     Args:
         locked_directory: Directory that cannot be listed.
-        pattern: Exclude pattern covering the directory.
+        patterns: Exclude patterns that leave nothing in the directory in scope.
     """
     files = walk_files_with_excludes(
         [str(locked_directory.parent)],
         ["*.py"],
-        [pattern],
+        patterns,
     )
 
     assert_that([Path(file).name for file in files]).is_equal_to(["a.py"])
@@ -710,6 +721,13 @@ def test_unreadable_excluded_directory_is_ignored(
         ["locked/", "!locked/keep.py"],
         ["locked/**", "!locked/**"],
         ["locked/**", "!**/*.py"],
+        ["locked/", "!*.py"],
+        ["locked/", "!**/*.py"],
+        ["locked/", "!keep.py"],
+        ["locked/", "!/locked"],
+        ["locked/", "!*/keep.py"],
+        ["locked/", "!lock?d/keep.py"],
+        ["locked/", "![l]ocked/keep.py"],
     ],
 )
 def test_negated_pattern_does_not_hide_unreadable_directory(

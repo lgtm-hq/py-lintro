@@ -397,9 +397,7 @@ def walk_files_with_excludes(
     anchors = resolve_exclude_anchors(paths)
     # A ``!`` pattern can re-include a child of an excluded directory, and the
     # children of an unreadable one are unknown.
-    has_negation = exclude_spec is not None and any(
-        pattern.include is False for pattern in exclude_spec.patterns
-    )
+    negations = [pattern[1:] for pattern in exclude_tuple if pattern.startswith("!")]
 
     def handle_walk_error(error: OSError) -> None:
         """Report a directory whose in-scope files could not be listed.
@@ -414,11 +412,15 @@ def walk_files_with_excludes(
             return
         # The trailing slash makes directory-only patterns such as ``locked/``
         # match. Probing with an invented child would match its name as well.
-        if exclude_spec is not None and not has_negation and error.filename is not None:
+        if exclude_spec is not None and error.filename is not None:
             abs_dir = os.path.abspath(error.filename)
+            candidates = _match_candidates(abs_dir, anchors)
             if any(
-                exclude_spec.match_file(f"{candidate}/")
-                for candidate in _match_candidates(abs_dir, anchors)
+                exclude_spec.match_file(f"{candidate}/") for candidate in candidates
+            ) and not any(
+                _negation_may_reach(negation, candidate)
+                for negation in negations
+                for candidate in candidates
             ):
                 return
         if on_walk_error is None:
@@ -518,6 +520,32 @@ def _should_exclude_with_spec(
         candidate and spec.match_file(candidate)
         for candidate in _match_candidates(path, anchors)
     )
+
+
+def _negation_may_reach(negation: str, directory: str) -> bool:
+    """Return whether a ``!`` pattern could re-include something in a directory.
+
+    Answers True whenever the pattern cannot be ruled out.
+
+    Args:
+        negation: Gitignore-style pattern without its leading ``!``.
+        directory: Slash-separated candidate path of the directory.
+
+    Returns:
+        bool: False only when the pattern is tied to a different path.
+    """
+    # Without a leading or inner slash, a pattern matches names at any depth.
+    if "/" not in negation.rstrip("/"):
+        return True
+
+    segments = negation.strip("/").split("/")
+    for segment, part in zip(segments, directory.split("/"), strict=False):
+        # ``**`` spans any depth; escapes and classes differ under fnmatch.
+        if segment == "**" or "\\" in segment or "[" in segment:
+            return True
+        if not fnmatch.fnmatchcase(part, segment):
+            return False
+    return True
 
 
 def _is_venv_directory(dirname: str) -> bool:
