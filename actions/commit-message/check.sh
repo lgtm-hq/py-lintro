@@ -7,7 +7,7 @@ reason='Could not prepare action runtime'
 work=$(mktemp -d "$RUNNER_TEMP/commit-message.XXXXXXXX")
 finish() {
 	local status=0
-	python3 -I "$lib/verdict.py" "$code" "$work/report.json" "$reason" || status=$?
+	python3 -I "$lib/verdict.py" "$code" "$work/report.json" "$reason" "$work/lintro.log" || status=$?
 	cd "$RUNNER_TEMP"
 	rm -rf -- "$work"
 	exit "$status"
@@ -53,6 +53,9 @@ bun_hash=$(pin bun_linux_x86_64_sha256)
 export LINTRO_ACTION_INSTALL="$work/install"
 export HOME="$work/home" UV_CACHE_DIR="$work/uv-cache" BUN_INSTALL_CACHE_DIR="$work/bun-cache"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" npm_config_cache="$work/empty-cache"
+# The caller's environment must not select a global config or profile.
+export LINTRO_GLOBAL_CONFIG=off
+unset LINTRO_PROFILE
 mkdir -p "$HOME" "$LINTRO_ACTION_INSTALL" "$work/check/node_modules/.bin"
 cd "$LINTRO_ACTION_INSTALL"
 download() {

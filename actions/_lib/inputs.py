@@ -71,7 +71,7 @@ def git_credentials(data: bytes) -> bool:
         data: Output of git config --show-scope --null --list.
 
     Returns:
-        Whether settings expose credentials or a custom SSH command.
+        Whether settings expose credentials or a custom SSH or askpass command.
     """
     fields = data.split(b"\0")
     if fields.pop() or len(fields) % 2:
@@ -80,7 +80,13 @@ def git_credentials(data: bytes) -> bool:
     for scope, entry in zip(pairs, pairs, strict=True):
         key, _, value = entry.partition(b"\n")
         key = key.lower()
-        if key.endswith(b".extraheader") or key == b"core.sshcommand":
+        if key.endswith(b".extraheader") or key in {
+            b"core.askpass",
+            b"core.sshcommand",
+        }:
+            return True
+        # url.<base>.insteadOf and pushInsteadOf carry the credential in the key.
+        if key.startswith(b"url.") and re.search(rb"://[^/]*@", key):
             return True
         if key.startswith(b"credential."):
             if (

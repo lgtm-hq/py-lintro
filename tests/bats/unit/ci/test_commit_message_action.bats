@@ -38,6 +38,11 @@ STUB
 	cat >bin/lintro <<'STUB'
 #!/usr/bin/env bash
 [[ $* == 'chk --tools commitlint --tool-options commitlint:message_from=stdin --exit-code-detail --output-format json --output '* ]] || exit 3
+echo "${LINTRO_GLOBAL_CONFIG-unset} ${LINTRO_PROFILE-unset}" >"$RUNNER_TEMP/isolation"
+if [[ -n ${CRASH:-} ]]; then
+	echo '::error::ImportError: boom' >&2
+	exit 1
+fi
 exec node_modules/.bin/commitlint --format fixture
 STUB
 	cat >bin/commitlint <<'STUB'
@@ -64,6 +69,23 @@ STUB
 	diff -u <(printf '%s' "$CHECK_MESSAGE") "$RUNNER_TEMP/received"
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=findings\nexit-code=1' ]]
 	grep -q findings "$GITHUB_STEP_SUMMARY"
+}
+
+@test "output from a crash before the report is shown with workflow commands suspended" {
+	export CRASH=1
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $status == 1 ]]
+	local token
+	token=$(sed -n 's/^::stop-commands:://p' <<<"$output")
+	[[ $output == *"::stop-commands::$token"*'::error::ImportError: boom'*"::$token::"* ]]
+	! grep -q ImportError "$GITHUB_STEP_SUMMARY"
+	! compgen -G "$RUNNER_TEMP/commit-message.*"
+}
+
+@test "caller global config and profile settings never reach Lintro" {
+	export LINTRO_GLOBAL_CONFIG=/nonexistent LINTRO_PROFILE=1
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $(cat "$RUNNER_TEMP/isolation") == 'off unset' ]]
 }
 
 @test "a missing install cannot fall back to another commitlint on PATH" {

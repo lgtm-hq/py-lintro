@@ -17,10 +17,16 @@ setup() {
 	# The tagger rejects a lock that disagrees with the pinned lintro version.
 	sed 's/^lintro==[0-9.]*/lintro==0.188.2/' \
 		"$PROJECT_ROOT/actions/commit-message/requirements.txt" >actions/commit-message/requirements.txt
+	mkdir base
+	cp actions/runtime.json actions/commit-message/{package.json,bun.lock} base/
 	touch "$LOG"
 	cat >bin/gh <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$LOG"
+if [[ $* == *vnd.github.raw* ]]; then
+	file=${2%\?ref=mainsha}
+	exec cat "base/${file##*/}"
+fi
 case "$1 $2" in
 'pr list') if [[ -f open ]]; then printf '42\tproposal\n'; fi ;;
 'pr create') touch open ;;
@@ -80,9 +86,11 @@ STUB
 	run bash "$SCRIPT"
 	assert_success
 	jq '.lintro="0.188.10"' target.json >actions/runtime.json
+	sed -i.bak 's/^lintro==[0-9.]*/lintro==0.188.10/' actions/commit-message/requirements.txt
 	run bash "$SCRIPT"
 	assert_success
 	cp target.json actions/runtime.json
+	mv actions/commit-message/requirements.txt.bak actions/commit-message/requirements.txt
 	run bash "$SCRIPT"
 	assert_success
 	[[ $(grep -c '^pr create ' "$LOG") == 1 ]]
@@ -106,6 +114,21 @@ STUB
 	assert_success
 	[[ $output == *'already pins'* ]]
 	[[ ! -f pending && ! -f open ]]
+}
+
+@test "a main tip with other locks or newer tool pins receives no commit" {
+	jq '.dependencies["@commitlint/cli"]="99.0.0"' actions/commit-message/package.json >base/package.json
+	run bash "$SCRIPT"
+	assert_failure
+	[[ $output == *'commitlint dependencies disagree'*'proposal mismatch'* ]]
+	cp actions/commit-message/package.json base/
+	for tool in uv bun; do
+		jq --arg tool "$tool" '.[$tool]="99.0.0"' target.json >base/runtime.json
+		run bash "$SCRIPT"
+		assert_failure
+		[[ $output == *'proposal mismatch'* ]]
+	done
+	! grep -Eq '^signed|^pr (create|edit)' "$LOG"
 }
 
 @test "failed manifest read stops before any write" {

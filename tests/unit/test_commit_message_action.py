@@ -130,6 +130,10 @@ def test_publish(tmp_path: Path, code: int, expected: str, status: int) -> None:
         (b"local\0remote.origin.pushurl\nhttps://x:pass@example.com/\0", True),
         (b"local\0http.https://github.com/.extraheader\nauth\0", True),
         (b"local\0remote.origin.url\nhttps://github.com/org/repo\0", False),
+        (b"local\0url.https://token@github.com/.insteadof\nhttps://x/\0", True),
+        (b"global\0url.https://x:y@example.com/.pushinsteadof\ngh:\0", True),
+        (b"global\0url.git@github.com:.insteadof\nhttps://github.com/\0", False),
+        (b"local\0core.askpass\n/tmp/askpass\0", True),
     ],
 )
 def test_git_config_scope(setting: bytes, unsafe: bool) -> None:
@@ -150,7 +154,7 @@ def test_safe_diagnostics(
         '{"results":[{"issues":[{"code":"type-empty","message":"::error::unsafe"}]}]}',
         encoding="utf-8",
     )
-    findings, reason = verdict.diagnostics(report, "fallback")
+    findings, reason, _ = verdict.diagnostics(report, "fallback")
     code = verdict.publish(
         1,
         tmp_path / "output",
@@ -168,3 +172,18 @@ def test_safe_diagnostics(
     content = summary.read_text(encoding="utf-8")
     assert_that(content).does_not_contain("unsafe")
     assert_that("type-empty" in content).is_equal_to(owned)
+
+
+@pytest.mark.parametrize("contents", [None, "{", '{"results":[]}'])
+def test_log_without_report(tmp_path: Path, contents: str | None) -> None:
+    """Captured output is returned only when the report cannot explain a failure."""
+    report = tmp_path / "report"
+    log = tmp_path / "log"
+    log.write_bytes(b"ImportError: boom\xff\n")
+    if contents is not None:
+        report.write_text(contents, encoding="utf-8")
+    assert_that(verdict.diagnostics(report, "fallback", log)).is_equal_to(
+        ([], "fallback", "ImportError: boom\ufffd\n"),
+    )
+    report.write_text('{"results":[{}]}', encoding="utf-8")
+    assert_that(verdict.diagnostics(report, "fallback", log)[2]).is_empty()

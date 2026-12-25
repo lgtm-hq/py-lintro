@@ -44,6 +44,30 @@ if [[ -n $existing ]]; then
 	check_pin "$head"
 fi
 
+# Only the two generated files are replaced on $base, so check them against the
+# rest of that tree: its commitlint locks must match and its uv and Bun pins must
+# not move backwards.
+tree=$(mktemp -d)
+trap 'rm -rf -- "$tree"' EXIT
+for file in runtime.json commit-message/package.json commit-message/bun.lock; do
+	gh api "repos/$repo/contents/actions/$file?ref=$base" \
+		-H 'Accept: application/vnd.github.raw+json' >"$tree/${file##*/}"
+done
+if ! jq -e --slurpfile new actions/runtime.json \
+	'def parts: split(".") | map(tonumber);
+	 (.uv | parts) <= ($new[0].uv | parts) and (.bun | parts) <= ($new[0].bun | parts)' \
+	"$tree/runtime.json" >/dev/null ||
+	! python3 -I -c 'import json, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from actions._lib.runtime import check_locks, validate
+pins = validate(json.loads(Path("actions/runtime.json").read_text()))
+lock = Path("actions/commit-message/requirements.txt")
+check_locks(pins, Path(sys.argv[2]), requirements_file=lock)' "$PWD" "$tree"; then
+	echo "::error title=Action runtime proposal mismatch::main at $base has newer pins or locks than this release. Regenerate the runtime on main." >&2
+	exit 1
+fi
+
 bash .lgtm-ci-tooling/scripts/ci/git/create-signed-commit.sh \
 	--mode reset --base "$base" --branch "$branch" \
 	--repository "$repo" --message "$title" --file actions/runtime.json \

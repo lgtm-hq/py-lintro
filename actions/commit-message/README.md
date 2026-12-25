@@ -40,10 +40,11 @@ Publishing failures also fail the step. Set `continue-on-error: true` on the act
 for a non-blocking check. In that case inspect `steps.title.outcome` and both outputs.
 Treat missing outputs as a failed check.
 
-The log names the rules and their messages or explains why the check could not run.
-Workflow command processing is suspended while printing diagnostics. The summary
-includes rule names only for the built-in configuration. It never includes the message
-or repository diagnostics.
+The log names the rules and their messages or explains why the check could not run. If
+Lintro leaves no readable report, the log also shows its captured output. Workflow
+command processing is suspended while printing diagnostics. The summary includes rule
+names only for the built-in configuration. It never includes the message or repository
+diagnostics.
 
 ## Trust boundary
 
@@ -62,12 +63,12 @@ agents.
 
 The action checks Git settings in the working directory and at the selected config file,
 including its resolved location. It rejects extra HTTP headers, credentials in remote
-URLs, custom SSH commands and credential settings except plain system or global helper
-names and paths. It also checks nonempty environment variable names for tokens
-(including read-only tokens), PATs, secrets, passwords, credentials, private or access
-keys, API keys, authorization headers, SSH agents and Git askpass helpers. It cannot
-determine token scopes, recognize arbitrary secret names or inspect every credential
-file.
+URLs and URL rewrite rules, custom SSH and askpass commands, and credential settings
+except plain system or global helper names and paths. It also checks nonempty
+environment variable names for tokens (including read-only tokens), PATs, secrets,
+passwords, credentials, private or access keys, API keys, authorization headers, SSH
+agents and Git askpass helpers. It cannot determine token scopes, recognize arbitrary
+secret names or inspect every credential file.
 
 ## Runner and network
 
