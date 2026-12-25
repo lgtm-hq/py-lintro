@@ -14,10 +14,19 @@ setup() {
 	cp -R "$PROJECT_ROOT/actions" .
 	jq '.lintro="0.188.2"' actions/runtime.json >target.json
 	cp target.json actions/runtime.json
+	# The tagger rejects a lock that disagrees with the pinned lintro version.
+	sed 's/^lintro==[0-9.]*/lintro==0.188.2/' \
+		"$PROJECT_ROOT/actions/commit-message/requirements.txt" >actions/commit-message/requirements.txt
+	mkdir base
+	cp actions/runtime.json actions/commit-message/{package.json,bun.lock} base/
 	touch "$LOG"
 	cat >bin/gh <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$LOG"
+if [[ $* == *vnd.github.raw* ]]; then
+	file=${2%\?ref=mainsha}
+	exec cat "base/${file##*/}"
+fi
 case "$1 $2" in
 'pr list') if [[ -f open ]]; then printf '42\tproposal\n'; fi ;;
 'pr create') touch open ;;
@@ -43,7 +52,9 @@ merge-base)
 	;;
 ls-remote) echo "${TAGS:-}" ;;
 show-ref) [[ -n ${LOCAL_TAG:-} ]] ;;
-show) [[ $2 == abc123:actions/runtime.json ]] && cat target.json ;;
+show)
+	if [[ $2 == abc123:actions/runtime.json ]]; then cat target.json; else cat "${2#abc123:}"; fi
+	;;
 *) exit 8 ;;
 esac
 STUB
@@ -75,9 +86,11 @@ STUB
 	run bash "$SCRIPT"
 	assert_success
 	jq '.lintro="0.188.10"' target.json >actions/runtime.json
+	sed -i.bak 's/^lintro==[0-9.]*/lintro==0.188.10/' actions/commit-message/requirements.txt
 	run bash "$SCRIPT"
 	assert_success
 	cp target.json actions/runtime.json
+	mv actions/commit-message/requirements.txt.bak actions/commit-message/requirements.txt
 	run bash "$SCRIPT"
 	assert_success
 	[[ $(grep -c '^pr create ' "$LOG") == 1 ]]
@@ -101,6 +114,21 @@ STUB
 	assert_success
 	[[ $output == *'already pins'* ]]
 	[[ ! -f pending && ! -f open ]]
+}
+
+@test "a main tip with other locks or newer tool pins receives no commit" {
+	jq '.dependencies["@commitlint/cli"]="99.0.0"' actions/commit-message/package.json >base/package.json
+	run bash "$SCRIPT"
+	assert_failure
+	[[ $output == *'commitlint dependencies disagree'*'proposal mismatch'* ]]
+	cp actions/commit-message/package.json base/
+	for tool in uv bun; do
+		jq --arg tool "$tool" '.[$tool]="99.0.0"' target.json >base/runtime.json
+		run bash "$SCRIPT"
+		assert_failure
+		[[ $output == *'proposal mismatch'* ]]
+	done
+	! grep -Eq '^signed|^pr (create|edit)' "$LOG"
 }
 
 @test "failed manifest read stops before any write" {
@@ -148,4 +176,30 @@ STUB
 	assert_failure
 	[[ $output == *'unsupported runtime schema'* ]]
 	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}
+
+@test "a stale lock in the selected tree blocks an action tag" {
+	echo 'lintro==0.0.0' >actions/commit-message/requirements.txt
+	run bash "$TAGGER" 2.0.0 --push
+	assert_failure
+	[[ $output == *'hashed Python requirement'* ]]
+	! grep -Eq '^tag |^lgtm-ai' "$LOG"
+}
+
+@test "runtime generation rejects a corrupt uv before running a compiler" {
+	mkdir docker
+	cp "$PROJECT_ROOT/docker/tools.Dockerfile" docker/
+	cp "$PROJECT_ROOT/scripts/ci/ai_tools_arg_pin.py" scripts/ci/
+	cat >bin/curl <<'STUB'
+#!/usr/bin/env bash
+printf 'corrupt' >"${!#}"
+STUB
+	cat >bin/tar <<'STUB'
+#!/usr/bin/env bash
+touch "$TREE/extracted"
+STUB
+	chmod +x bin/tar
+	run bash "$PROJECT_ROOT/scripts/ci/generate-action-runtime.sh"
+	assert_failure
+	[[ ! -e extracted ]]
 }

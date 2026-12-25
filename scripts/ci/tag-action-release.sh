@@ -48,12 +48,20 @@ if git show-ref --verify --quiet "refs/tags/$tag"; then
 fi
 
 manifest=$(git show "$commit:actions/runtime.json")
+locks=$(mktemp -d)
+trap 'rm -rf -- "$locks"' EXIT
+for file in package.json bun.lock requirements.txt; do
+	git show "$commit:actions/commit-message/$file" >"$locks/$file"
+done
 # The reader is stdlib-only, so the system interpreter is enough; -I keeps the
 # current directory and user site off the import path.
 pins=$(python3 -I -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
-from actions._lib.runtime import validate
-print(json.dumps(validate(json.load(sys.stdin))))' "$root" <<<"$manifest")
+from pathlib import Path
+from actions._lib.runtime import check_locks, validate
+pins = validate(json.load(sys.stdin))
+check_locks(pins, Path(sys.argv[2]))
+print(json.dumps(pins))' "$root" "$locks" <<<"$manifest")
 lintro=$(jq -r .lintro <<<"$pins")
 bash scripts/ci/mirror/wait-for-pypi-wheel.sh lintro "$lintro" 1
 check_index() {

@@ -318,6 +318,8 @@ def _fill_candidates(
                     exclude_patterns=exclude_patterns,
                     include_venv=include_venv,
                     diff_base=diff_base,
+                    # Each tool's own discovery reports the error (#3858).
+                    on_walk_error=lambda _error: None,
                 ),
             ),
         )

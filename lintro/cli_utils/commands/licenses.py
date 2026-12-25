@@ -20,11 +20,14 @@ _SUPPORTED_LANGS = ("python", "npm")
 
 def _collect_packages(
     langs: tuple[str, ...],
+    *,
+    ignore_dev: bool,
 ) -> tuple[list[PackageLicense], list[LicenseCollectionError]]:
     """Collect package licenses across the requested ecosystems.
 
     Args:
         langs: Ecosystems to scan. Empty means all supported ecosystems.
+        ignore_dev: Whether the policy ignores development dependencies.
 
     Returns:
         tuple[list[PackageLicense], list[LicenseCollectionError]]: Collected
@@ -41,7 +44,10 @@ def _collect_packages(
         package_json = Path.cwd() / "package.json"
         try:
             packages.extend(
-                NpmLicenseAdapter().get_licenses_from_package_json(package_json),
+                NpmLicenseAdapter().get_licenses_from_package_json(
+                    package_json,
+                    ignore_dev=ignore_dev,
+                ),
             )
         except LicenseCollectionError as error:
             errors.append(error)
@@ -118,7 +124,10 @@ def licenses_command(
         ) from exc
     engine = LicensePolicyEngine(config)
 
-    packages, errors = _collect_packages(langs)
+    packages, errors = _collect_packages(
+        langs,
+        ignore_dev=config.ignore_dev_dependencies,
+    )
 
     if attribution:
         content = AttributionGenerator().generate_markdown(packages)

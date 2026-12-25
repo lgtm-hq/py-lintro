@@ -260,6 +260,13 @@ def find_oversized_modules(
         file_patterns=["*.py"],
         exclude_patterns=list(exclude_patterns),
         include_venv=include_venv,
+        on_walk_error=(
+            None
+            if read_failures is None
+            else lambda error: read_failures.append(
+                ModuleSizeReadFailure(path=str(error.filename or ""), error=error),
+            )
+        ),
     )
 
     violations: list[OversizedModule] = []

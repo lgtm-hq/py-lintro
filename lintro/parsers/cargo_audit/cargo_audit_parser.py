@@ -2,88 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from loguru import logger
 
 from lintro.parsers.base_parser import validate_str_field
 from lintro.parsers.cargo_audit.cargo_audit_issue import CargoAuditIssue
-
-
-def _find_report_start(text: str) -> int:
-    """Locate an object without losing an enclosing array.
-
-    Balanced brackets before the object can be warning prose, such as ``[WARN]``
-    or ``note [1]``. Any array still open at the object belongs to its envelope.
-    Quoted brackets inside an array must not change that nesting.
-
-    Args:
-        text: Output text that may contain a JSON report.
-
-    Returns:
-        The object or enclosing array's index, or -1 when neither is found.
-    """
-    array_starts: list[int] = []
-    in_string = False
-    escaped = False
-    for index, char in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-        elif char == '"' and array_starts:
-            in_string = True
-        elif char == "[":
-            array_starts.append(index)
-        elif char == "]" and array_starts:
-            array_starts.pop()
-        elif char == "{":
-            return array_starts[0] if array_starts else index
-    return array_starts[0] if array_starts else -1
-
-
-def _extract_cargo_audit_json(raw_text: str) -> object:
-    """Extract cargo-audit's JSON object from output text.
-
-    Parse the whole text first so a valid JSON value retains its top-level type.
-    For output with surrounding text, skip balanced bracketed prose but keep
-    any enclosing array so an array cannot become its inner object.
-
-    Args:
-        raw_text: Raw stdout/stderr text from cargo-audit.
-
-    Returns:
-        Parsed JSON value, expected to be an object.
-
-    Raises:
-        json.JSONDecodeError: If JSON cannot be parsed.
-        ValueError: If no JSON container boundaries are found.
-    """
-    if not raw_text or not raw_text.strip():
-        raise json.JSONDecodeError("Empty output", raw_text or "", 0)
-
-    text: str = raw_text.strip()
-
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-
-    # Keep the outer container intact for top-level type validation.
-    start = _find_report_start(text)
-    if start == -1:
-        raise ValueError("Could not locate JSON container in cargo-audit output")
-
-    end = text.rfind("}" if text[start] == "{" else "]")
-    if end < start:
-        raise ValueError("Could not locate JSON container in cargo-audit output")
-
-    json_str: str = text[start : end + 1]
-    return json.loads(json_str)
+from lintro.parsers.json_report import NO_REPORT, decode_report
 
 
 def extract_cargo_audit_payload(output: str | None) -> dict[str, Any] | None:
@@ -102,9 +27,13 @@ def extract_cargo_audit_payload(output: str | None) -> dict[str, Any] | None:
         return None
 
     try:
-        data = _extract_cargo_audit_json(output)
-    except (json.JSONDecodeError, ValueError) as e:
+        data = decode_report(output)
+    except (ValueError, RecursionError) as e:
         logger.warning(f"Failed to parse cargo-audit JSON output: {e}")
+        return None
+
+    if data is NO_REPORT:
+        logger.warning("cargo-audit output contains no JSON report")
         return None
 
     if not isinstance(data, dict):

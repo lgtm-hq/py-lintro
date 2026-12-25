@@ -33,7 +33,7 @@
 FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS npm
 
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:ce0f223bf8cc08e18c680f322dc03f8fc632324a0caffcdc66ca315389bc2a5a AS ai-tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:078e35502f0573f8e8c9d362fdece56e8542726cdfeb0e8ff7968f8d30359aa1 AS ai-tools
 
 # Renovate: npm datasource for the two published CLIs.
 # CURSOR_AGENT_VERSION has no Renovate datasource -- Cursor ships the

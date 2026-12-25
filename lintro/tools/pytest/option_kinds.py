@@ -10,7 +10,8 @@ turns it into ``OptionSpec`` values, so no new import edge into
 * the one-shot inspection modes, which replace the test run with a listing
   and would make every ``lintro test`` exit 0 without running a test;
 * options lintro accepts but never passes to pytest;
-* ``timeout``, which also sets pytest-timeout's per-test deadline.
+* ``timeout``, which bounds the whole run and, without ``test_timeout``, also
+  sets pytest-timeout's per-test deadline.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ PYTEST_RUN_OPTIONS: tuple[str, ...] = (
     "reruns",
     "reruns_delay",
     "timeout_method",
+    "test_timeout",
 )
 
 #: One-shot inspection modes and the ``lintro test`` flag that requests each.
@@ -78,7 +80,6 @@ PYTEST_CLI_ONLY_REASONS: dict[str, str] = {
     ),
     "required_plugins": "read only by lintro test --check-plugins",
     "timeout": (
-        "also sets pytest-timeout's per-test deadline; pass "
-        "--tool-options pytest:timeout=N"
+        "also the per-test deadline by default; pass --tool-options pytest:timeout=N"
     ),
 }
