@@ -703,6 +703,33 @@ def test_unreadable_excluded_directory_is_ignored(
     assert_that([Path(file).name for file in files]).is_equal_to(["a.py"])
 
 
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["locked/**", "!locked/keep.py"],
+        ["locked/", "!locked/keep.py"],
+        ["locked/**", "!locked/**"],
+        ["locked/**", "!**/*.py"],
+    ],
+)
+def test_negated_pattern_does_not_hide_unreadable_directory(
+    locked_directory: Path,
+    patterns: list[str],
+) -> None:
+    """A re-include keeps the error of an excluded directory visible.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+        patterns: Exclude patterns with a later negation.
+    """
+    with pytest.raises(PermissionError, match="locked"):
+        walk_files_with_excludes(
+            [str(locked_directory.parent)],
+            ["*.py"],
+            patterns,
+        )
+
+
 @pytest.mark.parametrize("pattern", ["_", "_*", "*_"])
 def test_unrelated_pattern_does_not_hide_unreadable_directory(
     locked_directory: Path,
