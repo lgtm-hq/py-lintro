@@ -72,8 +72,6 @@ defaults:
     strict: true
     ignore_missing_imports: true
 
-execution:
-
 tools:
   ruff:
     enabled: true

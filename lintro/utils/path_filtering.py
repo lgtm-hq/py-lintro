@@ -16,7 +16,7 @@ from loguru import logger
 from lintro.utils.path_utils import find_lintro_ignore
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 # Files/directories that mark the root of a project. Exclude patterns are
 # gitignore-style and therefore anchored at the project root, not at the
@@ -363,10 +363,13 @@ def walk_files_with_excludes(
     incremental: bool = False,
     tool_name: str | None = None,
     diff_base: str | None = None,
+    on_walk_error: "Callable[[OSError], None] | None" = None,
 ) -> list[str]:
     """Return files under ``paths`` matching patterns and not excluded.
 
-    Uses pathspec for gitignore-style exclude pattern matching.
+    Uses pathspec for gitignore-style exclude pattern matching. A directory
+    that cannot be listed is an error unless its contents are excluded or it
+    disappeared during the walk.
 
     Args:
         paths: Files or directories to search.
@@ -379,6 +382,7 @@ def walk_files_with_excludes(
         diff_base: Resolved git base ref. When set, the result is restricted to
             files changed relative to this ref (``git diff <base>...HEAD`` plus
             working-tree and untracked changes).
+        on_walk_error: Receives each directory error instead of raising it.
 
     Returns:
         Sorted file paths matching include filters and not excluded.
@@ -391,6 +395,27 @@ def walk_files_with_excludes(
     # Anchor gitignore-style patterns at the project root so ancestors above
     # it cannot silently exclude the entire scan (#1678).
     anchors = resolve_exclude_anchors(paths)
+
+    def handle_walk_error(error: OSError) -> None:
+        """Report a directory whose in-scope files could not be listed.
+
+        Args:
+            error: Error ``os.walk`` hit while listing a directory.
+
+        Raises:
+            error: The original error, when no handler was supplied.
+        """
+        # Exclude patterns match files, so ask about an arbitrary child.
+        child = os.path.abspath(os.path.join(error.filename, "_"))
+        if isinstance(error, FileNotFoundError) or _should_exclude_with_spec(
+            child,
+            exclude_spec,
+            anchors,
+        ):
+            return
+        if on_walk_error is None:
+            raise error
+        on_walk_error(error)
 
     for path in paths:
         if os.path.isfile(path):
@@ -408,7 +433,7 @@ def walk_files_with_excludes(
                     break
         elif os.path.isdir(path):
             # Directory - walk through it
-            for root, dirs, files in os.walk(path):
+            for root, dirs, files in os.walk(path, onerror=handle_walk_error):
                 # Filter out virtual environment directories unless include_venv is True
                 if not include_venv:
                     dirs[:] = [d for d in dirs if not _is_venv_directory(d)]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -215,12 +216,13 @@ def test_npm_adapter_wraps_root_read_errors(
     [
         "{}",
         '{"dependencies": {}, "devDependencies": {}}',
-        '{"dependencies": {"missing": "1", "@scope/missing": "1"}}',
+        '{"optionalDependencies": {"missing": "1"}}',
+        '{"dependencies": {"a": "1"}, "optionalDependencies": {"a": "1"}}',
         '{"unrelated": null, "name": 123}',
     ],
 )
 def test_npm_adapter_valid_empty_inventory(tmp_path: Path, content: str) -> None:
-    """Valid roots without installed dependencies still have empty inventories.
+    """Valid roots that require no installed package have empty inventories.
 
     Args:
         tmp_path: Temporary project directory.
@@ -480,3 +482,154 @@ def test_npm_adapter_terminates_on_dependency_cycle(tmp_path: Path) -> None:
     by_name = {p.name: p for p in packages}
     assert_that(by_name["a"].is_dev).is_true()
     assert_that(by_name["b"].is_dev).is_true()
+
+
+def _install(root: Path, relative: str, content: str) -> Path:
+    """Write one manifest below ``node_modules``.
+
+    Args:
+        root: Project directory.
+        relative: Package directory relative to ``node_modules``.
+        content: Manifest contents.
+
+    Returns:
+        Path: The written manifest.
+    """
+    manifest = root / "node_modules" / relative / "package.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(content)
+    return manifest
+
+
+@pytest.mark.parametrize("key", ["dependencies", "devDependencies"])
+@pytest.mark.parametrize("name", ["missing", "@scope/missing"])
+def test_npm_adapter_reports_uninstalled_dependencies(
+    tmp_path: Path,
+    key: str,
+    name: str,
+) -> None:
+    """A declared dependency without an install is not an empty inventory.
+
+    Args:
+        tmp_path: Temporary project directory.
+        key: Dependency field that declares the package.
+        name: Declared package name.
+    """
+    manifest = tmp_path / "package.json"
+    manifest.write_text(json.dumps({key: {"present": "1", name: "1"}}))
+    _install(tmp_path, "present", '{"name": "present", "license": "MIT"}')
+
+    with pytest.raises(LicenseCollectionError) as caught:
+        NpmLicenseAdapter().get_licenses_from_package_json(manifest)
+
+    assert_that(caught.value.source_file).is_equal_to(manifest)
+    assert_that(caught.value.reason).contains("not installed: 1", name)
+
+
+def test_npm_adapter_accepts_production_only_install(tmp_path: Path) -> None:
+    """Ignored dev dependencies may be absent once something is installed.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    manifest = tmp_path / "package.json"
+    manifest.write_text('{"dependencies": {"a": "1"}, "devDependencies": {"b": "1"}}')
+    _install(tmp_path, "a", '{"name": "a", "license": "MIT"}')
+
+    packages = NpmLicenseAdapter().get_licenses_from_package_json(
+        manifest,
+        ignore_dev=True,
+    )
+
+    assert_that([package.name for package in packages]).is_equal_to(["a"])
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "null", ""])
+@pytest.mark.parametrize(
+    "package",
+    ["pkg", "@scope/pkg", "ok/node_modules/pkg", ".pnpm/pkg@1/node_modules/pkg"],
+)
+def test_npm_adapter_rejects_malformed_installed_manifest(
+    tmp_path: Path,
+    content: str,
+    package: str,
+) -> None:
+    """An installed package that cannot be read fails the inventory.
+
+    Args:
+        tmp_path: Temporary project directory.
+        content: Malformed manifest contents.
+        package: Install location relative to ``node_modules``.
+    """
+    (tmp_path / "package.json").write_text("{}")
+    installed = _install(tmp_path, package, content)
+
+    with pytest.raises(LicenseCollectionError) as caught:
+        NpmLicenseAdapter().get_licenses_from_package_json(tmp_path / "package.json")
+
+    assert_that(caught.value.source_file).is_equal_to(installed)
+
+
+def test_npm_adapter_ignores_malformed_fixture_inside_package(tmp_path: Path) -> None:
+    """Packages such as ``resolve`` ship deliberately malformed test manifests.
+
+    Args:
+        tmp_path: Temporary project directory.
+    """
+    (tmp_path / "package.json").write_text('{"dependencies": {"resolve": "1"}}')
+    _install(tmp_path, "resolve", '{"name": "resolve", "license": "MIT"}')
+    _install(tmp_path, "resolve/test/malformed_package_json", "{")
+
+    packages = NpmLicenseAdapter().get_licenses_from_package_json(
+        tmp_path / "package.json",
+    )
+
+    assert_that([package.name for package in packages]).is_equal_to(["resolve"])
+
+
+@pytest.mark.parametrize("package", ["pkg", "@scope/pkg"])
+def test_npm_adapter_names_nameless_package_by_directory(
+    tmp_path: Path,
+    package: str,
+) -> None:
+    """An installed manifest without a name is still evaluated.
+
+    Args:
+        tmp_path: Temporary project directory.
+        package: Install location, which is also the package name.
+    """
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {package: "1"}}))
+    _install(tmp_path, package, "{}")
+
+    packages = NpmLicenseAdapter().get_licenses_from_package_json(
+        tmp_path / "package.json",
+    )
+
+    assert_that([found.name for found in packages]).is_equal_to([package])
+    assert_that(packages[0].license_id).is_none()
+
+
+def test_npm_adapter_reports_unreadable_install_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory below ``node_modules`` that cannot be listed is reported.
+
+    Args:
+        tmp_path: Temporary project directory.
+        monkeypatch: Simulates the failure regardless of OS user.
+    """
+    (tmp_path / "package.json").write_text("{}")
+    locked = _install(tmp_path, "locked", "{}").parent
+    scandir = os.scandir
+
+    def deny(path: str) -> object:
+        if Path(path) == locked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", deny)
+    with pytest.raises(LicenseCollectionError) as caught:
+        NpmLicenseAdapter().get_licenses_from_package_json(tmp_path / "package.json")
+
+    assert_that(caught.value.reason).contains("Permission denied", "locked")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -438,3 +439,31 @@ def test_resolve_settings_rejects_scalar_sequences() -> None:
     assert_that(threshold).is_equal_to(DEFAULT_MODULE_SIZE_THRESHOLD)
     assert_that(baseline).is_equal_to(DEFAULT_MODULE_SIZE_BASELINE)
     assert_that(exclude).is_equal_to(DEFAULT_MODULE_SIZE_EXCLUDES)
+
+
+def test_unlistable_directory_is_a_read_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory that cannot be listed is recorded beside unreadable modules.
+
+    Args:
+        tmp_path: Scanned directory.
+        monkeypatch: Simulates the failure regardless of OS user.
+    """
+
+    def deny(path: str) -> object:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "scandir", deny)
+    failures: list[ModuleSizeReadFailure] = []
+
+    violations = find_oversized_modules(
+        paths=[str(tmp_path)],
+        threshold=1,
+        baseline=(),
+        read_failures=failures,
+    )
+
+    assert_that(violations).is_empty()
+    assert_that([failure.path for failure in failures]).is_equal_to([str(tmp_path)])

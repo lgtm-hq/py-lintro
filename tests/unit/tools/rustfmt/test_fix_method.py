@@ -265,3 +265,41 @@ def test_every_fix_subprocess_runs_from_the_crate_root(
     # Two invocations, every one of them from the crate root.
     assert_that(seen_cwds).is_length(2)
     assert_that(set(seen_cwds)).is_equal_to({str(tmp_path)})
+
+
+@pytest.mark.parametrize("fix_success", [True, False])
+def test_unexplained_probe_failure_is_not_a_measured_zero(
+    rustfmt_plugin: RustfmtPlugin,
+    tmp_path: Path,
+    fix_success: bool,
+) -> None:
+    """A pre-fix check that fails without a diff leaves every count unknown.
+
+    Args:
+        rustfmt_plugin: The RustfmtPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+        fix_success: Whether the following ``cargo fmt`` succeeds.
+    """
+    source = _cargo_crate(tmp_path)
+
+    with (
+        patch(
+            "lintro.plugins.execution_preparation.verify_tool_version",
+            return_value=None,
+        ),
+        patch.object(
+            rustfmt_plugin,
+            "_run_subprocess",
+            side_effect=[(False, "error: toolchain broke"), (fix_success, "")],
+        ),
+    ):
+        result = rustfmt_plugin.fix([str(source)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.execution_failed).is_true()
+    assert_that(result.residual_unknown).is_true()
+    assert_that(result.initial_issues_count).is_none()
+    assert_that(result.fixed_issues_count).is_none()
+    assert_that(result.remaining_issues_count).is_none()
+    if fix_success:
+        assert_that(result.output).contains("toolchain broke")
