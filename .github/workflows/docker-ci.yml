@@ -179,6 +179,7 @@ jobs:
               # Isolated semgrep lockfile: a pin bump changes the min version
               # dogfood enforces for every file.
               - 'requirements-semgrep.in'
+              - 'semgrep-overrides.txt'
               - 'requirements-semgrep.txt'
               # Tool configs and manifests at any depth (pyproject.toml
               # carries ruff/pydoclint/bandit config; package manifests and
@@ -310,6 +311,7 @@ jobs:
             scripts/ci/semgrep-lock-lib.sh
             scripts/ci/compile-semgrep-lock.sh
             requirements-semgrep.in
+            semgrep-overrides.txt
             requirements-semgrep.txt
           sparse-checkout-cone-mode: false
           persist-credentials: false

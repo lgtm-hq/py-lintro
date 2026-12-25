@@ -329,6 +329,7 @@ _PIPELINE_RELEVANT_TOP_LEVEL: frozenset[str] = frozenset(
         "requirements-semgrep.in",
         "requirements-semgrep.txt",
         "scripts",
+        "semgrep-overrides.txt",
         "socket.yml",
         "test_samples",
         "tests",
