@@ -94,7 +94,7 @@ jobs:
     name: Generate and verify SBOM
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
     with:
       target: .
       target-type: dir
@@ -128,7 +128,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
     permissions:
       # read: checkout and build sdist/wheel (reusable-build-python-dist)
       contents: read
@@ -347,7 +347,7 @@ jobs:
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
         with:
           artifact-name: python-dist
           python-version: '3.14'
@@ -370,7 +370,7 @@ jobs:
     needs: [classify-tag, pypi-upload]
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
     permissions:
       # write: create GitHub Release and upload the gated assets
       contents: write
@@ -782,6 +782,9 @@ jobs:
             api.github.com:443
             codeload.github.com:443
             objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
       - name: Checkout release pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -790,12 +793,12 @@ jobs:
         env:
           FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
           AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
-        run: python3 -m scripts.ci.update_action_runtime
+        run: bash scripts/ci/generate-action-runtime.sh
       - name: Checkout signed commit tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lgtm-hq/lgtm-ci
-          ref: 9f2b1698caade148e31967969a008b96983196cf # v0.125.0 lgtm-hq/lgtm-ci
+          ref: 8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0 lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
           sparse-checkout: scripts/ci/
           persist-credentials: false
@@ -848,7 +851,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
     permissions:
       # read: failed-job logs for the infra-signature classifier
       actions: read

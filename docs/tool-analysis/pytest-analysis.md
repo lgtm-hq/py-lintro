@@ -188,9 +188,12 @@ Features** are recently added capabilities that extend the baseline functionalit
 - **Usage:** `lintro test --tool-options pytest:html_report=report.html`
 - **Note:** Requires pytest-html plugin to be installed
 
-**pytest-timeout integration** - Individual test timeouts via `timeout` option
+**pytest-timeout integration** - Run and per-test timeouts
 
-- **Usage:** `lintro test --tool-options pytest:timeout=300`
+- **Usage:** `lintro test --tool-options pytest:timeout=900,pytest:test_timeout=300`
+- **`timeout`:** deadline for the whole run; also the per-test deadline when
+  `test_timeout` is unset
+- **`test_timeout`:** deadline for each test
 - **Note:** Requires pytest-timeout plugin to be installed
 - **Options:** `timeout_method` (signal/thread, default: signal)
 

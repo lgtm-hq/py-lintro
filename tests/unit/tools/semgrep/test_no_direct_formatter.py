@@ -338,3 +338,40 @@ def test_pack_discovers_scripts_only_after_opt_in(
 
     plugin.reset_options()
     assert_that(discover_files([str(tmp_path)], plugin.definition, [])).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("files", "hidden"),
+    [
+        (["build.mjs"], None),
+        (["Makefile"], None),
+        (["lib/build.mjs", "Makefile"], None),
+        (["fmt.sh"], "fmt.sh"),
+        (["Makefile", "build.mjs", "fmt.sh"], "fmt.sh"),
+    ],
+    ids=["mjs", "makefile", "nested", "shell", "mixed"],
+)
+def test_files_matched_by_name_are_not_hidden(
+    tmp_path: Path,
+    files: list[str],
+    hidden: str | None,
+) -> None:
+    """Only files that need the ``scripts`` directory to match are hidden.
+
+    Args:
+        tmp_path: Holds the marker-less working directory.
+        files: Targets relative to the ``scripts`` directory.
+        hidden: The one target the pack cannot match, if any.
+    """
+    cwd = tmp_path / "scripts"
+    cwd.mkdir()
+    reason = hidden_pack_targets(
+        packs=[PACK],
+        cwd=str(cwd),
+        files=files,
+        scopes=[str(cwd)],
+    )
+    if hidden is None:
+        assert_that(reason).is_none()
+    else:
+        assert_that(reason).is_not_none().contains("1 file(s)", f"(first: {hidden})")

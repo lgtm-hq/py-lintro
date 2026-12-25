@@ -24,11 +24,14 @@ class RulePackInfo:
             as ``scripts/`` from ``**/scripts/**``. Semgrep matches them against
             paths relative to the scan root, so they need a project marker to
             anchor that root. Empty when no glob names a directory.
+        rule_includes: Each rule's ``paths.include`` globs. A rule reads a file
+            when any one of its globs matches.
     """
 
     rule_ids: frozenset[str]
     discover_all_files: bool
     anchored_directories: tuple[str, ...]
+    rule_includes: tuple[tuple[str, ...], ...]
 
 
 def available_rule_packs() -> list[str]:
@@ -112,9 +115,7 @@ def _load_rule_pack(path: Path) -> RulePackInfo:
     # Only packaged data without merge keys. The layer contract forbids
     # importing lintro.utils from lintro.rules.
     rules = yaml.safe_load(path.read_text(encoding="utf-8"))["rules"]
-    includes = [
-        glob for rule in rules for glob in rule.get("paths", {}).get("include", [])
-    ]
+    includes = tuple(tuple(rule.get("paths", {}).get("include", [])) for rule in rules)
     return RulePackInfo(
         rule_ids=frozenset(rule["id"] for rule in rules),
         discover_all_files=any(
@@ -124,8 +125,10 @@ def _load_rule_pack(path: Path) -> RulePackInfo:
         anchored_directories=tuple(
             dict.fromkeys(
                 glob.removeprefix("**/").removesuffix("**")
-                for glob in includes
+                for globs in includes
+                for glob in globs
                 if "/" in glob.removeprefix("**/")
             ),
         ),
+        rule_includes=includes,
     )
