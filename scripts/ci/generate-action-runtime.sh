@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Stage the tagged archives and compile the wheel lock before proposing either file.
 set -euo pipefail
+if [[ ${1:-} == --help ]]; then
+	echo 'Usage: GITHUB_REF_NAME=vX.Y.Z FULL_DIGEST=sha256:... AI_DIGEST=sha256:... generate-action-runtime.sh'
+	echo 'Run from the repository root on Linux x86-64 to rewrite the public action pins.'
+	exit 0
+fi
 assets=$(mktemp -d)
 trap 'rm -rf -- "$assets"' EXIT
 export ACTION_RUNTIME_ASSETS="$assets"

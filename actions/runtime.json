@@ -10,6 +10,6 @@
   "cursor": "2026.07.23-e383d2b",
   "@commitlint/cli": "21.3.0",
   "@commitlint/config-conventional": "21.3.0",
-  "uv_linux_x86_64_sha256": "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595",
+  "uv_linux_x86_64_sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
   "bun_linux_x86_64_sha256": "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
 }

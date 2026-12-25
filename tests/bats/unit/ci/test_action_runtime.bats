@@ -14,6 +14,9 @@ setup() {
 	cp -R "$PROJECT_ROOT/actions" .
 	jq '.lintro="0.188.2"' actions/runtime.json >target.json
 	cp target.json actions/runtime.json
+	# The tagger rejects a lock that disagrees with the pinned lintro version.
+	sed 's/^lintro==[0-9.]*/lintro==0.188.2/' \
+		"$PROJECT_ROOT/actions/commit-message/requirements.txt" >actions/commit-message/requirements.txt
 	touch "$LOG"
 	cat >bin/gh <<'STUB'
 #!/usr/bin/env bash
