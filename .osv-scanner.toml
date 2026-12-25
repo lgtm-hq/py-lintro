@@ -8,12 +8,13 @@
 # Reverified 2026-12-10: Semgrep 1.189.0, the latest published release (1.188.0
 # first), requires opentelemetry-api~=1.45.2 (locked at 1.45.3), so the two
 # opentelemetry-api ignores (GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg) were
-# removed. It still requires mcp==1.29.0 and wcmatch~=8.3, so none of the
+# removed. It still requires mcp==1.29.0, so none of the
 # remaining Semgrep-lock advisories below has a usable fix. Owner decision:
 # every such ignore stays extended and is reassessed together then.
-# Reverified 2026-12-14 against Semgrep 1.189.0 (still mcp==1.29.0 and
-# wcmatch~=8.3); the owner approved extending all six Semgrep-lock exceptions
-# to 2027-02-02 on 2026-12-14 (#2981).
+# Reverified 2026-12-14 against Semgrep 1.189.0 (still mcp==1.29.0); the owner
+# approved extending the Semgrep-lock exceptions to 2027-02-02 on 2026-12-14
+# (#2981). The wcmatch exception was retired by overriding Semgrep's pin
+# (semgrep-overrides.txt).
 
 # --- mcp (PyPI, transitive via semgrep) ---
 # GHSA-84m7-p3x7-pcfv (published 2026-10-15) is fixed in mcp 1.30.0, but the
@@ -59,15 +60,6 @@ reason = "Reverified 2026-11-06: CVE-2026-116684 affects MCP HTTP servers using 
 id = "GHSA-qx49-fqc8-xw99"
 ignoreUntil = 2027-02-02
 reason = "mcp@1.29.0 in requirements-semgrep.txt, verified 2026-11-20: CVE-2026-115563 affects the SDK's OAuth client support (mcp.client.auth), which could send credentials to an authorization server chosen by the MCP server; fixed in 1.30.0 and 2.2.0. The only vulnerable SDK is mcp==1.29.0 in isolated requirements-semgrep.txt; Semgrep 1.184.0 and every later release through 1.189.0, the latest, require that exact version. lintro/tools/semgrep/definition.py invokes only semgrep scan, never an MCP client or the semgrep mcp server command. semgrep scan does import the mcp package (osemgrep falls back to pysemgrep, whose semgrep/cli.py loads semgrep.commands.mcp), but a PYTHONPROFILEIMPORTTIME trace of a real semgrep scan --json with Semgrep 1.184.0 and mcp 1.29.0 loaded no mcp.client.auth module, and neither Semgrep nor the mcp modules it loads reference mcp.client.auth, so the OAuth client code never runs and no credentials exist to send. Lintro's own MCP runtime is constrained and locked to >=2.2, guarded by test_mcp_exceptions_do_not_cover_a_vulnerable_lintro_runtime. This is an applicability exception for lintro scans, not clearance for running semgrep mcp or arbitrary MCP clients from the tools image. Same expiry as the other four mcp exceptions; reassess together under https://github.com/lgtm-hq/py-lintro/issues/2981. Upstream pin: https://github.com/semgrep/semgrep/blob/develop/cli/pyproject.toml Reverified 2026-12-14 against Semgrep 1.189.0, the latest published release (2026-12-09), which still requires mcp==1.29.0 exactly; the upstream fix, semgrep/semgrep#12057 (bump to mcp 1.30.0), is still unmerged. Extended to 2027-02-02 with owner approval on 2026-12-14 (#2981)."
-
-# GHSA-53pm-wgxf-c6qf (wcmatch ReDoS) joined on 2026-11-21, owner decision:
-# Semgrep 1.184.0 through 1.189.0 require wcmatch~=8.3 and the fix is 11.2, so
-# no Semgrep release admits it, and no upstream PR or release moves wcmatch off
-# ~=8.3 (reverified 2026-12-14). Same expiry as the entries above.
-[[IgnoredVulns]]
-id = "GHSA-53pm-wgxf-c6qf"
-ignoreUntil = 2027-02-02
-reason = "wcmatch@8.5.2 in requirements-semgrep.txt, verified 2026-11-21: CVE-2026-132276 (alias, also ignored by pip-audit through [tool.lintro.pip_audit] ignore_vulns) is a polynomial-time ReDoS in wcmatch's glob pattern matching, fixed in 11.2. Semgrep 1.184.0 and every later release through 1.189.0, the latest, require wcmatch~=8.3, so no Semgrep version admits a fixed wcmatch. Reachability: Semgrep's CLI matches the scanned tree's file paths against rule path patterns with wcmatch.glob.globmatch (semgrep/target_manager.py). The scanned repository controls the path names and can also supply patterns (its own Semgrep rules, and exclude patterns lintro passes on from [tool.lintro.semgrep]), so the worst case is a slow or stalled scan, bounded by lintro's semgrep timeout (300 s by default), which lintro reports as an incomplete run; no confidentiality or integrity impact, in the isolated one-shot semgrep environment only. Same expiry as the other semgrep-lock exceptions; reassess together under https://github.com/lgtm-hq/py-lintro/issues/2981. Upstream pin: https://github.com/semgrep/semgrep/blob/develop/cli/pyproject.toml Reverified 2026-12-14 against Semgrep 1.189.0, the latest published release (2026-12-09), which still requires wcmatch~=8.3; no upstream PR or release moves wcmatch off that pin. Extended to 2027-02-02 with owner approval on 2026-12-14 (#2981)."
 
 # --- pillow (PyPI, tools/ascii_resizer) ---
 # GHSA-rr9w-vmjp-9cg9 (published 2026-12-22) affects every Pillow release
