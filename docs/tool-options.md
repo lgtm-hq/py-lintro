@@ -228,10 +228,11 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## pip_audit
 
-| Option         | Kind                     | Where it belongs               | Why                          |
-| -------------- | ------------------------ | ------------------------------ | ---------------------------- |
-| `ignore_vulns` | rule-without-native-home | `tools.pip_audit.ignore_vulns` | pip-audit has no config file |
-| `timeout`      | run                      | `tools.pip_audit.timeout`      |                              |
+| Option             | Kind                     | Where it belongs                   | Why                          |
+| ------------------ | ------------------------ | ---------------------------------- | ---------------------------- |
+| `ignore_vulns`     | rule-without-native-home | `tools.pip_audit.ignore_vulns`     | pip-audit has no config file |
+| `no_resolve_files` | rule-without-native-home | `tools.pip_audit.no_resolve_files` | pip-audit has no config file |
+| `timeout`          | run                      | `tools.pip_audit.timeout`          |                              |
 
 ## prettier
 

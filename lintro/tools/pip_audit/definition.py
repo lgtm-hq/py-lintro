@@ -32,6 +32,7 @@ from lintro.plugins import execution_preparation
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
+from lintro.utils.path_filtering import find_project_root
 
 # Constants for pip-audit configuration
 PIP_AUDIT_DEFAULT_TIMEOUT: int = 120  # Network operations can be slow
@@ -170,31 +171,93 @@ def _build_targets(files: list[str]) -> list[list[str]]:
     return requirement_targets + [[project_dir] for project_dir in project_dirs]
 
 
-def _compiled_with_overrides(requirements: Path) -> bool:
-    """Whether a hashed lock's compile header records a resolver override.
-
-    Such a lock deliberately holds a package outside a dependency's declared
-    range, so pip cannot resolve it again and pip-audit would audit nothing.
-    Its pins are already complete and hashed, so they are audited as written.
+def _normalize_no_resolve_files(value: object) -> list[str]:
+    """Return the requirements files a ``no_resolve_files`` option names.
 
     Args:
-        requirements: The requirements file about to be audited.
+        value: A list of paths relative to the project root, or one string of
+            paths separated by ``|``, or ``None`` for none.
 
     Returns:
-        True when the leading comments name ``uv pip compile`` with both
-        ``--generate-hashes`` and ``--override``.
+        The paths, deduplicated in first-seen order.
+
+    Raises:
+        ValueError: If the value is not a list or string of non-empty paths.
+    """
+    if value is None:
+        return []
+    raw = value.split("|") if isinstance(value, str) else value
+    if not isinstance(raw, (list, tuple)) or not all(
+        isinstance(entry, str) and entry.strip() for entry in raw
+    ):
+        msg = f"no_resolve_files must be a list of file paths, not {value!r}"
+        raise ValueError(msg)
+    return list(dict.fromkeys(entry.strip() for entry in raw))
+
+
+#: What a line of a pinned lock may start with: a requirement or its hash.
+_PINNED_LINE_RE = re.compile(r"^(?:[A-Za-z0-9]|--hash=)")
+
+
+def _first_unpinned_line(requirements: Path) -> str | None:
+    """Return the first line that is neither a pinned requirement nor a hash.
+
+    Without pip, pip-audit drops ``-r`` and ``-c`` lines silently, so a file
+    audited that way may hold nothing but requirements and their hashes.
+
+    Args:
+        requirements: The lock about to be audited without resolution.
+
+    Returns:
+        The offending line (or the read error), or None when the file is clean.
     """
     try:
-        with requirements.open(encoding="utf-8") as handle:
-            for line in handle:
-                if not line.startswith("#"):
-                    return False
-                words = line.lstrip("# ").split()
-                if words[:3] == ["uv", "pip", "compile"]:
-                    return "--generate-hashes" in words and "--override" in words
-    except (OSError, UnicodeDecodeError):
-        return False
-    return False
+        text = requirements.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as error:
+        return str(error)
+    for line in text.splitlines():
+        content = re.sub(r"(^|\s)#.*$", "", line).strip()
+        if not content or content == "\\":
+            continue
+        options = [word for word in content.split() if word.startswith("-")]
+        if not _PINNED_LINE_RE.match(content) or any(
+            not word.startswith("--hash=") for word in options
+        ):
+            return content
+    return None
+
+
+def _plan_audits(
+    targets: list[list[str]],
+    no_resolve: set[Path],
+) -> tuple[list[tuple[list[str], list[str]]], list[str]]:
+    """Decide how each target is audited.
+
+    Args:
+        targets: Argument groups from :func:`_build_targets`.
+        no_resolve: Locks configured to be audited without pip.
+
+    Returns:
+        ``(target, extra flags)`` for every target to run, and why each of the
+        others must not be audited.
+    """
+    audits: list[tuple[list[str], list[str]]] = []
+    refusals: list[str] = []
+    for target in targets:
+        source = Path(_target_source(target)).resolve()
+        if target[:1] != ["-r"] or source not in no_resolve:
+            audits.append((target, []))
+            continue
+        offending = _first_unpinned_line(source)
+        if offending is None:
+            # ``--disable-pip`` still refuses a file with any unhashed pin.
+            audits.append((target, ["--disable-pip"]))
+        else:
+            refusals.append(
+                f"pip-audit did not audit {source}: a no_resolve_files lock may "
+                f"hold only pinned, hashed requirements, not {offending!r}",
+            )
+    return audits, refusals
 
 
 def _target_source(target: list[str]) -> str:
@@ -251,6 +314,7 @@ class PipAuditPlugin(BaseToolPlugin):
             option_kinds={
                 "timeout": RUN,
                 "ignore_vulns": no_native_home("pip-audit has no config file"),
+                "no_resolve_files": no_native_home("pip-audit has no config file"),
             },
         )
 
@@ -264,10 +328,16 @@ class PipAuditPlugin(BaseToolPlugin):
                 Pair every entry with a time-boxed ``[[IgnoredVulns]]`` row in
                 ``.osv-scanner.toml`` that names the same id, so the two
                 scanners agree and the ignore cannot outlive its reason.
+                ``no_resolve_files`` names hashed locks, relative to the
+                project root, that are audited as written (``--disable-pip``)
+                because pip cannot resolve them. pip-audit then cannot see a
+                missing transitive pin, so list only a lock whose completeness
+                something else checks.
 
         Raises:
             ValueError: If timeout is negative or not a number, or an ignored
-                id is not an advisory id.
+                id is not an advisory id, or ``no_resolve_files`` is not a list
+                of paths.
         """
         if "timeout" in kwargs:
             timeout = kwargs["timeout"]
@@ -278,6 +348,10 @@ class PipAuditPlugin(BaseToolPlugin):
                     raise ValueError("timeout must be non-negative")
         if "ignore_vulns" in kwargs:
             kwargs["ignore_vulns"] = _normalize_ignored_ids(kwargs["ignore_vulns"])
+        if "no_resolve_files" in kwargs:
+            kwargs["no_resolve_files"] = _normalize_no_resolve_files(
+                kwargs["no_resolve_files"],
+            )
         super().set_options(**kwargs)
 
     def _build_command(self) -> list[str]:
@@ -342,6 +416,18 @@ class PipAuditPlugin(BaseToolPlugin):
             default_timeout=PIP_AUDIT_DEFAULT_TIMEOUT,
         )
 
+    def _no_resolve_paths(self) -> set[Path]:
+        """Return the ``no_resolve_files`` entries as absolute paths.
+
+        Returns:
+            Each configured path, resolved against the project root.
+        """
+        configured = self.options.get("no_resolve_files")
+        if not isinstance(configured, list):
+            return set()
+        root = Path(find_project_root() or Path.cwd())
+        return {(root / str(entry)).resolve() for entry in configured}
+
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check Python dependencies for security vulnerabilities.
 
@@ -405,13 +491,14 @@ class PipAuditPlugin(BaseToolPlugin):
             )
 
         base_cmd = self._build_command()
+        audits, refusals = _plan_audits(targets, self._no_resolve_paths())
         issues: list[PipAuditIssue] = []
-        output_chunks: list[str] = []
-        all_success = True
+        output_chunks: list[str] = list(refusals)
+        all_success = not refusals
         parse_failures_count = 0
         any_timed_out = False
 
-        for target in targets:
+        for target, flags in audits:
             source = _target_source(target)
             # Run from the target's own directory: requirements files may
             # reference relative paths (editable installs, -r includes) that
@@ -419,12 +506,6 @@ class PipAuditPlugin(BaseToolPlugin):
             source_path = Path(source).resolve()
             target_cwd = str(
                 source_path if source_path.is_dir() else source_path.parent,
-            )
-            # ``--disable-pip`` still refuses a file with any unhashed pin.
-            flags = (
-                ["--disable-pip"]
-                if target[:1] == ["-r"] and _compiled_with_overrides(source_path)
-                else []
             )
             try:
                 proc = self._run_subprocess_result(
