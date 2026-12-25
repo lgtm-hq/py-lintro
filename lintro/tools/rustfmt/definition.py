@@ -21,6 +21,7 @@ from lintro.models.core.tool_outcome import (
     FixMeasured,
     FixUnmeasured,
     NoFiles,
+    TimedOut,
     ToolOutcome,
 )
 from lintro.models.core.tool_result import ToolResult
@@ -238,7 +239,7 @@ class RustfmtPlugin(BaseToolPlugin):
                 tool_name="rustfmt",
             )
         except subprocess.TimeoutExpired:
-            return batch_fix_timeout_result(
+            timeout_result = batch_fix_timeout_result(
                 plugin=self,
                 timeout=ctx.timeout,
                 initial_issues=initial_issues,
@@ -246,11 +247,24 @@ class RustfmtPlugin(BaseToolPlugin):
                 tool_name="rustfmt",
                 cwd=str(cargo_root),
             )
+            if not probe_failed:
+                return timeout_result
+            return timeout_result.with_outcome(
+                ToolOutcome(
+                    execution=TimedOut(timeout_result.output),
+                    accounting=FixUnmeasured(
+                        "cargo fmt timed out after cargo fmt --check failed "
+                        "without reporting a diff.",
+                    ),
+                ),
+            )
 
         # A failed fix may have rewritten some files before it stopped, so
         # what remains is unknown, not "everything". It is an execution
         # failure a clean convergence retry cannot replace (#3401).
         if not fix_success:
+            if probe_failed and not fix_output.strip():
+                fix_output = output_check
             return ToolResult.from_outcome(
                 ToolOutcome(
                     execution=Checked(success=False),

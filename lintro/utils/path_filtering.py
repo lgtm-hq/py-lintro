@@ -368,7 +368,7 @@ def walk_files_with_excludes(
     """Return files under ``paths`` matching patterns and not excluded.
 
     Uses pathspec for gitignore-style exclude pattern matching. A directory
-    that cannot be listed is an error unless its contents are excluded or it
+    that cannot be listed is an error unless the directory is excluded or it
     disappeared during the walk.
 
     Args:
@@ -405,14 +405,17 @@ def walk_files_with_excludes(
         Raises:
             error: The original error, when no handler was supplied.
         """
-        # Exclude patterns match files, so ask about an arbitrary child.
-        child = os.path.abspath(os.path.join(error.filename, "_"))
-        if isinstance(error, FileNotFoundError) or _should_exclude_with_spec(
-            child,
-            exclude_spec,
-            anchors,
-        ):
+        if isinstance(error, FileNotFoundError):
             return
+        # The trailing slash makes directory-only patterns such as ``locked/``
+        # match. Probing with an invented child would match its name as well.
+        if exclude_spec is not None and error.filename is not None:
+            abs_dir = os.path.abspath(error.filename)
+            if any(
+                exclude_spec.match_file(f"{candidate}/")
+                for candidate in _match_candidates(abs_dir, anchors)
+            ):
+                return
         if on_walk_error is None:
             raise error
         on_walk_error(error)

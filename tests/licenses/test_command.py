@@ -315,8 +315,10 @@ def test_licenses_preserves_other_ecosystems_on_npm_failure(
         assert_that(payload[1]["status"]).is_equal_to("uncollected")
 
 
-@pytest.mark.parametrize("key", ["dependencies", "devDependencies"])
-@pytest.mark.parametrize("installed", [None, "{"], ids=["missing", "malformed"])
+@pytest.mark.parametrize(
+    ("key", "installed"),
+    [("dependencies", None), ("dependencies", "{"), ("devDependencies", "{")],
+)
 def test_licenses_check_fails_without_dependency_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -347,3 +349,35 @@ def test_licenses_check_fails_without_dependency_metadata(
     payload = json.loads(result.output)
     assert_that([entry["status"] for entry in payload]).is_equal_to(["uncollected"])
     assert_that(payload[0]["reason"]).contains("left-pad")
+
+
+@pytest.mark.parametrize("report", [["--format", "json"], ["--attribution"]])
+@pytest.mark.parametrize("ignore_dev", [True, False])
+def test_licenses_check_applies_dev_policy_to_missing_dependencies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    report: list[str],
+    ignore_dev: bool,
+) -> None:
+    """Uninstalled dev dependencies fail only when the policy covers them.
+
+    Args:
+        tmp_path: Temporary project directory.
+        monkeypatch: Fixture for selecting the project directory.
+        report: Options selecting a report or attribution output.
+        ignore_dev: Configured ``ignore_dev_dependencies``; True is the default.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "package.json").write_text('{"devDependencies": {"left-pad": "1"}}')
+    if not ignore_dev:
+        (tmp_path / ".lintro-config.yaml").write_text(
+            "licenses:\n  ignore_dev_dependencies: false\n",
+        )
+
+    result = CliRunner().invoke(
+        licenses_command,
+        ["--lang", "npm", "--check", *report],
+    )
+
+    assert_that(result.exit_code).is_equal_to(0 if ignore_dev else 1)
+    assert_that("left-pad" in result.output).is_equal_to(not ignore_dev)

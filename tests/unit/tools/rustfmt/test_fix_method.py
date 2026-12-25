@@ -301,5 +301,38 @@ def test_unexplained_probe_failure_is_not_a_measured_zero(
     assert_that(result.initial_issues_count).is_none()
     assert_that(result.fixed_issues_count).is_none()
     assert_that(result.remaining_issues_count).is_none()
-    if fix_success:
-        assert_that(result.output).contains("toolchain broke")
+    assert_that(result.output).contains("toolchain broke")
+
+
+def test_fix_timeout_after_failed_probe_is_not_a_measured_zero(
+    rustfmt_plugin: RustfmtPlugin,
+    tmp_path: Path,
+) -> None:
+    """A fix that times out after a failed check leaves every count unknown.
+
+    Args:
+        rustfmt_plugin: The RustfmtPlugin instance to test.
+        tmp_path: Temporary directory path for test files.
+    """
+    source = _cargo_crate(tmp_path)
+
+    with (
+        patch(
+            "lintro.plugins.execution_preparation.verify_tool_version",
+            return_value=None,
+        ),
+        patch.object(
+            rustfmt_plugin,
+            "_run_subprocess",
+            side_effect=[(False, "error: toolchain broke"), _TIMEOUT],
+        ),
+    ):
+        result = rustfmt_plugin.fix([str(source)], {})
+
+    assert_that(result.success).is_false()
+    assert_that(result.timed_out).is_true()
+    assert_that(result.output).contains("timed out")
+    assert_that(result.cwd).is_equal_to(str(tmp_path))
+    assert_that(result.initial_issues_count).is_none()
+    assert_that(result.fixed_issues_count).is_none()
+    assert_that(result.remaining_issues_count).is_none()

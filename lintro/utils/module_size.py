@@ -264,7 +264,7 @@ def find_oversized_modules(
             None
             if read_failures is None
             else lambda error: read_failures.append(
-                ModuleSizeReadFailure(path=error.filename, error=error),
+                ModuleSizeReadFailure(path=str(error.filename or ""), error=error),
             )
         ),
     )

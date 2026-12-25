@@ -526,8 +526,59 @@ def test_npm_adapter_reports_uninstalled_dependencies(
     assert_that(caught.value.reason).contains("not installed: 1", name)
 
 
+@pytest.mark.parametrize("empty_install", [False, True])
+def test_npm_adapter_accepts_uninstalled_ignored_dev_dependencies(
+    tmp_path: Path,
+    empty_install: bool,
+) -> None:
+    """A dev-only project has an empty inventory when the policy ignores dev.
+
+    Args:
+        tmp_path: Temporary project directory.
+        empty_install: Whether an empty ``node_modules`` exists.
+    """
+    manifest = tmp_path / "package.json"
+    manifest.write_text('{"devDependencies": {"b": "1"}}')
+    if empty_install:
+        (tmp_path / "node_modules").mkdir()
+
+    packages = NpmLicenseAdapter().get_licenses_from_package_json(
+        manifest,
+        ignore_dev=True,
+    )
+
+    assert_that(packages).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("key", "ignore_dev"),
+    [("dependencies", True), ("dependencies", False), ("devDependencies", False)],
+)
+def test_npm_adapter_empty_node_modules_is_not_an_install(
+    tmp_path: Path,
+    key: str,
+    ignore_dev: bool,
+) -> None:
+    """An empty ``node_modules`` does not hide a dependency the policy covers.
+
+    Args:
+        tmp_path: Temporary project directory.
+        key: Dependency field that declares the package.
+        ignore_dev: Whether the policy ignores development dependencies.
+    """
+    manifest = tmp_path / "package.json"
+    manifest.write_text(json.dumps({key: {"a": "1"}}))
+    (tmp_path / "node_modules").mkdir()
+
+    with pytest.raises(LicenseCollectionError, match="not installed: 1"):
+        NpmLicenseAdapter().get_licenses_from_package_json(
+            manifest,
+            ignore_dev=ignore_dev,
+        )
+
+
 def test_npm_adapter_accepts_production_only_install(tmp_path: Path) -> None:
-    """Ignored dev dependencies may be absent once something is installed.
+    """Ignored dev dependencies may be absent from an install.
 
     Args:
         tmp_path: Temporary project directory.
@@ -587,19 +638,22 @@ def test_npm_adapter_ignores_malformed_fixture_inside_package(tmp_path: Path) ->
     assert_that([package.name for package in packages]).is_equal_to(["resolve"])
 
 
+@pytest.mark.parametrize("content", ["{}", '{"name": " "}', '{"name": 1}'])
 @pytest.mark.parametrize("package", ["pkg", "@scope/pkg"])
 def test_npm_adapter_names_nameless_package_by_directory(
     tmp_path: Path,
     package: str,
+    content: str,
 ) -> None:
-    """An installed manifest without a name is still evaluated.
+    """An installed manifest without a usable name is still evaluated.
 
     Args:
         tmp_path: Temporary project directory.
         package: Install location, which is also the package name.
+        content: Installed manifest contents.
     """
     (tmp_path / "package.json").write_text(json.dumps({"dependencies": {package: "1"}}))
-    _install(tmp_path, package, "{}")
+    _install(tmp_path, package, content)
 
     packages = NpmLicenseAdapter().get_licenses_from_package_json(
         tmp_path / "package.json",
@@ -607,6 +661,27 @@ def test_npm_adapter_names_nameless_package_by_directory(
 
     assert_that([found.name for found in packages]).is_equal_to([package])
     assert_that(packages[0].license_id).is_none()
+
+
+@pytest.mark.parametrize("version", [None, 123, [], {}, "", " "])
+def test_npm_adapter_replaces_unusable_version(
+    tmp_path: Path,
+    version: object,
+) -> None:
+    """An installed manifest without a usable version is still evaluated.
+
+    Args:
+        tmp_path: Temporary project directory.
+        version: Unusable version value.
+    """
+    (tmp_path / "package.json").write_text('{"dependencies": {"pkg": "1"}}')
+    _install(tmp_path, "pkg", json.dumps({"name": "pkg", "version": version}))
+
+    packages = NpmLicenseAdapter().get_licenses_from_package_json(
+        tmp_path / "package.json",
+    )
+
+    assert_that([found.version for found in packages]).is_equal_to(["unknown"])
 
 
 def test_npm_adapter_reports_unreadable_install_directory(

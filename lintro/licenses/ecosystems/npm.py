@@ -225,7 +225,7 @@ def _read_manifest(path: Path) -> dict[str, Any]:
     except (OSError, ValueError, RecursionError) as error:
         raise LicenseCollectionError("npm", path, str(error)) from error
     if not isinstance(data, dict):
-        raise LicenseCollectionError("npm", path, "root must be a JSON object")
+        raise LicenseCollectionError("npm", path, "manifest must be a JSON object")
     return data
 
 
@@ -280,8 +280,7 @@ def _missing_dependencies(
     """Name declared dependencies that have no installed manifest.
 
     Optional dependencies may legitimately be absent. So may development
-    dependencies the policy ignores, as after ``npm ci --omit=dev``, but only
-    when something was installed.
+    dependencies the policy ignores, as after ``npm ci --omit=dev``.
 
     Args:
         root_data: Validated root ``package.json`` contents.
@@ -292,7 +291,7 @@ def _missing_dependencies(
         list[str]: Sorted names of the missing dependencies.
     """
     declared = set(root_data.get("dependencies", {}))
-    if not (ignore_dev and node_modules.is_dir()):
+    if not ignore_dev:
         declared.update(root_data.get("devDependencies", {}))
     optional = root_data.get("optionalDependencies")
     if isinstance(optional, dict):
@@ -427,13 +426,15 @@ class NpmLicenseAdapter:
                     raise
                 continue
             name = data.get("name")
-            if not isinstance(name, str) or not name:
+            if not isinstance(name, str) or not name.strip():
                 if not installed:
                     continue
                 # Its install directory still names a package without a name.
                 directory = relative.removesuffix("/package.json")
                 name = directory.rpartition("node_modules/")[2]
-            version = data.get("version", "unknown")
+            version = data.get("version")
+            if not isinstance(version, str) or not version.strip():
+                version = "unknown"
             install_path = str(manifest.parent)
             dedupe_key = (name, version, install_path)
             if dedupe_key in seen:

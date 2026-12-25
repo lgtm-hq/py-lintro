@@ -683,7 +683,7 @@ def test_unreadable_directory_is_not_skipped(locked_directory: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("pattern", ["locked", "locked/", "locked/**"])
+@pytest.mark.parametrize("pattern", ["locked", "locked/", "locked/**", "/locked/"])
 def test_unreadable_excluded_directory_is_ignored(
     locked_directory: Path,
     pattern: str,
@@ -701,3 +701,55 @@ def test_unreadable_excluded_directory_is_ignored(
     )
 
     assert_that([Path(file).name for file in files]).is_equal_to(["a.py"])
+
+
+@pytest.mark.parametrize("pattern", ["_", "_*", "*_"])
+def test_unrelated_pattern_does_not_hide_unreadable_directory(
+    locked_directory: Path,
+    pattern: str,
+) -> None:
+    """A pattern that does not cover the directory keeps its error visible.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+        pattern: Exclude pattern matching underscore names only.
+    """
+    with pytest.raises(PermissionError, match="locked"):
+        walk_files_with_excludes(
+            [str(locked_directory.parent)],
+            ["*.py"],
+            [pattern],
+        )
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(), PermissionError()])
+def test_walk_error_without_filename_is_handled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+) -> None:
+    """An error naming no directory is reported unless the directory vanished.
+
+    Args:
+        tmp_path: Scanned directory.
+        monkeypatch: Simulates the failure regardless of OS user.
+        error: Error raised while listing the directory.
+    """
+
+    def fail(path: str) -> object:
+        raise error
+
+    monkeypatch.setattr(os, "scandir", fail)
+    errors: list[OSError] = []
+
+    files = walk_files_with_excludes(
+        [str(tmp_path)],
+        ["*.py"],
+        ["locked"],
+        on_walk_error=errors.append,
+    )
+
+    assert_that(files).is_empty()
+    assert_that(errors).is_equal_to(
+        [] if isinstance(error, FileNotFoundError) else [error],
+    )
