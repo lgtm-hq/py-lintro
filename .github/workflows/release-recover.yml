@@ -50,7 +50,7 @@ jobs:
   recover:
     name: Recover release
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-recover.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-recover.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
     # Union of the reusable's per-job permissions: contents write for the
     # GitHub Release resume, id-token + attestations for the npm resume,
     # actions read for the source-run lookup, issues write for the record.
@@ -94,7 +94,7 @@ jobs:
       recovery-issue-workflow-key: publish-pypi-on-tag
       # Kept on purpose (#3822): reusable-release-recover still requires it;
       # every other lgtm-ci call tracks its `uses:` pin via job.workflow_sha.
-      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
+      tooling-ref: '8d6dc31553fa69547ebc264fcf3def11d83ab334' # v0.129.0
       # Block mode with the reusable's own default allowlist (probes for
       # PyPI, npm and GHCR, the GitHub API and artifact service, and the
       # Sigstore hosts for the npm resume).
