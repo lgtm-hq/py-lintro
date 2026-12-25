@@ -72,6 +72,10 @@ semgrep_lock_compile() {
 	project_root="$(semgrep_lock_project_root)"
 	(
 		cd "${project_root}"
+		# Floors semgrep's own pins cannot reach (see semgrep-overrides.txt).
+		if [[ -f semgrep-overrides.txt ]]; then
+			set -- --override semgrep-overrides.txt "$@"
+		fi
 		uv pip compile \
 			--no-config \
 			--generate-hashes \

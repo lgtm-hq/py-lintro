@@ -1,0 +1,8 @@
+# Resolver overrides for the isolated semgrep lock (requirements-semgrep.in).
+# Recompile with scripts/ci/compile-semgrep-lock.sh.
+#
+# semgrep pins wcmatch~=8.3, which carries GHSA-53pm-wgxf-c6qf (fixed in 11.2)
+# and GHSA-5fhc-4v76-7q52 (fixed in 13.0). Drop this once semgrep admits a
+# fixed wcmatch, together with the matching allowance for this one conflict in
+# scripts/utils/install-semgrep.sh.
+wcmatch>=13.0
