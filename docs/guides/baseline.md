@@ -107,7 +107,9 @@ keeps the findings it could read, and cannot be baselined. The same holds for a 
 report naming files it could not scan, and for a Semgrep scan Semgrep could not fully
 complete. That includes a Semgrep scan with taint fixpoint timeouts, which never fails
 the run but is not accepted either, so a baseline write on a busy machine can be
-refused: retry it with fewer jobs (`semgrep:jobs` 1 or 2). See
+refused: retry it with fewer jobs (`semgrep:jobs` 1 or 2). An existing baseline still
+suppresses acknowledged findings in such a scan, and in one downgraded by
+`semgrep:incomplete=warn`; only writing and pruning are refused. See
 [Incomplete Semgrep scans](../configuration.md#incomplete-semgrep-scans).
 
 A `pylint` run is complete only when pylint finished and analysed every file it was

@@ -3238,7 +3238,8 @@ functions still ran. Lintro reads these entries and, in either mode:
   the function's line and the rules Semgrep names (`2 rules, first: <rule id>`);
 - adds one `diagnostics` entry per timeout to the JSON (`path`, `line`, `type`,
   `message`);
-- keeps the scan out of the fingerprint baseline;
+- writes and prunes nothing in the fingerprint baseline from the scan, while findings
+  already acknowledged stay suppressed;
 - does not fail the run: pass or fail comes from the findings, and `--exit-code-detail`
   never gives 3 for a fixpoint timeout alone.
 
@@ -3266,8 +3267,10 @@ as a `coverage warning` in the Notes column, as a note under Semgrep's output an
 config, an unreadable report and a directory-scoped pack that could not see some files
 stay failures under `warn`.
 
-In neither mode is the scan's verdict complete, so a fingerprint baseline acknowledges
-none of its findings. Fixpoint timeouts, described above, behave the same in both modes.
+In neither mode is the scan complete, so `lintro baseline create`, `update` and `prune`
+refuse it. An existing baseline still suppresses its acknowledged findings under `warn`
+and beside fixpoint timeouts; under `fail` the run has already failed, and every finding
+is shown. Fixpoint timeouts, described above, behave the same in both modes.
 
 **Migration:** this is a breaking change. A repository whose Semgrep run was green can
 now fail when Semgrep could not fully analyse some file, for example TypeScript syntax

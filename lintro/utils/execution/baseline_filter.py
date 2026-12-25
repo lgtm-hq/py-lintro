@@ -120,7 +120,8 @@ def apply_baseline(artifact: RunArtifact, baseline: FingerprintBaseline) -> None
     for index, result in enumerate(artifact.tool_results):
         result = replace(result, baselined_count=0)
         artifact.tool_results[index] = result
-        if (reason := baseline_incomplete_reason(result)) is not None:
+        reason = baseline_incomplete_reason(result, applying=True)
+        if reason is not None:
             if result.issues or result.initial_issues:
                 logger.warning(f"Baseline not applied to {result.name}: {reason}")
             continue

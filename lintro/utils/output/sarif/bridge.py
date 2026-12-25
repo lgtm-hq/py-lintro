@@ -11,6 +11,7 @@ summary) needs :mod:`lintro.ai.models`, so it lives in
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from lintro.enums.tool_result_status import ToolResultStatus
 from lintro.utils.findings import Finding, finding_from_issue
@@ -134,7 +135,9 @@ def _diagnostic_notification(
         },
     }
     if "path" in diagnostic:
-        physical: dict[str, Any] = {"artifactLocation": {"uri": diagnostic["path"]}}
+        # A URI reference: a raw "#" would start a fragment (#3613).
+        uri = quote(str(diagnostic["path"]))
+        physical: dict[str, Any] = {"artifactLocation": {"uri": uri}}
         if "line" in diagnostic:
             physical["region"] = {"startLine": diagnostic["line"]}
         notification["locations"] = [{"physicalLocation": physical}]

@@ -16,8 +16,9 @@ in its profiling data, ``time.fixpoint_timeouts``, with ``errors`` empty; the
 budget per function that no flag controls, so whether it happens depends on
 machine load. The policy: lintro fails when the user can configure their way
 out of a loss; when the loss depends on timing nobody controls, lintro shows
-it and keeps the scan out of the baseline, but does not fail. Fixpoint
-timeouts therefore fail the run in neither mode. The profiling data is not a
+it and writes nothing from the scan to the baseline, but does not fail.
+Acknowledged findings stay suppressed. Fixpoint timeouts therefore fail the
+run in neither mode. The profiling data is not a
 stable contract, so a block lintro cannot read is a note, not a failure.
 
 The wire names follow ``error_type`` in Semgrep's ``semgrep_output_v1.atd``:
@@ -38,7 +39,7 @@ from lintro.enums.semgrep_enums import SemgrepIncompleteMode
 from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools.core.readable_paths import with_unread_paths
-from lintro.utils.quoting import quote_first_line
+from lintro.utils.quoting import clean_line, quote_first_line
 from lintro.utils.tool_metadata import (
     ToolDiagnostic,
     ToolNote,
@@ -156,6 +157,20 @@ def _type_name(raw: object) -> str:
     return raw if isinstance(raw, str) and raw.strip() else _UNKNOWN_TYPE
 
 
+def _shown(value: str, remote_urls: Sequence[str]) -> str:
+    """Make a report field safe to show.
+
+    Args:
+        value: The field as Semgrep wrote it.
+        remote_urls: Rule URLs to scrub.
+
+    Returns:
+        One printable line without the rule URLs. Cleaning comes first: an
+        escape sequence inside a URL would defeat the scrubber's exact match.
+    """
+    return scrub_urls(clean_line(value), remote_urls)
+
+
 def parse_semgrep_error(
     entry: Mapping[str, Any],
     *,
@@ -165,22 +180,22 @@ def parse_semgrep_error(
 
     Args:
         entry: The entry as decoded from the report.
-        remote_urls: Rule URLs to scrub from the message, path and rule id.
+        remote_urls: Rule URLs to scrub from every shown field.
 
     Returns:
         The entry; missing fields become None, a missing level ``error``.
     """
-    message = " ".join((_text(entry, "message") or "").split()).rstrip(" :")
+    message = " ".join(clean_line(_text(entry, "message") or "").split())
     # Scrubbed before truncation: a cut URL would no longer match.
-    message = scrub_urls(message, remote_urls)
-    path = _text(entry, "path")
-    rule_id = _text(entry, "rule_id")
+    message = scrub_urls(message.rstrip(" :"), remote_urls)
+    path = _shown(_text(entry, "path") or "", remote_urls)
+    rule_id = _shown(_text(entry, "rule_id") or "", remote_urls)
     return SemgrepError(
-        type=_type_name(entry.get("type")),
+        type=_shown(_type_name(entry.get("type")), remote_urls) or _UNKNOWN_TYPE,
         level=_text(entry, "level") or _LEVEL_ERROR,
         message=quote_first_line(message, limit=_MESSAGE_LIMIT),
-        path=scrub_urls(path, remote_urls) if path else None,
-        rule_id=scrub_urls(rule_id, remote_urls) if rule_id else None,
+        path=path or None,
+        rule_id=rule_id or None,
     )
 
 
@@ -371,8 +386,9 @@ def _fixpoint_notes(fixpoints: FixpointTimeouts) -> list[ToolNote]:
                         *_entry_lines(entries, text=fixpoint_text),
                         "These timeouts depend on machine load. Running Semgrep "
                         "with fewer parallel jobs (semgrep:jobs 1 or 2) makes "
-                        "them rare. They do not fail the run, but the scan is "
-                        "kept out of the baseline.",
+                        "them rare. They do not fail the run, and acknowledged "
+                        "findings stay suppressed, but the baseline is not "
+                        "written or pruned from this scan.",
                     ],
                 ),
             ),
@@ -383,8 +399,8 @@ def _fixpoint_notes(fixpoints: FixpointTimeouts) -> list[ToolNote]:
                 summary="fixpoint timeouts unreadable",
                 message=(
                     "Fixpoint timeouts could not be read from Semgrep's report "
-                    "(time.fixpoint_timeouts has an unexpected shape); the scan "
-                    "is kept out of the baseline."
+                    "(time.fixpoint_timeouts has an unexpected shape); the "
+                    "baseline is not written or pruned from this scan."
                 ),
             ),
         )
@@ -392,14 +408,15 @@ def _fixpoint_notes(fixpoints: FixpointTimeouts) -> list[ToolNote]:
 
 
 def _withhold_from_baseline(result: ToolResult) -> ToolResult:
-    """Keep a result's pass or fail but mark its verdict as not complete.
+    """Keep a result's pass or fail but mark its coverage as partial.
 
     Args:
         result: The result.
 
     Returns:
-        The result without an inspected-file count and with incomplete
-        findings, so the fingerprint baseline refuses it.
+        The result without an inspected-file count, with incomplete findings
+        and ``partial_coverage`` set: the fingerprint baseline is neither
+        written nor pruned from it, but still applies to it.
     """
     outcome = result.outcome
     if isinstance(outcome.execution, Checked):
@@ -413,7 +430,7 @@ def _withhold_from_baseline(result: ToolResult) -> ToolResult:
                 issues_count=outcome.issues_count,
             ),
         )
-    return replace(result, findings_complete=False)
+    return replace(result, findings_complete=False, partial_coverage=True)
 
 
 def apply_coverage(
@@ -426,13 +443,13 @@ def apply_coverage(
     """Attach Semgrep's errors to a result and act on lost coverage.
 
     Every ``error`` and ``warn`` entry, and every fixpoint timeout, becomes a
-    diagnostic. When any ``errors`` entry is a coverage loss the result is
-    never baselined: ``fail`` makes it an incomplete execution failure that
-    keeps its findings and leads its output with the reason and the per-file
-    lines; ``warn`` leaves pass or fail to the result as it was and adds a
-    note carrying the same text. Fixpoint timeouts, and a profiling block
-    lintro cannot read, fail in neither mode: they add a note and keep the
-    result out of the baseline.
+    diagnostic. When any ``errors`` entry is a coverage loss the baseline is
+    never written or pruned from the result: ``fail`` makes it an incomplete
+    execution failure that keeps its findings and leads its output with the
+    reason and the per-file lines; ``warn`` leaves pass or fail to the result as
+    it was and adds a note carrying the same text. Fixpoint timeouts, and a
+    profiling block lintro cannot read, fail in neither mode: they add a note
+    and mark the coverage partial, so existing acknowledgements still apply.
 
     Args:
         result: The result built from the report.

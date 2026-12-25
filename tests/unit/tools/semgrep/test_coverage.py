@@ -49,11 +49,13 @@ from lintro.enums.action import Action
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.subprocess_executor import SubprocessResult
 from lintro.tools.core.argv_batching import argv_cost
+from lintro.tools.semgrep.batching import merge_reports
 from lintro.tools.semgrep.coverage import (
     coverage_lines,
     coverage_reason,
     fixpoint_text,
     parse_semgrep_error,
+    read_fixpoint_timeouts,
 )
 from lintro.tools.semgrep.definition import SemgrepPlugin
 from lintro.utils.execution.exit_codes import determine_exit_code, has_no_verdict
@@ -494,7 +496,7 @@ def test_fixpoint_timeouts_never_fail_the_run(
     mode: str,
     findings: int,
 ) -> None:
-    """A fixpoint timeout is shown and kept out of the baseline, never failed.
+    """A fixpoint timeout is shown and never written to the baseline or failed.
 
     Args:
         semgrep_plugin: Plugin under test.
@@ -523,7 +525,8 @@ def test_fixpoint_timeouts_never_fail_the_run(
             "(1 rule, first: taint-demo)",
             "These timeouts depend on machine load. Running Semgrep with fewer "
             "parallel jobs (semgrep:jobs 1 or 2) makes them rare. They do not "
-            "fail the run, but the scan is kept out of the baseline.",
+            "fail the run, and acknowledged findings stay suppressed, but "
+            "the baseline is not written or pruned from this scan.",
         ],
     )
     assert_that(baseline_incomplete_reason(result)).is_not_none()
@@ -634,7 +637,7 @@ def test_unreadable_fixpoint_timeouts_are_a_note_not_a_failure(
                 "summary": "fixpoint timeouts unreadable",
                 "message": "Fixpoint timeouts could not be read from Semgrep's "
                 "report (time.fixpoint_timeouts has an unexpected shape); the "
-                "scan is kept out of the baseline.",
+                "baseline is not written or pruned from this scan.",
             },
         ],
     )
@@ -1093,3 +1096,127 @@ def test_rule_url_secrets_stay_out_of_coverage_reports(
     assert_that(written).contains("rules.example.test")
     for secret in (user, password, signature, "/private/"):
         assert_that(written).does_not_contain(secret)
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    ["not-a-block", [], {"fixpoint_timeouts": {}}],
+    ids=["time-not-object", "time-empty-list", "timeouts-not-list"],
+)
+@pytest.mark.parametrize("position", [0, 1], ids=["malformed-first", "malformed-last"])
+def test_merging_keeps_readable_timeouts_beside_an_unreadable_block(
+    malformed: object,
+    position: int,
+) -> None:
+    """One batch's bad profiling block loses no other batch's timeouts.
+
+    Args:
+        malformed: The bad batch's ``time``.
+        position: Where the bad batch sits.
+    """
+    reports = [_report("fixpoint_timeout")]
+    reports.insert(position, _clean_report(time=malformed))
+
+    fixpoints = read_fixpoint_timeouts(merge_reports(reports))
+
+    assert_that([entry.path for entry in fixpoints.entries]).is_equal_to(["big.py"])
+    assert_that(fixpoints.unreadable).is_true()
+
+
+@pytest.mark.parametrize(
+    ("level", "fatal"),
+    [
+        (None, True),
+        ("", True),
+        ("  ", True),
+        ("fatal", True),
+        ("error", True),
+        ("warn", False),
+        ("info", False),
+    ],
+)
+def test_batches_and_results_agree_on_which_levels_are_fatal(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+    level: str | None,
+    fatal: bool,
+) -> None:
+    """A batch fails for exactly the entries the result reads as errors.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+        level: The entry's ``level``.
+        fatal: Whether it fails the batch.
+    """
+    entry = {"type": "Syntax error", "level": level, "message": "m", "path": "a.py"}
+
+    result = _batched_scan(
+        semgrep_plugin,
+        tmp_path,
+        [_clean_report(errors=[entry]), _clean_report()],
+        options={"incomplete": "warn"},
+    )
+
+    assert_that("error-level error(s)" in (result.output or "")).is_equal_to(fatal)
+    assert_that(result.execution_failed).is_equal_to(fatal)
+
+
+def test_shown_fields_are_one_printable_line_without_rule_urls() -> None:
+    """Type, path, rule id and message carry no control text or secrets."""
+    secret = "sig" + "=" + "abc" + "123"
+    url = f"https://rules.example.test/private/r.yml?{secret}"
+    # An escape sequence inside the URL must not defeat the scrubber.
+    split = url.replace("private", "pri\x1b[31mvate")
+
+    entry = parse_semgrep_error(
+        {
+            "type": [f"Odd\ntype {split}"],
+            "level": "warn",
+            "message": f"first\nsecond\x07 {split}",
+            "path": f"a\nb\x1b[2J.py {split}",
+            "rule_id": f"rule\r\x00id {split}",
+        },
+        remote_urls=(url,),
+    )
+
+    shown = [entry.type, entry.path, entry.rule_id, entry.message]
+    assert_that([text.split(" https://")[0] for text in shown if text]).is_equal_to(
+        ["Odd type", "a b.py", "rule id", "first second"],
+    )
+    for text in shown:
+        assert_that(str(text).isprintable()).is_true()
+        assert_that(str(text)).does_not_contain(secret)
+
+
+def test_sarif_encodes_diagnostic_paths_as_uri_references(
+    semgrep_plugin: SemgrepPlugin,
+    tmp_path: Path,
+) -> None:
+    """A ``#``, ``%`` or space in a file name stays part of the path.
+
+    Args:
+        semgrep_plugin: Plugin under test.
+        tmp_path: Scan root.
+    """
+    report = _clean_report(
+        errors=[
+            {
+                "type": "Syntax error",
+                "level": "warn",
+                "message": "bad",
+                "path": "src dir/a#b 100%.py",
+            },
+        ],
+    )
+
+    notifications = execution_notifications(
+        [_scan(semgrep_plugin, tmp_path, report)],
+    )
+
+    uris = [
+        location["physicalLocation"]["artifactLocation"]["uri"]
+        for notification in notifications
+        for location in notification.get("locations", [])
+    ]
+    assert_that(uris).is_equal_to(["src%20dir/a%23b%20100%25.py"])
