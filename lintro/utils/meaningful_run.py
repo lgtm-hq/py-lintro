@@ -21,7 +21,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from lintro.enums.action import Action
-from lintro.models.core.tool_outcome import Checked, Skipped, TimedOut, Unavailable
+from lintro.models.core.tool_outcome import (
+    Checked,
+    NoFiles,
+    Skipped,
+    TimedOut,
+    Unavailable,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -29,6 +35,7 @@ if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
 
 __all__ = [
+    "ANY_FILE_TOOLS",
     "baseline_is_eligible",
     "result_inspected_files",
     "run_has_unreported_failure",
@@ -64,6 +71,14 @@ def run_inspected_files(results: Sequence[ToolResult]) -> bool:
     return any(result_inspected_files(result) is True for result in results)
 
 
+#: Tools that take any file or scan the whole tree, so selecting one does not
+#: show that the run's files have work (#3859). A test keeps this equal to the
+#: registered tools whose ``file_patterns`` are ``["*"]`` or empty.
+ANY_FILE_TOOLS: frozenset[str] = frozenset(
+    {"commitlint", "gitleaks", "osv_scanner", "trivy", "trufflehog", "typos"},
+)
+
+
 def tools_that_left_run_unchecked(results: Sequence[ToolResult]) -> list[str]:
     """Name the tools that could not start in a run where no tool ran (#3859).
 
@@ -71,15 +86,22 @@ def tools_that_left_run_unchecked(results: Sequence[ToolResult]) -> list[str]:
     in which at least one tool ran is not covered here: its missing tools are
     governed by ``execution.strict_missing_tools``.
 
+    Any-file tools (:data:`ANY_FILE_TOOLS`) are a special case: when the
+    file-type tools found no files and only any-file tools could not start,
+    such as for a commit of only ``LICENSE``, the run is not failed. They do
+    count beside a blocked file-type tool, or in a run of any-file tools only.
+
     Args:
         results: Every result the run produced, skipped placeholders included.
 
     Returns:
         list[str]: The tools that could not start, in run order. Empty when any
-        tool ran, or when nothing was prevented from running (no matching
-        files, or every skip was deliberate).
+        tool ran, when nothing was prevented from running (no matching files,
+        or every skip was deliberate), or when only any-file tools were blocked
+        and the file-type tools found no files.
     """
     blocked: list[str] = []
+    file_type_tool_found_nothing = False
     for result in results:
         match result.outcome.execution:
             case TimedOut():
@@ -88,6 +110,10 @@ def tools_that_left_run_unchecked(results: Sequence[ToolResult]) -> list[str]:
                 return []
             case Unavailable() | Skipped(could_not_start=True):
                 blocked.append(result.name)
+            case NoFiles() if result.name not in ANY_FILE_TOOLS:
+                file_type_tool_found_nothing = True
+    if file_type_tool_found_nothing and ANY_FILE_TOOLS.issuperset(blocked):
+        return []
     return blocked
 
 

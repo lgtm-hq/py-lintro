@@ -15,7 +15,6 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any
 
-import click
 from loguru import logger
 
 from lintro.enums.action import Action
@@ -524,6 +523,9 @@ def _render_stdout_document(
         )
 
         json_data["summary"].update(build_run_timing_summary(all_results))
+        unchecked = _unchecked_tools(artifact)
+        if unchecked:
+            json_data["summary"]["unchecked_run_tools"] = unchecked
         if artifact.config_diagnostics:
             json_data["diagnostics"] = artifact.config_diagnostics
         if ctx.profile:
@@ -867,24 +869,40 @@ def _record_severity_baseline(artifact: RunArtifact, *, ctx: RunContext) -> None
     )
 
 
-def _report_unchecked_run(artifact: RunArtifact) -> None:
-    """Say on stderr why a run that checked nothing failed (#3859).
-
-    Stderr keeps machine-readable stdout intact, so every format shows it.
+def _unchecked_tools(artifact: RunArtifact) -> list[str]:
+    """Name the tools for which the no-tool-could-run rule fails this run.
 
     Args:
         artifact: The completed run artifact.
+
+    Returns:
+        list[str]: The blocked tools, empty when the rule is off or not met.
     """
-    blocked = tools_that_left_run_unchecked(artifact.tool_results)
-    if not artifact.fail_if_no_tool_could_run or not blocked:
+    if not artifact.fail_if_no_tool_could_run:
+        return []
+    return tools_that_left_run_unchecked(artifact.tool_results)
+
+
+def _report_unchecked_run(artifact: RunArtifact, *, ctx: RunContext) -> None:
+    """Say why a run that checked nothing failed (#3859).
+
+    The console logger keeps the line in ``console.log`` and ``report.md``, and
+    sends it to stderr when stdout carries a machine-readable document.
+
+    Args:
+        artifact: The completed run artifact.
+        ctx: Shared run context supplying the console logger.
+    """
+    blocked = _unchecked_tools(artifact)
+    if not blocked:
         return
-    click.echo(
-        click.style(
-            "Nothing was checked: no tool could run. Could not start: "
-            f"{', '.join(blocked)}. Run `lintro doctor` to see why.",
-            fg="red",
+    verb = "formatted" if artifact.action == Action.FIX else "checked"
+    ctx.logger.console_output(
+        text=(
+            f"Nothing was {verb}: no tool could run. Could not start: "
+            f"{', '.join(blocked)}. Run `lintro doctor` to see why."
         ),
-        err=True,
+        color="red",
     )
 
 
@@ -947,6 +965,9 @@ def render_run(
         else:
             ctx.logger.console_output(msg)
 
+    # Before the run files, so console.log and report.md carry the line.
+    _report_unchecked_run(artifact, ctx=ctx)
+
     _write_run_files(
         artifact,
         ctx=ctx,
@@ -955,4 +976,3 @@ def render_run(
         ai_enrichment=ai_enrichment,
         warn_func=_warn,
     )
-    _report_unchecked_run(artifact)

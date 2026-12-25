@@ -1,4 +1,10 @@
-"""Shared ``--strict-missing-tools`` option for ``lintro chk`` and ``lintro fmt``."""
+"""Shared missing-tool options for ``lintro chk`` and ``lintro fmt``.
+
+``--strict-missing-tools`` fails a run when a selected tool is not installed or
+too old. ``--fail-if-no-tool-could-run`` fails only a run in which no tool ran.
+The second also counts a tool whose ``node_modules`` are missing; neither
+counts a tool that has no project config.
+"""
 
 from __future__ import annotations
 
@@ -57,7 +63,7 @@ def fail_if_no_tool_could_run_option(func: _F) -> _F:
         default=None,
         help=(
             "Fail the run when no tool ran although at least one could not "
-            "start (not installed, too old or missing dependencies). A run "
+            "start (not installed, too old or missing node_modules). A run "
             "with nothing to check still passes. Overrides "
             "execution.fail_if_no_tool_could_run for this run."
         ),

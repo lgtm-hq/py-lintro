@@ -71,10 +71,19 @@ lacks its `node_modules`. The hooks in this repository handle that as follows:
 - **No tool could run: the hook fails.** The hooks pass `--fail-if-no-tool-could-run`,
   and lintro names the tools that could not start. A commit with nothing to check, or
   where at least one tool ran, is not affected.
+- **Any-file tools alone do not fail a commit.** `gitleaks`, `trufflehog`, `typos`,
+  `commitlint`, `osv_scanner` and `trivy` take any file or scan the whole tree. When the
+  file-type tools find nothing to check, such as for a commit of only `LICENSE` or a
+  `.txt` file, a missing any-file tool does not fail the hook. It is still listed in the
+  output. It does count when a file-type tool could not start either, or when only
+  any-file tools are selected. So a secret scanner that is not installed can be passed
+  over on such a commit; use `lintro-check-strict` to require it.
 - **Some tools could not run: the hook passes and says so.** The hooks set
   `verbose: true`, so pre-commit prints lintro's summary, where each such tool is marked
   `UNAVAIL` or `SKIP`. Setting `verbose: false` in your config hides that again.
-- **Every selected tool must run:** use `lintro-check-strict` instead of `lintro-check`.
+- **Every selected tool must be installed:** use `lintro-check-strict` instead of
+  `lintro-check`. It fails on a tool that is missing or too old. A tool that only lacks
+  its `node_modules` is still a skip there, so it fails that hook when no tool ran.
 
 `lintro doctor` lists what is missing and `lintro install` installs it. To stop a tool
 from being selected, set `tools.<name>.enabled: false` in `.lintro-config.yaml`.
@@ -82,9 +91,11 @@ from being selected, set `tools.<name>.enabled: false` in `.lintro-config.yaml`.
 The `system` hooks need an installed lintro that knows `--fail-if-no-tool-could-run`. An
 older one stops with `No such option`; upgrade it.
 
-In the isolated `-python` hooks, a commit that only touches files handled by native
-tools, such as shell scripts or Markdown, fails unless one of those tools is on `PATH`.
-Install one, or limit the hook with `types_or: [python, pyi, yaml]`.
+The isolated `-python` hooks only receive the files their Python tools handle:
+`lintro-check-python` takes Python and YAML files, `lintro-format-python` takes Python
+files. pre-commit skips them for other commits, so native tools on `PATH` do not see
+those files either. To lint them too, set `types_or: [file]` on the hook; a commit of
+only shell or Markdown files then fails unless a tool for them is on `PATH`.
 
 ### Keep filenames separate from options
 
