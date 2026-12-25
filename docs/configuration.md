@@ -402,8 +402,8 @@ overwritten, ignored or unsafe. A key set there anyway produces a warning that s
 and what to use instead. [Per-Tool Options](tool-options.md) marks each one "Not
 `tools.<name>`":
 
-- pytest's `timeout` also sets pytest-timeout's limit for each test; pass
-  `--tool-options pytest:timeout=N`.
+- pytest's `timeout` bounds the whole run and, unless `test_timeout` is set, each test;
+  pass `--tool-options pytest:timeout=N`.
 - pytest's inspection modes (`collect_only`, `list_plugins`, `check_plugins`,
   `list_fixtures`, `fixture_info`, `list_markers`, `parametrize_help`) replace the test
   run. A checked-in value would make every `lintro test` exit 0 without running a test,
@@ -3938,10 +3938,11 @@ suppressions reviewed and time-bounded.
 
 **Available Options:**
 
-| Option         | Type                                          | Description                            |
-| -------------- | --------------------------------------------- | -------------------------------------- |
-| `timeout`      | integer                                       | Scan timeout in seconds (default: 120) |
-| `ignore_vulns` | list of advisory IDs or pipe-separated string | IDs forwarded with `--ignore-vuln`     |
+| Option             | Type                                          | Description                            |
+| ------------------ | --------------------------------------------- | -------------------------------------- |
+| `timeout`          | integer                                       | Scan timeout in seconds (default: 120) |
+| `ignore_vulns`     | list of advisory IDs or pipe-separated string | IDs forwarded with `--ignore-vuln`     |
+| `no_resolve_files` | list of paths or pipe-separated string        | Hashed locks audited without pip       |
 
 **Notes:**
 
@@ -3953,6 +3954,24 @@ suppressions reviewed and time-bounded.
   `services/api/requirements.txt` are picked up, while vendored/generated trees
   (`node_modules`, `.venv`, `venv`, `vendor`, `.git`, `__pycache__`) are skipped. To
   audit a file outside this scope, pass it explicitly on the command line.
+
+**Auditing a lock pip cannot resolve:**
+
+A lock compiled with a resolver override holds a package outside a dependency's declared
+range, so pip cannot resolve it and its audit fails. Name the file, relative to the
+config file's directory, in `no_resolve_files` to audit its pins without resolution
+(`--disable-pip`). Without a config file nothing is skipped:
+
+```toml
+[tool.lintro.pip_audit]
+no_resolve_files = ["requirements-lock.txt"]
+```
+
+Such a file may hold only full-line comments and hashed `name==version` pins. Anything
+else, including `-r`, `-c`, other options, inline comments and environment markers,
+fails the audit; pip-audit is given only the parsed pins, never the file itself. It
+cannot detect a missing transitive pin this way, so list only a lock whose completeness
+is checked elsewhere.
 
 **Ignoring an advisory:**
 

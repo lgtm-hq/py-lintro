@@ -228,10 +228,11 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## pip_audit
 
-| Option         | Kind                     | Where it belongs               | Why                          |
-| -------------- | ------------------------ | ------------------------------ | ---------------------------- |
-| `ignore_vulns` | rule-without-native-home | `tools.pip_audit.ignore_vulns` | pip-audit has no config file |
-| `timeout`      | run                      | `tools.pip_audit.timeout`      |                              |
+| Option             | Kind                     | Where it belongs                   | Why                          |
+| ------------------ | ------------------------ | ---------------------------------- | ---------------------------- |
+| `ignore_vulns`     | rule-without-native-home | `tools.pip_audit.ignore_vulns`     | pip-audit has no config file |
+| `no_resolve_files` | rule-without-native-home | `tools.pip_audit.no_resolve_files` | pip-audit has no config file |
+| `timeout`          | run                      | `tools.pip_audit.timeout`          |                              |
 
 ## prettier
 
@@ -259,47 +260,48 @@ until rule options are removed from Lintro's configuration (#1745).
 
 ## pytest
 
-| Option                  | Kind | Where it belongs                     | Why                                                                                |
-| ----------------------- | ---- | ------------------------------------ | ---------------------------------------------------------------------------------- |
-| `auto_junitxml`         | run  | `tools.pytest.auto_junitxml`         |                                                                                    |
-| `capture`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
-| `check_plugins`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --check-plugins        |
-| `collect_only`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --collect-only         |
-| `coverage_html`         | run  | `tools.pytest.coverage_html`         |                                                                                    |
-| `coverage_report`       | run  | `tools.pytest.coverage_report`       |                                                                                    |
-| `coverage_term_missing` | run  | `tools.pytest.coverage_term_missing` |                                                                                    |
-| `coverage_threshold`    | run  | `tools.pytest.coverage_threshold`    |                                                                                    |
-| `coverage_xml`          | run  | `tools.pytest.coverage_xml`          |                                                                                    |
-| `detect_flaky`          | run  | `tools.pytest.detect_flaky`          |                                                                                    |
-| `disable_warnings`      | run  | `tools.pytest.disable_warnings`      |                                                                                    |
-| `exitfirst`             | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
-| `fixture_info`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixture-info         |
-| `flaky_failure_rate`    | run  | `tools.pytest.flaky_failure_rate`    |                                                                                    |
-| `flaky_min_runs`        | run  | `tools.pytest.flaky_min_runs`        |                                                                                    |
-| `html_report`           | run  | `tools.pytest.html_report`           |                                                                                    |
-| `json_report`           | run  | `tools.pytest.json_report`           |                                                                                    |
-| `junitxml`              | run  | `tools.pytest.junitxml`              |                                                                                    |
-| `keywords`              | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
-| `last_failed`           | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
-| `list_fixtures`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixtures             |
-| `list_markers`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --markers              |
-| `list_plugins`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --list-plugins         |
-| `markers`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                         |
-| `maxfail`               | run  | `tools.pytest.maxfail`               |                                                                                    |
-| `no_header`             | run  | `tools.pytest.no_header`             |                                                                                    |
-| `parallel_preset`       | run  | `tools.pytest.parallel_preset`       |                                                                                    |
-| `parametrize_help`      | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --parametrize-help     |
-| `required_plugins`      | run  | Not `tools.pytest`; see why          | read only by lintro test --check-plugins                                           |
-| `reruns`                | run  | `tools.pytest.reruns`                |                                                                                    |
-| `reruns_delay`          | run  | `tools.pytest.reruns_delay`          |                                                                                    |
-| `show_progress`         | run  | `tools.pytest.show_progress`         |                                                                                    |
-| `slow_test_threshold`   | run  | `tools.pytest.slow_test_threshold`   |                                                                                    |
-| `tb`                    | run  | `tools.pytest.tb`                    |                                                                                    |
-| `timeout`               | run  | Not `tools.pytest`; see why          | also sets pytest-timeout's per-test deadline; pass --tool-options pytest:timeout=N |
-| `timeout_method`        | run  | `tools.pytest.timeout_method`        |                                                                                    |
-| `total_time_warning`    | run  | `tools.pytest.total_time_warning`    |                                                                                    |
-| `verbose`               | run  | `tools.pytest.verbose`               |                                                                                    |
-| `workers`               | run  | `tools.pytest.workers`               |                                                                                    |
+| Option                  | Kind | Where it belongs                     | Why                                                                            |
+| ----------------------- | ---- | ------------------------------------ | ------------------------------------------------------------------------------ |
+| `auto_junitxml`         | run  | `tools.pytest.auto_junitxml`         |                                                                                |
+| `capture`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                     |
+| `check_plugins`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --check-plugins    |
+| `collect_only`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --collect-only     |
+| `coverage_html`         | run  | `tools.pytest.coverage_html`         |                                                                                |
+| `coverage_report`       | run  | `tools.pytest.coverage_report`       |                                                                                |
+| `coverage_term_missing` | run  | `tools.pytest.coverage_term_missing` |                                                                                |
+| `coverage_threshold`    | run  | `tools.pytest.coverage_threshold`    |                                                                                |
+| `coverage_xml`          | run  | `tools.pytest.coverage_xml`          |                                                                                |
+| `detect_flaky`          | run  | `tools.pytest.detect_flaky`          |                                                                                |
+| `disable_warnings`      | run  | `tools.pytest.disable_warnings`      |                                                                                |
+| `exitfirst`             | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                     |
+| `fixture_info`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixture-info     |
+| `flaky_failure_rate`    | run  | `tools.pytest.flaky_failure_rate`    |                                                                                |
+| `flaky_min_runs`        | run  | `tools.pytest.flaky_min_runs`        |                                                                                |
+| `html_report`           | run  | `tools.pytest.html_report`           |                                                                                |
+| `json_report`           | run  | `tools.pytest.json_report`           |                                                                                |
+| `junitxml`              | run  | `tools.pytest.junitxml`              |                                                                                |
+| `keywords`              | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                     |
+| `last_failed`           | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                     |
+| `list_fixtures`         | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --fixtures         |
+| `list_markers`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --markers          |
+| `list_plugins`          | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --list-plugins     |
+| `markers`               | run  | Not `tools.pytest`; see why          | lintro's pytest command never passes this option to pytest                     |
+| `maxfail`               | run  | `tools.pytest.maxfail`               |                                                                                |
+| `no_header`             | run  | `tools.pytest.no_header`             |                                                                                |
+| `parallel_preset`       | run  | `tools.pytest.parallel_preset`       |                                                                                |
+| `parametrize_help`      | run  | Not `tools.pytest`; see why          | a one-shot mode that replaces the test run; use lintro test --parametrize-help |
+| `required_plugins`      | run  | Not `tools.pytest`; see why          | read only by lintro test --check-plugins                                       |
+| `reruns`                | run  | `tools.pytest.reruns`                |                                                                                |
+| `reruns_delay`          | run  | `tools.pytest.reruns_delay`          |                                                                                |
+| `show_progress`         | run  | `tools.pytest.show_progress`         |                                                                                |
+| `slow_test_threshold`   | run  | `tools.pytest.slow_test_threshold`   |                                                                                |
+| `tb`                    | run  | `tools.pytest.tb`                    |                                                                                |
+| `test_timeout`          | run  | `tools.pytest.test_timeout`          |                                                                                |
+| `timeout`               | run  | Not `tools.pytest`; see why          | also the per-test deadline by default; pass --tool-options pytest:timeout=N    |
+| `timeout_method`        | run  | `tools.pytest.timeout_method`        |                                                                                |
+| `total_time_warning`    | run  | `tools.pytest.total_time_warning`    |                                                                                |
+| `verbose`               | run  | `tools.pytest.verbose`               |                                                                                |
+| `workers`               | run  | `tools.pytest.workers`               |                                                                                |
 
 ## ruff
 

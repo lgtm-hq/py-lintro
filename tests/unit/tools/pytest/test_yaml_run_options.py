@@ -188,6 +188,38 @@ def test_invalid_timeout_method_warns_instead_of_breaking_argv(
     assert_that(_argv()).does_not_contain("1")
 
 
+def test_yaml_test_timeout_sets_the_per_test_deadline(project: Path) -> None:
+    """Accept tools.pytest.test_timeout and pass it to pytest-timeout.
+
+    Args:
+        project: Isolated config path.
+    """
+    project.write_text("tools:\n  pytest:\n    test_timeout: 45\n")
+    assert_that(tool_option_diagnostics(load_config())).is_empty()
+    argv = _argv()
+    assert_that(argv[argv.index("--timeout") + 1]).is_equal_to("45")
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"30"', "2.5", "true", "false"])
+def test_invalid_yaml_test_timeout_is_reported_and_ignored(
+    project: Path,
+    value: str,
+) -> None:
+    """Diagnose an unusable value and keep the run timeout per test.
+
+    Args:
+        project: Isolated config path.
+        value: YAML scalar pytest-timeout must not receive.
+    """
+    project.write_text(f"tools:\n  pytest:\n    test_timeout: {value}\n")
+    finding = tool_option_diagnostics(load_config())[0]
+    assert_that(finding).contains_entry({"code": "invalid_type"})
+    assert_that(finding["location"]).is_equal_to("tools.pytest.test_timeout")
+    assert_that(finding["message"]).contains("test_timeout must be a positive integer")
+    argv = _argv()
+    assert_that(argv[argv.index("--timeout") + 1]).is_equal_to("300")
+
+
 def test_local_run_records_passing_tests_for_flaky_analytics(
     project: Path,
     cli_runner: CliRunner,

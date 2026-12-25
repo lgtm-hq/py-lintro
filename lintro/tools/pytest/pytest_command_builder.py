@@ -243,7 +243,11 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     """
     # Add pytest-timeout options if timeout is specified
     # Only add timeout arguments if pytest-timeout plugin is installed
-    timeout = options.get("timeout")
+    # ``test_timeout`` is the per-test deadline; ``timeout`` bounds the whole run
+    # and doubles as the per-test deadline only when ``test_timeout`` is unset.
+    timeout = options.get("test_timeout")
+    if timeout is None:
+        timeout = options.get("timeout")
     if timeout is not None:
         if check_plugin_installed("pytest-timeout"):
             cmd.extend(["--timeout", str(timeout)])

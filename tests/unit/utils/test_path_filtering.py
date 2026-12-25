@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -635,3 +636,165 @@ def test_filter_existing_paths_drops_missing_entries(tmp_path: Path) -> None:
     assert_that(kept).is_equal_to([str(present)])
     assert_that(is_readable_target(str(present))).is_true()
     assert_that(is_readable_target(str(dangling))).is_false()
+
+
+@pytest.fixture
+def locked_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create a project whose ``locked`` directory cannot be listed.
+
+    Args:
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Simulates the failure regardless of OS user.
+
+    Returns:
+        Path: The unreadable directory.
+    """
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "a.py").touch()
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    scandir = os.scandir
+
+    def deny(path: str) -> object:
+        if Path(path) == locked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", deny)
+    return locked
+
+
+def test_unreadable_directory_is_not_skipped(locked_directory: Path) -> None:
+    """A directory that cannot be listed raises, or reaches the handler.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+    """
+    root = str(locked_directory.parent)
+    with pytest.raises(PermissionError, match="locked"):
+        walk_files_with_excludes([root], ["*.py"], [])
+
+    errors: list[OSError] = []
+    files = walk_files_with_excludes([root], ["*.py"], [], on_walk_error=errors.append)
+
+    assert_that([Path(file).name for file in files]).is_equal_to(["a.py"])
+    assert_that([error.filename for error in errors]).is_equal_to(
+        [str(locked_directory)],
+    )
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["locked"],
+        ["locked/"],
+        ["locked/**"],
+        ["/locked/"],
+        ["locked/", "!src/keep.py"],
+        ["locked/", "!/keep.py"],
+        ["locked/", "!src/**/*.py"],
+    ],
+)
+def test_unreadable_excluded_directory_is_ignored(
+    locked_directory: Path,
+    patterns: list[str],
+) -> None:
+    """Excluding an unreadable directory lets the scan complete.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+        patterns: Exclude patterns that leave nothing in the directory in scope.
+    """
+    files = walk_files_with_excludes(
+        [str(locked_directory.parent)],
+        ["*.py"],
+        patterns,
+    )
+
+    assert_that([Path(file).name for file in files]).is_equal_to(["a.py"])
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["locked/**", "!locked/keep.py"],
+        ["locked/", "!locked/keep.py"],
+        ["locked/**", "!locked/**"],
+        ["locked/**", "!**/*.py"],
+        ["locked/", "!*.py"],
+        ["locked/", "!**/*.py"],
+        ["locked/", "!keep.py"],
+        ["locked/", "!/locked"],
+        ["locked/", "!*/keep.py"],
+        ["locked/", "!lock?d/keep.py"],
+        ["locked/", "![l]ocked/keep.py"],
+    ],
+)
+def test_negated_pattern_does_not_hide_unreadable_directory(
+    locked_directory: Path,
+    patterns: list[str],
+) -> None:
+    """A re-include keeps the error of an excluded directory visible.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+        patterns: Exclude patterns with a later negation.
+    """
+    with pytest.raises(PermissionError, match="locked"):
+        walk_files_with_excludes(
+            [str(locked_directory.parent)],
+            ["*.py"],
+            patterns,
+        )
+
+
+@pytest.mark.parametrize("pattern", ["_", "_*", "*_"])
+def test_unrelated_pattern_does_not_hide_unreadable_directory(
+    locked_directory: Path,
+    pattern: str,
+) -> None:
+    """A pattern that does not cover the directory keeps its error visible.
+
+    Args:
+        locked_directory: Directory that cannot be listed.
+        pattern: Exclude pattern matching underscore names only.
+    """
+    with pytest.raises(PermissionError, match="locked"):
+        walk_files_with_excludes(
+            [str(locked_directory.parent)],
+            ["*.py"],
+            [pattern],
+        )
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(), PermissionError()])
+def test_walk_error_without_filename_is_handled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+) -> None:
+    """An error naming no directory is reported unless the directory vanished.
+
+    Args:
+        tmp_path: Scanned directory.
+        monkeypatch: Simulates the failure regardless of OS user.
+        error: Error raised while listing the directory.
+    """
+
+    def fail(path: str) -> object:
+        raise error
+
+    monkeypatch.setattr(os, "scandir", fail)
+    errors: list[OSError] = []
+
+    files = walk_files_with_excludes(
+        [str(tmp_path)],
+        ["*.py"],
+        ["locked"],
+        on_walk_error=errors.append,
+    )
+
+    assert_that(files).is_empty()
+    assert_that(errors).is_equal_to(
+        [] if isinstance(error, FileNotFoundError) else [error],
+    )

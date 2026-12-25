@@ -437,6 +437,152 @@ def test_timeout_configured_through_set_options_reaches_the_subprocess(
     assert_that(enforced).is_equal_to([600])
 
 
+def _check_deadlines(
+    plugin: PytestPlugin,
+    options: dict[str, object],
+) -> tuple[str, int | float | None, str]:
+    """Run ``check`` and collect the deadlines it enforces and its warnings.
+
+    Args:
+        plugin: PytestPlugin instance to run.
+        options: Runtime options handed to ``check``.
+
+    Returns:
+        The argv ``--timeout`` value, the subprocess deadline and the logged
+        warnings.
+    """
+    commands: list[list[str]] = []
+    enforced: list[int | float | None] = []
+    warnings: list[str] = []
+    record = _record_subprocess_timeout(enforced)
+
+    def run(cmd: list[str], timeout: int | float | None = None) -> tuple[bool, str]:
+        commands.append(cmd)
+        return record(cmd, timeout)
+
+    sink = logger.add(
+        lambda message: warnings.append(message.record["message"]),
+        level="WARNING",
+    )
+    try:
+        with (
+            _configured_check(plugin),
+            patch.object(plugin, "_run_subprocess", new=run),
+            patch(
+                "lintro.tools.pytest.pytest_command_builder.check_plugin_installed",
+                return_value=True,
+            ),
+        ):
+            plugin.check(["tests"], options)
+    finally:
+        logger.remove(sink)
+
+    argv = commands[0]
+    return argv[argv.index("--timeout") + 1], enforced[0], "\n".join(warnings)
+
+
+def test_test_timeout_bounds_each_test_without_changing_the_run_deadline(
+    sample_pytest_plugin: PytestPlugin,
+) -> None:
+    """``test_timeout`` goes to pytest-timeout and ``timeout`` to the run.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+    """
+    sample_pytest_plugin.set_options(timeout=900, test_timeout=300)
+
+    per_test, run_deadline, warnings = _check_deadlines(sample_pytest_plugin, {})
+
+    assert_that(per_test).is_equal_to("300")
+    assert_that(run_deadline).is_equal_to(900)
+    assert_that(warnings).does_not_contain("test_timeout")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"test_timeout": None}],
+    ids=["unset", "none_override"],
+)
+def test_unset_test_timeout_uses_the_run_timeout_for_each_test(
+    sample_pytest_plugin: PytestPlugin,
+    options: dict[str, object],
+) -> None:
+    """Without ``test_timeout``, ``timeout`` is also the per-test deadline.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+        options: Runtime options that leave ``test_timeout`` unset.
+    """
+    sample_pytest_plugin.set_options(timeout=600)
+
+    per_test, run_deadline, _ = _check_deadlines(sample_pytest_plugin, options)
+
+    assert_that(per_test).is_equal_to("600")
+    assert_that(run_deadline).is_equal_to(600)
+
+
+def test_none_test_timeout_override_keeps_the_configured_value(
+    sample_pytest_plugin: PytestPlugin,
+) -> None:
+    """A ``None`` override means "not specified", as it does for ``timeout``.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+    """
+    sample_pytest_plugin.set_options(timeout=900, test_timeout=300)
+
+    per_test, _, _ = _check_deadlines(sample_pytest_plugin, {"test_timeout": None})
+
+    assert_that(per_test).is_equal_to("300")
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [0, -1, "30", 2.5, True, False],
+    ids=["zero", "negative", "string", "float", "true", "false"],
+)
+def test_invalid_runtime_test_timeout_falls_back_to_the_run_timeout(
+    sample_pytest_plugin: PytestPlugin,
+    invalid: object,
+) -> None:
+    """An unusable override is reported and never reaches pytest's argv.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+        invalid: Runtime value pytest-timeout must not receive.
+    """
+    sample_pytest_plugin.set_options(timeout=600)
+
+    per_test, run_deadline, warnings = _check_deadlines(
+        sample_pytest_plugin,
+        {"test_timeout": invalid},
+    )
+
+    assert_that(per_test).is_equal_to("600")
+    assert_that(run_deadline).is_equal_to(600)
+    assert_that(warnings).contains(f"Invalid test_timeout value {invalid!r}")
+
+
+def test_test_timeout_above_the_run_timeout_warns(
+    sample_pytest_plugin: PytestPlugin,
+) -> None:
+    """A per-test deadline the run can never reach is reported.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+    """
+    sample_pytest_plugin.set_options(test_timeout=900)
+
+    per_test, run_deadline, warnings = _check_deadlines(
+        sample_pytest_plugin,
+        {"timeout": 600},
+    )
+
+    assert_that(per_test).is_equal_to("900")
+    assert_that(run_deadline).is_equal_to(600)
+    assert_that(warnings).contains("test_timeout (900s) exceeds timeout (600s)")
+
+
 def test_timeout_configured_through_set_options_names_itself_on_timeout(
     sample_pytest_plugin: PytestPlugin,
 ) -> None:
