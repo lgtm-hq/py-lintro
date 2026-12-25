@@ -138,6 +138,7 @@ def test_docker_ci_gates_semgrep_lockfile_drift_before_the_builds() -> None:
         "scripts/ci/semgrep-lock-lib.sh",
         "requirements-semgrep.in",
         "requirements-semgrep.txt",
+        "semgrep-overrides.txt",
     )
 
     # Exact uv pin plus the retry pair (#1487): `latest` resolves through the
@@ -181,6 +182,7 @@ def test_docker_ci_gates_semgrep_lockfile_drift_before_the_builds() -> None:
     filters = detect["with"]["filters"]
     assert_that(filters).contains("'requirements-semgrep.in'")
     assert_that(filters).contains("'requirements-semgrep.txt'")
+    assert_that(filters).contains("'semgrep-overrides.txt'")
 
 
 def test_docker_ci_dogfooding_lint_waits_on_docker_build() -> None:
