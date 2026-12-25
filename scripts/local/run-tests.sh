@@ -201,7 +201,8 @@ run_tests() {
 	# Deadlines (#3808): timeout bounds the whole run, test_timeout one test.
 	# The Docker integration suite took 331-571s across 11 CI runs on 4 CPUs
 	# (2026-12-22), so 900s leaves at least 36% headroom over the slowest.
-	local tool_opts="pytest:coverage_report=True,pytest:coverage_html=htmlcov,pytest:coverage_xml=coverage.xml,pytest:timeout=900,pytest:test_timeout=300"
+	# test_timeout matches pytest's own `timeout` in pyproject.toml.
+	local tool_opts="pytest:coverage_report=True,pytest:coverage_html=htmlcov,pytest:coverage_xml=coverage.xml,pytest:timeout=900,pytest:test_timeout=120"
 
 	# Add verbose flag if requested
 	if [ "$VERBOSE" = "1" ] || [ "${1:-}" = "--verbose" ] || [ "${1:-}" = "-v" ]; then

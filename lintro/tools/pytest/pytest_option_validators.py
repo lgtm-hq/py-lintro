@@ -208,11 +208,17 @@ def validate_pytest_options(
         raise ValueError("show_progress must be a boolean")
 
     # Validate plugin-specific options
-    if timeout is not None and (not isinstance(timeout, int) or timeout <= 0):
+    # ``bool`` subclasses ``int``, so ``True`` would reach pytest as
+    # ``--timeout True``.
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0
+    ):
         raise ValueError("timeout must be a positive integer (seconds)")
 
     if test_timeout is not None and (
-        not isinstance(test_timeout, int) or test_timeout <= 0
+        isinstance(test_timeout, bool)
+        or not isinstance(test_timeout, int)
+        or test_timeout <= 0
     ):
         raise ValueError("test_timeout must be a positive integer (seconds)")
 
