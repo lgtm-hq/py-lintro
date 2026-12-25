@@ -5,4 +5,4 @@
 # and GHSA-5fhc-4v76-7q52 (fixed in 13.0). Drop this once semgrep admits a
 # fixed wcmatch, together with the matching allowance for this one conflict in
 # scripts/utils/install-semgrep.sh.
-wcmatch>=13.0
+wcmatch>=13.0,<14

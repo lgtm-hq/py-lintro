@@ -149,7 +149,7 @@ uv pip sync --python "$VENV_DIR/bin/python" "$REQUIREMENTS_FILE"
 # one conflict is expected. Any other, or an additional one, still fails.
 # shellcheck disable=SC2016 # the backticks are literal uv output
 ALLOWED_CONFLICT='^The package `semgrep` requires `wcmatch~=8\.3`, but `13\.[0-9.]+` is installed$'
-if ! check_output="$(uv pip check --python "$VENV_DIR/bin/python" 2>&1)"; then
+if ! check_output="$(uv pip check --color never --python "$VENV_DIR/bin/python" 2>&1)"; then
 	if ! grep -qx 'Found 1 incompatibility' <<<"$check_output" ||
 		! grep -qE "$ALLOWED_CONFLICT" <<<"$check_output"; then
 		printf '%s\n' "$check_output" >&2
