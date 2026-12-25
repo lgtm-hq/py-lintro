@@ -3863,16 +3863,19 @@ suppressions reviewed and time-bounded.
 
 A lock compiled with a resolver override holds a package outside a dependency's declared
 range, so pip cannot resolve it and its audit fails. Name the file, relative to the
-project root, in `no_resolve_files` to audit its pins as written (`--disable-pip`):
+config file's directory, in `no_resolve_files` to audit its pins without resolution
+(`--disable-pip`):
 
 ```toml
 [tool.lintro.pip_audit]
 no_resolve_files = ["requirements-lock.txt"]
 ```
 
-Such a file may hold only pinned, hashed requirements; `-r`, `-c` and other option lines
-fail the audit. pip-audit cannot detect a missing transitive pin this way, so list only
-a lock whose completeness is checked elsewhere.
+Such a file may hold only full-line comments and hashed `name==version` pins. Anything
+else, including `-r`, `-c`, other options, inline comments and environment markers,
+fails the audit; pip-audit is given only the parsed pins, never the file itself. It
+cannot detect a missing transitive pin this way, so list only a lock whose completeness
+is checked elsewhere.
 
 **Ignoring an advisory:**
 

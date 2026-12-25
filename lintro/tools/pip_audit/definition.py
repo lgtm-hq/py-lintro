@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import re
 import subprocess  # nosec B404 - used safely with shell disabled
+import tempfile
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
 from lintro._tool_versions import get_min_version
+from lintro.config.config_loader import get_config
 from lintro.enums.capability import Cap
 from lintro.enums.doc_url_template import DocUrlTemplate
 from lintro.enums.tool_name import ToolName
@@ -32,7 +34,6 @@ from lintro.plugins import execution_preparation
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RUN, ToolDefinition, no_native_home
 from lintro.plugins.registry import register_tool
-from lintro.utils.path_filtering import find_project_root
 
 # Constants for pip-audit configuration
 PIP_AUDIT_DEFAULT_TIMEOUT: int = 120  # Network operations can be slow
@@ -192,70 +193,107 @@ def _normalize_no_resolve_files(value: object) -> list[str]:
     ):
         msg = f"no_resolve_files must be a list of file paths, not {value!r}"
         raise ValueError(msg)
-    return list(dict.fromkeys(entry.strip() for entry in raw))
+    entries = list(dict.fromkeys(entry.strip() for entry in raw))
+    for entry in entries:
+        if Path(entry).is_absolute() or ".." in Path(entry).parts:
+            msg = f"no_resolve_files entry {entry!r} must stay inside the project"
+            raise ValueError(msg)
+    return entries
 
 
-#: What a line of a pinned lock may start with: a requirement or its hash.
-_PINNED_LINE_RE = re.compile(r"^(?:[A-Za-z0-9]|--hash=)")
+#: A PEP 263 declaration, which pip and uv may honour and which would let them
+#: read the file differently from how it is parsed here.
+_CODING_COOKIE_RE = re.compile(r"coding[:=]\s*[-\w.]+")
+
+_HASH = r"--hash=sha(?:256|384|512):[0-9a-f]+"
+#: ``name==version``, optionally with its hashes, at the start of a line.
+_PIN_LINE_RE = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?"
+    r"==[A-Za-z0-9][A-Za-z0-9._+!-]*)"
+    rf"((?: {_HASH})*)(?: \\)?",
+)
+#: An indented continuation line holding only hashes.
+_HASH_LINE_RE = re.compile(rf"[ \t]+({_HASH}(?: {_HASH})*)(?: \\)?")
 
 
-def _first_unpinned_line(requirements: Path) -> str | None:
-    """Return the first line that is neither a pinned requirement nor a hash.
+def _read_pins(requirements: Path) -> tuple[list[str], str | None]:
+    """Parse a hashed lock, accepting only what is understood completely.
 
-    Without pip, pip-audit drops ``-r`` and ``-c`` lines silently, so a file
-    audited that way may hold nothing but requirements and their hashes.
+    Without pip, pip-audit silently drops lines it does not follow and splits
+    files differently from installers, so it is never given the original file.
+    Anything but full-line comments, ``name==version`` pins and their hashes
+    is refused.
 
     Args:
-        requirements: The lock about to be audited without resolution.
+        requirements: The lock to be audited without resolution.
 
     Returns:
-        The offending line (or the read error), or None when the file is clean.
+        One ``name==version --hash=...`` line per pin, and the first thing that
+        was not understood (or None).
     """
     try:
-        text = requirements.read_text(encoding="ascii")
+        lines = requirements.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as error:
-        return str(error)
-    for line in text.splitlines():
-        content = re.sub(r"(^|\s)#.*$", "", line).strip()
-        if not content or content == "\\":
+        return [], str(error)
+    pins: list[list[str]] = []
+    continuing = False
+    for number, line in enumerate(line.rstrip() for line in lines):
+        text = line.strip()
+        if text.startswith("#"):
+            declares_coding = number < 2 and _CODING_COOKIE_RE.search(text)
+            if continuing or declares_coding or text.endswith("\\"):
+                return [], line
             continue
-        options = [word for word in content.split() if word.startswith("-")]
-        if not _PINNED_LINE_RE.match(content) or any(
-            not word.startswith("--hash=") for word in options
-        ):
-            return content
-    return None
+        if continuing:
+            match = _HASH_LINE_RE.fullmatch(line)
+            if match is None:
+                return [], line
+            pins[-1].extend(match[1].split())
+        elif text:
+            match = _PIN_LINE_RE.fullmatch(line)
+            if match is None:
+                return [], line
+            pins.append([match[1], *match[2].split()])
+        continuing = line.endswith("\\")
+    unhashed = next((pin[0] for pin in pins if len(pin) == 1), None)
+    if continuing or unhashed or not pins:
+        return [], unhashed or "an empty or truncated file"
+    return [" ".join(pin) for pin in pins], None
 
 
 def _plan_audits(
     targets: list[list[str]],
     no_resolve: set[Path],
+    scratch: Path,
 ) -> tuple[list[tuple[list[str], list[str]]], list[str]]:
     """Decide how each target is audited.
 
     Args:
         targets: Argument groups from :func:`_build_targets`.
         no_resolve: Locks configured to be audited without pip.
+        scratch: Directory for the parsed copies of those locks.
 
     Returns:
-        ``(target, extra flags)`` for every target to run, and why each of the
-        others must not be audited.
+        ``(target, pip-audit arguments)`` for every target to run, and why each
+        of the others must not be audited.
     """
     audits: list[tuple[list[str], list[str]]] = []
     refusals: list[str] = []
-    for target in targets:
-        source = Path(_target_source(target)).resolve()
+    for index, target in enumerate(targets):
+        source = Path(_target_source(target))
         if target[:1] != ["-r"] or source not in no_resolve:
-            audits.append((target, []))
+            audits.append((target, target))
             continue
-        offending = _first_unpinned_line(source)
+        pins, offending = _read_pins(source)
         if offending is None:
-            # ``--disable-pip`` still refuses a file with any unhashed pin.
-            audits.append((target, ["--disable-pip"]))
+            copy = scratch / f"lock-{index}.txt"
+            copy.write_text("\n".join(pins) + "\n", encoding="utf-8")
+            audits.append((target, ["--disable-pip", "-r", str(copy)]))
         else:
             refusals.append(
                 f"pip-audit did not audit {source}: a no_resolve_files lock may "
-                f"hold only pinned, hashed requirements, not {offending!r}",
+                f"hold only comments and hashed name==version pins, not "
+                f"{offending.strip()!r}",
             )
     return audits, refusals
 
@@ -329,10 +367,10 @@ class PipAuditPlugin(BaseToolPlugin):
                 ``.osv-scanner.toml`` that names the same id, so the two
                 scanners agree and the ignore cannot outlive its reason.
                 ``no_resolve_files`` names hashed locks, relative to the
-                project root, that are audited as written (``--disable-pip``)
-                because pip cannot resolve them. pip-audit then cannot see a
-                missing transitive pin, so list only a lock whose completeness
-                something else checks.
+                config file's directory, that pip cannot resolve. Their pins
+                are audited without resolution (``--disable-pip``), so pip-audit
+                cannot see a missing transitive pin: list only a lock whose
+                completeness something else checks.
 
         Raises:
             ValueError: If timeout is negative or not a number, or an ignored
@@ -420,13 +458,16 @@ class PipAuditPlugin(BaseToolPlugin):
         """Return the ``no_resolve_files`` entries as absolute paths.
 
         Returns:
-            Each configured path, resolved against the project root.
+            Each configured path under the loaded config file's directory, not
+            following symlinks, so only the named file itself can match. Empty
+            when no config file was loaded.
         """
         configured = self.options.get("no_resolve_files")
-        if not isinstance(configured, list):
+        config_path = get_config().config_path
+        if not isinstance(configured, list) or not config_path:
             return set()
-        root = Path(find_project_root() or Path.cwd())
-        return {(root / str(entry)).resolve() for entry in configured}
+        root = Path(config_path).resolve().parent
+        return {root / str(entry) for entry in configured}
 
     def check(self, paths: list[str], options: dict[str, object]) -> ToolResult:
         """Check Python dependencies for security vulnerabilities.
@@ -491,14 +532,19 @@ class PipAuditPlugin(BaseToolPlugin):
             )
 
         base_cmd = self._build_command()
-        audits, refusals = _plan_audits(targets, self._no_resolve_paths())
+        scratch = tempfile.TemporaryDirectory(prefix="lintro-pip-audit-")
+        audits, refusals = _plan_audits(
+            targets,
+            self._no_resolve_paths(),
+            Path(scratch.name),
+        )
         issues: list[PipAuditIssue] = []
         output_chunks: list[str] = list(refusals)
         all_success = not refusals
         parse_failures_count = 0
         any_timed_out = False
 
-        for target, flags in audits:
+        for target, arguments in audits:
             source = _target_source(target)
             # Run from the target's own directory: requirements files may
             # reference relative paths (editable installs, -r includes) that
@@ -509,7 +555,7 @@ class PipAuditPlugin(BaseToolPlugin):
             )
             try:
                 proc = self._run_subprocess_result(
-                    base_cmd + flags + target,
+                    base_cmd + arguments,
                     timeout=timeout,
                     cwd=target_cwd,
                 )
@@ -544,6 +590,8 @@ class PipAuditPlugin(BaseToolPlugin):
                 all_success = False
             if proc.output.strip():
                 output_chunks.append(proc.output.strip())
+
+        scratch.cleanup()
 
         # Overall success: every invocation succeeded AND no issues found.
         overall_success = all_success and len(issues) == 0
