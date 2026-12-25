@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from assertpy import assert_that
 
+from lintro.config.lintro_config import LintroConfig
 from lintro.enums.tool_type import ToolType
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pip_audit.pip_audit_issue import PipAuditIssue
@@ -705,3 +706,195 @@ def test_a_declined_setup_py_is_not_reported_as_matched_nothing(
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.no_files).is_false()
     assert_that(result.output).is_not_none().contains("among the matched paths")
+
+
+_H = "--hash=sha256:" + "0" * 64
+_PINNED = f"# header\npackaging==25.0 \\\n    {_H} \\\n    {_H}\n    # via x\n"
+
+
+def _run_check(
+    plugin: PipAuditPlugin,
+    requirements: Path,
+    root: Path,
+) -> tuple[list[list[str]], list[str], ToolResult]:
+    """Run ``check`` on one file with pip-audit mocked.
+
+    Args:
+        plugin: The plugin instance.
+        requirements: File to audit.
+        root: Directory of the loaded config file.
+
+    Returns:
+        The commands run, what each ``-r`` file held, and the result.
+    """
+    commands: list[list[str]] = []
+    audited: list[str] = []
+
+    def _capture(cmd: list[str], **kwargs: object) -> SubprocessResult:
+        commands.append(cmd)
+        audited.append(Path(cmd[cmd.index("-r") + 1]).read_text(encoding="utf-8"))
+        return _proc(success=True, stdout=_CLEAN_OUTPUT)
+
+    with (
+        patch(
+            "lintro.plugins.execution_preparation.verify_tool_version",
+            return_value=None,
+        ),
+        patch(
+            "lintro.tools.pip_audit.definition.get_config",
+            return_value=LintroConfig(config_path=str(root / ".lintro-config.yaml")),
+        ),
+        patch.object(plugin, "_run_subprocess_result", side_effect=_capture),
+    ):
+        result = plugin.check([str(requirements)], {})
+    return commands, audited, result
+
+
+def test_check_audits_only_the_parsed_pins_of_a_listed_lock(
+    pip_audit_plugin: PipAuditPlugin,
+    tmp_path: Path,
+) -> None:
+    """pip-audit gets a copy of the pins, never the listed file.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        tmp_path: Temporary directory path.
+    """
+    req = tmp_path / "requirements-lock.txt"
+    req.write_text(f"# via /home/jos\u00e9\n{_PINNED}", encoding="utf-8")
+    pip_audit_plugin.set_options(no_resolve_files=["requirements-lock.txt"])
+
+    commands, audited, _ = _run_check(pip_audit_plugin, req, tmp_path)
+
+    assert_that(commands[0]).contains("--disable-pip")
+    assert_that(commands[0]).does_not_contain(str(req.resolve()))
+    assert_that(audited).is_equal_to([f"packaging==25.0 {_H} {_H}\n"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{_PINNED}-r hidden.txt\n",
+        f"{_PINNED}--index-url https://example.invalid/simple\n",
+        f'{_PINNED}other==1.0 {_H} "-r" hidden.txt\n',
+        f"{_PINNED}other==1.0 {_H} \\-r hidden.txt\n",
+        f"# coding: utf-7\nother==1.0 {_H}+AAoALQ-r hidden.txt\n",
+        f"other==1.0 {_H} # note \\\nhidden==1.0 {_H}\n",
+        f"other==1.0 {_H} \\\n# note\n",
+        f"other==1.0 ; sys_platform == 'win32' {_H}\n",
+        f"other>=1.0 {_H}\n",
+        "other==1.0\n",
+        f"other==1.0 \\\nhidden==1.0 {_H}\n",
+        f"other==1.0 {_H} \\\n",
+        "# nothing pinned\n",
+        f"# a\r# b\n# coding: utf-7\nother==1.0 {_H}\n",
+        f"# a\x0c# coding: utf-7\nother==1.0 {_H}\n",
+        f"# a\u2028other==1.0 {_H}\nother==1.0 {_H}\n",
+        f"# one\n# two\n# coding: utf-7\nother==1.0 {_H}\n",
+    ],
+    ids=[
+        "include",
+        "index-option",
+        "quoted-option",
+        "escaped-option",
+        "coding-cookie",
+        "inline-comment-backslash",
+        "comment-after-continuation",
+        "marker",
+        "unpinned",
+        "unhashed",
+        "pin-as-continuation",
+        "truncated",
+        "empty",
+        "bare-carriage-return",
+        "form-feed",
+        "unicode-line-separator",
+        "late-coding-cookie",
+    ],
+)
+def test_check_refuses_a_listed_lock_it_cannot_fully_read(
+    pip_audit_plugin: PipAuditPlugin,
+    tmp_path: Path,
+    text: str,
+) -> None:
+    """Anything but comments and hashed pins fails the audit without running.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        tmp_path: Temporary directory path.
+        text: Contents that must not be audited without resolution.
+    """
+    req = tmp_path / "requirements-lock.txt"
+    req.write_bytes(text.encode("utf-8"))
+    pip_audit_plugin.set_options(no_resolve_files="requirements-lock.txt")
+
+    commands, _, result = _run_check(pip_audit_plugin, req, tmp_path)
+
+    assert_that(commands).is_empty()
+    assert_that(result.success).is_false()
+    assert_that(result.output).contains("did not audit")
+
+
+@pytest.mark.parametrize("case", ["unlisted", "nested-same-name", "symlinked-entry"])
+def test_check_resolves_every_file_but_the_listed_one(
+    pip_audit_plugin: PipAuditPlugin,
+    tmp_path: Path,
+    case: str,
+) -> None:
+    """Only the named file under the config directory skips resolution.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        tmp_path: Temporary directory path.
+        case: How the audited file differs from the listed one.
+    """
+    target = tmp_path / "requirements-other.txt"
+    if case == "nested-same-name":
+        (tmp_path / "svc").mkdir()
+        target = tmp_path / "svc" / "requirements-lock.txt"
+    target.write_text(_PINNED)
+    if case == "symlinked-entry":
+        (tmp_path / "requirements-lock.txt").symlink_to(target)
+    pip_audit_plugin.set_options(no_resolve_files=["requirements-lock.txt"])
+
+    commands, _, _ = _run_check(pip_audit_plugin, target, tmp_path)
+
+    assert_that(commands[0]).does_not_contain("--disable-pip")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [3, [""], [1], ["/abs/requirements.txt"], ["../requirements.txt"]],
+    ids=["int", "blank", "not-str", "absolute", "traversal"],
+)
+def test_set_options_no_resolve_files_refuses_other_values(
+    pip_audit_plugin: PipAuditPlugin,
+    value: object,
+) -> None:
+    """Only relative paths inside the project are accepted.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        value: Rejected option value.
+    """
+    with pytest.raises(ValueError, match="no_resolve_files"):
+        pip_audit_plugin.set_options(no_resolve_files=value)
+
+
+def test_check_audits_a_listed_lock_with_crlf_line_endings(
+    pip_audit_plugin: PipAuditPlugin,
+    tmp_path: Path,
+) -> None:
+    """A Windows checkout of a pinned lock is still audited.
+
+    Args:
+        pip_audit_plugin: The plugin instance.
+        tmp_path: Temporary directory path.
+    """
+    req = tmp_path / "requirements-lock.txt"
+    req.write_bytes(_PINNED.replace("\n", "\r\n").encode("utf-8"))
+    pip_audit_plugin.set_options(no_resolve_files=["requirements-lock.txt"])
+
+    _, audited, _ = _run_check(pip_audit_plugin, req, tmp_path)
+
+    assert_that(audited).is_equal_to([f"packaging==25.0 {_H} {_H}\n"])

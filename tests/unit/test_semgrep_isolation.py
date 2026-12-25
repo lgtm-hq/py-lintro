@@ -8,6 +8,7 @@ import subprocess  # nosec B404 - drives install-semgrep.sh with a fixed argv
 import tomllib
 from pathlib import Path
 
+import pytest
 from assertpy import assert_that
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -125,6 +126,17 @@ def test_tools_extra_does_not_include_semgrep() -> None:
     assert_that(any(item.startswith("semgrep") for item in overrides)).is_false()
 
 
+def test_semgrep_lockfile_overrides_the_vulnerable_wcmatch_pin() -> None:
+    """The compiled lock carries a wcmatch release with both ReDoS fixes."""
+    match = re.search(
+        r"^wcmatch==([0-9]+)\.",
+        _REQUIREMENTS.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert match is not None
+    assert_that(int(match.group(1))).is_greater_than_or_equal_to(13)
+
+
 def test_uv_lock_has_no_semgrep_package() -> None:
     """The shared lockfile must not retain a semgrep package entry."""
     text = _UV_LOCK.read_text(encoding="utf-8")
@@ -224,7 +236,11 @@ def test_install_semgrep_script_help_and_dry_run() -> None:
 
 _STUB_UV = """#!/bin/sh
 # Stand-in for uv: `venv DIR` fabricates a venv with the semgrep entry points;
-# `pip sync|check` are no-ops.
+# `pip sync` is a no-op and `pip check` replays $STUB_CHECK_OUTPUT as a failure.
+if [ "$1 $2" = "pip check" ] && [ -n "$STUB_CHECK_OUTPUT" ]; then
+	printf '%s\\n' "$STUB_CHECK_OUTPUT" >&2
+	exit 1
+fi
 if [ "$1" = venv ]; then
 	mkdir -p "$2/bin"
 	for n in python semgrep pysemgrep semgrep-core; do
@@ -235,11 +251,17 @@ fi
 """
 
 
-def _install_with_stub_uv(tmp_path: Path) -> tuple[Path, Path]:
+def _install_with_stub_uv(
+    tmp_path: Path,
+    check_output: str = "",
+    expected_returncode: int = 0,
+) -> tuple[Path, Path]:
     """Run the installer against a stub uv and return its venv and bin dirs.
 
     Args:
         tmp_path: Scratch directory holding the stub, venv and bin dir.
+        check_output: What the stubbed ``uv pip check`` fails with, if anything.
+        expected_returncode: Exit status the installer must finish with.
 
     Returns:
         The fabricated venv directory and the directory that received symlinks.
@@ -266,12 +288,18 @@ def _install_with_stub_uv(tmp_path: Path) -> tuple[Path, Path]:
     result = subprocess.run(  # nosec B603 - fixed argv, shell=False, stub uv
         [str(_INSTALL_SCRIPT), "--venv", str(venv), "--bin-dir", str(bin_dir)],
         cwd=_REPO_ROOT,
-        env={"PATH": f"{stub_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        env={
+            "PATH": f"{stub_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "STUB_CHECK_OUTPUT": check_output,
+        },
         capture_output=True,
         text=True,
         check=False,
     )
-    assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
+    assert_that(result.returncode).described_as(result.stderr).is_equal_to(
+        expected_returncode,
+    )
     return venv, bin_dir
 
 
@@ -295,3 +323,39 @@ def test_install_semgrep_symlinks_the_venv_entry_points(tmp_path: Path) -> None:
         assert_that(text).described_as(f"{name} venv script").is_equal_to(
             "#!/bin/sh\n",
         )
+
+
+_OVERRIDDEN_PIN = (
+    "The package `semgrep` requires `wcmatch~=8.3`, but `13.0.2` is installed"
+)
+_OTHER_CONFLICT = (
+    "The package `semgrep` requires `mcp==1.29.0`, but `1.30.0` is installed"
+)
+
+
+@pytest.mark.parametrize(
+    ("check_output", "returncode"),
+    [
+        (f"Found 1 incompatibility\n{_OVERRIDDEN_PIN}", 0),
+        (f"Found 1 incompatibility\n{_OTHER_CONFLICT}", 1),
+        (f"Found 2 incompatibilities\n{_OVERRIDDEN_PIN}\n{_OTHER_CONFLICT}", 1),
+        ("error: no interpreter found", 1),
+    ],
+    ids=["overridden-pin", "other-conflict", "extra-conflict", "check-broken"],
+)
+def test_install_semgrep_tolerates_only_the_overridden_pin(
+    tmp_path: Path,
+    check_output: str,
+    returncode: int,
+) -> None:
+    """``uv pip check`` may report the wcmatch override and nothing else.
+
+    Args:
+        tmp_path: Scratch directory for the stubbed install.
+        check_output: What the stubbed ``uv pip check`` reports.
+        returncode: Exit status the installer must finish with.
+    """
+    _, bin_dir = _install_with_stub_uv(tmp_path, check_output, returncode)
+
+    installed = (bin_dir / "semgrep-core").is_symlink()
+    assert_that(installed).is_equal_to(returncode == 0)
