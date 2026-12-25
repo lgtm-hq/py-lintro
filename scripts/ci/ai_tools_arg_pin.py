@@ -9,6 +9,9 @@ than copying the number into the workflow, because a second pin site drifts and 
 review running a *different* CLI version than the one lintro ships is exactly the
 drift the contract tests exist to catch (#1611, #1614).
 
+``NODE_VERSION`` is not an ``ARG``: it is the version in the tag of the file's
+digest-pinned ``FROM node:`` stage, the same Node the images run (#3619).
+
 Stdlib only and no lintro import: this runs before any dependency install.
 
 Usage:
@@ -37,6 +40,14 @@ DEFAULT_DOCKERFILE = "docker/ai-tools.Dockerfile"
 #: A literal three-component version and nothing else — no ranges, no dist-tags,
 #: no npm aliases.
 EXACT_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+#: Pin name answered from the ``FROM node:`` stage instead of an ``ARG``.
+NODE_PIN = "NODE_VERSION"
+
+#: A Node.js base image pinned by exact version and digest.
+NODE_FROM_RE = re.compile(
+    r"^FROM node:(\d+\.\d+\.\d+)-[\w.-]+@sha256:[a-f0-9]{64}\s+AS\s+\S+\s*$",
+)
 
 
 def build_arg_pattern(*, name: str) -> re.Pattern[str]:
@@ -84,6 +95,33 @@ def resolve_arg(*, dockerfile_text: str, name: str, exact: bool = False) -> str:
 
     msg = f"no `ARG {name}=<value>` line found in the Dockerfile"
     raise ValueError(msg)
+
+
+def resolve_node_version(*, dockerfile_text: str) -> str:
+    """Extract the Node.js version from the digest-pinned ``FROM node:`` stage.
+
+    Args:
+        dockerfile_text: Full Dockerfile contents.
+
+    Returns:
+        The ``X.Y.Z`` version in the image tag.
+
+    Raises:
+        ValueError: When there is not exactly one ``FROM node:`` stage pinned by
+            exact version and digest.
+    """
+    versions = [
+        match.group(1)
+        for line in dockerfile_text.splitlines()
+        if (match := NODE_FROM_RE.match(line))
+    ]
+    if len(versions) != 1:
+        msg = (
+            "expected one `FROM node:X.Y.Z-<variant>@sha256:<digest> AS <stage>` "
+            f"line in the Dockerfile, found {len(versions)}"
+        )
+        raise ValueError(msg)
+    return versions[0]
 
 
 def format_line(*, name: str, value: str, output_format: str) -> str:
@@ -145,10 +183,14 @@ def main(*, argv: list[str] | None = None) -> int:
     lines: list[str] = []
     for name in args.names:
         try:
-            value = resolve_arg(
-                dockerfile_text=dockerfile_text,
-                name=name,
-                exact=args.exact,
+            value = (
+                resolve_node_version(dockerfile_text=dockerfile_text)
+                if name == NODE_PIN
+                else resolve_arg(
+                    dockerfile_text=dockerfile_text,
+                    name=name,
+                    exact=args.exact,
+                )
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)

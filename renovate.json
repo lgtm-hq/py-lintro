@@ -124,11 +124,12 @@
       "automerge": false
     },
     {
-      "description": "Keep the tools runtime on Node 26 LTS and the trixie-slim variant (#3619)",
+      "description": "Keep the tools runtime, and the npm that installs the agent CLIs, on one Node 26 LTS trixie-slim image (#3619)",
       "matchDatasources": ["docker"],
       "allowedVersions": "/^26\\.\\d+\\.\\d+-trixie-slim$/",
       "matchFileNames": [
-        "docker/tools.Dockerfile"
+        "docker/tools.Dockerfile",
+        "docker/ai-tools.Dockerfile"
       ],
       "matchPackageNames": ["node"],
       "automerge": false
@@ -142,8 +143,7 @@
       ],
       "matchPackageNames": [
         "@anthropic-ai/claude-code",
-        "@openai/codex",
-        "node"
+        "@openai/codex"
       ],
       "schedule": ["before 5am on monday"],
       "automerge": false
@@ -230,18 +230,6 @@
       ],
       "datasourceTemplate": "github-releases",
       "packageNameTemplate": "astral-sh/uv"
-    },
-    {
-      "description": "Bundled Node.js runtime in the lintro-ai-tools image; the agent CLIs are Node apps and the lint image aliases node to bun (checksum fetched at build time, so only the version pins here)",
-      "customType": "regex",
-      "managerFilePatterns": [
-        "docker/ai-tools.Dockerfile"
-      ],
-      "matchStrings": [
-        "ARG NODE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
-      ],
-      "datasourceTemplate": "node-version",
-      "depNameTemplate": "node"
     },
     {
       "description": "Claude Code CLI baked into the lintro-ai-tools image (no CURSOR_AGENT_VERSION equivalent: Cursor publishes no registry or release feed for the agent CLI, so that ARG is hand-bumped)",

@@ -110,8 +110,9 @@ jobs:
       # non-empty value must include the docker preset baseline. The sigstore
       # hosts cover cosign keyless signing in the merge job; get.trivy.dev
       # serves the Trivy binary and mirror.gcr.io is its DB fallback.
-      # nodejs.org serves the bundled Node.js tarball + SHASUMS256.txt, and
-      # downloads.cursor.com the pinned Cursor agent package.
+      # downloads.cursor.com serves the pinned Cursor agent package. Node.js
+      # comes from the lintro-tools base and npm from the digest-pinned node
+      # image on Docker Hub, so nodejs.org is not needed (#3619).
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -133,7 +134,6 @@ jobs:
         deb.debian.org:80
         pypi.org:443
         files.pythonhosted.org:443
-        nodejs.org:443
         downloads.cursor.com:443
         registry.npmjs.org:443
         fulcio.sigstore.dev:443
