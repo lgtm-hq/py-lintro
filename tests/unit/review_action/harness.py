@@ -246,6 +246,9 @@ class _Handler(BaseHTTPRequestHandler):
             if self.state.reject_posts:
                 self._reply(self.state.reject_posts, {"message": "rejected"})
                 return
+            if not body["body"]:
+                self._reply(422, {"message": "Validation Failed"})
+                return
             with self.lock:
                 created = self.state.add_comment(body["body"])
                 comment = dict(self.state.comments[-1])
@@ -618,7 +621,7 @@ def _substitute(value: str, context: Mapping[str, Any]) -> str:
 def _condition(condition: str | None, context: Mapping[str, Any], failed: bool) -> bool:
     if condition is None:
         return not failed
-    if condition == "always()":
+    if condition in {"always()", "${{ !cancelled() }}"}:
         return True
     match = re.fullmatch(r"steps\.(\w+)\.outputs\.([\w-]+) == '(\w+)'", condition)
     assert match, f"unsupported condition {condition}"

@@ -4,6 +4,12 @@ This directory holds Lintro's public composite actions. The actions under
 `.github/actions/` are internal. Pin each public action to the full commit SHA of its
 release and keep the tag in the comment.
 
+| Action                                     | Does                                                        |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| [commit-message](commit-message/README.md) | Checks one commit message or pull request title.            |
+| [review](review/README.md)                 | Runs an AI review and reports when none was produced.       |
+| [check](check/README.md)                   | Runs `chk` or verify-only `fmt` and posts a sticky comment. |
+
 ```yaml
 - uses: lgtm-hq/py-lintro/actions/<name>@<sha> # actions-v2.x.y
 ```

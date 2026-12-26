@@ -1,0 +1,104 @@
+---
+name: Lintro check
+description: >-
+  Run lintro chk or a verify-only lintro fmt --dry-run and report a verdict,
+  or post an earlier job's result as one sticky pull request comment
+inputs:
+  mode:
+    description: >-
+      check, format (verify only, never changes the tree) or comment (post the
+      body an earlier job produced; needs no checkout and no lintro)
+    default: check
+  working-directory:
+    description: Directory under the workspace to run lintro in
+    default: '.'
+  paths:
+    description: Existing paths, one per line, inside working-directory
+    default: '.'
+  tools:
+    description: Comma-separated tool names; empty uses the project's selection
+    default: ''
+  tool-options:
+    description: Comma-separated tool:option=value entries
+    default: ''
+  config:
+    description: >-
+      Lintro config file inside working-directory, used as the base layer that
+      the project's own config overrides
+    default: ''
+  runtime:
+    description: >-
+      image (the digest-pinned app image, Linux with Docker) or bare (the
+      lintro and tools already on PATH)
+    default: image
+  comment:
+    description: >-
+      Report whether this job could comment. A job that ran lintro on a pull
+      request never posts; use mode comment in a separate job
+    default: 'false'
+  comment-key:
+    description: Name that keeps this check's comment apart from others
+    default: default
+  comment-body-path:
+    description: For mode comment, the comment-body-path file of the check job
+    default: ''
+  token:
+    description: Token used only to comment; lintro never sees it
+    default: ''
+outputs:
+  verdict:
+    description: pass, findings, usage-error or no-verdict
+    value: ${{ steps.run.outputs.verdict }}
+  exit-code:
+    description: Detailed Lintro exit code (0, 1, 2 or 3)
+    value: ${{ steps.run.outputs.exit-code }}
+  report-path:
+    description: Path of Lintro's JSON report, empty when there is none
+    value: ${{ steps.run.outputs.report-path }}
+  comment-body-path:
+    description: Path of the bounded comment body for the posting job
+    value: ${{ steps.run.outputs.comment-body-path }}
+  comment-status:
+    description: >-
+      disabled, no-pull-request, refused, forbidden, failed, created, updated
+      or superseded
+    value: ${{ steps.comment.outputs.comment-status }}
+  comment-url:
+    description: URL of the sticky comment, when known
+    value: ${{ steps.comment.outputs.comment-url }}
+runs:
+  using: composite
+  steps:
+    # First, so the only step that sees the token has ended before any pull
+    # request content runs.
+    - name: Post the comment or test whether this job could
+      id: comment
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
+        INPUT_COMMENT_BODY_PATH: ${{ inputs.comment-body-path }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/comment.py"
+
+    - name: Run lintro
+      id: run
+      if: ${{ !cancelled() }}
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_TOOL_OPTIONS: ${{ inputs.tool-options }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_RUNTIME: ${{ inputs.runtime }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
+      run: python3 -I -S -B "$GITHUB_ACTION_PATH/check.py"

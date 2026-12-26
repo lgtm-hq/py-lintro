@@ -1,0 +1,348 @@
+"""Inputs, verdicts and isolation of the check action's lintro step (#3665)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from assertpy import assert_that
+
+from actions._lib import runtime
+from actions.check import check, comment
+from actions.check.tests import self_test
+from tests.unit.review_action.harness import (
+    REPO_ROOT,
+    FakeGitHub,
+    Sandbox,
+    run_action,
+)
+
+ACTION = REPO_ROOT / "actions" / "check"
+_WORKFLOW = (REPO_ROOT / ".github/workflows/check-action-pr.yml").read_text(
+    encoding="utf-8",
+)
+_CASES = {
+    "pass": ("clean", "ruff"),
+    "findings": ("dirty", "ruff"),
+    "usage-error": ("clean", "no-such-tool"),
+    "no-verdict": ("broken", "ruff"),
+}
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> dict[str, str]:
+    """Return valid inputs over a small workspace."""
+    self_test.prepare(tmp_path / "ws")
+    return {
+        "GITHUB_WORKSPACE": str(tmp_path / "ws"),
+        "RUNNER_TEMP": str(tmp_path),
+        "INPUT_MODE": "check",
+        "INPUT_WORKING_DIRECTORY": "clean",
+        "INPUT_PATHS": "a.py\n",
+        "INPUT_TOOLS": "ruff, osv_scanner",
+        "INPUT_TOOL_OPTIONS": "ruff:select=E|F,mypy:timeout=120",
+        "INPUT_CONFIG": "",
+        "INPUT_RUNTIME": "image",
+        "INPUT_COMMENT": "false",
+        "INPUT_COMMENT_KEY": "default",
+    }
+
+
+def test_action_contract() -> None:
+    """Inputs cross the shell boundary as env, and only one step sees the token."""
+    action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
+    used = set(re.findall(r"inputs\.([\w-]+)", str(action["runs"])))
+    assert_that(used).is_equal_to(set(action["inputs"]))
+    assert_that(set(action["outputs"])).is_equal_to(
+        {
+            "verdict",
+            "exit-code",
+            "report-path",
+            "comment-body-path",
+            "comment-status",
+            "comment-url",
+        },
+    )
+    steps = action["runs"]["steps"]
+    for step in steps:
+        assert_that(step["run"]).matches(
+            r'^(/usr/bin/)?python3 -I -S -B "\$GITHUB_ACTION_PATH/\w+\.py"$',
+        )
+    holders = [step["id"] for step in steps if "INPUT_TOKEN" in step["env"]]
+    assert_that(holders).is_equal_to(["comment"])
+    assert_that(steps[0]["id"]).is_equal_to("comment")
+    assert_that(check.EXECUTED).is_equal_to(comment.EXECUTED)
+
+
+@pytest.mark.parametrize("mode", ["check", "format"])
+@pytest.mark.parametrize("verdict", list(_CASES))
+def test_verdicts(box: Sandbox, mode: str, verdict: str) -> None:
+    """Real lintro gives every verdict; format leaves the tree byte-identical."""
+    self_test.prepare(box.workspace)
+    directory, tools = _CASES[verdict]
+    run = run_action(
+        box,
+        {
+            "mode": mode,
+            "runtime": "bare",
+            "working-directory": directory,
+            "tools": tools,
+        },
+        action=box.action_repo / "actions" / "check",
+    )
+    code = int(self_test.CODES[verdict])
+    assert_that(run.outputs["verdict"]).is_equal_to(verdict)
+    assert_that(run.outputs["exit-code"]).is_equal_to(str(code))
+    assert_that(run.returncodes).is_equal_to({"comment": 0, "run": code})
+    assert_that(run.outputs["comment-status"]).is_equal_to("disabled")
+    assert_that(run.summary).contains(f"### Lintro {mode}: {verdict}")
+    body = Path(run.outputs["comment-body-path"]).read_text(encoding="utf-8")
+    assert_that(body).starts_with(f"<!-- lintro-{mode}:default -->\n")
+    if verdict == "findings":
+        assert_that(body).contains("`dirty/a.py:1` `ruff/F401`")
+    if verdict == "no-verdict":
+        assert_that(body).contains("**Skipped or incomplete**", "`ruff failed`")
+        assert_that(run.log).contains("invalid type")
+    if mode == "format":
+        assert_that(self_test.tree(box.workspace)).is_equal_to(self_test.FIXTURES)
+
+
+def test_missing_tool_is_no_verdict(box: Sandbox) -> None:
+    """Strict missing-tool handling is always on and the gap is shown."""
+    (box.workspace / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    run = run_action(
+        box,
+        {"runtime": "bare", "tools": "hadolint"},
+        action=box.action_repo / "actions" / "check",
+    )
+    assert_that(run.outputs["verdict"]).is_equal_to("no-verdict")
+    assert_that(run.summary).contains("**Skipped or incomplete**", "`hadolint`")
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("MODE", "fix", "mode"),
+        ("RUNTIME", "ghcr.io/other/image:latest", "runtime"),
+        ("COMMENT", "yes", "comment"),
+        ("COMMENT_KEY", "a --> b", "comment-key"),
+        ("WORKING_DIRECTORY", "../", "working-directory"),
+        ("WORKING_DIRECTORY", "clean/a.py", "directory"),
+        ("PATHS", "", "paths"),
+        ("PATHS", "a.py\n--fix", "dash"),
+        ("PATHS", ",", "one per line"),
+        ("PATHS", "/etc", "paths"),
+        ("PATHS", "../dirty", "paths"),
+        ("PATHS", "escape", "paths"),
+        ("PATHS", "missing.py", "paths"),
+        ("CONFIG", "../../secret.yaml", "config"),
+        ("TOOLS", "ruff,--fix", "tools"),
+        ("TOOLS", "Ruff", "tools"),
+        ("TOOLS", "ruff;id", "tools"),
+        ("TOOL_OPTIONS", "ruff.timeout=3", "tool-options"),
+        ("TOOL_OPTIONS", "--fix", "tool-options"),
+    ],
+)
+def test_refused_inputs(
+    env: dict[str, str],
+    tmp_path: Path,
+    name: str,
+    value: str,
+    message: str,
+) -> None:
+    """Every unsafe or silently ignored value is an error before lintro runs."""
+    (tmp_path / "ws" / "clean" / "escape").symlink_to(tmp_path)
+    env[f"INPUT_{name}"] = value
+    with pytest.raises(ValueError, match=message):
+        check.parse(env)
+
+
+def test_arguments(env: dict[str, str]) -> None:
+    """Format is always a dry run, and paths cannot become options."""
+    assert_that(check.arguments(check.parse(env), "r.json")).is_equal_to(
+        [
+            "chk",
+            *("--exit-code-detail", "--strict-missing-tools", "--no-art", "--yes"),
+            *("--output-format=json", "--output=r.json"),
+            *("--tools=ruff,osv_scanner",),
+            *("--tool-options=ruff:select=E|F,mypy:timeout=120", "--", "a.py"),
+        ],
+    )
+    env["INPUT_MODE"] = "format"
+    formatted = check.arguments(check.parse(env), "r.json")
+    assert_that(formatted[:2]).is_equal_to(["fmt", "--dry-run"])
+
+
+def _fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    monkeypatch.setattr(check.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(check.platform, "machine", lambda: "x86_64")
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text(f'#!/bin/sh\necho "$@" >>"{tmp_path}/calls"\n{body}\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}:/usr/bin:/bin")
+
+
+@pytest.mark.parametrize(
+    ("system", "docker", "reason"),
+    [
+        ("Linux", None, "needs Docker"),
+        ("Darwin", "exit 0", "needs Linux"),
+        ("Linux", '[ "$1" != pull ]', "Could not pull"),
+        ("Linux", '[ "$1" = pull ] || exit 125', "no readable report"),
+        ("Linux", '[ "$1" = pull ] || exit 1', "no readable report"),
+        ("Linux", "exit 0", "no readable report"),
+    ],
+)
+def test_image_never_falls_back(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    docker: str | None,
+    reason: str,
+) -> None:
+    """Without the image, or without its report, there is no verdict."""
+    _fake_docker(tmp_path, monkeypatch, docker or "")
+    monkeypatch.setattr(check.platform, "system", lambda: system)
+    if docker is None:
+        monkeypatch.setenv("PATH", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    outcome = check._attempt(env, work)
+    assert_that(outcome.code).is_equal_to(3)
+    assert_that(outcome.reason).contains(reason)
+
+
+def test_image_command(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the manifest's digest runs, unprivileged and without any secret."""
+    report = json.dumps({"results": [{"tool": "ruff", "status": "ok"}]})
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f'[ "$1" = pull ] || echo \'{report}\' >"{tmp_path}/work/out/report.json"',
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "not-forwarded")
+    (tmp_path / "work").mkdir()
+    assert_that(check._attempt(env, tmp_path / "work").code).is_equal_to(0)
+    pull, run = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    pins = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
+    image = f"ghcr.io/lgtm-hq/py-lintro@{pins['app_digest']}"
+    assert_that(pull).is_equal_to(f"pull --quiet {image}")
+    assert_that(run).contains(image, "--cap-drop=ALL", "--user=", "/code/clean chk")
+    for text in ("TOKEN", "docker.sock", "--privileged"):
+        assert_that(run).does_not_contain(text)
+    assert_that((tmp_path / check.EXECUTED).exists()).is_true()
+
+
+def test_bare_tools_get_no_credentials(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Credentials and runner command files never reach repository code."""
+    lintro = tmp_path / "bin" / "lintro"
+    lintro.parent.mkdir()
+    lintro.write_text("#!/bin/sh\nenv\nexit 3\n", encoding="utf-8")
+    lintro.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{lintro.parent}:/usr/bin:/bin")
+    for name in ("MY_TOKEN", "GITHUB_ENV", "GITHUB_OUTPUT", "LINTRO_PROFILE", "KEPT"):
+        monkeypatch.setenv(name, "value")
+    env["INPUT_RUNTIME"] = "bare"
+    (tmp_path / "work").mkdir()
+    log = check._attempt(env, tmp_path / "work").log
+    names = {line.partition("=")[0] for line in log.splitlines()}
+    assert_that(names).contains("KEPT", "LINTRO_GLOBAL_CONFIG")
+    for name in ("MY_TOKEN", "GITHUB_ENV", "GITHUB_OUTPUT", "LINTRO_PROFILE"):
+        assert_that(names).does_not_contain(name)
+
+
+def test_report_link_is_removed(tmp_path: Path) -> None:
+    """A planted link is neither read nor left for an artifact upload."""
+    secret = tmp_path / "secret"
+    secret.write_text('{"results": []}', encoding="utf-8")
+    report = tmp_path / "report.json"
+    report.symlink_to(secret)
+    assert_that(check.read_report(report)).is_none()
+    assert_that(report.is_symlink()).is_false()
+    assert_that(check.read_report(secret)).is_equal_to({"results": []})
+
+
+def test_unprintable_report_text_is_replaced(tmp_path: Path) -> None:
+    """A lone surrogate cannot crash the action before it reports a verdict."""
+    report = tmp_path / "report.json"
+    report.write_text(r'{"results": [{"tool": "a\ud800"}]}', encoding="utf-8")
+    assert_that(check.read_report(report)).is_equal_to({"results": [{"tool": "a?"}]})
+
+
+def test_body_is_bounded_and_inert() -> None:
+    """Hostile report values stay in code spans and the body stays small."""
+    evil = "`@org/team` <!-- lintro-ai-review --> ![x](https://e.example)\n# h" * 40
+    issue = {"file": evil, "line": evil, "code": evil, "message": evil}
+    result: dict[str, Any] = {
+        "tool": evil,
+        "status": evil,
+        "issues_count": evil,
+        "incomplete_reason": evil,
+        "issues": [issue] * 500,
+    }
+    outcome = check.Outcome(code=3, reason="r", report={"results": [result] * 200})
+    body = check.render(outcome, "check", "image", "a" * 40)
+    assert_that(len(body)).is_less_than(55_000)
+    outside = re.sub(r"`[^`\n]*`", "", body)
+    for text in ("@", "<!--", "![", "# h"):
+        assert_that(outside).does_not_contain(text)
+
+
+def test_pull_request_job() -> None:
+    """The self-test is read-only, holds no secret and covers each verdict."""
+    workflow = yaml.safe_load(_WORKFLOW)
+    job = workflow["jobs"]["fixtures"]
+    for text in ("secrets.", "pull_request_target"):
+        assert_that(_WORKFLOW).does_not_contain(text)
+    assert_that(workflow["permissions"]).is_empty()
+    assert_that(job["permissions"]).is_equal_to({"contents": "read"})
+    steps = {step["id"]: step["with"] for step in job["steps"] if "id" in step}
+    cases = {
+        verdict: (inputs["working-directory"].split("/")[1], inputs["tools"])
+        for verdict, inputs in steps.items()
+    }
+    unknown_tool = cases.pop("usage-error")
+    assert_that(unknown_tool[0]).is_equal_to("clean")
+    expected = {k: v for k, v in _CASES.items() if k != "usage-error"}
+    assert_that(cases).is_equal_to(expected)
+
+
+def test_self_test_rejects_a_wrong_verdict(tmp_path: Path, api: FakeGitHub) -> None:
+    """The verifier fails on a green non-pass and on a changed tree."""
+    del api
+    self_test.prepare(tmp_path / "fixtures")
+    body = tmp_path / "comment.md"
+    body.write_text("<!-- lintro-format:default -->\n", encoding="utf-8")
+    steps: dict[str, dict[str, Any]] = {
+        verdict: {
+            "outcome": "success" if verdict == "pass" else "failure",
+            "outputs": {
+                "verdict": verdict,
+                "exit-code": code,
+                "comment-status": "forbidden",
+                "comment-body-path": str(body),
+            },
+        }
+        for verdict, code in self_test.CODES.items()
+    }
+    self_test.verify(steps, "format", tmp_path / "fixtures")
+    (tmp_path / "fixtures" / "clean" / ".cache").touch()
+    with pytest.raises(SystemExit, match="changed the tree"):
+        self_test.verify(steps, "format", tmp_path / "fixtures")
+    steps["findings"]["outcome"] = "success"
+    with pytest.raises(SystemExit, match="Expected"):
+        self_test.verify(steps, "format", tmp_path / "fixtures")
