@@ -65,7 +65,7 @@ jobs:
   ai-tools-image:
     name: 🤖 Lintro AI Tools Image
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-docker.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
     permissions:
       # read: required by the lgtm-ci v0.119 reusable's jobs
       actions: read
