@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: MIT
+---
+name: CI - Review Action
+
+# Runs ./actions/review and its finalizer on a real runner, with no secret and
+# a token that cannot write (#3663). The action refuses `pull_request`, so only
+# the faults before that refusal are reachable here. Install failure, CLI crash
+# and CLI timeout run against fakes in tests/unit/review_action.
+'on':
+  pull_request:
+    branches: [main]
+    paths:
+      - 'actions/_lib/**'
+      - 'actions/commit-message/tests/self_test.py'
+      - 'actions/review/**'
+      - 'actions/runtime.json'
+      - 'scripts/ci/ai_review_lanes.json'
+      - 'scripts/ci/resolve_review_lanes.py'
+      - '.github/workflows/review-action-pr.yml'
+
+permissions: {}
+
+concurrency:
+  group: review-action-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fault:
+    name: Review action (${{ matrix.case }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # verify the pull request; never enough to comment
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: no credential
+            credential: ''
+            comment: 'false'
+            expected: no_credential/disabled
+          - case: untrusted event
+            credential: placeholder
+            comment: 'false'
+            expected: untrusted_event/disabled
+          - case: rejected post
+            credential: ''
+            comment: 'true'
+            expected: no_credential/failed
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the review action
+        id: review
+        continue-on-error: true
+        uses: ./actions/review
+        with:
+          repository: ${{ github.repository }}
+          pr-number: ${{ github.event.pull_request.number }}
+          expected-head-sha: ${{ github.event.pull_request.head.sha }}
+          lane: anthropic
+          comment: ${{ matrix.comment }}
+          read-token: ${{ github.token }}
+          post-token: ${{ github.token }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.credential }}
+
+      - name: Verify the reason and notice status
+        env:
+          OUTCOME: ${{ steps.review.outcome }}
+          EXPECTED: ${{ matrix.expected }}
+          VERDICT: ${{ steps.review.outputs.reason }}
+          CODE: ${{ steps.review.outputs.comment-status }}
+        run: python3 -I actions/commit-message/tests/self_test.py step
+
+      - name: Run the finalizer after the rejected post
+        id: finalize
+        if: ${{ matrix.comment == 'true' }}
+        continue-on-error: true
+        uses: ./actions/review/finalize
+        with:
+          job-result: ${{ steps.review.outcome }}
+          repository: ${{ github.repository }}
+          pr-number: ${{ github.event.pull_request.number }}
+          expected-head-sha: ${{ github.event.pull_request.head.sha }}
+          run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{
+            github.run_id }}
+          comment-status: ${{ steps.review.outputs.comment-status }}
+          comment: ${{ matrix.comment }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Verify the finalizer reports the rejection
+        if: ${{ matrix.comment == 'true' }}
+        env:
+          OUTCOME: ${{ steps.finalize.outcome }}
+          EXPECTED: finalizer/failed
+          VERDICT: finalizer
+          CODE: ${{ steps.finalize.outputs.comment-status }}
+        run: python3 -I actions/commit-message/tests/self_test.py step
