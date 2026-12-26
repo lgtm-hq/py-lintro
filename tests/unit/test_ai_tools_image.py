@@ -215,8 +215,10 @@ def test_ai_tools_publish_workflow_cannot_reach_nodejs_org() -> None:
     inputs = workflow["jobs"]["ai-tools-image"]["with"]
 
     assert_that(inputs["egress-policy"]).is_equal_to("block")
+    # Docker Hub, which serves the node image, comes from the docker preset.
+    assert_that(inputs["egress-preset"]).is_equal_to("docker")
+    assert_that(inputs["allowed-endpoints-mode"]).is_equal_to("append")
     assert_that(inputs["allowed-endpoints"].split()).contains(
-        "registry-1.docker.io:443",
         "registry.npmjs.org:443",
     ).does_not_contain("nodejs.org:443")
 

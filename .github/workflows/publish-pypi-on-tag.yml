@@ -146,17 +146,16 @@ jobs:
       egress-policy: block
       # The reusable accepts only python-dist (lgtm-ci v0.120.0).
       egress-preset: python-dist
-      # Full list (replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the python-dist preset baseline AND the
-      # hosts the reusable's own default list would have carried. Since lgtm-ci
-      # v0.70.0 the build job attests dist/*: the attest step fetches the
-      # OIDC token from token.actions.githubusercontent.com and signs through
-      # Sigstore (Fulcio certificate, Rekor entry, TUF root, timestamp). The
-      # old pypi preset had none of those, so the replace list blocked them and
-      # the v0.160.3a3 checkpoint died with ECONNREFUSED to fulcio (#2562).
-      # Same hosts as build-binaries.yml's attest allowlist; a wiring test
-      # keeps every attesting job on them.
+      # Full list (replace semantics), on purpose: the only accepted preset
+      # includes test.pypi.org, which this production build must not reach. A
+      # non-empty value is passed verbatim to step-security/harden-runner, so
+      # it must carry the preset baseline AND the attestation hosts: since
+      # lgtm-ci v0.70.0 the build job attests dist/*, fetching the OIDC token
+      # from token.actions.githubusercontent.com and signing through Sigstore
+      # (Fulcio, Rekor, TUF root, timestamp). Without them the v0.160.3a3
+      # checkpoint died with ECONNREFUSED to fulcio (#2562). Same hosts as
+      # build-binaries.yml's attest allowlist; a wiring test keeps every
+      # attesting job on them.
       allowed-endpoints-mode: replace
       allowed-endpoints: >
         github.com:443
@@ -392,18 +391,7 @@ jobs:
       prerelease: ${{ needs.classify-tag.outputs.is_prerelease == 'true' }}
       egress-policy: block
       egress-preset: github-tooling
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the github-tooling baseline.
-      allowed-endpoints-mode: replace
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        uploads.github.com:443
-        pipelines.actions.githubusercontent.com:443
+      allowed-endpoints-mode: append
 
   mirror-token:
     name: Check mirror app config

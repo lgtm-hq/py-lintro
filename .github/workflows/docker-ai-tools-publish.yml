@@ -105,41 +105,14 @@ jobs:
       scan-exit-code: '0'
       egress-policy: block
       egress-preset: docker
-      # Full list (v0.50.0+ replace semantics): the reusable passes
-      # allowed-endpoints verbatim to step-security/harden-runner, so a
-      # non-empty value must include the docker preset baseline. The sigstore
-      # hosts cover cosign keyless signing in the merge job; get.trivy.dev
-      # serves the Trivy binary and mirror.gcr.io is its DB fallback.
       # downloads.cursor.com serves the pinned Cursor agent package. Node.js
       # comes from the lintro-tools base and npm from the digest-pinned node
       # image on Docker Hub, so nodejs.org is not needed (#3619).
-      allowed-endpoints-mode: replace
-      allowed-endpoints: >
-        github.com:443
-        api.github.com:443
-        codeload.github.com:443
-        objects.githubusercontent.com:443
-        raw.githubusercontent.com:443
-        release-assets.githubusercontent.com:443
-        github-releases.githubusercontent.com:443
-        pipelines.actions.githubusercontent.com:443
-        ghcr.io:443
-        pkg-containers.githubusercontent.com:443
-        docker.io:443
-        registry-1.docker.io:443
-        auth.docker.io:443
-        production.cloudflare.docker.com:443
-        production.cloudfront.docker.com:443
-        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+      allowed-endpoints-mode: append
+      allowed-endpoints: >-
         deb.debian.org:80
         pypi.org:443
         files.pythonhosted.org:443
         downloads.cursor.com:443
         registry.npmjs.org:443
-        fulcio.sigstore.dev:443
-        rekor.sigstore.dev:443
-        tuf-repo-cdn.sigstore.dev:443
-        timestamp.sigstore.dev:443
         oauth2.sigstore.dev:443
-        get.trivy.dev:443
-        mirror.gcr.io:443
