@@ -77,6 +77,7 @@ __all__ = ["main"]
 HERE: Final[Path] = Path(__file__).resolve().parent
 NOTICE: Final[Path] = HERE / "notice.py"
 RUNTIME_READER: Final[Path] = HERE.parent / "_lib" / "runtime.py"
+PROVENANCE: Final[Path] = HERE.parent / "_lib" / "provenance.py"
 LANES_MANIFEST: Final[Path] = (
     HERE.parents[1] / "scripts" / "ci" / "ai_review_lanes.json"
 )
@@ -238,6 +239,20 @@ class RefusalError(Exception):
         self.notify = notify
 
 
+class RuntimeRejectedError(RefusalError):
+    """The pinned lintro is unusable: a bad manifest or below the floor."""
+
+    def __init__(self, version: str, message: str) -> None:
+        """Record the rejected pin.
+
+        Args:
+            version: Pinned version, empty when the manifest is invalid.
+            message: Safe explanation.
+        """
+        super().__init__("unsupported_runtime", message)
+        self.version = version
+
+
 @dataclass(slots=True, kw_only=True)
 class State:
     """What the steps so far established, shared through ``state.json``."""
@@ -259,6 +274,9 @@ class State:
     #: The head the latest attempt is bound to.
     head_sha: str = ""
     chain_credentials: list[str] = field(default_factory=list)
+    lintro_version: str = ""
+    lintro_source: str = ""
+    action_ref: str = ""
     pins: dict[str, str] = field(default_factory=dict)
     row: dict[str, Any] = field(default_factory=dict)
 
@@ -615,7 +633,7 @@ def runtime_pins() -> dict[str, str]:
         Validated pins.
 
     Raises:
-        RefusalError: When the manifest is invalid or pins an older lintro.
+        RuntimeRejectedError: When the manifest is invalid or pins an older lintro.
     """
     reader = _load(RUNTIME_READER, "lintro_action_runtime")
     manifest = Path(reader.MANIFEST)
@@ -624,16 +642,44 @@ def runtime_pins() -> dict[str, str]:
             json.loads(manifest.read_text(encoding="utf-8")),
         )
     except (OSError, ValueError) as error:
-        raise RefusalError("unsupported_runtime", f"runtime.json: {error}") from error
+        raise RuntimeRejectedError("", f"runtime.json: {error}") from error
     version = tuple(int(part) for part in pins["lintro"].split("."))
     if version < MIN_LINTRO:
         floor = ".".join(map(str, MIN_LINTRO))
-        raise RefusalError(
-            "unsupported_runtime",
+        raise RuntimeRejectedError(
+            pins["lintro"],
             f"runtime.json pins lintro {pins['lintro']}, which has no"
             f" --result-file; this action needs lintro {floor} or later.",
         )
     return pins
+
+
+def record_provenance(
+    env: Mapping[str, str],
+    state: State,
+    source: str,
+    *,
+    version: str,
+    probe: Path | None = None,
+) -> None:
+    """Write the summary line now and keep the facts for the report step.
+
+    Args:
+        env: Step environment.
+        state: Current state.
+        source: Name of a ``provenance.Source`` member.
+        version: Pinned version, empty when nothing pins one.
+        probe: File with the installed lintro's ``--version`` output, if it ran.
+    """
+    provenance = _load(PROVENANCE, "lintro_action_provenance")
+    member = provenance.Source[source]
+    state.lintro_source = member.value
+    state.lintro_version = provenance.summarize(
+        {**env, "PROVENANCE_REF": state.action_ref},
+        member,
+        version=version,
+        observed=provenance.probed_version(probe) if probe else "",
+    )
 
 
 def lane_row(lane: str, model: str, *, pinned_cli: bool = True) -> dict[str, Any]:
@@ -1098,7 +1144,11 @@ def preflight(env: Mapping[str, str]) -> int:
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(mode=0o700, parents=True)
-    state = State(nonce=secrets.token_hex(16))
+    # Read in the first step: a later nested action can change the context.
+    state = State(
+        nonce=secrets.token_hex(16),
+        action_ref=env.get("PROVENANCE_REF", ""),
+    )
     write_outputs(
         env,
         {"nonce": state.nonce, "result-path": str(directory / "result.json")},
@@ -1117,6 +1167,8 @@ def preflight(env: Mapping[str, str]) -> int:
         _checks(env, inputs, state)
     except RefusalError as refusal:
         state.refuse(refusal)
+        if isinstance(refusal, RuntimeRejectedError):
+            record_provenance(env, state, "REJECTED", version=refusal.version)
         write_state(directory, state)
         write_outputs(env, {"ok": "false"})
         return 0
@@ -1302,7 +1354,46 @@ def _sync_source(
     )
 
 
+def _probe_version(
+    env: Mapping[str, str],
+    directory: Path,
+    state: State,
+    lintro: Path,
+    child: dict[str, str],
+    *,
+    source: str,
+    version: str = "",
+) -> None:
+    """Smoke-test the installed lintro and record which one it is.
+
+    Args:
+        env: Step environment, for the provenance record.
+        directory: Work directory.
+        state: Current state.
+        lintro: The installed executable.
+        child: Allowlisted installer environment.
+        source: Name of a ``provenance.Source`` member.
+        version: Pinned version, empty when nothing pins one.
+    """
+    version_text = directory / "lintro-version.txt"
+    probe: Path | None = None
+    try:
+        _run_checked(
+            [str(lintro), "--version"],
+            label="lintro --version",
+            cwd=directory / "install",
+            env=child,
+            output=version_text,
+        )
+        probe = version_text
+    finally:
+        # Lintro is installed: no later failure may report it as not run.
+        record_provenance(env, state, source, version=version, probe=probe)
+        write_state(directory, state)
+
+
 def _install_tools(
+    env: Mapping[str, str],
     directory: Path,
     state: State,
     child: dict[str, str],
@@ -1311,6 +1402,7 @@ def _install_tools(
     """Install, smoke-test and capability-check both pinned tools.
 
     Args:
+        env: Step environment, for the provenance record.
         directory: Work directory.
         state: Current state, with pins and lane row.
         child: Allowlisted installer environment.
@@ -1321,7 +1413,10 @@ def _install_tools(
     (installer_cwd / "npmrc").write_text("", encoding="utf-8")
     if state.runtime == "source":
         _sync_source(directory, source_root(child), child, tools["uv"])
-        _check_flags(directory, directory / "venv" / "bin" / "lintro", state, child)
+        lintro = directory / "venv" / "bin" / "lintro"
+        # The checkout's own lintro: the manifest pins nothing it must match.
+        _probe_version(env, directory, state, lintro, child, source="CHECKOUT")
+        _check_flags(directory, lintro, state, child)
         return
     package, binary, pin_key = AGENT_CLIS[str(state.row["provider"])]
     _run_checked(
@@ -1337,6 +1432,15 @@ def _install_tools(
         label="uv",
         cwd=installer_cwd,
         env=child,
+    )
+    _probe_version(
+        env,
+        directory,
+        state,
+        directory / "bin" / "lintro",
+        child,
+        source="MANIFEST",
+        version=state.pins["lintro"],
     )
     _run_checked(
         [
@@ -1369,7 +1473,7 @@ def _check_flags(
     state: State,
     child: dict[str, str],
 ) -> None:
-    """Smoke-test the installed lintro and require the flags the action uses.
+    """Require the flags the action uses from the installed lintro.
 
     Args:
         directory: Work directory.
@@ -1378,15 +1482,9 @@ def _check_flags(
         child: Allowlisted installer environment.
 
     Raises:
-        RefusalError: When lintro does not start or lacks a needed flag.
+        RefusalError: When lintro lacks a needed flag.
     """
     installer_cwd = directory / "install"
-    _run_checked(
-        [str(lintro), "--version"],
-        label="lintro --version",
-        cwd=installer_cwd,
-        env=child,
-    )
     help_text = directory / "review-help.txt"
     _run_checked(
         [str(lintro), "review", "--help"],
@@ -1438,7 +1536,7 @@ def install(env: Mapping[str, str]) -> int:
         )
     try:
         tools = trusted_tools(env, child["PATH"])
-        _install_tools(directory, state, child, tools)
+        _install_tools(env, directory, state, child, tools)
     except RefusalError as refusal:
         if refusal.code == "install_failed":
             state.outcome = "install-failed"

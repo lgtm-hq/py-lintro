@@ -80,6 +80,13 @@ outputs:
   result-path:
     description: Path of the lintro review result file
     value: ${{ steps.report.outputs.result-path }}
+  lintro-version:
+    description: Lintro version installed or rejected; empty when none was
+    value: ${{ steps.report.outputs.lintro-version }}
+  lintro-source:
+    description: >-
+      action manifest, source checkout, not run (skipped) or rejected
+    value: ${{ steps.report.outputs.lintro-source }}
 runs:
   using: composite
   steps:
@@ -95,6 +102,7 @@ runs:
         # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
         BASH_ENV: /dev/null
         ENV: /dev/null
+        PROVENANCE_REF: ${{ github.action_ref }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_PR_NUMBER: ${{ inputs.pr-number }}
         INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}

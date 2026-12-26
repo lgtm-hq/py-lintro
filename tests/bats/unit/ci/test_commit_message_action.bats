@@ -15,6 +15,8 @@ setup() {
 		"$PROJECT_ROOT/actions/runtime.json" >actions/runtime.json
 	export GITHUB_WORKSPACE="$PWD/workspace" GITHUB_OUTPUT="$PWD/out" GITHUB_STEP_SUMMARY="$PWD/summary"
 	export CHECK_DIRECTORY=. CHECK_CONFIG='' ALLOW_REPO_CONFIG=false
+	REPORTED_VERSION=$(jq -r .lintro actions/runtime.json)
+	export REPORTED_VERSION
 	export CHECK_MESSAGE=$'--"quotes" \'single\' `exit` $(touch injected)\r\n\n--line\n'
 	cat >bin/uname <<'STUB'
 #!/usr/bin/env bash
@@ -37,6 +39,16 @@ fi
 STUB
 	cat >bin/lintro <<'STUB'
 #!/usr/bin/env bash
+if [[ $* == --version ]]; then
+	if [[ -n ${NOISY_VERSION:-} ]]; then
+		# Larger than any platform accepts as a single argument.
+		printf 'lintro, version %s\n' "$REPORTED_VERSION"
+		head -c 3000000 /dev/zero | tr '\0' x
+	else
+		printf 'lintro, version %s\n' "$REPORTED_VERSION"
+	fi
+	exit 0
+fi
 [[ $* == 'chk --tools commitlint --tool-options commitlint:message_from=stdin --exit-code-detail --output-format json --output '* ]] || exit 3
 echo "${LINTRO_GLOBAL_CONFIG-unset} ${LINTRO_PROFILE-unset}" >"$RUNNER_TEMP/isolation"
 if [[ -n ${CRASH:-} ]]; then
@@ -76,15 +88,36 @@ STUB
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 1 ]]
 	diff -u <(printf '%s' "$CHECK_MESSAGE") "$RUNNER_TEMP/received"
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=findings\nexit-code=1' ]]
+	local version
+	version=$(jq -r .lintro "$RUNNER_TEMP/actions/runtime.json")
+	[[ $(cat "$GITHUB_OUTPUT") == "lintro-version=$version"$'\nlintro-source=action manifest\nverdict=findings\nexit-code=1' ]]
 	grep -q findings "$GITHUB_STEP_SUMMARY"
+	grep -q "^Lintro $version · action manifest" "$GITHUB_STEP_SUMMARY"
+}
+
+@test "the installed lintro's own version is reported, not the pin" {
+	local pinned
+	pinned=$REPORTED_VERSION
+	export REPORTED_VERSION=999.0.0 MOCK_CODE=0
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	assert_success
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=999.0.0\n'* ]]
+	grep -qF "Lintro 999.0.0 · action manifest · **warning:** runtime.json pins lintro $pinned" "$GITHUB_STEP_SUMMARY"
+}
+
+@test "oversized version output still records provenance" {
+	export NOISY_VERSION=1 REPORTED_VERSION=999.0.0 MOCK_CODE=0
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	assert_success
+	[[ $output != *'Argument list too long'* ]]
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=999.0.0\nlintro-source=action manifest\n'* ]]
 }
 
 @test "a crash before the report is no verdict and shows its output safely" {
 	export CRASH=1
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 3 ]]
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == *$'lintro-source=action manifest\nverdict=no-verdict\nexit-code=3' ]]
 	local token
 	token=$(sed -n 's/^::stop-commands:://p' <<<"$output")
 	[[ $output == *"::stop-commands::$token"*'::error::ImportError: boom'*'##[error]legacy boom'*"::$token::"* ]]
@@ -102,7 +135,7 @@ STUB
 	export MISSING=true
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 3 ]]
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == *$'lintro-source=action manifest\nverdict=no-verdict\nexit-code=3' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
 
@@ -141,7 +174,7 @@ STUB
 		GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
 		MOCK_CODE=0 bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 0 ]]
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=pass\nexit-code=0' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == *$'lintro-source=action manifest\nverdict=pass\nexit-code=0' ]]
 	[[ $(sed -n 2p "$RUNNER_TEMP/args") == "$(pwd -P)/a" ]]
 }
 
@@ -161,7 +194,7 @@ run_newline_config() {
 
 assert_newline_refused() {
 	[[ $status == 2 ]] || return 1
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=usage-error\nexit-code=2' ]] || return 1
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=\nlintro-source=not run (skipped)\nverdict=usage-error\nexit-code=2' ]] || return 1
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
 
@@ -201,7 +234,7 @@ STUB
 	echo '{"schema":1}' >"$RUNNER_TEMP/actions/runtime.json"
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 3 ]]
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=\nlintro-source=rejected\nverdict=no-verdict\nexit-code=3' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
 
@@ -210,7 +243,7 @@ STUB
 	touch custom.js
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	[[ $status == 2 ]]
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=usage-error\nexit-code=2' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=\nlintro-source=not run (skipped)\nverdict=usage-error\nexit-code=2' ]]
 	[[ ! -e $RUNNER_TEMP/received ]]
 }
 
@@ -225,7 +258,7 @@ STUB
 	export MOCK_CODE=0 GITHUB_STEP_SUMMARY="$PWD"
 	run bash "$GITHUB_ACTION_PATH/check.sh"
 	assert_failure
-	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=pass\nexit-code=0' ]]
+	[[ $(cat "$GITHUB_OUTPUT") == *$'lintro-source=action manifest\nverdict=pass\nexit-code=0' ]]
 }
 
 @test "the config checkout is inspected independently from the working directory" {

@@ -372,6 +372,7 @@ def _run_tool(
         process.stdout = (
             io.StringIO(stdout) if text_mode else io.BytesIO(stdout.encode())
         )
+        process.stderr = io.StringIO("") if text_mode else io.BytesIO(b"")
         process.returncode = returncode
         process.wait.return_value = returncode
         process.poll.return_value = returncode

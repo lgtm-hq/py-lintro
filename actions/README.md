@@ -63,6 +63,29 @@ Action scripts read one pin at a time, for example
 `python3 -I "$GITHUB_ACTION_PATH/../_lib/runtime.py" lintro`. The reader validates the
 whole manifest and exits with status 2 on invalid input.
 
+## Runtime provenance
+
+Each action writes one line to the job summary as soon as its runtime is resolved, and
+sets the `lintro-version` and `lintro-source` outputs:
+
+```text
+Lintro 1.2.3 · action manifest (`actions-v2.0.0`) · sha256:<image digest>
+```
+
+| `lintro-source`         | Meaning                                                      |
+| ----------------------- | ------------------------------------------------------------ |
+| `action manifest`       | The version or image pinned in `actions/runtime.json`        |
+| `preprovisioned (bare)` | The `lintro` on `PATH`, as `lintro --version` reports it     |
+| `source checkout`       | `actions/review` with `runtime: source`: the trusted build   |
+| `not run (skipped)`     | The action stopped before any runtime was resolved           |
+| `rejected`              | The pinned runtime is invalid or older than the action needs |
+
+`caller override` is reserved: no action accepts a version override. The digest appears
+for image runs only, and `actions/check` also sets it as the `lintro-digest` output.
+When the installed or containerised lintro reports another version than `runtime.json`
+pins, the reported one is shown with a warning. Provenance never goes into a pull
+request comment.
+
 ## Renovate
 
 Merge these entries into the consumer's Renovate configuration. The custom manager owns

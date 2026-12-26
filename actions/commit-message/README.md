@@ -1,8 +1,8 @@
 # Check one commit message
 
 Use this action to check a pull request title or a complete commit message. It writes a
-job summary and two outputs. It posts nothing and needs at most `contents: read`. Only a
-passing verdict succeeds.
+job summary and four outputs. It posts nothing and needs at most `contents: read`. Only
+a passing verdict succeeds.
 
 For a title on `pull_request_target`, use an empty workspace. No checkout, Docker, Git
 history or token is needed. Replace `<sha>` with the full action release SHA.
@@ -38,10 +38,13 @@ steps:
 Exit code 1 without a finding in a readable report, such as a crash before Lintro wrote
 one, is `no-verdict`.
 
-The step writes both outputs and the summary before exiting with the detailed code.
+`lintro-version` and `lintro-source` name the installed Lintro; see
+[runtime provenance](../README.md#runtime-provenance).
+
+The step writes its outputs and the summary before exiting with the detailed code.
 Publishing failures also fail the step. Set `continue-on-error: true` on the action step
-for a non-blocking check. In that case inspect `steps.title.outcome` and both outputs.
-Treat missing outputs as a failed check.
+for a non-blocking check. In that case inspect `steps.title.outcome`, `verdict` and
+`exit-code`. Treat missing outputs as a failed check.
 
 The log names the rules and their messages or explains why the check could not run. If
 Lintro leaves no readable report, the log also shows its captured output. Workflow

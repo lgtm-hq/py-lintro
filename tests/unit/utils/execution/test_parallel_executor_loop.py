@@ -8,6 +8,8 @@ library usage), never raising the nested-loop ``RuntimeError``.
 from __future__ import annotations
 
 import asyncio
+import signal
+import sys
 from typing import Any, cast
 
 import pytest
@@ -374,3 +376,37 @@ def test_plugin_configuration_error_fails_only_that_tool(
         f"{error.__name__}: ",
         "plugin storage unavailable",
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_parallel_dispatch_guards_worker_process_trees(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_parallel: None,
+) -> None:
+    """``SIGTERM`` is handled while a batch runs, and restored afterwards.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        patched_parallel: Fixture patching heavy collaborators.
+    """
+    during: list[object] = []
+
+    class _Recording(_FakeExecutor):
+        async def run_tools_parallel(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> list[tuple[str, ToolResult]]:
+            during.append(signal.getsignal(signal.SIGTERM))
+            return await super().run_tools_parallel(*args, **kwargs)
+
+    monkeypatch.setattr(async_module, "AsyncToolExecutor", _Recording)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        _invoke()
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert_that(during[0]).is_not_equal_to(signal.SIG_DFL)
+    assert_that(after).is_equal_to(signal.SIG_DFL)

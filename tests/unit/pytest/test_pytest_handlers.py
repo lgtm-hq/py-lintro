@@ -57,11 +57,16 @@ class FakePytestPlugin:
         """
         return list(self._executable_cmd)
 
-    def _run_subprocess(self, cmd: list[str]) -> tuple[bool, str]:
+    def _run_subprocess(
+        self,
+        cmd: list[str],
+        timeout: float | None = None,
+    ) -> tuple[bool, str]:
         """Run subprocess and return success/output.
 
         Args:
             cmd: Command to execute.
+            timeout: Seconds the command may run.
 
         Returns:
             Tuple of (success, output).
@@ -538,7 +543,10 @@ def test_handler_exception_handling(
         expected_error_message: Expected error message in the result.
     """
 
-    def raise_error(cmd: list[str]) -> tuple[bool, str]:
+    def raise_error(
+        cmd: list[str],
+        timeout: float | None = None,
+    ) -> tuple[bool, str]:
         raise RuntimeError("Subprocess error")
 
     fake_pytest_plugin._run_subprocess = raise_error  # type: ignore[method-assign]

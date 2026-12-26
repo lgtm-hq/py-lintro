@@ -40,6 +40,7 @@ from lintro.models.core.tool_outcome import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
 from lintro.utils.execution.tool_configuration import configure_tool_for_execution
+from lintro.utils.process_tree import killing_trees_on_termination
 from lintro.utils.unified_config import UnifiedConfigManager
 
 if TYPE_CHECKING:
@@ -321,17 +322,20 @@ def run_tools_parallel(
                 # loop) and when embedded in an already-running event loop.
                 # The whole batch is one dispatch: the scheduler already
                 # proved its members cannot write the same file.
-                batch_results = _run_coroutine_blocking(
-                    executor.run_tools_parallel(
-                        tools=tools_with_instances,
-                        paths=paths,
-                        action=action,
-                        on_result=on_tool_complete,
-                        max_fix_retries=max_fix_retries,
+                # A tool in a worker thread cannot guard its own process
+                # tree against SIGTERM, so this thread does it (#3886).
+                with killing_trees_on_termination():
+                    batch_results = _run_coroutine_blocking(
+                        executor.run_tools_parallel(
+                            tools=tools_with_instances,
+                            paths=paths,
+                            action=action,
+                            on_result=on_tool_complete,
+                            max_fix_retries=max_fix_retries,
+                            cancel=cancel,
+                        ),
                         cancel=cancel,
-                    ),
-                    cancel=cancel,
-                )
+                    )
 
                 # Collect results
                 for _, result in batch_results:

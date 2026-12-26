@@ -121,6 +121,12 @@ def test_the_trusted_checkout_runs_its_own_wrapper(box: Sandbox) -> None:
 
     assert_that(run.failed).described_as(run.log).is_false()
     assert_that(run.outputs["status"]).is_equal_to("reviewed")
+    assert_that(run.outputs).contains_entry(
+        {"lintro-source": "source checkout"},
+        {"lintro-version": "0.190.0"},
+    )
+    assert_that(run.summary).contains("Lintro 0.190.0 · source checkout\n")
+    assert_that(run.summary).does_not_contain("runtime.json pins")
     sync = json.loads((box.root / "sync-argv.json").read_text())
     assert_that(sync[1:]).is_equal_to(
         ["sync", "--frozen", "--extra", "ai", "--project", str(box.workspace)],

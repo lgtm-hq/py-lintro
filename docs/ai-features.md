@@ -1307,9 +1307,14 @@ prior round without a recorded head, the same head again, a rewritten branch (th
 head is no longer an ancestor — a force-push), a merged-in base, a range git could not
 compute, a run without a tree, and `--full` all read the whole diff; the sticky comment
 says which under the Findings heading ("Round N read the delta since `abc1234`" / "Round
-N read the whole diff: the branch was rewritten since the prior round"), and the run
-record carries `delta_since`, `delta_reason` and the `merge_base` the next round
-compares against.
+N read the whole diff: the branch was rewritten since the prior round"); when a base
+merge leaves every eligible file already carried from earlier rounds so zero files are
+sent to the provider, it records `carried_only` ("Round N re-read no files: every
+eligible file carried coverage from earlier rounds (use `--full` to re-read)"). If such
+a round still sends the diff and changed files to re-check moved findings, it records
+`carried_verified` instead ("Round N re-reviewed no files: … sent to the provider only
+to re-check moved findings"). The run record carries `delta_since`, `delta_reason` and
+the `merge_base` the next round compares against.
 
 Every finding on the JSON surface carries a stable **`finding_id`** — the same
 `<fingerprint>#<ordinal>` key the review state, the sticky's Δ-table rows (a hidden

@@ -10,10 +10,11 @@ __all__ = ["DeltaReason"]
 class DeltaReason(StrEnum):
     """What decided a round's scope.
 
-    Exactly one value is :attr:`DELTA`; every other value names why the round
+    :attr:`DELTA` reads only the delta; :attr:`CARRIED_ONLY` and
+    :attr:`CARRIED_VERIFIED` review no file because earlier rounds already
+    covered every eligible one; and every other value names why the round
     fell back to reading the whole pull-request diff. The sticky comment
-    renders the reason so a reader knows why a round was bigger than the
-    push that triggered it.
+    renders the reason so a reader knows what each round actually read.
 
     Attributes:
         DELTA: The prior round's head is an ancestor of this head; the round
@@ -36,6 +37,12 @@ class DeltaReason(StrEnum):
         PRIOR_NOT_REUSABLE: The last finished round's coverage may not be
             inherited (ADR-0011 B, #2867), so its head cannot anchor a
             delta: the hunks it read are re-read in full.
+        CARRIED_ONLY: Every eligible file already carried coverage from
+            earlier rounds, so this round sent no files to the provider
+            (#3889).
+        CARRIED_VERIFIED: As :attr:`CARRIED_ONLY`, but the diff and changed
+            files still went to the provider to re-check moved findings
+            (#3466, #3889).
     """
 
     DELTA = auto()
@@ -49,3 +56,5 @@ class DeltaReason(StrEnum):
     NO_TREE = auto()
     EXPLICIT_FULL = auto()
     PRIOR_NOT_REUSABLE = auto()
+    CARRIED_ONLY = auto()
+    CARRIED_VERIFIED = auto()

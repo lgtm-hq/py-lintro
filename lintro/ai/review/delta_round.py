@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from lintro.ai.review.models.review_state import ReviewState
     from lintro.ai.review.resume import ResumePlan
 
-__all__ = ["narrow_round"]
+__all__ = ["narrow_round", "reason_after_reads"]
 
 
 def narrow_round(
@@ -73,6 +73,18 @@ def narrow_round(
         ),
     )
     if not delta.is_delta:
+        if (
+            delta.reason is DeltaReason.BASE_MOVED
+            and prior is not None
+            and not chunks
+            and not resume.queue
+            and resume.eligible
+        ):
+            # Every eligible file carried coverage from earlier rounds (#3889):
+            # do not record ``base_moved``, which claims the round re-read the
+            # whole diff. ``reason_after_reads`` corrects this if a later pass
+            # still sends files.
+            delta = DeltaPlan.full(reason=DeltaReason.CARRIED_ONLY)
         return (
             chunks,
             delta,
@@ -119,6 +131,26 @@ def narrow_round(
         delta,
         replace(resume, reviewed_ranges=applied.reviewed_ranges),
     )
+
+
+def reason_after_reads(*, reason: DeltaReason, files_sent: bool) -> DeltaReason:
+    """Correct a carried round's reason once its provider calls are known.
+
+    :func:`narrow_round` sees only the review queue, and an empty one does not
+    mean the provider got nothing: the moved-finding check (#3466) still sends
+    the diff and the changed files (#3889).
+
+    Args:
+        reason: The scope reason the round was planned with.
+        files_sent: Whether a later pass sent files to the provider.
+
+    Returns:
+        :attr:`DeltaReason.CARRIED_VERIFIED` for a carried round that sent
+        files, else ``reason``.
+    """
+    if reason is DeltaReason.CARRIED_ONLY and files_sent:
+        return DeltaReason.CARRIED_VERIFIED
+    return reason
 
 
 def _place_at_head(
