@@ -16,6 +16,7 @@ from assertpy import assert_that
 from actions._lib import runtime
 from actions.check import check, comment
 from actions.check.tests import self_test
+from lintro import __version__
 from tests.unit.review_action.harness import (
     REPO_ROOT,
     FakeGitHub,
@@ -68,6 +69,8 @@ def test_action_contract() -> None:
             "comment-body-path",
             "comment-status",
             "comment-url",
+            "lintro-version",
+            "lintro-source",
         },
     )
     steps = action["runs"]["steps"]
@@ -102,7 +105,14 @@ def test_verdicts(box: Sandbox, mode: str, verdict: str) -> None:
     assert_that(run.outputs["exit-code"]).is_equal_to(str(code))
     assert_that(run.returncodes).is_equal_to({"comment": 0, "run": code})
     assert_that(run.outputs["comment-status"]).is_equal_to("disabled")
-    assert_that(run.summary).starts_with(f"### Lintro {mode}: {verdict}\n")
+    heading, _, body = run.summary.partition("### ")
+    assert_that(heading).starts_with("Lintro ")
+    assert_that(heading).contains(" · preprovisioned (bare)\n")
+    assert_that(body).starts_with(f"Lintro {mode}: {verdict}\n")
+    assert_that(run.outputs["lintro-source"]).is_equal_to("preprovisioned (bare)")
+    assert_that(run.outputs["lintro-version"]).is_equal_to(__version__)
+    posted = Path(run.outputs["comment-body-path"]).read_text(encoding="utf-8")
+    assert_that(posted).does_not_contain("preprovisioned")
     assert_that(run.summary.count("### Lintro")).is_equal_to(1)
     body = Path(run.outputs["comment-body-path"]).read_text(encoding="utf-8")
     assert_that(body).starts_with(f"<!-- lintro-{mode}:default -->\n")
@@ -402,7 +412,9 @@ def test_image_command(
     monkeypatch.setenv("GITHUB_TOKEN", "not-forwarded")
     (tmp_path / "work").mkdir()
     assert_that(check._attempt(env, tmp_path / "work").code).is_equal_to(0)
-    pull, run = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    pull, probe, run = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert_that(probe).contains("--network=none", " / --version")
+    assert_that(probe).does_not_contain(":/code")
     pins = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
     image = f"ghcr.io/lgtm-hq/py-lintro@{pins['app_digest']}"
     assert_that(pull).is_equal_to(f"pull --quiet {image}")
@@ -412,6 +424,59 @@ def test_image_command(
     for text in ("TOKEN", "docker.sock", "--privileged"):
         assert_that(run).does_not_contain(text)
     assert_that((tmp_path / check.EXECUTED).exists()).is_true()
+
+
+@pytest.mark.parametrize("observed", ["", "9.9.9"])
+def test_image_provenance(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    observed: str,
+) -> None:
+    """The record names the pinned digest, and any version that disagrees."""
+    # The probe prints a version; the run itself then dies without a report.
+    probe = f"echo python -m lintro, version {observed}" if observed else "exit 1"
+    _fake_docker(
+        tmp_path,
+        monkeypatch,
+        f'[ "$1" = pull ] && exit 0\ncase "$*" in *--version) {probe};; *) exit 1;; esac',
+    )
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary")
+    env["GITHUB_OUTPUT"] = str(tmp_path / "output")
+    (tmp_path / "work").mkdir()
+    assert_that(check._attempt(env, tmp_path / "work").code).is_equal_to(3)
+    pins = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
+    summary = (tmp_path / "summary").read_text(encoding="utf-8")
+    version = observed or pins["lintro"]
+    assert_that(summary).starts_with(f"Lintro {version} · action manifest · ")
+    assert_that(summary).contains(pins["app_digest"])
+    assert_that("**warning:**" in summary).is_equal_to(bool(observed))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("INPUT_COMMENT_STATUS", "refused"), ("INPUT_COMMENT_STATUS", "disabled")],
+)
+def test_no_run_is_recorded(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    """A refusal or a missing runtime still says that lintro did not run."""
+    env[name] = value
+    env["INPUT_RUNTIME"] = "bare"
+    for target in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+        env[target] = str(tmp_path / target)
+    for key, item in env.items():
+        monkeypatch.setenv(key, item)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert_that(check.main()).is_equal_to(3)
+    summary = (tmp_path / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8")
+    assert_that(summary).starts_with("Lintro · not run (skipped)\n")
+    output = (tmp_path / "GITHUB_OUTPUT").read_text(encoding="utf-8")
+    assert_that(output).contains("lintro-source=not run (skipped)\n")
 
 
 def test_bare_tools_get_no_credentials(

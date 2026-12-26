@@ -21,6 +21,12 @@ outputs:
   exit-code:
     description: Detailed Lintro exit code
     value: ${{ steps.check.outputs.exit-code }}
+  lintro-version:
+    description: Lintro version that was installed; empty when none was
+    value: ${{ steps.check.outputs.lintro-version }}
+  lintro-source:
+    description: action manifest, not run (skipped) or rejected
+    value: ${{ steps.check.outputs.lintro-source }}
 runs:
   using: composite
   steps:
@@ -31,4 +37,5 @@ runs:
         CHECK_DIRECTORY: ${{ inputs.working-directory }}
         CHECK_CONFIG: ${{ inputs.config }}
         ALLOW_REPO_CONFIG: ${{ inputs.allow-repo-config }}
+        PROVENANCE_REF: ${{ github.action_ref }}
       run: bash "$GITHUB_ACTION_PATH/check.sh"

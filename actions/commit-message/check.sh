@@ -5,8 +5,15 @@ lib="$GITHUB_ACTION_PATH/../_lib"
 code=3
 reason='Could not prepare action runtime'
 work=$(mktemp -d "$RUNNER_TEMP/commit-message.XXXXXXXX")
+unrecorded=skipped
+# Provenance is informative, so a failure here never changes the verdict.
+record() {
+	python3 -I "$lib/provenance.py" "$@" || true
+	unrecorded=''
+}
 finish() {
 	local status=0
+	[[ -z $unrecorded ]] || record "$unrecorded"
 	python3 -I "$lib/verdict.py" "$code" "$work/report.json" "$reason" "$work/lintro.log" || status=$?
 	cd "$RUNNER_TEMP"
 	rm -rf -- "$work"
@@ -59,11 +66,14 @@ pin() {
 	python3 -I "$lib/runtime.py" "$1"
 }
 reason='Invalid manifest or inconsistent dependency locks'
+unrecorded=rejected
 pin check-locks
 uv_version=$(pin uv)
 bun_version=$(pin bun)
 uv_hash=$(pin uv_linux_x86_64_sha256)
 bun_hash=$(pin bun_linux_x86_64_sha256)
+lintro_version=$(pin lintro)
+unrecorded=skipped
 
 export LINTRO_ACTION_INSTALL="$work/install"
 export HOME="$work/home" UV_CACHE_DIR="$work/uv-cache" BUN_INSTALL_CACHE_DIR="$work/bun-cache"
@@ -86,6 +96,7 @@ reason='Could not install the locked Lintro wheels with Python 3.14'
 ./uv --no-config --no-python-downloads venv --python 3.14 .venv
 ./uv --no-config --no-python-downloads pip install --require-hashes --only-binary :all: \
 	--python .venv/bin/python -r "$GITHUB_ACTION_PATH/requirements.txt"
+record manifest "$lintro_version" "$(.venv/bin/lintro --version 2>&1 || true)"
 reason='Could not install locked commitlint and its conventional preset'
 cp "$GITHUB_ACTION_PATH"/{package.json,bun.lock} .
 ./bun install --frozen-lockfile --ignore-scripts

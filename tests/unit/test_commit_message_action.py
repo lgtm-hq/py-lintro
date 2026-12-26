@@ -21,7 +21,9 @@ def test_action_contract() -> None:
         {"message", "working-directory", "config", "allow-repo-config"},
     )
     assert_that(action["inputs"]["allow-repo-config"]["default"]).is_equal_to("false")
-    assert_that(set(action["outputs"])).is_equal_to({"verdict", "exit-code"})
+    assert_that(set(action["outputs"])).is_equal_to(
+        {"verdict", "exit-code", "lintro-version", "lintro-source"},
+    )
     assert_that(action["runs"]["using"]).is_equal_to("composite")
     for step in action["runs"]["steps"]:
         command = step["run"]
@@ -36,7 +38,7 @@ def test_runtime_sources() -> None:
     script = (ACTION / "check.sh").read_text(encoding="utf-8")
     assert_that(script).contains('python3 -I "$lib/runtime.py" "$1"')
     assert_that(set(re.findall(r"\$\(pin ([^)]*)\)", script))).is_equal_to(
-        {"uv", "bun", "uv_linux_x86_64_sha256", "bun_linux_x86_64_sha256"},
+        {"uv", "bun", "uv_linux_x86_64_sha256", "bun_linux_x86_64_sha256", "lintro"},
     )
     assert_that(script).contains(
         "pin check-locks",

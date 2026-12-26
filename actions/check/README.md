@@ -74,6 +74,8 @@ jobs:
 | `comment-body-path` | Bounded Markdown for the posting job. Also written to the job summary. |
 | `comment-status`    | See [Comment](#comment).                                               |
 | `comment-url`       | The comment, when known.                                               |
+| `lintro-version`    | The Lintro that ran. Empty when unknown, and in `mode: comment`.       |
+| `lintro-source`     | See [runtime provenance](../README.md#runtime-provenance).             |
 
 | `verdict`     | `exit-code` | Meaning                                                                                                                                  |
 | ------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

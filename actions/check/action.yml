@@ -76,6 +76,14 @@ outputs:
   comment-url:
     description: URL of the sticky comment, when known
     value: ${{ steps.comment.outputs.comment-url }}
+  lintro-version:
+    description: Lintro version that ran; empty when unknown or in mode comment
+    value: ${{ steps.run.outputs.lintro-version }}
+  lintro-source:
+    description: >-
+      action manifest, preprovisioned (bare), not run (skipped) or rejected;
+      empty in mode comment
+    value: ${{ steps.run.outputs.lintro-source }}
 runs:
   using: composite
   steps:
@@ -116,4 +124,5 @@ runs:
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
         INPUT_COMMENT_STATUS: ${{ steps.comment.outputs.comment-status }}
+        PROVENANCE_REF: ${{ github.action_ref }}
       run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/check.py"

@@ -624,6 +624,8 @@ def _substitute(value: str, context: Mapping[str, Any]) -> str:
         if expression.startswith("steps."):
             _, step, _, name = expression.split(".")
             return str(context["steps"].get(step, {}).get(name, ""))
+        if expression == "github.action_ref":
+            return "actions-v2.0.0"
         if expression == "runner.temp":
             return str(context["runner_temp"])
         raise AssertionError(f"unsupported expression {expression}")

@@ -38,7 +38,10 @@ steps:
 Exit code 1 without a finding in a readable report, such as a crash before Lintro wrote
 one, is `no-verdict`.
 
-The step writes both outputs and the summary before exiting with the detailed code.
+`lintro-version` and `lintro-source` name the installed Lintro; see
+[runtime provenance](../README.md#runtime-provenance).
+
+The step writes its outputs and the summary before exiting with the detailed code.
 Publishing failures also fail the step. Set `continue-on-error: true` on the action step
 for a non-blocking check. In that case inspect `steps.title.outcome` and both outputs.
 Treat missing outputs as a failed check.

@@ -32,7 +32,7 @@ if tuple(map(int, platform.python_version_tuple()[:2])) < (3, 10):
 # Appended, so nothing in the action repository can shadow the stdlib.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from actions._lib import event, inputs, runtime, verdict
+from actions._lib import event, inputs, provenance, runtime, verdict
 
 __all__ = ["main"]
 
@@ -50,6 +50,7 @@ _ENV_DROPPED: Final = re.compile(r"(GITHUB|INPUT|LINTRO)_")
 _MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
 _MAX_FINDINGS: Final = 50
 _MAX_TOOLS: Final = 100
+_PROBE_SECONDS: Final = 120
 #: The entrypoint changes to /code, so the working directory is set after it.
 #: -P keeps a "lintro" directory in the workspace from replacing the pinned one.
 _IN_IMAGE: Final[str] = (
@@ -200,13 +201,28 @@ def _call(command: list[str], **options: Any) -> tuple[int, str]:
     return done.returncode, done.stdout.decode("utf-8", errors="replace")
 
 
-def run_image(request: Request, root: Path, out: Path) -> tuple[int, str]:
+def _probe(command: list[str], **options: Any) -> str:
+    """Return the version ``lintro --version`` reports, empty when it does not."""
+    try:
+        code, log = _call(command, timeout=_PROBE_SECONDS, **options)
+    except (NoVerdictError, subprocess.TimeoutExpired):
+        return ""
+    return provenance.observed_version(log) if code == 0 else ""
+
+
+def run_image(
+    request: Request,
+    root: Path,
+    out: Path,
+    record: provenance.Recorder,
+) -> tuple[int, str]:
     """Run the pinned image.
 
     Args:
         request: Validated inputs.
         root: Tree to mount at ``/code``.
         out: Directory that receives ``report.json``.
+        record: Writes provenance once the runtime is resolved.
 
     Returns:
         Exit code and captured output.
@@ -221,39 +237,58 @@ def run_image(request: Request, root: Path, out: Path) -> tuple[int, str]:
         raise NoVerdictError("runtime: image needs Docker, which is not installed")
     try:
         manifest = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
-        image = f"{IMAGE}@{runtime.validate(manifest)['app_digest']}"
+        pins = runtime.validate(manifest)
     except (OSError, ValueError) as error:
+        record(provenance.Source.REJECTED)
         raise NoVerdictError("The action's runtime manifest is invalid") from error
+    image = f"{IMAGE}@{pins['app_digest']}"
     code, log = _call([docker, "pull", "--quiet", image])
     if code != 0:
         raise NoVerdictError("Could not pull the pinned Lintro image", log)
+    sandbox = (
+        *(docker, "run", "--rm", "--init", "--pull=never"),
+        *("--cap-drop=ALL", "--security-opt=no-new-privileges"),
+        f"--user={os.getuid()}:{os.getgid()}",
+        *("-e", "HOME=/tmp"),  # nosec B108 - inside the container
+    )
+    launch = ("python", "-I", "-c", _IN_IMAGE)
+    # Before the run, so a timeout or cancellation still leaves the record.
+    record(
+        provenance.Source.MANIFEST,
+        version=pins["lintro"],
+        digest=pins["app_digest"],
+        observed=_probe([*sandbox, "--network=none", image, *launch, "/", "--version"]),
+    )
     # Format mode only verifies, so it installs nothing.
     install = int(request.mode == "check")
     inside = Path("/code") / request.directory
     config = str(inside / request.config) if request.config else "off"
     return _call(
         [
-            *(docker, "run", "--rm", "--init", "--pull=never"),
-            *("--cap-drop=ALL", "--security-opt=no-new-privileges"),
-            f"--user={os.getuid()}:{os.getgid()}",
-            *("-e", "HOME=/tmp"),  # nosec B108 - inside the container
+            *sandbox,
             *("-e", f"LINTRO_GLOBAL_CONFIG={config}"),
             *("-e", f"LINTRO_AUTO_INSTALL_DEPS={install}"),
             *("-e", "SEMGREP_ENABLE_VERSION_CHECK=0"),
             *("-v", f"{root}:/code", "-v", f"{out}:/out", image),
-            *("python", "-I", "-c", _IN_IMAGE, str(inside)),
+            *(*launch, str(inside)),
             *arguments(request, "/out/report.json"),
         ],
     )
 
 
-def run_bare(request: Request, root: Path, out: Path) -> tuple[int, str]:
+def run_bare(
+    request: Request,
+    root: Path,
+    out: Path,
+    record: provenance.Recorder,
+) -> tuple[int, str]:
     """Run the lintro that the caller put on ``PATH``.
 
     Args:
         request: Validated inputs.
         root: Tree to run in.
         out: Directory that receives ``report.json``.
+        record: Writes provenance once the runtime is resolved.
 
     Returns:
         Exit code and captured output.
@@ -273,6 +308,8 @@ def run_bare(request: Request, root: Path, out: Path) -> tuple[int, str]:
     }
     config = str(directory / request.config) if request.config else "off"
     env["LINTRO_GLOBAL_CONFIG"] = config
+    version = _probe([lintro, "--version"], cwd=directory, env=env)
+    record(provenance.Source.BARE, observed=version)
     command = [lintro, *arguments(request, str(out / "report.json"))]
     return _call(command, cwd=directory, env=env)
 
@@ -337,13 +374,19 @@ def copy_workspace(workspace: Path, target: Path) -> None:
                 )
 
 
-def execute(request: Request, workspace: Path, work: Path) -> Outcome:
+def execute(
+    request: Request,
+    workspace: Path,
+    work: Path,
+    record: provenance.Recorder,
+) -> Outcome:
     """Run lintro and decide the verdict.
 
     Args:
         request: Validated inputs.
         workspace: Resolved workspace.
         work: Private directory for the copy and the report.
+        record: Writes provenance once the runtime is resolved.
 
     Returns:
         The outcome.
@@ -356,7 +399,7 @@ def execute(request: Request, workspace: Path, work: Path) -> Outcome:
         if request.mode == "format":
             root = work / "tree"
             copy_workspace(workspace, root)
-        code, log = runner(request, root, out)
+        code, log = runner(request, root, out, record)
     finally:
         if root != workspace:
             shutil.rmtree(root, ignore_errors=True)
@@ -514,7 +557,11 @@ def commit(env: Mapping[str, str]) -> str:
     return env.get("GITHUB_SHA", "")
 
 
-def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
+def _attempt(
+    env: Mapping[str, str],
+    work: Path,
+    record: provenance.Recorder | None = None,
+) -> Outcome:
     try:
         # First, because the comment step reports failed for a bad input too.
         request = parse(env)
@@ -526,7 +573,12 @@ def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
             return Outcome(code=3, reason=reason)
         # Before lintro, so a crash or cancellation cannot leave it out.
         (Path(env["RUNNER_TEMP"]) / EXECUTED).touch()
-        return execute(request, Path(env["GITHUB_WORKSPACE"]).resolve(), work)
+        return execute(
+            request,
+            Path(env["GITHUB_WORKSPACE"]).resolve(),
+            work,
+            record or provenance.Recorder(env),
+        )
     except ValueError as error:
         return Outcome(code=2, reason=str(error))
     except NoVerdictError as error:
@@ -547,7 +599,10 @@ def main() -> int:
         return 0
     temp = Path(env["RUNNER_TEMP"]).resolve()
     work = Path(tempfile.mkdtemp(prefix="lintro-check-", dir=temp))
-    outcome = _attempt(env, work)
+    record = provenance.Recorder(env)
+    outcome = _attempt(env, work, record)
+    if not record.done:
+        record(provenance.Source.SKIPPED)
     output = Path(env["GITHUB_OUTPUT"])
     summary = Path(env["GITHUB_STEP_SUMMARY"])
     key = env["INPUT_COMMENT_KEY"]

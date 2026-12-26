@@ -76,6 +76,8 @@ def test_inputs_and_outputs() -> None:
             "comment-status",
             "comment-url",
             "result-path",
+            "lintro-version",
+            "lintro-source",
         },
     )
     for output in spec["outputs"].values():
