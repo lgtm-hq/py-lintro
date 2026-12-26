@@ -239,6 +239,9 @@ The finalizer never reads pull request content. It reads the pull request's meta
 | Review `HOME` not removed                                       | Red                      |
 | Any other no-review (provider down, crash, timeout, cancelled)  | Green, red if `blocking` |
 
+The `lintro-version` and `lintro-source` outputs name the installed or rejected Lintro;
+see [runtime provenance](../README.md#runtime-provenance).
+
 ## Network hosts
 
 The action changes no egress allowlist. A hardened caller allows:
