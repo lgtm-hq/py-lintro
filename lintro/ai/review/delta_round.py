@@ -73,6 +73,17 @@ def narrow_round(
         ),
     )
     if not delta.is_delta:
+        if (
+            delta.reason is DeltaReason.BASE_MOVED
+            and prior is not None
+            and not chunks
+            and not resume.queue
+            and resume.eligible
+        ):
+            # Every eligible file carried coverage from earlier rounds (#3889):
+            # do not record ``base_moved``, which claims the round re-read the
+            # whole diff when zero files were sent to the provider.
+            delta = DeltaPlan.full(reason=DeltaReason.CARRIED_ONLY)
         return (
             chunks,
             delta,

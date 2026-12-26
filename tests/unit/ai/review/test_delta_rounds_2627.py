@@ -14,12 +14,20 @@ import subprocess  # nosec B404 - scratch repositories are driven with fixed git
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from assertpy import assert_that
 
+from lintro.ai.config import AIConfig
+from lintro.ai.enums import AITransport
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
-from lintro.ai.review.coverage import ClassifyFilesRequest, classify_files, queue_paths
+from lintro.ai.review.coverage import (
+    ClassifyFilesRequest,
+    classify_files,
+    hashes_for_diffs,
+    queue_paths,
+)
 from lintro.ai.review.delta import (
     apply_delta_hunks,
     delta_hunks,
@@ -49,6 +57,8 @@ from lintro.ai.review.models.run_coverage import RunCoverage
 from lintro.ai.review.models.run_identity import RunIdentity
 from lintro.ai.review.models.run_record import RunRecord
 from lintro.ai.review.output import review_result_to_dict
+from lintro.ai.review.run_planning import plan_run
+from lintro.ai.review.session import ReviewSessionOptions
 from lintro.ai.review.sticky.assembly import render_state_sticky
 from lintro.ai.review.sticky.scope import _scope_line
 from lintro.ai.review.sticky.state import (
@@ -56,6 +66,7 @@ from lintro.ai.review.sticky.state import (
     ranges_by_path,
     stamp_finding_ids,
 )
+from lintro.ai.review.timings import ReviewTimingRecorder
 from lintro.ai.review.verdict import apply_coverage_gate, derive_readiness_verdict
 
 pytestmark = pytest.mark.verification
@@ -898,3 +909,133 @@ def test_a_checkpoint_record_never_anchors_a_delta(scratch: dict[str, Any]) -> N
     )
 
     assert_that(plan.reason).is_equal_to(DeltaReason.SAME_HEAD)
+
+
+def test_carried_only_zero_file_round_reports_no_files_re_read() -> None:
+    """A zero-file carried round never claims it read the whole diff (#3889)."""
+    first = (
+        _run(round_number=1, sha="a" * 40, since="", reason=DeltaReason.FIRST_ROUND),
+    )
+    carried = (
+        *first,
+        _run(round_number=2, sha="c" * 40, since="", reason=DeltaReason.CARRIED_ONLY),
+    )
+    line = _scope_line(runs=carried, round_number=2)
+    assert_that(line).contains("Round 2 re-read no files")
+    assert_that(line).contains("--full")
+    assert_that(line).does_not_contain("read the whole diff")
+    body = render_state_sticky(state=ReviewState(runs=carried), repo="o/r", pr_number=1)
+    assert_that(body).contains("Round 2 re-read no files")
+    assert_that(body).does_not_contain("read the whole diff")
+
+
+def test_plan_run_marks_carried_only_when_base_moved_but_patches_unchanged(
+    scratch: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When resume queues zero files after a base merge, delta_reason is carried_only."""
+    repo = scratch["repo"]
+    _git(repo, "checkout", "-q", "-b", "pr-merged-main", scratch["b"])
+    _git(repo, "merge", "-q", "--no-edit", scratch["m"])
+    merged = _git(repo, "rev-parse", "HEAD")
+
+    prior_diff = _git(repo, "diff", f"{scratch['a']}..{scratch['b']}")
+    per_file = split_unified_diff_by_file(unified_diff=prior_diff)
+    hashes = hashes_for_diffs(diffs=per_file)
+    prior = ReviewState(
+        runs=(
+            RunRecord(
+                identity=RunIdentity(
+                    round=1,
+                    sha=scratch["b"],
+                    merge_base=scratch["a"],
+                ),
+            ),
+        ),
+        coverage=tuple(
+            CoverageRecord(path=path, patch_hash=patch_hash, round=1)
+            for path, patch_hash in hashes.items()
+        ),
+    )
+    merged_diff = _git(repo, "diff", f"{scratch['m']}..{merged}")
+    merged_files = split_unified_diff_by_file(unified_diff=merged_diff)
+    context = ReviewContext(
+        unified_diff=merged_diff,
+        changed_files=[
+            ChangedFile(path=path, status="modified", additions=1, deletions=0)
+            for path in sorted(merged_files)
+        ],
+        base_ref=scratch["m"],
+        head_ref=merged,
+        repo_root=str(repo),
+        pr_metadata=PRMetadata(
+            title="t",
+            body="",
+            number=1,
+            repo="o/r",
+        ),
+    )
+    # Confirm the raw delta decision is BASE_MOVED before narrow_round runs (#3889).
+    raw_delta = plan_delta(
+        prior=prior,
+        context=context,
+        repo_root=str(repo),
+        force_full=False,
+        reusable_rounds=frozenset({1}),
+    )
+    assert_that(raw_delta.reason).is_equal_to(DeltaReason.BASE_MOVED)
+
+    provider = MagicMock()
+    provider.capabilities.supports_sessions = False
+    provider.name = "anthropic"
+    provider.model_name = "claude-sonnet-5-5"
+    options = ReviewSessionOptions(
+        provider=provider,
+        ai_config=AIConfig(review=True, transport=AITransport.API),
+        checklist_items=[],
+        checklist_text="",
+        classifications=[],
+        prior_state=prior,
+        force_full=False,
+    )
+    monkeypatch.setattr(
+        "lintro.ai.review.run_planning.reusable_rounds_for",
+        lambda *, options: frozenset({1}),
+    )
+
+    plan = plan_run(
+        context=context,
+        options=options,
+        timings=ReviewTimingRecorder(),
+    )
+
+    assert_that(plan.chunks).is_empty()
+    assert_that(plan.resume.queue).is_empty()
+    assert_that(plan.delta.is_delta).is_false()
+    assert_that(plan.delta.reason).is_equal_to(DeltaReason.CARRIED_ONLY)
+
+    # Custom-agents-only runs: zero-queue still records CARRIED_ONLY, while a
+    # queued file (uncovered prior state) stays BASE_MOVED even with no chunks.
+    agents_only_carried = plan_run(
+        context=context,
+        options=replace(options, run_builtin_checklist=False),
+        timings=ReviewTimingRecorder(),
+    )
+    assert_that(agents_only_carried.chunks).is_empty()
+    assert_that(agents_only_carried.resume.queue).is_empty()
+    assert_that(agents_only_carried.delta.reason).is_equal_to(
+        DeltaReason.CARRIED_ONLY,
+    )
+
+    agents_only_queued = plan_run(
+        context=context,
+        options=replace(
+            options,
+            run_builtin_checklist=False,
+            prior_state=replace(prior, coverage=()),
+        ),
+        timings=ReviewTimingRecorder(),
+    )
+    assert_that(agents_only_queued.chunks).is_empty()
+    assert_that(agents_only_queued.resume.queue).is_not_empty()
+    assert_that(agents_only_queued.delta.reason).is_equal_to(DeltaReason.BASE_MOVED)
