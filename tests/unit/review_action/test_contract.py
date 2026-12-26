@@ -28,7 +28,7 @@ _PR_WORKFLOW = (REPO_ROOT / ".github/workflows/review-action-pr.yml").read_text(
 _PR_JOB = yaml.safe_load(_PR_WORKFLOW)["jobs"]["fault"]
 
 _SCRIPT_STEP = re.compile(
-    r'/usr/bin/python3 -I -S "\$GITHUB_ACTION_PATH/(?:\.\./)?(review|notice)\.py"'
+    r'(?:exec )?/usr/bin/python3 -I -S "\$GITHUB_ACTION_PATH/(?:\.\./)?(review|notice)\.py"'
     r" [a-z]+",
 )
 _SHELL = "/bin/bash --noprofile --norc -eo pipefail {0}"
@@ -66,6 +66,7 @@ def test_inputs_and_outputs() -> None:
             "post-token",
             "notice-author",
             "timeout-minutes",
+            "runtime",
         },
     )
     assert_that(set(spec["outputs"])).is_equal_to(

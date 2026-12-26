@@ -87,6 +87,21 @@ RED_REASONS: Final[frozenset[str]] = frozenset(
     },
 )
 
+#: On-request scopes only their requester can ask for again, with the command
+#: that does: the push run of a new head reviews only the delta.
+REQUEST_COMMANDS: Final[dict[str, str]] = {
+    "full": "`@lintro review`",
+    "paths": "`@lintro review <path...>` with the same paths",
+}
+
+#: On-request scopes a head move must not drop.
+REQUEST_MODES: Final[frozenset[str]] = frozenset(REQUEST_COMMANDS)
+
+#: Marks the comment that says a requested review was not delivered. It is not
+#: the failure-notice marker on purpose: the push run that follows the head
+#: move retires failure notices, and would erase the only trace of the request.
+DROPPED_MARKER: Final[str] = "<!-- lintro-ai-review-request-dropped -->"
+
 #: Skips after which no notice is owed (docs/github-integration.md).
 QUIET_SKIPS: Final[frozenset[str]] = frozenset(
     {"already_reviewed", "converged", "no_changes"},
@@ -153,6 +168,7 @@ class PullCheck:
 
     state: str
     fork: bool = False
+    head_sha: str = ""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -351,7 +367,8 @@ def verify_pull(api: GitHub, target: Target) -> PullCheck:
     if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
         return PullCheck(state="unverifiable")
     fork = _full_name(pull, "head") != target.repository.lower()
-    return PullCheck(state="match" if sha == target.head_sha else "moved", fork=fork)
+    state = "match" if sha == target.head_sha else "moved"
+    return PullCheck(state=state, fork=fork, head_sha=sha)
 
 
 def attempt_key(attempt_id: str | None) -> tuple[int, int] | None:
@@ -628,6 +645,10 @@ def _post(api: GitHub, target: Target, body: str) -> tuple[str, dict[str, Any]]:
     stop = _guard(api, target)
     if stop is not None:
         return stop, {}
+    return _create(api, target, body)
+
+
+def _create(api: GitHub, target: Target, body: str) -> tuple[str, dict[str, Any]]:
     url = f"{api.api}/repos/{target.repository}/issues/{target.pr_number}/comments"
     status, data = api.call("POST", url, {"body": body})
     created = data.get("id") if isinstance(data, dict) else None
@@ -886,8 +907,11 @@ def run_link(env: Mapping[str, str]) -> str:
     return given if _URL_RE.fullmatch(given) else ""
 
 
-def _retry(link: str) -> str:
+def _retry(link: str, mode: str = "") -> str:
     log = f"The [run log]({link}) has the details. " if link else ""
+    command = REQUEST_COMMANDS.get(mode)
+    if command:
+        return f"{log}Comment {command} to request it again."
     return f"{log}Push a commit or re-run the job to try again."
 
 
@@ -1041,12 +1065,116 @@ def _result_verdict(result: Mapping[str, Any], blocking: bool) -> Verdict:
     )
 
 
+#: A requested review that a head move left undelivered.
+OVERTAKEN: Final[Verdict] = Verdict(
+    status="no-review",
+    reason="request_overtaken",
+    detail="",
+    guidance="",
+    owed=False,
+    red=True,
+)
+
+#: Supervisor outcomes of a stopped review, and the reason each reports.
+STOPPED: Final[dict[str, str]] = {
+    "timeout": "cli_timeout",
+    "cancelled": "cli_cancelled",
+}
+
+
+def delivered(result: Mapping[str, Any] | None) -> bool:
+    """Return whether the attempt's board reached the pull request.
+
+    Args:
+        result: The CLI's result file, or None.
+
+    Returns:
+        True for a confirmed sticky.
+    """
+    record = result or {}
+    posted = record.get("posting") == "confirmed"
+    return posted and record.get("comment_kind") == "sticky"
+
+
+def _post_dropped(
+    env: Mapping[str, str],
+    target: Target,
+    mode: str,
+) -> tuple[str, str]:
+    """Say on the pull request that the requested review was not delivered.
+
+    This is the one write made after the head moved: it reports no finding.
+
+    Args:
+        env: Step environment.
+        target: Pull request and attempt.
+        mode: ``full`` or ``paths``.
+
+    Returns:
+        ``comment-status`` and URL.
+    """
+    scope = "full" if mode == "full" else "path"
+    log = run_link(env)
+    link = f" [Run log]({log})." if log else ""
+    body = (
+        f"{DROPPED_MARKER}\n<!-- attempt_id: {target.attempt_id} -->\n"
+        "## Requested review not delivered\n\n"
+        f"> The pull request head moved while the requested {scope} review was"
+        " running, so nothing was posted for it.\n\n"
+        f"Once the branch is quiet, comment {REQUEST_COMMANDS[mode]} to request it"
+        " again."
+        f"{link}"
+    )
+    api = GitHub(env=env, token=env.get("INPUT_POST_TOKEN", ""))
+    created, data = _create(api, target, body)
+    if created != "created":
+        return "failed", ""
+    return "posted", str(data.get("html_url") or "")
+
+
+def _source_verdict(
+    state: Mapping[str, Any],
+    result: Mapping[str, Any] | None,
+    verdict: Verdict,
+) -> Verdict:
+    """Let the source runtime's wrapper decide the check, as it always has.
+
+    Its exit status already covers lane verdicts, partial and degraded rounds
+    and every no-review, but not a failed post: a full or path request with an
+    unconfirmed delivery is red, as no other run restores it. A clean exit with
+    no result is a request it skipped because the pull request stopped being
+    eligible. A deadline or a cancel is red, as a killed job was.
+
+    Args:
+        state: Preflight, install and run record.
+        result: The CLI's result file for this attempt, or None.
+        verdict: The verdict from the records.
+
+    Returns:
+        The verdict with the wrapper's colour.
+    """
+    code = state.get("returncode")
+    outcome = state.get("outcome")
+    if verdict is SUPERSEDED:
+        return verdict
+    if outcome in {"timeout", "cancelled"}:
+        return replace(verdict, red=True)
+    if outcome != "finished":
+        return verdict
+    if code == 0 and (result is None or result.get("exit_code") is None):
+        return replace(SUPERSEDED, reason="not_eligible")
+    undelivered = state.get("request") in REQUEST_MODES and verdict.owed
+    return replace(verdict, red=code != 0 or undelivered)
+
+
 def decide(
     state: Mapping[str, Any] | None,
     result: Mapping[str, Any] | None,
     blocking: bool,
 ) -> Verdict:
     """Turn the step records into one verdict.
+
+    Under ``runtime: source`` the wrapper's exit status then colours the check.
 
     Args:
         state: Preflight, install and run record, or None.
@@ -1056,6 +1184,21 @@ def decide(
     Returns:
         The verdict.
     """
+    verdict = _record_verdict(state, result, blocking)
+    stopped = STOPPED.get(str((state or {}).get("outcome")))
+    # A stopped review stays red, whatever the head did meanwhile.
+    if stopped and verdict is SUPERSEDED:
+        verdict = _action_verdict(state or {}, stopped, blocking)
+    if state is not None and state.get("runtime") == "source":
+        return _source_verdict(state, result, verdict)
+    return verdict
+
+
+def _record_verdict(
+    state: Mapping[str, Any] | None,
+    result: Mapping[str, Any] | None,
+    blocking: bool,
+) -> Verdict:
     if state is None:
         return _action_verdict({}, "action_failed", blocking)
     outcome = str(state.get("outcome") or "")
@@ -1069,11 +1212,7 @@ def decide(
         return _action_verdict(state, reason, blocking)
     if outcome == "install-failed" or (outcome == "ok" and phase == "install"):
         return _action_verdict(state, "install_failed", blocking)
-    stopped = {
-        "timeout": "cli_timeout",
-        "cancelled": "cli_cancelled",
-        "spawn-failed": "cli_unavailable",
-    }
+    stopped = {**STOPPED, "spawn-failed": "cli_unavailable"}
     finished = result is not None and result.get("exit_code") is not None
     if outcome in stopped and not finished:
         return _action_verdict(state, stopped[outcome], blocking)
@@ -1104,6 +1243,7 @@ def _write(
     target: Target,
     verdict: Verdict,
     result: Mapping[str, Any] | None,
+    mode: str = "",
 ) -> tuple[str, str]:
     """Do the one write the verdict calls for, after verifying the target.
 
@@ -1116,6 +1256,7 @@ def _write(
         target: Pull request and attempt.
         verdict: The attempt's verdict.
         result: The CLI's result file.
+        mode: ``full`` or ``paths`` for a requested review, else empty.
 
     Returns:
         ``comment-status`` and URL.
@@ -1148,9 +1289,8 @@ def _write(
     if cli_notice:
         status = settle(api, target, author)
         return ("cli" if status == "reconciled" else status), link
-    guidance = " ".join(
-        part for part in (verdict.guidance, _retry(run_link(env))) if part
-    )
+    retry = _retry(run_link(env), mode)
+    guidance = " ".join(part for part in (verdict.guidance, retry) if part)
     body = render(target=target, detail=verdict.detail, guidance=guidance)
     hint = env.get("INPUT_NOTICE_AUTHOR", "").strip()
     return publish(api, target, body, author, hint)
@@ -1190,9 +1330,16 @@ def report(env: Mapping[str, str]) -> int:
     target = read_target(env)
     blocking = env.get("INPUT_BLOCKING", "").strip().lower() == "true"
     comment = env.get("INPUT_COMMENT", "").strip().lower() == "true"
+    mode = str((state or {}).get("request") or "")
+    head = str((state or {}).get("head_sha") or "")
+    if target and mode and _SHA_RE.fullmatch(head):
+        # A requested review follows the head; report on the one it reached.
+        target = replace(target, head_sha=head)
     result, shape = (
         read_result(directory / "result.json", target) if target else (None, "ok")
     )
+    if str((state or {}).get("outcome")) in STOPPED and shape == "moved":
+        shape = "ok"
     verdict = {"moved": SUPERSEDED, "headless": HEADLESS}.get(shape) or decide(
         state,
         result,
@@ -1203,12 +1350,38 @@ def report(env: Mapping[str, str]) -> int:
     )
     if verdict is SUPERSEDED:
         comment_status, url = "superseded", ""
+    elif verdict.reason == "not_eligible":
+        comment_status, url = "not-owed", ""
     elif not comment:
         comment_status, url = "disabled", ""
     elif target is None or not may_post:
         comment_status, url = "skipped", ""
     else:
-        comment_status, url = _write(env, target, verdict, result)
+        comment_status, url = _write(env, target, verdict, result, mode)
+    # Superseded also means a newer attempt's notice won, so ask the head.
+    dropped = bool(
+        target
+        and mode in REQUEST_MODES
+        and comment_status == "superseded"
+        and not delivered(result)
+        and (
+            verdict is SUPERSEDED
+            or verify_pull(
+                GitHub(env=env, token=env.get("INPUT_POST_TOKEN", "")),
+                target,
+            ).state
+            == "moved"
+        ),
+    )
+    if dropped and target:
+        verdict = OVERTAKEN if verdict is SUPERSEDED else replace(verdict, red=True)
+        # The check is red either way; the comment still needs permission.
+        if not comment:
+            comment_status, url = "disabled", ""
+        elif not may_post:
+            comment_status, url = "skipped", ""
+        else:
+            comment_status, url = _post_dropped(env, target, mode)
     cleanup = bool(state and state.get("cleanup_error"))
     red = verdict.red or comment_status in UNSETTLED or cleanup
     url = url if _URL_RE.fullmatch(url) else ""
@@ -1236,9 +1409,12 @@ def report(env: Mapping[str, str]) -> int:
         },
     )
     level = "error" if red else "notice"
+    # The log keeps the command when GitHub refuses the notice too.
+    undelivered = mode in REQUEST_MODES and not delivered(result)
+    again = f" {_retry('', mode)}" if red and undelivered else ""
     print(
         f"::{level} title=lintro review::{verdict.status} ({verdict.reason});"
-        f" notice {comment_status}.",
+        f" notice {comment_status}.{again}",
     )
     return 1 if red else 0
 

@@ -326,7 +326,7 @@ def test_the_usage_reply_is_the_parsers_usage_text() -> None:
 
 
 def test_the_review_job_runs_on_both_paths_with_validated_inputs() -> None:
-    """The shared review job: request outputs only, a review slot, the 53 min cap."""
+    """The shared review job: request outputs only, a review slot, the 55 min cap."""
     job = _job("ai-review")
 
     assert_that(job["needs"]).is_equal_to(["lane", "request"])
@@ -338,9 +338,7 @@ def test_the_review_job_runs_on_both_paths_with_validated_inputs() -> None:
         "&& needs.request.outputs.run == 'true'))",
     )
     (review,) = [
-        step
-        for step in job["steps"]
-        if step.get("run") == "scripts/ci/run-ai-review.sh"
+        step for step in job["steps"] if step.get("uses") == "./actions/review"
     ]
     assert_that(review["env"]["REVIEW_REQUEST_MODE"]).is_equal_to(
         "${{ needs.request.outputs.mode }}",
@@ -351,7 +349,7 @@ def test_the_review_job_runs_on_both_paths_with_validated_inputs() -> None:
     assert_that(review["env"]["REVIEW_REQUESTER"]).is_equal_to(
         "${{ needs.request.outputs.requester }}",
     )
-    assert_that(job["timeout-minutes"]).is_equal_to(53)
+    assert_that(job["timeout-minutes"]).is_equal_to(55)
     # The slot expression itself is pinned in test_ai_review_slots.py.
     assert_that(job["concurrency"]["group"]).starts_with("ai-review-slot-")
     assert_that(job["concurrency"]["cancel-in-progress"]).is_false()

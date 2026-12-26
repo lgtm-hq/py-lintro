@@ -76,6 +76,7 @@ Lintro 1.2.3 · action manifest (`actions-v2.0.0`) · sha256:<image digest>
 | ----------------------- | ------------------------------------------------------------ |
 | `action manifest`       | The version or image pinned in `actions/runtime.json`        |
 | `preprovisioned (bare)` | The `lintro` on `PATH`, as `lintro --version` reports it     |
+| `source checkout`       | `actions/review` with `runtime: source`: the trusted build   |
 | `not run (skipped)`     | The action stopped before any runtime was resolved           |
 | `rejected`              | The pinned runtime is invalid or older than the action needs |
 

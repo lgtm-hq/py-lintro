@@ -48,6 +48,12 @@ def _written(env: dict[str, str]) -> tuple[str, str]:
             "Lintro (version unknown) · preprovisioned (bare)",
             "",
         ),
+        (
+            provenance.Source.CHECKOUT,
+            {"observed": "4.5.6"},
+            "Lintro 4.5.6 · source checkout",
+            "4.5.6",
+        ),
         (provenance.Source.SKIPPED, {}, "Lintro · not run (skipped)", ""),
         (
             provenance.Source.REJECTED,

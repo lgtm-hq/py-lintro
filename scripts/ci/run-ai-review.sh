@@ -101,6 +101,8 @@ set -euo pipefail
 #                           review runs without linter facts (default 600).
 #                           Test override; the default is pinned in tests.
 #   GITHUB_REPOSITORY       owner/name; supplies --repo for `lintro review`.
+#   LINTRO_REVIEW_RESULT_FILE  Set by actions/review: passed as --result-file,
+#                           with LINTRO_REVIEW_HEAD_SHA as --expect-head-sha.
 #   GITHUB_RUN_ID           Current Actions run; excluded from prior-state lookup.
 #   GITHUB_OUTPUT           When set, --locate-prior-state writes run-id=.
 #   LINTRO_AI_ENABLED       Master switch; the workflow sets this to 1.
@@ -570,6 +572,13 @@ else:
 	esac
 fi
 
+# Set by actions/review (#3883), which owns the "did not run" notice: record
+# the outcome for it and bind the review to the head it verified.
+result_arg=()
+if [[ -n "${LINTRO_REVIEW_RESULT_FILE:-}" ]]; then
+	result_arg=(--result-file "$LINTRO_REVIEW_RESULT_FILE" --expect-head-sha "${LINTRO_REVIEW_HEAD_SHA:-}")
+fi
+
 # Resume coverage is read from (and written to) this directory. The workflow
 # downloads a prior run's artifact here. Incremental in-step uploads attach
 # checkpoints so a cancelled job (which skips later always() steps) still
@@ -772,7 +781,7 @@ _run_review_attempt() {
 	# Unbuffered Python. Write the envelope to a file (not a SIGTERM-fragile
 	# ``| tee`` pipe) and mirror it to the Actions log with a TERM-immune tail.
 	export PYTHONUNBUFFERED=1
-	uv run lintro review --pr "${pr_number}" ${repo_arg[@]+"${repo_arg[@]}"} --depth 1 --post ${request_arg[@]+"${request_arg[@]}"} ${lint_report_arg[@]+"${lint_report_arg[@]}"} --output json >"$output_file" 2>&1 &
+	uv run lintro review --pr "${pr_number}" ${repo_arg[@]+"${repo_arg[@]}"} --depth 1 --post ${request_arg[@]+"${request_arg[@]}"} ${lint_report_arg[@]+"${lint_report_arg[@]}"} --output json ${result_arg[@]+"${result_arg[@]}"} >"$output_file" 2>&1 &
 	lintro_pid=$!
 	# --pid makes tail exit when lintro is gone. SIGKILL reaps it if a
 	# group signal left it ignoring TERM (``trap '' TERM``).
