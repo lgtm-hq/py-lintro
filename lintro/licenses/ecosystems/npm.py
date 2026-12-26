@@ -438,7 +438,7 @@ def _install_name(node_modules: Path, package_dir: Path) -> str | None:
     relative = (package_dir / "package.json").relative_to(node_modules).as_posix()
     if _INSTALLED_MANIFEST.fullmatch(relative) is None:
         return None
-    return relative.removesuffix("/package.json").rpartition("node_modules/")[2]
+    return relative.removesuffix("/package.json").rpartition("/node_modules/")[2]
 
 
 def _find_installed(

@@ -652,7 +652,7 @@ def test_legacy_dependency_name_is_accepted(tmp_path: Path, name: str) -> None:
         ({"dependencies": ["gone"]}, "dependencies must be a JSON object"),
     ],
 )
-@pytest.mark.parametrize("name", ["lib", "@scope/lib"])
+@pytest.mark.parametrize("name", ["lib", "@scope/lib", "@my-node_modules/lib"])
 @pytest.mark.parametrize(
     "location",
     [
