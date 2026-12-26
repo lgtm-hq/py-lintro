@@ -1355,7 +1355,13 @@ def report(env: Mapping[str, str]) -> int:
     )
     if dropped and target:
         verdict = OVERTAKEN if verdict is SUPERSEDED else replace(verdict, red=True)
-        comment_status, url = _post_dropped(env, target, mode)
+        # The check is red either way; the comment still needs permission.
+        if not comment:
+            comment_status, url = "disabled", ""
+        elif not may_post:
+            comment_status, url = "skipped", ""
+        else:
+            comment_status, url = _post_dropped(env, target, mode)
     cleanup = bool(state and state.get("cleanup_error"))
     red = verdict.red or comment_status in UNSETTLED or cleanup
     url = url if _URL_RE.fullmatch(url) else ""
@@ -1384,7 +1390,8 @@ def report(env: Mapping[str, str]) -> int:
     )
     level = "error" if red else "notice"
     # The log keeps the command when GitHub refuses the notice too.
-    again = f" {_retry('', mode)}" if red and mode in REQUEST_MODES else ""
+    undelivered = mode in REQUEST_MODES and not delivered(result)
+    again = f" {_retry('', mode)}" if red and undelivered else ""
     print(
         f"::{level} title=lintro review::{verdict.status} ({verdict.reason});"
         f" notice {comment_status}.{again}",

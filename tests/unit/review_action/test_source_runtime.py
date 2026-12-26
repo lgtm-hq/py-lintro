@@ -531,3 +531,94 @@ def test_a_cancel_stops_the_tree_inside_the_runner_window(
     assert_that(outcome).is_equal_to("cancelled")
     assert_that(time.monotonic() - began).is_less_than(8.0)
     assert_that(process.returncode).is_equal_to(-signal.SIGKILL)
+
+
+def _report_requested(
+    box: Sandbox,
+    record: str,
+    *,
+    notify: bool = True,
+    comment: str = "true",
+) -> tuple[int, str]:
+    """Run the report step alone over a requested review's records.
+
+    Args:
+        box: Sandbox.
+        record: The result file the attempt left.
+        notify: Whether preflight allowed a notice.
+        comment: The ``comment`` input.
+
+    Returns:
+        The report's exit status and its step outputs.
+    """
+    work = box.runner_temp / "lintro-review-action"
+    work.mkdir()
+    state = {
+        "nonce": "n",
+        "runtime": "source",
+        "request": "full",
+        "outcome": "finished",
+        "phase": "run",
+        "returncode": 0,
+        "notify": notify,
+    }
+    (work / "state.json").write_text(json.dumps(state))
+    (work / "result.json").write_text(record)
+    out = box.root / "report-out"
+    env = {
+        **box.env,
+        "PREFLIGHT_NONCE": "n",
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(box.root / "report-summary"),
+        "INPUT_REPOSITORY": "octo-org/widget",
+        "INPUT_PR_NUMBER": "7",
+        "INPUT_EXPECTED_HEAD_SHA": box.api.head_sha,
+        "INPUT_COMMENT": comment,
+        "INPUT_POST_TOKEN": token("post"),
+    }
+    return notice.report(env), out.read_text()
+
+
+@pytest.mark.parametrize(
+    ("notify", "comment", "status"),
+    [(True, "false", "disabled"), (False, "true", "skipped")],
+    ids=["comment-off", "may-not-post"],
+)
+def test_an_overtaken_request_that_may_not_comment_is_red_and_silent(
+    box: Sandbox,
+    notify: bool,
+    comment: str,
+    status: str,
+) -> None:
+    """The dropped comment obeys the same permission as every other write."""
+    record = _result(sha("pushed"), status="reviewed", reason="completed", code=0)
+
+    code, outputs = _report_requested(box, record, notify=notify, comment=comment)
+
+    assert_that(code).is_equal_to(1)
+    assert_that(outputs).contains(
+        "reason=request_overtaken\n",
+        f"comment-status={status}\n",
+    )
+    assert_that(box.api.requests).is_empty()
+
+
+def test_a_delivered_request_that_goes_red_does_not_ask_again(
+    box: Sandbox,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A refused notice cleanup is not a reason to request another review."""
+    box.api.add_comment(f"{notice.MARKER}\n<!-- attempt_id: 4000:1 -->\nstale")
+    box.api.reject_deletes = 403
+    record = json.loads(
+        _result(box.api.head_sha, status="reviewed", reason="completed", code=0),
+    )
+    record["comment_kind"] = "sticky"
+
+    code, outputs = _report_requested(box, json.dumps(record))
+
+    printed = capsys.readouterr().out
+    assert_that(code).is_equal_to(1)
+    assert_that(outputs).contains("comment-status=uncleared\n")
+    assert_that(printed).contains("::error title=lintro review::")
+    assert_that(printed).does_not_contain("`@lintro review`")
