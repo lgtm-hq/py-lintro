@@ -108,6 +108,11 @@ It differs from the default `release` runtime in these ways:
   checkout, which owns lane fallback, resumed review state, the lint-report wait and the
   lane verdicts. Its exit status is the check's colour; `blocking` does not change it. A
   deadline or a cancellation is red.
+- A full or path review requested by comment (`REVIEW_REQUEST_MODE`) is not dropped when
+  the head moves: each attempt is bound to one head, and a moved head gets up to two new
+  attempts under the same deadline. If none delivers, the check is red and the pull
+  request gets a "Requested review not delivered" comment. Push and `delta` rounds end
+  green as `superseded`.
 - The caller's step `env` carries `LINTRO_REVIEW_CHAIN` (led by `lane`),
   `LINTRO_REVIEW_LANES` and each chain lane's credential under its secret name. Only
   those, the on-request `REVIEW_REQUEST_*` values, the artifact runtime token and the

@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess  # nosec B404 - a two-process shell tree for the supervisor
+import sys
+import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -271,3 +275,184 @@ def test_leader_first_lets_the_wrapper_shut_its_children_down(tmp_path: Path) ->
 
     assert_that(seen.exists()).is_true()
     assert_that(process.returncode).is_equal_to(0)
+
+
+#: A wrapper whose behaviour differs per attempt: it logs the head it is
+#: bound to, then plays the next entry of the plan (the last one repeats).
+_PLAYS = textwrap.dedent(
+    """\
+    import json, os, sys
+    heads, plan = {heads!r}, {plan!r}
+    bound = os.environ["LINTRO_REVIEW_HEAD_SHA"]
+    with open(heads, "a") as handle:
+        handle.write(bound + "\\n")
+    play = plan[min(len(open(heads).read().split()), len(plan)) - 1]
+    record = {{
+        "schema": 1, "attempt_id": "4242:1", "repository": "octo-org/widget",
+        "pull_request": 7, "head_sha": bound, "status": "reviewed",
+        "reason": "completed", "exit_code": 0, "posting": "confirmed",
+        "comment_kind": "sticky", "comment_id": None, "comment_url": None,
+    }}
+    if play == "moved-at-collection":
+        record.update(status="no-review", reason="pr-head-moved", exit_code=2,
+                      head_sha="f" * 40, posting="not-attempted", comment_kind=None)
+    if play == "post-refused":
+        record.update(posting="failed", comment_kind=None)
+    with open(os.environ["LINTRO_REVIEW_RESULT_FILE"], "w") as handle:
+        json.dump(record, handle)
+    sys.exit(0 if play == "reviewed" else 1)
+    """,
+)
+
+
+def _requested(box: Sandbox, mode: str, *plan: str) -> ActionRun:
+    """Run a review requested by comment against a wrapper following *plan*."""
+    action = _trusted_action(box)
+    script = box.root / "plays.py"
+    script.write_text(_PLAYS.format(heads=str(box.root / "heads"), plan=list(plan)))
+    (box.workspace / review.SOURCE_WRAPPER).write_text(
+        f'#!/usr/bin/env bash\nexec "{sys.executable}" "{script}"\n',
+    )
+    return _run(box, action, env={"REVIEW_REQUEST_MODE": mode})
+
+
+def _heads(box: Sandbox) -> list[str]:
+    path = box.root / "heads"
+    return path.read_text().split() if path.exists() else []
+
+
+def _dropped(box: Sandbox) -> list[str]:
+    return [
+        comment["body"]
+        for comment in box.api.comments
+        if comment["body"].startswith(notice.DROPPED_MARKER)
+    ]
+
+
+@pytest.mark.parametrize("mode", ["full", "paths"])
+@pytest.mark.parametrize("move_after", [0, 1], ids=["preflight", "before-launch"])
+def test_a_requested_review_follows_a_head_that_moved_before_launch(
+    box: Sandbox,
+    mode: str,
+    move_after: int,
+) -> None:
+    """The requested scope runs on the new head instead of vanishing."""
+    box.api.move_after, box.api.moved_sha = move_after, sha("pushed")
+
+    run = _requested(box, mode, "reviewed")
+
+    assert_that(run.failed).described_as(run.log).is_false()
+    assert_that(run.outputs["status"]).described_as(run.log).is_equal_to("reviewed")
+    assert_that(_heads(box)).is_equal_to([sha("pushed")])
+    assert_that(_dropped(box)).is_empty()
+
+
+@pytest.mark.parametrize("first", ["moved-at-collection", "post-refused"])
+def test_a_requested_review_overtaken_while_running_is_run_again(
+    box: Sandbox,
+    first: str,
+) -> None:
+    """Nothing is posted for the old head; the next attempt binds the new one."""
+    old = box.api.head_sha
+    box.api.move_after, box.api.moved_sha = 2, sha("pushed")
+
+    run = _requested(box, "full", first, "reviewed")
+
+    assert_that(run.failed).described_as(run.log).is_false()
+    assert_that(run.outputs["status"]).is_equal_to("reviewed")
+    assert_that(_heads(box)).is_equal_to([old, sha("pushed")])
+    assert_that(box.api.writes()).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("mode", "command"),
+    [("full", "`@lintro review`"), ("paths", "`@lintro review <path...>`")],
+)
+def test_a_head_that_keeps_moving_is_reported_on_the_pull_request(
+    box: Sandbox,
+    mode: str,
+    command: str,
+) -> None:
+    """The retries are bounded, then the request fails in the open."""
+    box.api.move_after, box.api.keeps_moving = 1, True
+
+    run = _requested(box, mode, "moved-at-collection")
+
+    assert_that(run.failed).described_as(run.log).is_true()
+    assert_that(run.outputs["reason"]).is_equal_to("request_overtaken")
+    assert_that(run.outputs["comment-status"]).is_equal_to("posted")
+    assert_that(_heads(box)).is_length(3)
+    assert_that(_dropped(box)).is_length(1)
+    assert_that(_dropped(box)[0]).contains(command)
+    # Not a failure notice, which the push run's board would retire.
+    assert_that(box.api.notices()).is_empty()
+
+
+@pytest.mark.parametrize("mode", ["", "delta"])
+def test_a_delta_round_overtaken_stays_with_the_newer_run(
+    box: Sandbox,
+    mode: str,
+) -> None:
+    """A push review and ``@lintro review delta`` are covered by the push run."""
+    box.api.move_after, box.api.moved_sha = 1, sha("pushed")
+
+    run = _requested(box, mode, "reviewed")
+
+    assert_that(run.failed).described_as(run.log).is_false()
+    assert_that(run.outputs["reason"]).is_equal_to("superseded")
+    assert_that(_heads(box)).is_empty()
+    assert_that(box.api.writes()).is_empty()
+
+
+@pytest.mark.parametrize("runtime", ["release", "source"])
+@pytest.mark.parametrize("outcome", ["timeout", "cancelled"])
+def test_a_moved_head_does_not_turn_a_stopped_review_green(
+    runtime: str,
+    outcome: str,
+) -> None:
+    """Superseded never overrides the red of a deadline or a cancellation."""
+    moved = {"status": "no-review", "reason": "pr-head-moved", "exit_code": 2}
+    state = {"runtime": runtime, "outcome": outcome, "phase": "run"}
+
+    verdict = notice.decide(state, moved, blocking=True)
+
+    assert_that(verdict.red).is_true()
+    assert_that(verdict.reason).is_equal_to(f"cli_{outcome}")
+
+
+@pytest.mark.skipif(not Path("/bin/ps").exists(), reason="needs /bin/ps")
+@pytest.mark.parametrize("leader_first", [False, True])
+@pytest.mark.parametrize(
+    "deadline",
+    [60.0, 0.2],
+    ids=["cancel", "cancel-during-deadline-stop"],
+)
+def test_a_cancel_stops_the_tree_inside_the_runner_window(
+    tmp_path: Path,
+    leader_first: bool,
+    deadline: float,
+) -> None:
+    """The 30 s deadline grace never applies to a cancelled step."""
+    started = tmp_path / "started"
+    process = subprocess.Popen(  # nosec B603 - fixed script, shell=False
+        ["/bin/bash", "-c", f"trap '' TERM INT; touch {started}; sleep 60"],
+        start_new_session=True,
+        env={"PATH": os.environ["PATH"]},
+    )
+    while not started.exists():
+        time.sleep(0.05)
+    cancel = threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM))
+    cancel.start()
+    began = time.monotonic()
+
+    outcome = review.supervise(
+        process,
+        tmp_path,
+        seconds=deadline,
+        leader_first=leader_first,
+    )
+
+    cancel.join()
+    assert_that(outcome).is_equal_to("cancelled")
+    assert_that(time.monotonic() - began).is_less_than(8.0)
+    assert_that(process.returncode).is_equal_to(-signal.SIGKILL)

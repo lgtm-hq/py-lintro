@@ -98,6 +98,8 @@ class FakeGitHub:
     #: Pull reads answered before the head moves to ``moved_sha``.
     move_after: int | None = None
     moved_sha: str = ""
+    #: After ``move_after``, every further read sees yet another head.
+    keeps_moving: bool = False
     #: Overrides for the pull request reply: status, or a null head SHA.
     pull_status: int = 200
     null_head: bool = False
@@ -196,7 +198,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self.state.move_after is not None
                 and self.state.pull_reads > self.state.move_after
             ):
-                self.state.head_sha = self.state.moved_sha
+                self.state.head_sha = (
+                    sha(f"move-{self.state.pull_reads}")
+                    if self.state.keeps_moving
+                    else self.state.moved_sha
+                )
             reads = self.state.pull_reads
             if self.state.fork_after is not None and reads > self.state.fork_after:
                 self.state.head_repo = None
@@ -213,12 +219,12 @@ class _Handler(BaseHTTPRequestHandler):
         head_repo = (
             {"full_name": self.state.head_repo} if self.state.head_repo else None
         )
-        sha = None if self.state.null_head else self.state.head_sha
+        head_sha = None if self.state.null_head else self.state.head_sha
         self._reply(
             self.state.pull_status,
             {
                 "number": 7,
-                "head": {"sha": sha, "repo": head_repo},
+                "head": {"sha": head_sha, "repo": head_repo},
                 "base": {"repo": {"full_name": self.state.base_repo}},
             },
         )

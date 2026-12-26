@@ -34,6 +34,10 @@ installs the agent CLI, and ``run`` starts that commit's
 ``scripts/ci/run-ai-review.sh``, which owns lane fallback, resumed state, the
 lint-report wait and the lane verdicts.
 
+A full or path review requested by comment follows the pull request head
+(ruling 9 on #2795): every attempt is still bound to one head, and a head that
+moves under it gets a new attempt bound to the new one.
+
 Every subcommand records its outcome in ``state.json`` in the work directory
 and exits 0; the final ``notice.py report`` step owns the verdict. A
 subcommand that crashes leaves the state file unchanged, which the report
@@ -58,8 +62,8 @@ import signal
 import subprocess  # nosec B404 - runs uv, npm, ps and lintro with shell=False
 import sys
 import time
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final
@@ -201,6 +205,13 @@ WORKSPACE_ENTRY_BUDGET: Final = 200_000
 _METADATA_LIMIT: Final = 4096
 _PACKED_REFS_LIMIT: Final = 8 * 1024 * 1024
 _KILL_GRACE_SECONDS: Final = 30
+#: Total time a cancelled review gets to stop. The runner kills the step about
+#: 10 s after the first signal, and cleanup has to fit inside that.
+_CANCEL_GRACE_SECONDS: Final = 5.0
+#: Part of it kept for the rest of the tree when the leader is told first.
+_CANCEL_TREE_SECONDS: Final = 1.0
+#: New heads a requested review follows before it is reported as overtaken.
+_MAX_RETARGETS: Final = 2
 _POLL_SECONDS: Final = 0.5
 #: Scale of the ``timeout-minutes`` input.
 SECONDS_PER_MINUTE: Final = 60
@@ -243,6 +254,10 @@ class State:
     timeout_minutes: int = 0
     cleanup_error: bool = False
     runtime: str = "release"
+    #: ``full`` or ``paths`` for a review requested by comment, else empty.
+    request: str = ""
+    #: The head the latest attempt is bound to.
+    head_sha: str = ""
     chain_credentials: list[str] = field(default_factory=list)
     pins: dict[str, str] = field(default_factory=dict)
     row: dict[str, Any] = field(default_factory=dict)
@@ -472,7 +487,7 @@ def _notice_target(inputs: Inputs) -> Any:
     )
 
 
-def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
+def _pull_check(env: Mapping[str, str], inputs: Inputs) -> Any:
     """Verify the pull request with the read token, through ``notice.py``.
 
     The report step and the finalizer use the same verifier, so all three
@@ -483,8 +498,8 @@ def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
         inputs: Validated inputs.
 
     Returns:
-        True when the head is still the expected SHA, False when it moved.
-        Whether the head lives in a fork is checked by :func:`check_fork`.
+        The check: ``match`` or ``moved``, with the live head. Whether that
+        head lives in a fork is checked by :func:`check_fork`.
 
     Raises:
         RefusalError: Without notification, when the pull request is not
@@ -509,7 +524,55 @@ def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
             notify=False,
         )
     _FORK["fork"] = bool(check.fork)
-    return bool(check.state == "match")
+    return check
+
+
+def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
+    """Return whether the pull request head is still the expected one.
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        True when the head is still the expected SHA, False when it moved.
+    """
+    return bool(_pull_check(env, inputs).state == "match")
+
+
+def follow_head(env: Mapping[str, str], inputs: Inputs) -> Inputs:
+    """Bind a requested review to the head as it is now (ruling 9 on #2795).
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        The inputs, bound to the live head.
+    """
+    check = _pull_check(env, inputs)
+    if check.state == "match":
+        return inputs
+    print(f"The head moved; the requested review follows it to {check.head_sha}.")
+    return replace(inputs, head_sha=check.head_sha)
+
+
+def requested_mode(env: Mapping[str, str], inputs: Inputs) -> str:
+    """Return the requested scope a head move must not drop.
+
+    A ``delta`` request is not one: the push run of the new head is a delta.
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        ``full``, ``paths`` or empty.
+    """
+    notice = _load(NOTICE, "lintro_action_notice")
+    mode = env.get("REVIEW_REQUEST_MODE", "")
+    requested = inputs.runtime == "source" and mode in notice.REQUEST_MODES
+    return mode if requested else ""
 
 
 def require_head(env: Mapping[str, str], inputs: Inputs) -> None:
@@ -1043,7 +1106,12 @@ def preflight(env: Mapping[str, str]) -> int:
     try:
         inputs = read_inputs(env)
         state.timeout_minutes = inputs.timeout_minutes
-        require_head(env, inputs)
+        state.request = requested_mode(env, inputs)
+        if state.request:
+            inputs = follow_head(env, inputs)
+        else:
+            require_head(env, inputs)
+        state.head_sha = inputs.head_sha
         # From here on the target is verified, so a refusal may notify.
         state.notify = inputs.comment
         _checks(env, inputs, state)
@@ -1648,20 +1716,44 @@ def _signal_tree(tree: Mapping[int, int], number: int) -> None:
             continue
 
 
+def _await(
+    done: Callable[[], bool],
+    grace: float,
+    cancelled: list[float],
+    budget: float,
+) -> None:
+    """Wait for *done*, for at most *grace*, or less once cancelled.
+
+    Args:
+        done: Whether there is nothing left to wait for.
+        grace: Seconds to wait when nobody cancels.
+        cancelled: When each cancellation signal arrived; may grow meanwhile.
+        budget: Seconds after the first signal at which the wait ends.
+    """
+    deadline = time.monotonic() + grace
+    while not done():
+        if cancelled:
+            deadline = min(deadline, cancelled[0] + budget)
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.05)
+
+
 def stop_tree(
     process: subprocess.Popen[bytes],
     directory: Path,
     grace: float | None = None,
     *,
     leader_first: bool = False,
+    cancelled: list[float] | None = None,
 ) -> None:
     """Stop the review and every descendant, whatever session it is in.
 
     The tree is read while the leader still lives, because an orphan's
-    parent link is lost once the leader exits. Everything gets TERM; the
-    leader is reaped on its own; whatever is still alive after the grace
-    period gets KILL, by process and by group, even when the leader has
-    already exited.
+    parent link is lost once the leader exits. Everything gets TERM; whatever
+    is still alive after the grace period gets KILL, by process and by group,
+    even when the leader has already exited. A cancellation, before or during
+    the wait, cuts the whole stop to ``_CANCEL_GRACE_SECONDS``.
 
     Args:
         process: The review process.
@@ -1670,23 +1762,28 @@ def stop_tree(
         leader_first: TERM only the leader first and let it shut its children
             down. The source wrapper forwards TERM to lintro but not to the
             agent CLI, so that lintro can still persist the partial round.
+        cancelled: When each cancellation signal arrived.
     """
     wait = _KILL_GRACE_SECONDS if grace is None else grace
+    signals = [] if cancelled is None else cancelled
     tree = process_tree(directory, {process.pid})
     tree.setdefault(process.pid, process.pid)
+
+    def leader_gone() -> bool:
+        return process.poll() is not None
+
+    def tree_gone() -> bool:
+        if not leader_gone():
+            return False
+        _reap()
+        return not any(_alive(pid) for pid in tree if pid != process.pid)
+
     if leader_first:
         process.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=wait)
+        budget = _CANCEL_GRACE_SECONDS - _CANCEL_TREE_SECONDS
+        _await(leader_gone, wait, signals, budget)
     _signal_tree(tree, signal.SIGTERM)
-    deadline = time.monotonic() + wait
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.wait(timeout=wait)
-    while time.monotonic() < deadline and any(
-        _alive(pid) for pid in tree if pid != process.pid
-    ):
-        _reap()
-        time.sleep(0.1)
+    _await(tree_gone, wait, signals, _CANCEL_GRACE_SECONDS)
     survivors = {pid: pgid for pid, pgid in tree.items() if _alive(pid)}
     if _SUBREAPER["on"]:
         survivors.update(process_tree(directory, {os.getpid()}))
@@ -1717,9 +1814,9 @@ def supervise(
     Returns:
         ``finished``, ``timeout`` or ``cancelled``.
     """
-    cancelled: list[int] = []
+    cancelled: list[float] = []
     previous = {
-        sig: signal.signal(sig, lambda number, _: cancelled.append(number))
+        sig: signal.signal(sig, lambda *_: cancelled.append(time.monotonic()))
         for sig in (signal.SIGTERM, signal.SIGINT)
     }
     deadline = time.monotonic() + seconds
@@ -1729,7 +1826,12 @@ def supervise(
                 process.wait(timeout=_POLL_SECONDS)
             except subprocess.TimeoutExpired:
                 if cancelled or time.monotonic() >= deadline:
-                    stop_tree(process, directory, leader_first=leader_first)
+                    stop_tree(
+                        process,
+                        directory,
+                        leader_first=leader_first,
+                        cancelled=cancelled,
+                    )
                     return "cancelled" if cancelled else "timeout"
                 continue
             if _SUBREAPER["on"]:
@@ -1788,6 +1890,7 @@ def _launch(
     inputs: Inputs,
     child: dict[str, str],
     workspace: Path,
+    seconds: float,
 ) -> None:
     source = state.runtime == "source"
     if source:
@@ -1830,7 +1933,7 @@ def _launch(
         outcome = supervise(
             process,
             directory,
-            inputs.timeout_minutes * SECONDS_PER_MINUTE,
+            seconds,
             leader_first=source,
         )
     state.returncode = process.returncode
@@ -1839,6 +1942,80 @@ def _launch(
         state.reason = "cli_timeout" if outcome == "timeout" else "cli_cancelled"
         state.message = f"lintro review stopped ({outcome})."
         print(f"::error title=lintro review stopped::{state.message}")
+
+
+def _overtaken_head(env: Mapping[str, str], inputs: Inputs, directory: Path) -> str:
+    """Return the new head when a head move cost the attempt its delivery.
+
+    Args:
+        env: Step environment.
+        inputs: The attempt's inputs.
+        directory: Work directory.
+
+    Returns:
+        The live head, or empty when the review was delivered, the head is
+        unchanged or the pull request cannot be read.
+    """
+    notice = _load(NOTICE, "lintro_action_notice")
+    record, _ = notice.read_result(directory / "result.json", _notice_target(inputs))
+    if notice.delivered(record):
+        return ""
+    try:
+        check = _pull_check(env, inputs)
+    except RefusalError:
+        return ""
+    return str(check.head_sha) if check.state == "moved" else ""
+
+
+def _review(
+    env: Mapping[str, str],
+    inputs: Inputs,
+    state: State,
+    directory: Path,
+) -> None:
+    """Run the review, again for each new head a requested review must follow.
+
+    All attempts share one deadline, and each gets its own credential home.
+
+    Args:
+        env: Step environment.
+        inputs: Inputs bound to the head of the first attempt.
+        state: Current state.
+        directory: Work directory.
+    """
+    deadline = time.monotonic() + inputs.timeout_minutes * SECONDS_PER_MINUTE
+    retargets = _MAX_RETARGETS if state.request else 0
+    for attempt in range(retargets + 1):
+        # The latest read decides as the first did: a head repository that
+        # is now missing or foreign is a fork, and the credential stays out.
+        check_fork()
+        state.head_sha = inputs.head_sha
+        write_state(directory, state)
+        (directory / "result.json").unlink(missing_ok=True)
+        home = _fresh(directory / f"review-home-{secrets.token_hex(8)}")
+        try:
+            child = (
+                source_env(env, inputs, state, directory, home)
+                if state.runtime == "source"
+                else review_env(env, inputs, state.row, directory, home)
+            )
+            _launch(
+                state,
+                directory,
+                inputs,
+                child,
+                _workspace(env),
+                deadline - time.monotonic(),
+            )
+        finally:
+            remove_home(home, state)
+        if attempt == retargets or state.outcome != "finished":
+            return
+        head = _overtaken_head(env, inputs, directory)
+        if not head or deadline - time.monotonic() < SECONDS_PER_MINUTE:
+            return
+        print(f"The head moved during the review; reviewing {head} instead.")
+        inputs = replace(inputs, head_sha=head)
 
 
 def run(env: Mapping[str, str]) -> int:
@@ -1856,28 +2033,18 @@ def run(env: Mapping[str, str]) -> int:
         return 0
     state.phase = "run"
     write_state(directory, state)
-    home: Path | None = None
     try:
         inputs = read_inputs(env)
-        if not verify(env, inputs):
+        if state.request:
+            inputs = follow_head(env, inputs)
+        elif not verify(env, inputs):
             print("The pull request head moved; the newer run owns the review.")
             state.outcome = "superseded"
             return 0
-        # The second read decides as the first did: a head repository that
-        # is now missing or foreign is a fork, and the credential stays out.
-        check_fork()
-        home = _fresh(directory / f"review-home-{secrets.token_hex(8)}")
-        child = (
-            source_env(env, inputs, state, directory, home)
-            if state.runtime == "source"
-            else review_env(env, inputs, state.row, directory, home)
-        )
-        _launch(state, directory, inputs, child, _workspace(env))
+        _review(env, inputs, state, directory)
     except RefusalError as refusal:
         state.refuse(refusal)
     finally:
-        if home is not None:
-            remove_home(home, state)
         write_state(directory, state)
     return 0
 

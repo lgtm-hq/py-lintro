@@ -406,11 +406,11 @@ jobs:
     # (#1916). Invariant enforced by tests/scripts/test_run_ai_review.py;
     # bump the values together.
     #
-    # 53 (38 before the lint-report wait; 120, and 75/50/30 before that) is
-    # that floor: with the 1800 s per-chunk CLI timeout, the 600 s wait and
-    # the locate allowance the coupling test allows nothing smaller. The
-    # budget is 55: the review action stops the wrapper after 46 (everything
-    # above but setup), which leaves it time to post its notice (#3883).
+    # The floor is 53 (38 before the lint-report wait): with the 1800 s
+    # per-chunk CLI timeout, the 600 s wait and the locate allowance the
+    # coupling test allows nothing smaller. The cap is 55: the review action
+    # stops the wrapper after 46 (everything above but setup), which leaves
+    # it time to post its notice (#3883).
     # Measured basis over the last 40 runs: median 10 to 14 min, p75 21 min,
     # so 38 leaves real headroom on the p75 review. The tail that used to
     # need 120 was reruns starting from scratch: a review that exhausts the
@@ -660,7 +660,8 @@ jobs:
 
       - name: Resolve the reviewed head
         # The head as it is now, on pushes and on-request reviews alike; the
-        # action refuses to review or post for any other.
+        # action never posts for any other. A full or path request follows a
+        # head that moves afterwards, bound to the new one (#2795 ruling 9).
         id: head
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
