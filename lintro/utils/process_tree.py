@@ -242,17 +242,19 @@ class _ProcessTree:
             )
             _RUNNING.add(self)
             if on_windows:
-                owned, failure = False, None
+                refusal = f"No Job Object could own {self.command}"
+                resumed = False
                 try:
                     self.job = WindowsJob.owning(self.process)
-                    owned = self.job is not None and self.job.resume(self.process)
+                    resumed = self.job is not None and self.job.resume(self.process)
                 except (OSError, AttributeError) as exc:
-                    failure = exc
-                if not owned:
-                    self.end(kill=True)
-                    raise OSError(
-                        f"No Job Object could own {self.command}",
-                    ) from failure
+                    raise OSError(refusal) from exc
+                finally:
+                    # Whatever was raised, no suspended child stays behind.
+                    if not resumed:
+                        self.end(kill=True)
+                if not resumed:
+                    raise OSError(refusal)
 
     def _has_exited(self) -> bool:
         """Report whether the child exited, without reaping it on POSIX.

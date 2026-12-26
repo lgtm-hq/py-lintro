@@ -365,30 +365,43 @@ def test_child_no_job_can_own_is_ended_without_running(
     assert_that(commands).is_length(0 if failing == "NtResumeProcess" else 1)
 
 
-@pytest.mark.parametrize("missing", ["ntdll", "NtResumeProcess"])
+@pytest.mark.parametrize(
+    ("failure", "expected", "message"),
+    [
+        (OSError("no ntdll"), OSError, "No Job Object could own pytest"),
+        (None, OSError, "No Job Object could own pytest"),
+        (RuntimeError("audit hook"), RuntimeError, "audit hook"),
+    ],
+    ids=["no-library", "no-function", "unexpected-error"],
+)
 def test_child_that_cannot_be_resumed_is_cleaned_up(
     monkeypatch: pytest.MonkeyPatch,
     commands: list[list[str]],
-    missing: str,
+    failure: Exception | None,
+    expected: type[Exception],
+    message: str,
 ) -> None:
     """A lookup that raises ends the suspended child and closes its job.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
         commands: Commands run instead of the job.
-        missing: What Windows does not have.
+        failure: What loading ``ntdll`` raises, or None if only the function
+            is missing.
+        expected: Type of the exception the start fails with.
+        message: Its message.
     """
 
-    def load(name: str) -> object:
-        if missing == "ntdll":
-            raise OSError(f"{name} not found")
+    def load(_name: str) -> object:
+        if failure is not None:
+            raise failure
         return object()
 
     kernel32 = _Kernel32()
     monkeypatch.setattr(windows_job, "_load_kernel32", lambda: kernel32)
     monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
 
-    with pytest.raises(OSError, match="No Job Object could own pytest"):
+    with pytest.raises(expected, match=message):
         process_tree._ProcessTree(["pytest"], {})
 
     assert_that(_Child.latest.killed).is_true()
