@@ -62,6 +62,14 @@ _NOTE_CHARS: Final = 9_000
 _WARNING_CHARS: Final = 4_000
 _BASELINE_CHARS: Final = 2_000
 _FINDING_CHARS: Final = 16_000
+#: Counts stop here. Two readable integers can add up to one Python will not print.
+_MAX_COUNT: Final = 10**9
+#: Notes, diagnostics and warnings in the step log: a tool name, a line, all lines.
+_LOG_NAME_CHARS: Final = 64
+_LOG_LINE_CHARS: Final = 10_000
+_LOG_CHARS: Final = 500_000
+#: How lintro words an incomplete reason that already counts parse failures.
+_UNPARSED: Final = re.compile(r"\d+ part\(s\) of \S+ output could not be parsed")
 #: Controls, such as ESC and BEL, and marks that reorder the text around them.
 _UNPRINTABLE: Final = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]",
@@ -445,9 +453,21 @@ def _count(value: object) -> int:
         value: Any report value.
 
     Returns:
-        The count; a bool is not one.
+        The count, at most ``_MAX_COUNT``; a bool is not one.
     """
-    return value if type(value) is int and value > 0 else 0
+    return min(value, _MAX_COUNT) if type(value) is int and value > 0 else 0
+
+
+def _amount(count: int) -> str:
+    """Word a count, marking one that stopped at the limit.
+
+    Args:
+        count: A result of :func:`_count`, or a sum of them.
+
+    Returns:
+        The number, or the limit followed by ``+``.
+    """
+    return f"{_MAX_COUNT}+" if count >= _MAX_COUNT else str(count)
 
 
 def _objects(value: object) -> list[dict[str, Any]]:
@@ -526,18 +546,19 @@ def tool_reasons(result: Mapping[str, Any]) -> list[str]:
     ]
     said = " ".join(reasons)
     # A flag is added only when no reason already says the same.
-    if result.get("timed_out") and "timed out" not in said:
+    if result.get("timed_out") is True and "timed out" not in said:
         reasons.append("timed out")
-    if result.get("execution_failed") and "fail" not in said:
+    if result.get("execution_failed") is True and "fail" not in said:
         reasons.append("tool failed")
     unparsed = _count(result.get("parse_failures_count"))
-    if unparsed and "could not be parsed" not in said:
-        reasons.append(f"{unparsed} part(s) of the output could not be parsed")
-    unmeasured = result.get("residual_unknown")
+    if unparsed and not any(map(_UNPARSED.match, reasons)):
+        amount = _amount(unparsed)
+        reasons.append(f"{amount} part(s) of the output could not be parsed")
+    unmeasured = result.get("residual_unknown") is True
     explained = result.get("residual_unknown_reason")
     if unmeasured and not explained and "remaining issues unknown" not in said:
         reasons.append("remaining issues unknown")
-    if result.get("incomplete") and not reasons:
+    if result.get("incomplete") is True and not reasons:
         reasons.append("incomplete")
     return list(dict.fromkeys(reasons))
 
@@ -554,7 +575,7 @@ def tool_note(result: Mapping[str, Any]) -> str:
     return "; ".join(tool_reasons(result))
 
 
-def issues_cell(result: Mapping[str, Any]) -> object:
+def issues_cell(result: Mapping[str, Any]) -> str:
     """Return what to show as a tool's issue count, which zero must not fake.
 
     Args:
@@ -562,18 +583,20 @@ def issues_cell(result: Mapping[str, Any]) -> object:
 
     Returns:
         ``-`` for a tool that did not run, ``unknown`` or ``ERROR`` when the
-        count cannot be trusted, else the count.
+        count cannot be trusted or is not one, else the count.
     """
     status, count = result.get("status"), result.get("issues_count", 0)
     if status in ("skipped", "unavailable"):
         return "-"
-    if result.get("execution_failed"):
+    if result.get("execution_failed") is True:
         return "ERROR"
-    if result.get("residual_unknown"):
+    if result.get("residual_unknown") is True:
         return "unknown"
-    if result.get("incomplete") or (status == "failed" and count == 0):
+    if result.get("incomplete") is True or (status == "failed" and count == 0):
         return "ERROR"
-    return count
+    if type(count) is not int or count < 0:
+        return "unknown"
+    return _amount(min(count, _MAX_COUNT))
 
 
 def _location(diagnostic: Mapping[str, Any], root: str) -> str:
@@ -594,13 +617,14 @@ def note_lines(results: list[dict[str, Any]], root: str) -> list[str]:
     Returns:
         A bounded list item per distinct note and diagnostic, by tool.
     """
-    tools: dict[str, dict[str, None]] = {}
+    # Keyed by the whole text, so entries that only look alike once cut both count.
+    tools: dict[str, dict[tuple[str, ...], str]] = {}
     for result in results:
         items = tools.setdefault(_quote(result.get("tool"), 40), {})
         for note in _metadata(result, "notes"):
             text = _text(note.get("summary")) or _text(note.get("message"))
             if text:
-                items[_quote(text, 200)] = None
+                items[(text,)] = _quote(text, 200)
         for entry in _objects(result.get("diagnostics")):
             message = _text(entry.get("message"))
             if not message:
@@ -611,10 +635,12 @@ def note_lines(results: list[dict[str, Any]], root: str) -> list[str]:
                 (_text(entry.get("rule_id")), 80),
                 (message, 200),
             ]
-            items[" ".join(_quote(part, size) for part, size in parts if part)] = None
+            key = tuple(part for part, _ in parts)
+            items[key] = " ".join(_quote(part, size) for part, size in parts if part)
     entries: list[tuple[str, int]] = []
     for tool, items in tools.items():
-        entries += [(f"- {tool}: {item}", 1) for item in list(items)[:_MAX_PER_TOOL]]
+        shown = list(items.values())[:_MAX_PER_TOOL]
+        entries += [(f"- {tool}: {item}", 1) for item in shown]
         left = len(items) - _MAX_PER_TOOL
         if left > 0:
             entries.append((f"- {tool}: … and {left} more", left))
@@ -636,7 +662,7 @@ def warning_lines(report: Mapping[str, Any]) -> list[str]:
         message = _text(entry.get("message"))
         if not message:
             continue
-        line = f"- Config {_quote(entry.get('code') or '-', 40)}"
+        line = f"- Config {_quote(_text(entry.get('code')) or '-', 40)}"
         if location := _text(entry.get("location")):
             line += f" at {_quote(location, 80)}"
         line += f": {_quote(message, 200)}"
@@ -665,7 +691,7 @@ def baseline_lines(report: Mapping[str, Any]) -> list[str]:
         tool = _quote(result.get("tool"), 40)
         if count := _count(result.get("baselined_count")):
             hidden += count
-            lines.append(f"- {tool}: {_quote(count, 10)} baselined finding(s)")
+            lines.append(f"- {tool}: {_quote(_amount(count), 12)} baselined finding(s)")
         statuses = [entry.get("status") for entry in _metadata(result, "suppressions")]
         overdue = [
             f"{_quote(statuses.count(status), 10)} {status}"
@@ -676,24 +702,31 @@ def baseline_lines(report: Mapping[str, Any]) -> list[str]:
             lines.append(f"- {tool}: {', '.join(overdue)} suppression(s)")
     summary = report.get("summary")
     stated = summary.get("total_baselined") if isinstance(summary, dict) else None
-    if total := _count(stated) or hidden:
-        lines.insert(0, f"- {_quote(total, 10)} baselined finding(s) in total")
+    if total := _count(stated) or _count(hidden):
+        lines.insert(0, f"- {_quote(_amount(total), 12)} baselined finding(s) in total")
     return _capped([(line, 1) for line in lines], _BASELINE_CHARS)
 
 
 def messages(report: Mapping[str, Any], root: str) -> list[str]:
-    """Word every note, diagnostic and warning in full, for the step log.
+    """Word the run's warnings and each tool's notes, for the step log.
 
     Args:
         report: Lintro's report.
         root: Directory lintro ran in.
 
     Returns:
-        Untrusted lines, to be printed only while commands are stopped.
+        Bounded untrusted lines, to be printed only while commands are stopped.
+        The last says how many were left out, if any.
     """
     lines = []
+    for entry in _objects(report.get("diagnostics")):
+        keys = ("code", "location", "message", "suggestion")
+        if text := ": ".join(filter(None, (_text(entry.get(key)) for key in keys))):
+            lines.append(f"config: {text}")
+    lines += [f"timeout budget: {message}" for message in _budget_messages(report)]
     for result in report.get("results", []):
-        tool = result.get("tool")
+        # Repeated on every line below, so a long name would multiply the log.
+        tool = _clean(result.get("tool"))[:_LOG_NAME_CHARS]
         lines += [
             f"{tool}: note: {text}"
             for note in _metadata(result, "notes")
@@ -708,12 +741,11 @@ def messages(report: Mapping[str, Any], root: str) -> list[str]:
                     message,
                 )
                 lines.append(f"{tool}: {': '.join(filter(None, parts))}")
-    for entry in _objects(report.get("diagnostics")):
-        keys = ("code", "location", "message", "suggestion")
-        if text := ": ".join(filter(None, (_text(entry.get(key)) for key in keys))):
-            lines.append(f"config: {text}")
-    lines += [f"timeout budget: {message}" for message in _budget_messages(report)]
-    return list(dict.fromkeys(lines))
+    cut = [
+        f"{line[:_LOG_LINE_CHARS]}…" if len(line) > _LOG_LINE_CHARS else line
+        for line in dict.fromkeys(lines)
+    ]
+    return _capped([(line, 1) for line in cut], _LOG_CHARS)
 
 
 def findings(outcome: Outcome) -> list[tuple[str, str, str]]:
@@ -762,7 +794,7 @@ def render(outcome: Outcome, mode: str, runtime_name: str, sha: str) -> str:
         lines += ["| Tool | Status | Issues |", "| --- | --- | --- |"]
         lines += [
             f"| {_quote(r.get('tool'), 40)} | {_quote(r.get('status'), 20)}"
-            f" | {_quote(issues_cell(r), 10)} |"
+            f" | {_quote(issues_cell(r), 12)} |"
             for r in ran
         ]
         lines.append("")

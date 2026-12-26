@@ -96,8 +96,9 @@ The summary and the comment also show, apart from the findings:
 | `Baseline and suppressions` | How many findings a baseline hid, and how many suppressions are expired or stale.                                                                               |
 
 None of these change the verdict or the exit code. Long lists are cut and say how many
-entries were left out; the report at `report-path` has all of them. The step log has the
-full text of every note, diagnostic and warning.
+entries were left out; the report at `report-path` has all of them. The step log words
+notes, diagnostics and warnings at much greater length, within limits of its own. Counts
+above 1,000,000,000 show as `1000000000+`.
 
 ## Runtime
 
