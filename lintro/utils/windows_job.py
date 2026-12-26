@@ -5,8 +5,8 @@ equivalent: every process a member starts joins the job, ``TerminateJobObject``
 ends them all, and ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` ends them if lintro
 itself dies, because the kernel closes lintro's handles.
 
-The child joins the job right after it was created, so a process it managed to
-start before that is not a member.
+The child is created suspended and resumed once it is in the job, so it cannot
+start a process outside of it.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 
 from loguru import logger
 
+CREATE_SUSPENDED: int = 0x4
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: int = 0x2000
 _EXTENDED_LIMIT_INFORMATION: int = 9
 _KILLED_EXIT_CODE: int = 1
@@ -100,6 +101,25 @@ def _load_kernel32() -> Any:
     return kernel32
 
 
+def _resume_process(handle: int) -> bool:
+    """Resume a process that was created suspended.
+
+    ``Popen`` closes the handle ``ResumeThread`` would need, but keeps the
+    process handle, which is all ``NtResumeProcess`` takes.
+
+    Args:
+        handle: The process handle.
+
+    Returns:
+        True when Windows resumed it.
+    """
+    # Looked up by name: type checkers know it on Windows only.
+    resume = getattr(ctypes, "WinDLL")("ntdll").NtResumeProcess  # noqa: B009
+    resume.argtypes = [ctypes.c_void_p]
+    resume.restype = ctypes.c_int32
+    return bool(resume(handle) >= 0)
+
+
 class WindowsJob:
     """A Job Object that holds one child and everything it starts."""
 
@@ -118,11 +138,10 @@ class WindowsJob:
         """Put *process* in a new job that dies with lintro.
 
         Args:
-            process: A child that was just started.
+            process: A child that was created suspended.
 
         Returns:
-            The job, or None when Windows refused any of the steps, in which
-            case the caller has to end the tree another way.
+            The job, or None when Windows refused any of the steps.
         """
         try:
             kernel32 = _load_kernel32()
@@ -143,6 +162,17 @@ class WindowsJob:
         logger.debug(f"Could not put pid {process.pid} in a Job Object")
         job.close()
         return None
+
+    def resume(self, process: subprocess.Popen[bytes]) -> bool:
+        """Let the child run, now that the job owns it.
+
+        Args:
+            process: The child, created suspended.
+
+        Returns:
+            True when Windows resumed it.
+        """
+        return _resume_process(int(getattr(process, "_handle", 0)))
 
     def _set_limits(self, flags: int) -> bool:
         """Replace the job's limit flags.
@@ -176,12 +206,14 @@ class WindowsJob:
 
     def release(self) -> None:
         """Close the job but let the processes still in it run on."""
-        if self._handle is not None:
-            self._set_limits(0)
+        if self._handle is not None and not self._set_limits(0):
+            # Closing would end them now; an open handle ends them with lintro.
+            logger.warning("Background processes will end together with lintro")
+            return
         self.close()
 
     def close(self) -> None:
         """Close the job, which ends whatever is still in it."""
         handle, self._handle = self._handle, None
-        if handle is not None:
-            self._kernel32.CloseHandle(handle)
+        if handle is not None and not self._kernel32.CloseHandle(handle):
+            logger.warning("Could not close a Job Object, processes may be left over")

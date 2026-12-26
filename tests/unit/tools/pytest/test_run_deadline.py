@@ -145,11 +145,12 @@ _FAKE_PYTEST = textwrap.dedent(
 
     here, mode = Path(sys.argv[1]), sys.argv[2]
     if "--collect-only" in sys.argv:
-        if mode == "leaves-sleeper":
+        if mode in ("quiet-sleeper", "sleeper-on-pipes"):
+            output = subprocess.DEVNULL if mode == "quiet-sleeper" else None
             sleeper = subprocess.Popen(
                 [sys.executable, "-c", "import time; time.sleep(60)"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=output,
+                stderr=output,
             )
             (here / "sleeper").write_text(str(sleeper.pid))
         print("collected 3 items", flush=True)
@@ -215,19 +216,22 @@ def fake_run(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("mode", ["quiet-sleeper", "sleeper-on-pipes"])
 def test_nothing_started_by_collection_survives_a_timeout(
     fake_run: PytestPlugin,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    mode: str,
 ) -> None:
-    """A sleeper left by a successful collection does not outlive the run.
+    """A sleeper left by collection neither outlives the run nor stalls it.
 
     Args:
         fake_run: Plugin with a scripted pytest.
         tmp_path: Directory the script reports through.
         capsys: Captures the banner with the collected count.
+        mode: Whether the sleeper holds the pipes pytest wrote to.
     """
-    (tmp_path / "mode").write_text("leaves-sleeper")
+    (tmp_path / "mode").write_text(mode)
 
     result = fake_run.check(["tests"], {"timeout": 4})
 

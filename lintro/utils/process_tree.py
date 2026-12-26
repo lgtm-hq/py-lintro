@@ -27,6 +27,7 @@ process group (Ctrl-C, a CI runner's ``SIGTERM``), so they are passed on here.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
 import os
 import signal
@@ -44,7 +45,7 @@ from typing import IO, Any
 from loguru import logger
 
 from lintro.utils.wait_cancel import waits_cancelled
-from lintro.utils.windows_job import WindowsJob
+from lintro.utils.windows_job import CREATE_SUSPENDED, WindowsJob
 
 #: How often a running child checks whether its parallel run was interrupted.
 POLL_SECONDS: float = 0.1
@@ -158,42 +159,39 @@ def _has_exited(process: subprocess.Popen[bytes]) -> bool:
         return True
     if sys.platform == "win32":
         return process.poll() is not None
-    if hasattr(os, "waitid"):
-        flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
-        try:
-            return os.waitid(os.P_PID, process.pid, flags) is not None
-        except ChildProcessError:
-            return True
-    return _has_exited_kqueue(process.pid)
+    try:
+        return _is_zombie(process.pid)
+    except ChildProcessError:
+        # Reaped elsewhere (``SIGCHLD`` is ignored, or something waits for any
+        # child), so the pid may be reused. ``poll`` records a status, which
+        # is what keeps the pid from being signalled from now on.
+        process.poll()
+        return True
 
 
-def _has_exited_kqueue(pid: int) -> bool:
-    """Report whether a child exited on macOS before Python 3.13.
-
-    ``os.waitid`` is missing there. The kernel reports ``NOTE_EXIT``, or that
-    there is no such process, for a child that is already a zombie.
+def _is_zombie(pid: int) -> bool:
+    """Report whether a child exited, leaving it unreaped.
 
     Args:
-        pid: Pid of an unreaped child.
+        pid: Pid of a child.
 
     Returns:
-        True once it has exited.
-    """
-    import select
+        False while it runs.
 
-    # Looked up by name: type checkers know these on macOS and BSD only.
-    kq: Any = select
-    with contextlib.closing(kq.kqueue()) as queue:
-        event = kq.kevent(
-            pid,
-            filter=kq.KQ_FILTER_PROC,
-            flags=kq.KQ_EV_ADD | kq.KQ_EV_ONESHOT,
-            fflags=kq.KQ_NOTE_EXIT,
-        )
-        try:
-            return bool(queue.control([event], 1, 0))
-        except ProcessLookupError:
-            return True
+    Raises:
+        OSError: A ``ChildProcessError`` when the child was reaped already.
+    """
+    if hasattr(os, "waitid"):
+        flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        return os.waitid(os.P_PID, pid, flags) is not None
+    # Python before 3.13 leaves ``waitid`` out on macOS. The numbers are
+    # ``P_PID`` and ``WEXITED | WNOHANG | WNOWAIT`` there; the status struct
+    # starts with the signal number, which stays 0 without a status.
+    status = (ctypes.c_int * 64)()
+    if ctypes.CDLL(None, use_errno=True).waitid(1, pid, status, 0x4 | 0x1 | 0x20):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return status[0] != 0
 
 
 class _PipeReader(threading.Thread):
@@ -244,7 +242,12 @@ class _ProcessTree:
         Args:
             cmd: Command to spawn.
             popen_kwargs: Further :class:`subprocess.Popen` arguments.
+
+        Raises:
+            OSError: The child could not be started, or Windows would not let
+                a Job Object own it.
         """
+        on_windows = sys.platform == "win32"
         self.command = cmd[0]
         self.job: WindowsJob | None = None
         self.readers: list[_PipeReader] = []
@@ -255,13 +258,18 @@ class _ProcessTree:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     bufsize=0,
-                    start_new_session=sys.platform != "win32",
+                    start_new_session=not on_windows,
+                    # It must not start anything before the job owns it.
+                    creationflags=CREATE_SUSPENDED if on_windows else 0,
                     **popen_kwargs,
                 )
             )
             _RUNNING.add(self)
-            if sys.platform == "win32":
+            if on_windows:
                 self.job = WindowsJob.owning(self.process)
+                if self.job is None or not self.job.resume(self.process):
+                    self.end(kill=True)
+                    raise OSError(f"No Job Object could own {self.command}")
 
     def read_output(self) -> None:
         """Start collecting stdout and stderr."""
@@ -271,11 +279,13 @@ class _ProcessTree:
                 reader.start()
                 self.readers.append(reader)
 
-    def wait(self, deadline: float) -> bool:
-        """Wait for the end of the output and of the child.
+    def wait(self, deadline: float, *, for_output: bool = True) -> bool:
+        """Wait for the child to exit.
 
         Args:
             deadline: :func:`time.monotonic` time to stop waiting.
+            for_output: Also wait until no process holds the pipes, which a
+                descendant can do long after the child exited.
 
         Returns:
             False when the deadline passed first.
@@ -285,14 +295,15 @@ class _ProcessTree:
                 interrupted.
         """
         while True:
-            reading = next((r for r in self.readers if r.is_alive()), None)
-            if reading is None and _has_exited(self.process):
-                return True
-            if waits_cancelled():
-                raise RuntimeError(f"Interrupted while running {self.command}")
+            # First, so a run that finished too late still counts as timed out.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
+            reading = next((r for r in self.readers if r.is_alive()), None)
+            if (reading is None or not for_output) and _has_exited(self.process):
+                return True
+            if waits_cancelled():
+                raise RuntimeError(f"Interrupted while running {self.command}")
             if reading is None:
                 time.sleep(min(EXIT_POLL_SECONDS, remaining))
             else:
@@ -319,7 +330,8 @@ class _ProcessTree:
 
         The child leads its group, so its pid is the group id, and the group
         outlives a leader that exited while descendants remain. Once the child
-        is reaped the number may belong to someone else.
+        is reaped, by anyone, the number may belong to someone else, so what
+        is left of the group is then spared.
 
         Args:
             signum: Signal to send.
@@ -327,6 +339,7 @@ class _ProcessTree:
         if sys.platform == "win32":
             return
         with _LOCK:
+            _has_exited(self.process)  # Notices a child reaped elsewhere.
             if self.process.returncode is None:
                 # macOS answers EPERM for a group of zombies.
                 with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -526,6 +539,10 @@ def killing_trees_on_termination() -> Iterator[None]:
 
     Yields:
         None: Context during which the handlers are installed.
+
+    Raises:
+        KeyboardInterrupt: Ctrl-C while the handlers were being removed,
+            raised once they are.
     """
     if (
         sys.platform == "win32"
@@ -542,18 +559,24 @@ def killing_trees_on_termination() -> Iterator[None]:
             signal.signal(signum, signal.SIG_DFL)
             signal.raise_signal(signum)
 
-    replaced = [
-        signum
-        for signum in (signal.SIGTERM, signal.SIGHUP)
-        if signal.getsignal(signum) is signal.SIG_DFL
-    ]
-    for signum in replaced:
-        signal.signal(signum, handle)
+    replaced: list[signal.Signals] = []
     try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:
+                # Noted first: a Ctrl-C in between must not leak the handler.
+                replaced.append(signum)
+                signal.signal(signum, handle)
         yield
     finally:
-        for signum in replaced:
-            signal.signal(signum, signal.SIG_DFL)
+        interrupted = False
+        while replaced:
+            try:
+                signal.signal(replaced[-1], signal.SIG_DFL)
+                replaced.pop()
+            except KeyboardInterrupt:
+                interrupted = True
+        if interrupted:
+            raise KeyboardInterrupt
 
 
 def run_in_process_tree(
@@ -597,9 +620,11 @@ def run_in_process_tree(
         raise RuntimeError(f"Interrupted before running {cmd[0]}")
 
     with killing_trees_on_termination(), _SignalGate() as gate:
-        if time.monotonic() >= deadline:
-            raise subprocess.TimeoutExpired(cmd, timeout)
-        tree = _ProcessTree(cmd, popen_kwargs)
+        with _LOCK:
+            # Checked while holding the lock, which can take a while to get.
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            tree = _ProcessTree(cmd, popen_kwargs)
         finished = False
         try:
             # Two levels: a signal that raises before ``hold`` takes effect
@@ -607,7 +632,10 @@ def run_in_process_tree(
             try:
                 tree.read_output()
                 gate.open()
-                finished = tree.wait(deadline)
+                finished = tree.wait(
+                    deadline,
+                    for_output=not request.end_leftovers,
+                )
             finally:
                 gate.hold()
         except KeyboardInterrupt:

@@ -12,6 +12,7 @@ from assertpy import assert_that
 
 from lintro.utils import process_tree, windows_job
 from lintro.utils.windows_job import (
+    CREATE_SUSPENDED,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     ExtendedLimits,
     WindowsJob,
@@ -35,6 +36,7 @@ class _Kernel32:
         self.flags = 0
         self.open = False
         self.killed: list[int] = []
+        self.steps: list[str] = []
 
     def CreateJobObjectW(  # noqa: N802 - Win32 name
         self,
@@ -95,7 +97,20 @@ class _Kernel32:
         if self.failing == "AssignProcessToJobObject":
             return 0
         self.members.append(process)
+        self.steps.append("assigned")
         return 1
+
+    def resume(self, process: int) -> bool:
+        """Resume a process, standing in for ``NtResumeProcess``.
+
+        Args:
+            process: The process handle.
+
+        Returns:
+            True on success.
+        """
+        self.steps.append(f"resumed {process}")
+        return self.failing != "NtResumeProcess"
 
     def TerminateJobObject(  # noqa: N802 - Win32 name
         self,
@@ -126,8 +141,10 @@ class _Kernel32:
             _job: Unused.
 
         Returns:
-            Nonzero.
+            Nonzero on success.
         """
+        if self.failing == "CloseHandle":
+            return 0
         self.open = False
         if self.flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE:
             self._end_members()
@@ -148,9 +165,19 @@ class _Child:
     stderr = None
     _handle = _CHILD_HANDLE
 
-    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
-        """Start alive."""
+    #: The last child started, for a start that ends in an exception.
+    latest: _Child
+
+    def __init__(self, *_args: Any, **kwargs: Any) -> None:
+        """Start alive.
+
+        Args:
+            *_args: Unused.
+            **kwargs: Arguments for ``Popen``.
+        """
         self.killed = False
+        self.flags = kwargs.get("creationflags", 0)
+        _Child.latest = self
 
     def kill(self) -> None:
         """Record the direct kill."""
@@ -203,6 +230,7 @@ def _start(
         The tree and its child.
     """
     monkeypatch.setattr(windows_job, "_load_kernel32", lambda: kernel32)
+    monkeypatch.setattr(windows_job, "_resume_process", kernel32.resume)
     tree = process_tree._ProcessTree(["pytest"], {})
     child: Any = tree.process
     return tree, child
@@ -213,6 +241,26 @@ def test_limits_match_the_windows_layout() -> None:
     expected = 144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112
 
     assert_that(ctypes.sizeof(ExtendedLimits)).is_equal_to(expected)
+
+
+def test_child_is_in_the_job_before_it_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[list[str]],
+) -> None:
+    """The child starts suspended and is resumed only as a job member.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        commands: Commands run instead of the job.
+    """
+    kernel32 = _Kernel32()
+
+    _, child = _start(monkeypatch, kernel32)
+
+    assert_that(child.flags & CREATE_SUSPENDED).is_equal_to(CREATE_SUSPENDED)
+    assert_that(kernel32.steps).is_equal_to(["assigned", f"resumed {_CHILD_HANDLE}"])
+    assert_that(child.killed).is_false()
+    assert_that(commands).is_empty()
 
 
 def test_killing_ends_the_job_and_needs_no_taskkill(
@@ -260,28 +308,74 @@ def test_finished_run_leaves_the_job_members_running(
     assert_that(commands).is_empty()
 
 
+@pytest.mark.parametrize("failing", ["SetInformationJobObject", "CloseHandle"])
+def test_background_processes_survive_a_job_that_cannot_be_released(
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[list[str]],
+    failing: str,
+) -> None:
+    """A job that would still kill its members is left open instead.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        commands: Commands run instead of the job.
+        failing: The call that fails during the release.
+    """
+    kernel32 = _Kernel32()
+    tree, child = _start(monkeypatch, kernel32)
+    child.returncode = 0
+    kernel32.failing = failing
+
+    tree.end(kill=False)
+
+    assert_that(kernel32.open).is_true()
+    assert_that(kernel32.members).is_equal_to([_CHILD_HANDLE])
+    assert_that(commands).is_empty()
+
+
 @pytest.mark.parametrize(
     "failing",
     [
         "CreateJobObjectW",
         "SetInformationJobObject",
         "AssignProcessToJobObject",
-        "TerminateJobObject",
+        "NtResumeProcess",
     ],
 )
-def test_failed_job_falls_back_to_taskkill_and_the_child(
+def test_child_no_job_can_own_is_ended_without_running(
     monkeypatch: pytest.MonkeyPatch,
     commands: list[list[str]],
     failing: str,
 ) -> None:
-    """Without a job, ``taskkill`` runs, and its failure is not the end.
+    """The start fails, and the suspended child does not stay behind.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
         commands: Commands run instead of the job.
-        failing: The Job Object call that fails.
+        failing: The call that fails.
     """
     kernel32 = _Kernel32(failing)
+
+    with pytest.raises(OSError, match="No Job Object could own pytest"):
+        _start(monkeypatch, kernel32)
+
+    assert_that(_Child.latest.killed).is_true()
+    assert_that(kernel32.open).is_false()
+    # ``taskkill`` stands in unless there is a job to terminate.
+    assert_that(commands).is_length(0 if failing == "NtResumeProcess" else 1)
+
+
+def test_failed_job_falls_back_to_taskkill_and_the_child(
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[list[str]],
+) -> None:
+    """If the job cannot be ended, ``taskkill`` and a direct kill follow.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        commands: Commands run instead of the job.
+    """
+    kernel32 = _Kernel32("TerminateJobObject")
     tree, child = _start(monkeypatch, kernel32)
 
     tree.end(kill=True)

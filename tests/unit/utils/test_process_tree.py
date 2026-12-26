@@ -603,3 +603,142 @@ def test_nested_requests_keep_the_stricter_terms() -> None:
     assert_that(later).is_equal_to(ProcessTreeRequest(5.0, True))
     assert_that(earlier).is_equal_to(ProcessTreeRequest(2.0, True))
     assert_that(unset).is_equal_to(ProcessTreeRequest(5.0, True))
+
+
+@pytest.fixture
+def signalled_groups(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the process groups that are signalled, without doing it.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The group ids, filled in as they are signalled.
+    """
+    groups: list[int] = []
+    monkeypatch.setattr(os, "killpg", lambda pgid, _signum: groups.append(pgid))
+    return groups
+
+
+@posix_only
+def test_group_of_an_automatically_reaped_child_is_not_signalled(
+    tree: _Tree,
+    signalled_groups: list[int],
+) -> None:
+    """With ``SIGCHLD`` ignored the kernel frees the pid as the child exits.
+
+    Args:
+        tree: Process tree under test.
+        signalled_groups: Groups that were signalled.
+    """
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        result = run_in_process_tree(
+            tree.command("exits"),
+            timeout=30,
+            request=ProcessTreeRequest(end_leftovers=True),
+        )
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+
+    assert_that(result.stdout).contains("spawned")
+    assert_that(signalled_groups).is_empty()
+
+
+@posix_only
+def test_group_of_a_child_reaped_by_someone_else_is_not_signalled(
+    signalled_groups: list[int],
+) -> None:
+    """A kill notices that the child was reaped since the last look.
+
+    Args:
+        signalled_groups: Groups that were signalled.
+    """
+    tree = process_tree._ProcessTree([sys.executable, "-c", "pass"], {})
+    tree.read_output()
+    os.waitpid(tree.process.pid, 0)
+
+    tree.end(kill=True)
+
+    assert_that(signalled_groups).is_empty()
+    assert_that(process_tree._RUNNING).does_not_contain(tree)
+
+
+@posix_only
+def test_deadline_that_passes_while_waiting_for_the_lock_spawns_nothing(
+    spawned: list[int],
+) -> None:
+    """The deadline is checked again once another thread lets go of the lock.
+
+    Args:
+        spawned: Pids of started children.
+    """
+    held = threading.Event()
+
+    def hold() -> None:
+        with process_tree._LOCK:
+            held.set()
+            time.sleep(1.0)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(timeout=10)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_in_process_tree([sys.executable, "-c", "pass"], timeout=0.3)
+
+    holder.join(timeout=10)
+    assert_that(spawned).is_empty()
+
+
+def test_child_that_finished_after_the_deadline_timed_out() -> None:
+    """Being done when first looked at does not make a late run a success."""
+    tree = process_tree._ProcessTree([sys.executable, "-c", "pass"], {})
+    try:
+        tree.read_output()
+        in_time = tree.wait(time.monotonic() + 30)
+        late = tree.wait(time.monotonic())
+    finally:
+        tree.end(kill=True)
+
+    assert_that(in_time).is_true()
+    assert_that(late).is_false()
+
+
+@posix_only
+@pytest.mark.parametrize("interrupted_call", [1, 2, 3, 4])
+def test_ctrl_c_while_handlers_are_swapped_does_not_leak_them(
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted_call: int,
+) -> None:
+    """Both signals end up at their default, whichever step is interrupted.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        interrupted_call: Which of the two installs and two restores raises.
+    """
+    numbers = (signal.SIGTERM, signal.SIGHUP)
+    real = signal.signal
+    before = [real(number, signal.SIG_DFL) for number in numbers]
+    calls: list[int] = []
+
+    def interrupting(signum: int, handler: Any) -> Any:
+        calls.append(signum)
+        installing = handler is not signal.SIG_DFL
+        if installing:
+            real(signum, handler)
+        if len(calls) == interrupted_call:
+            raise KeyboardInterrupt
+        return None if installing else real(signum, handler)
+
+    try:
+        monkeypatch.setattr(signal, "signal", interrupting)
+        with pytest.raises(KeyboardInterrupt):
+            with process_tree.killing_trees_on_termination():
+                pass
+        after = [signal.getsignal(number) for number in numbers]
+    finally:
+        for number, handler in zip(numbers, before, strict=True):
+            real(number, handler)
+
+    assert_that(after).is_equal_to([signal.SIG_DFL, signal.SIG_DFL])
