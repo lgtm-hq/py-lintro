@@ -186,13 +186,8 @@ def fake_run(
 ) -> Generator[PytestPlugin]:
     """Provide a plugin whose pytest is :data:`_FAKE_PYTEST`.
 
-    Args:
-        sample_pytest_plugin: The PytestPlugin instance to test.
-        tmp_path: Directory the script reports through; a ``mode`` file in it
-            chooses how the script behaves.
-
-    Yields:
-        PytestPlugin: The plugin.
+    The script reports through ``tmp_path``; a ``mode`` file in it chooses how
+    the script behaves.
     """
     script = tmp_path / "fake_pytest.py"
     script.write_text(_FAKE_PYTEST)

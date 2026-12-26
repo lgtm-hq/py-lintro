@@ -130,14 +130,7 @@ class _Tree:
 
 @pytest.fixture
 def tree(tmp_path: Path) -> Generator[_Tree]:
-    """Provide a process tree and reap anything a failing test leaves behind.
-
-    Args:
-        tmp_path: Temporary directory.
-
-    Yields:
-        _Tree: The tree.
-    """
+    """Provide a process tree and reap anything a failing test leaves behind."""
     made = _Tree(tmp_path)
     yield made
     if made.ready.exists() and made.grandchild_alive(wait=0):
