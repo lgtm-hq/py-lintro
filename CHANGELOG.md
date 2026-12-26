@@ -21,6 +21,38 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.0] - 2026-12-26
+
+### Added
+
+- **actions**: emit effective Lintro version and provenance in job summaries (#3894)
+  (69e31be)
+- **actions**: publish actions/check for check and verify-only format (#3880) (9bbc7a4)
+
+### Changed
+
+- **deps**: update dependency glob to 15.0.10 (patch) (#3876) (fbe693e)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to 12a28a6 (#3881)
+  (08e33ea)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to d98287c
+  (#3872) (4e603e3)
+- **actions**: run actions/review on a real runner without secrets (#3877) (7757dfc)
+- **deps**: update lgtm-ci to v0.130.1 (#3879) (ca77b61)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to a4c37cd (#3870)
+  (eb1705b)
+- **actions**: pin lintro v0.194.0 (#3875) (e86fe13)
+
+### Fixed
+
+- **pytest**: share one run deadline and kill the process tree on timeout (#3892)
+  (c5c8fb2)
+- **ai/review**: report files sent on carried-only rounds (#3896) (ad9ad99)
+- **ai/review**: report carried-only zero-file rounds honestly (#3891) (82be6a2)
+- **tools**: collect linked npm packages and fail on missing dependencies (#3890)
+  (7981261)
+- **security**: pass canonical paths to commitlint in actions/commit-message (#3887)
+  (b01d1e8)
+
 ## [0.194.0] - 2026-12-26
 
 ### Added
