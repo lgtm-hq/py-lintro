@@ -934,27 +934,40 @@ def test_plan_run_marks_carried_only_when_base_moved_but_patches_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When resume queues zero files after a base merge, delta_reason is carried_only."""
-    diff = _git(scratch["repo"], "diff", f"{scratch['a']}..{scratch['b']}")
-    per_file = split_unified_diff_by_file(unified_diff=diff)
+    repo = scratch["repo"]
+    _git(repo, "checkout", "-q", "-b", "pr-merged-main", scratch["b"])
+    _git(repo, "merge", "-q", "--no-edit", scratch["m"])
+    merged = _git(repo, "rev-parse", "HEAD")
+
+    prior_diff = _git(repo, "diff", f"{scratch['a']}..{scratch['b']}")
+    per_file = split_unified_diff_by_file(unified_diff=prior_diff)
     hashes = hashes_for_diffs(diffs=per_file)
     prior = ReviewState(
-        runs=(RunRecord(identity=RunIdentity(round=1, sha=scratch["b"])),),
+        runs=(
+            RunRecord(
+                identity=RunIdentity(
+                    round=1,
+                    sha=scratch["b"],
+                    merge_base=scratch["a"],
+                ),
+            ),
+        ),
         coverage=tuple(
             CoverageRecord(path=path, patch_hash=patch_hash, round=1)
             for path, patch_hash in hashes.items()
         ),
     )
-    # Simulate a new head whose merge-base differs from the prior round's, while
-    # every eligible file's diff patch hash is identical to round 1 (#3889).
+    merged_diff = _git(repo, "diff", f"{scratch['m']}..{merged}")
+    merged_files = split_unified_diff_by_file(unified_diff=merged_diff)
     context = ReviewContext(
-        unified_diff=diff,
+        unified_diff=merged_diff,
         changed_files=[
             ChangedFile(path=path, status="modified", additions=1, deletions=0)
-            for path in sorted(per_file)
+            for path in sorted(merged_files)
         ],
-        base_ref=scratch["a"],
-        head_ref=scratch["c"],
-        repo_root=str(scratch["repo"]),
+        base_ref=scratch["m"],
+        head_ref=merged,
+        repo_root=str(repo),
         pr_metadata=PRMetadata(
             title="t",
             body="",
@@ -962,6 +975,16 @@ def test_plan_run_marks_carried_only_when_base_moved_but_patches_unchanged(
             repo="o/r",
         ),
     )
+    # Confirm the raw delta decision is BASE_MOVED before narrow_round runs (#3889).
+    raw_delta = plan_delta(
+        prior=prior,
+        context=context,
+        repo_root=str(repo),
+        force_full=False,
+        reusable_rounds=frozenset({1}),
+    )
+    assert_that(raw_delta.reason).is_equal_to(DeltaReason.BASE_MOVED)
+
     provider = MagicMock()
     provider.capabilities.supports_sessions = False
     provider.name = "anthropic"
