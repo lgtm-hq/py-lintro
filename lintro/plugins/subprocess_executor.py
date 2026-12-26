@@ -27,6 +27,7 @@ from lintro.utils.npx_call import (
     npx_shell_safe_command,
 )
 from lintro.utils.npx_integrity import NpxExit
+from lintro.utils.process_tree import requested_process_tree, run_in_process_tree
 from lintro.utils.url_redaction import redact_argv, safe_preview
 
 if TYPE_CHECKING:
@@ -337,6 +338,19 @@ def _run_captured(
     fds = handed_fds()
     extra: dict[str, Any] = {"pass_fds": fds} if fds else {}
     if input_bytes is None:
+        # Only a tool that spawns processes of its own asks for this (#3886).
+        tree_request = requested_process_tree()
+        if tree_request is not None:
+            return run_in_process_tree(
+                cmd,
+                timeout=timeout,
+                request=tree_request,
+                errors=decode_errors,
+                cwd=cwd,
+                env=env,
+                stdin=stdin,
+                **extra,
+            )
         return subprocess.run(  # nosec B603 - args list, shell=False
             cmd,
             capture_output=True,

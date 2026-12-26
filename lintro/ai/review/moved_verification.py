@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from lintro.ai.budget import CostBudget
     from lintro.ai.config import AIConfig
     from lintro.ai.providers.base import BaseAIProvider
+    from lintro.ai.providers.response import AIResponse
     from lintro.ai.review.models.finding_record import FindingRecord
     from lintro.ai.review.models.moved_verification import MovedVerdictEntry
     from lintro.ai.review.models.review_context import ReviewContext
@@ -121,10 +122,13 @@ class MovedVerification:
     Attributes:
         verdicts: ``(key, verdict, path, line, line_sha)`` per candidate.
         summary: The counts, or ``None`` when there was no candidate.
+        sent: True when the diff and the files went out to the provider,
+            whatever came back (#3889).
     """
 
     verdicts: tuple[MovedVerdictEntry, ...] = ()
     summary: MovedVerificationSummary | None = None
+    sent: bool = False
 
 
 def _deleted_paths(*, context: ReviewContext) -> frozenset[str]:
@@ -150,6 +154,7 @@ def _held(
     failed: bool = False,
     unverifiable: bool = False,
     usage: tuple[int, int, float] = (0, 0, 0.0),
+    sent: bool = False,
 ) -> MovedVerification:
     """Hold every candidate as not re-verified.
 
@@ -159,6 +164,7 @@ def _held(
         failed: Whether a call was made and gave no usable answer.
         unverifiable: Whether the material could not be shown whole.
         usage: Tokens and cost a failed call still consumed.
+        sent: Whether the material went out to the provider.
 
     Returns:
         The all-held result.
@@ -179,6 +185,7 @@ def _held(
             output_tokens=usage[1],
             cost_estimate=usage[2],
         ),
+        sent=sent,
     )
 
 
@@ -284,33 +291,47 @@ async def run_moved_verification(
         budget_tokens=request.content_budget_tokens,
     )
     logger.info("Moved-finding check: {} findings to re-verify", asked)
+    sent = False
+
+    async def _send() -> AIResponse:
+        """Make the call, noting that the material left the machine.
+
+        Returns:
+            The provider response.
+        """
+        nonlocal sent
+        sent = True
+        return await provider_call.call_ai(
+            provider=request.provider,
+            ai_config=request.ai_config,
+            system_prompt=REVIEW_MOVED_VERIFICATION_SYSTEM_PROMPT,
+            user_prompt=_user_prompt(
+                request=request,
+                asked=asked,
+                material=material,
+                boundary=boundary,
+            ),
+            budget=request.budget,
+            max_tokens=_MAX_TOKENS,
+            repo_root=request.repo_root or None,
+            use_one_shot=True,
+            no_tools=request.no_tools,
+            cli_schema=cli_schema_for_moved_verification(
+                transport=request.ai_config.transport,
+            ),
+        )
+
     try:
         request.budget.check()
-        response = await await_call_until_stop(
-            call=provider_call.call_ai(
-                provider=request.provider,
-                ai_config=request.ai_config,
-                system_prompt=REVIEW_MOVED_VERIFICATION_SYSTEM_PROMPT,
-                user_prompt=_user_prompt(
-                    request=request,
-                    asked=asked,
-                    material=material,
-                    boundary=boundary,
-                ),
-                budget=request.budget,
-                max_tokens=_MAX_TOKENS,
-                repo_root=request.repo_root or None,
-                use_one_shot=True,
-                no_tools=request.no_tools,
-                cli_schema=cli_schema_for_moved_verification(
-                    transport=request.ai_config.transport,
-                ),
-            ),
-            stop=request.stop,
-        )
+        response = await await_call_until_stop(call=_send(), stop=request.stop)
     except VerificationInterruptedError:
         logger.warning("The moved-finding check was interrupted; findings held.")
-        return _held(request=request, candidates=candidates, failed=True)
+        return _held(
+            request=request,
+            candidates=candidates,
+            failed=True,
+            sent=sent,
+        )
     except AITurnLimitError as exc:
         logger.warning("The moved-finding check hit its turn limit; findings held.")
         return _held(
@@ -318,6 +339,7 @@ async def run_moved_verification(
             candidates=candidates,
             failed=True,
             usage=(exc.input_tokens, exc.output_tokens, exc.cost_estimate),
+            sent=sent,
         )
     except Exception:
         # Deliberately broad, like the verification pass: a budget stop, a
@@ -326,7 +348,12 @@ async def run_moved_verification(
         logger.opt(exception=True).warning(
             "The moved-finding check failed; findings held as not re-verified.",
         )
-        return _held(request=request, candidates=candidates, failed=True)
+        return _held(
+            request=request,
+            candidates=candidates,
+            failed=True,
+            sent=sent,
+        )
     usage = (response.input_tokens, response.output_tokens, response.cost_estimate)
     answers = parse_moved_answer(content=response.content, count=asked)
     if not answers:
@@ -336,6 +363,7 @@ async def run_moved_verification(
             candidates=candidates,
             failed=True,
             usage=usage,
+            sent=True,
         )
     if not material.complete:
         logger.warning(
@@ -406,4 +434,5 @@ def _decide(
             output_tokens=usage[1],
             cost_estimate=usage[2],
         ),
+        sent=True,
     )

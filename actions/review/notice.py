@@ -1156,6 +1156,25 @@ def _write(
     return publish(api, target, body, author, hint)
 
 
+def _report_provenance(
+    env: Mapping[str, str],
+    state: Mapping[str, Any] | None,
+) -> None:
+    """Publish what preflight or install recorded, or that lintro never ran."""
+    # Imported here, so the finalizer keeps running from this file alone.
+    # Appended, so nothing in the action repository can shadow the stdlib.
+    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    from actions._lib import provenance
+
+    facts = state or {}
+    try:
+        source = provenance.Source(facts.get("lintro_source"))
+    except ValueError:
+        source = provenance.Source.SKIPPED
+        provenance.summarize(env, source)
+    provenance.export(env, source, str(facts.get("lintro_version", "")))
+
+
 def report(env: Mapping[str, str]) -> int:
     """Settle the notice, set the outputs and return the verdict.
 
@@ -1167,6 +1186,7 @@ def report(env: Mapping[str, str]) -> int:
     """
     directory = Path(env.get("RUNNER_TEMP") or "/nonexistent") / "lintro-review-action"
     state = _load_state(env, directory)
+    _report_provenance(env, state)
     target = read_target(env)
     blocking = env.get("INPUT_BLOCKING", "").strip().lower() == "true"
     comment = env.get("INPUT_COMMENT", "").strip().lower() == "true"
