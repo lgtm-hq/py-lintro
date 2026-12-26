@@ -21,6 +21,32 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.194.0] - 2026-12-26
+
+### Added
+
+- **docker**: run the AI image's CLIs on the shared Node.js (#3867) (bd12daf)
+- **actions**: check one commit message or pull request title (#3681) (73b1773)
+- **pytest**: add a per-test timeout separate from the run timeout (#3865) (5e7a5b5)
+- **tools**: add trivy for comprehensive vulnerability scanning (#1159) (6f1e508)
+
+### Changed
+
+- **semgrep**: fail scans that semgrep could not complete and show why (#3647) (ed632fd)
+- **deps**: update dependency @playwright/test to 1.66.1 (patch) (#3873) (9cf0c9b)
+- **deps**: update python:3.15-slim docker digest to 0f67aa5 (#3871) (faf110f)
+- **egress**: use lgtm-ci presets and append only repository hosts (#3680) (f9cf5ce)
+- **deps**: update dependency semgrep to 1.190.0 (minor) (#3825) (8ced6ca)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to 134a10e
+  (#3812) (72b4571)
+- **deps**: update dependency lgtm-hq/lgtm-ci to v0.129.0 (minor) (#3707) (8d824fa)
+- **actions**: pin lintro v0.193.0 (#3861) (f92df39)
+
+### Fixed
+
+- **tools**: distinguish incomplete scans from clean results (#3863) (8366437)
+- **deps**: clear the domutils and wcmatch advisories (#3862) (0fb5897)
+
 ## [0.193.0] - 2026-12-22
 
 ### Added
