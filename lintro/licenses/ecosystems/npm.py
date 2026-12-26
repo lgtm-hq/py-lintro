@@ -33,6 +33,12 @@ _INSTALLED_MANIFEST = re.compile(
     rf"{_PACKAGE}/package\.json",
 )
 
+# A dependency name, safe to join onto a path: npm's URL-safe characters,
+# including the uppercase, ``~`` and ``_`` of legacy names. No segment starts
+# with ``.``, and the name itself does not start with ``_``.
+_NAME_SEGMENT = r"[A-Za-z0-9_~!*'()-][A-Za-z0-9._~!*'()-]*"
+_DEPENDENCY_NAME = re.compile(rf"(?!_)(?:@{_NAME_SEGMENT}/)?{_NAME_SEGMENT}")
+
 
 def _extract_license_field(data: dict[str, Any]) -> str | None:
     """Extract a raw license string from a ``package.json`` mapping.
@@ -125,16 +131,9 @@ def _is_package_name(name: str) -> bool:
         name: Key of a dependency map or entry of a bundle list.
 
     Returns:
-        bool: True for ``name`` or ``@scope/name``, without empty, ``.`` or
-            ``..`` segments and without backslashes or NUL characters.
+        bool: True for a valid ``name`` or ``@scope/name`` without ``..``.
     """
-    segments = name.split("/")
-    if len(segments) != (2 if name.startswith("@") else 1):
-        return False
-    return all(
-        segment not in {"", ".", "..", "@"} and not {"\\", "\0"} & set(segment)
-        for segment in segments
-    )
+    return ".." not in name and _DEPENDENCY_NAME.fullmatch(name) is not None
 
 
 def _check_package_name(name: str, key: str, path: Path) -> None:
@@ -213,9 +212,10 @@ def _child_dependencies(data: dict[str, Any], path: Path) -> dict[str, bool]:
         mapping = _dependency_map(data, key, path)
         children.update(dict.fromkeys(mapping, key == "dependencies"))
     for key in ("bundledDependencies", "bundleDependencies"):
-        # A boolean bundles the ``dependencies`` already read above.
-        bundled = data.get(key, [])
-        if isinstance(bundled, bool):
+        # A boolean bundles the ``dependencies`` already read above, and
+        # ``null`` bundles nothing.
+        bundled = data.get(key)
+        if bundled is None or isinstance(bundled, bool):
             continue
         if not isinstance(bundled, list) or not all(
             isinstance(name, str) for name in bundled
@@ -306,13 +306,14 @@ def _build_dependency_graph(
     Starts from the root's ``dependencies``, ``peerDependencies``,
     ``optionalDependencies`` and ``devDependencies``, then from linked packages
     the root does not reach, such as undeclared workspaces, which count as
-    production. A peer is a production requirement, also when the root lists
-    it as a development dependency to install it.
+    production, as do undeclared links in the root ``node_modules``. A peer is a
+    production requirement, also when the root lists it as a development
+    dependency to install it.
 
     Args:
         root_data: Parsed root ``package.json`` contents.
         node_modules: Root ``node_modules`` directory.
-        linked: Manifest path to name of each linked package.
+        linked: Manifest path to name of each linked package or root link.
 
     Returns:
         _DependencyGraph: The reached packages and their broken edges.
@@ -447,15 +448,17 @@ def _find_installed(
 
     A linked package is one whose install location is a link to a directory
     that is not itself an install location, as for a workspace or a ``file:``
-    dependency. Other links, as between the packages of a store, point at
-    packages the walk already lists.
+    dependency. Other links point at packages the walk already lists, so only
+    those in the root ``node_modules`` are kept, to have their dependencies
+    followed. The links between the packages of a store are not.
 
     Args:
         node_modules: Root ``node_modules`` directory.
 
     Returns:
         tuple[dict[Path, str], dict[Path, str]]: Manifest path to install name,
-            for packages at install locations and for linked packages.
+            for packages at install locations, and for linked packages and
+            root links.
     """
 
     def fail(error: OSError) -> None:
@@ -490,7 +493,8 @@ def _find_installed(
             if name is None or not manifest.is_file():
                 continue
             if (
-                not manifest.is_relative_to(store)
+                name == path.relative_to(node_modules).as_posix()
+                or not manifest.is_relative_to(store)
                 or _install_name(store, manifest.parent) is None
             ):
                 linked[manifest] = name

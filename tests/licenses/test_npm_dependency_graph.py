@@ -155,11 +155,17 @@ def test_project_linking_itself_is_not_a_dependency(tmp_path: Path) -> None:
     assert_that(_collect(project)).is_empty()
 
 
-def test_store_install_follows_links_between_packages(tmp_path: Path) -> None:
+@pytest.mark.parametrize("hoisted", [False, True])
+def test_store_install_follows_links_between_packages(
+    tmp_path: Path,
+    hoisted: bool,
+) -> None:
     """A ``.pnpm`` layout resolves transitive edges from the real path.
 
     Args:
         tmp_path: Temporary directory.
+        hoisted: Whether an undeclared root link also points at the dependency,
+            which leaves it a development dependency.
     """
     project = _package(tmp_path / "app", devDependencies={"tool": "1"})
     store = project / "node_modules" / ".pnpm"
@@ -171,6 +177,8 @@ def test_store_install_follows_links_between_packages(tmp_path: Path) -> None:
     helper = _package(store / "helper@1" / "node_modules" / "helper", name="helper")
     _link(store / "tool@1" / "node_modules" / "helper", helper)
     _link(project / "node_modules" / "tool", tool)
+    if hoisted:
+        _link(project / "node_modules" / "helper", helper)
 
     packages = _collect(project, ignore_dev=False)
 
@@ -508,6 +516,8 @@ def test_malformed_dependency_field_is_an_invalid_manifest(
         {"dependencies": None},
         {"bundleDependencies": True},
         {"bundledDependencies": False},
+        {"bundleDependencies": None},
+        {"bundledDependencies": None},
     ],
 )
 def test_harmless_dependency_field_forms_are_accepted(
@@ -541,6 +551,16 @@ def test_harmless_dependency_field_forms_are_accepted(
         "a\\b",
         "@scope/..",
         "@scope/name/extra",
+        "../x",
+        ".hidden",
+        "_private",
+        "@scope/.hidden",
+        "@scope/@name",
+        "bad name",
+        "tab\tname",
+        "trailing\n",
+        "D:foo",
+        "a..b",
     ],
 )
 @pytest.mark.parametrize(
@@ -606,3 +626,65 @@ def test_manifests_in_an_unrecognized_store_are_not_inventoried(
     )
 
     assert_that([p.name for p in _collect(project)]).is_equal_to(["a"])
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["JSONStream", "lodash._getnative", "a~b", "@Scope/_private"],
+)
+def test_legacy_dependency_name_is_accepted(tmp_path: Path, name: str) -> None:
+    """Names old packages were published under still resolve.
+
+    Args:
+        tmp_path: Temporary directory.
+        name: Legacy dependency name.
+    """
+    project = _package(tmp_path, dependencies={name: "1"})
+    _package(project / "node_modules" / name, name=name)
+
+    assert_that([p.name for p in _collect(project)]).is_equal_to([name])
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"dependencies": {"gone": "1"}}, "lib -> gone"),
+        ({"dependencies": ["gone"]}, "dependencies must be a JSON object"),
+    ],
+)
+@pytest.mark.parametrize("name", ["lib", "@scope/lib"])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "real",
+        "a/node_modules/lib",
+        ".bun/lib@1/node_modules/lib",
+        ".pnpm/lib@1/node_modules/lib",
+        ".store/lib@1/node_modules/lib",
+    ],
+)
+def test_undeclared_root_link_to_an_installed_package_is_validated(
+    tmp_path: Path,
+    location: str,
+    name: str,
+    fields: dict[str, object],
+    expected: str,
+) -> None:
+    """A package only a root link reaches cannot hide a broken dependency map.
+
+    Args:
+        tmp_path: Temporary directory.
+        location: Link target below ``node_modules``.
+        name: Name of the root link.
+        fields: Broken manifest fields of the target.
+        expected: Text the failure must give.
+    """
+    project = _package(tmp_path, dependencies={"a": "1"})
+    _package(project / "node_modules" / "a", name="a")
+    target = _package(project / "node_modules" / location, **fields)
+    _link(project / "node_modules" / name, target)
+
+    with pytest.raises(LicenseCollectionError) as caught:
+        _collect(project)
+
+    assert_that(caught.value.reason).contains(expected.replace("lib", name))
