@@ -93,7 +93,8 @@ the reason in the summary and the comment.
   environment that Lintro sees has no `GITHUB_*` or `LINTRO_*` variables and no variable
   whose name looks like a credential.
 
-Both need Python 3.10 or later as `/usr/bin/python3`.
+Both need Python 3.10 or later as `/usr/bin/python3`. The one that macOS ships is older,
+so `bare` does not run there.
 
 `check` runs in the workspace, where tools may leave caches and installed Node.js
 packages. `format` runs on a temporary copy, so your tree stays byte-identical. The copy
@@ -115,17 +116,19 @@ therefore not be the job that can write to it.
 
 - **The check job** never posts. With `comment: true` it tests its token first. If the
   token could write, the status is `refused`, Lintro does not run and the job fails with
-  `no-verdict`. `forbidden`, as on fork pull requests, and `failed` do not change the
-  verdict. Without `comment: true` nothing is tested, so keep the job read-only
-  yourself.
+  `no-verdict`. `forbidden`, as on fork pull requests, and `failed`, as after a rate
+  limit, neither stop Lintro nor change the verdict. Without `comment: true` nothing is
+  tested, so keep the job read-only yourself.
 - **The posting job** uses `mode: comment`. It needs no checkout and no Lintro. It
   refuses to post if this action already ran Lintro in the same job. Do not check out or
   run pull request code there.
 
 The poster treats the body as untrusted. It checks the marker and size, and makes links,
-images, mentions, issue references, HTML and other markers inert. A bare commit ID can
-still link to that commit in your repository. The text itself can be forged by the pull
-request, so do not base decisions on it.
+images, mentions, issue references, HTML, code fences and other markers inert, so a
+forged diagram or fenced math block shows as text. GitHub's own autolinks within your
+repository can still render, such as a bare commit ID, a `sha...sha` compare or a
+`GHSA-` or `CVE-` advisory ID. The text itself can be forged by the pull request, so do
+not base decisions on it.
 
 A comment is found by its marker, `<!-- lintro-check:<key> -->` or
 `<!-- lintro-format:<key> -->`, together with the account that wrote it. It is updated

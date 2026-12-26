@@ -147,6 +147,42 @@ def test_untrusted_body_is_made_inert(
     assert_that(body).contains("<details><summary>s</summary>\n</details>")
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~", "`````", "~~~~~"])
+@pytest.mark.parametrize(
+    ("language", "source"),
+    [
+        ("mermaid", 'graph TD; A; click A "https://evil.example"'),
+        ("mermaid", 'graph TD; A; click A "\\\\evil.example"'),
+        ("geojson", '{"type":"Point","coordinates":[0,0]}'),
+        ("topojson", '{"type":"Topology","objects":{},"arcs":[]}'),
+        ("stl", "solid s\nendsolid s"),
+        ("math", "x^2"),
+    ],
+)
+def test_no_code_fence_opens(
+    box: Sandbox,
+    api: FakeGitHub,
+    fence: str,
+    language: str,
+    source: str,
+) -> None:
+    """GitHub draws no diagram or math block from a forged body, however nested."""
+    block = [f"{fence}{language}", *source.split("\n"), fence]
+    nested = [
+        "\n".join(block),
+        "\n".join(f"> {line}" for line in block),
+        "\n".join(["- item", "", *(f"  {line}" for line in block)]),
+        "\n".join(["<details><summary>s</summary>", "", *block, "", "</details>"]),
+    ]
+    text = "\n\n".join([*nested, "`one` ``two``"])
+    _post(box, f"{text}\n")
+    body = api.comments[0]["body"]
+    assert_that(body).does_not_contain("```")
+    assert_that(body).does_not_contain("~~~")
+    assert_that(body.replace("\u200b", "")).contains(fence[:3] + language)
+    assert_that(body).contains("`one` ``two``")
+
+
 def test_long_body_is_cut_not_refused(box: Sandbox, api: FakeGitHub) -> None:
     """Padding cannot keep an outdated comment on the pull request."""
     _seed(api, "1:1")

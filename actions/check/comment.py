@@ -10,9 +10,9 @@ and the next one then does not run lintro.
 
 In ``mode: comment`` it posts the body an earlier job produced. That file is
 untrusted: it must open with this action's marker, it is bounded, and links,
-images, mentions, references, HTML and further markers in it are made inert. The
-comment is matched by marker and author together and ordered by workflow run, so
-an older run never replaces a newer one.
+images, mentions, references, HTML, code fences and further markers in it are made
+inert. The comment is matched by marker and author together and ordered by
+workflow run, so an older run never replaces a newer one.
 
 GitHub does not name the account of an App installation token. Such a token
 posts first, learns its login from that confirmed write, and only then deletes
@@ -50,10 +50,12 @@ _UNPROCESSABLE = 422
 #: Where GitHub's renderer starts a link, image, mention, reference, footnote,
 #: entity or HTML. Word boundaries would be wrong: ``_GH-1_`` is a reference. A
 #: backslash can stand before punctuation, because references are resolved after
-#: it is removed. Math and diagrams take a link from its scheme alone.
+#: it is removed. Math takes a link from its scheme alone. A diagram fence can
+#: carry links that GitHub cleans of the inserted space, so every run of three
+#: backticks or tildes is broken and no fence opens. Code spans stay as written.
 _LIVE = re.compile(
     r"<(?!/?(?:details|summary)>)|[&@]|!(?=\[)|\](?=[(\[:])|/(?=\\?[/0-9])"
-    r"|#(?=[0-9])|(?i:www(?=\\?\.)|gh(?=\\?-[0-9])"
+    r"|#(?=[0-9])|`(?=``)|~(?=~~)|(?i:www(?=\\?\.)|gh(?=\\?-[0-9])"
     r"|(?:https?|mailto|xmpp)(?=\\?:))",
 )
 
@@ -314,7 +316,7 @@ def replace(
     login = user.get("login") if isinstance(user, dict) else None
     link = str(data.get("html_url") or "")
     mine = None
-    if isinstance(login, str) and type(created) is int:
+    if isinstance(login, str) and login and type(created) is int:
         mine = listing(api, comments, login, marker)
         if hint and login != hint:
             print("::warning::comment-author is not the account that posted.")

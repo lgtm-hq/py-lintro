@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Final
 
 if tuple(map(int, platform.python_version_tuple()[:2])) < (3, 10):
-    sys.exit("The check action needs Python 3.10 or later as python3.")
+    sys.exit("The check action needs Python 3.10 or later at /usr/bin/python3.")
 
 # Appended, so nothing in the action repository can shadow the stdlib.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
@@ -478,7 +478,7 @@ def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
     if env["INPUT_COMMENT_STATUS"] not in _MAY_RUN:
         reason = (
             "Lintro did not run, because this job's token can write to the pull"
-            " request or could not be tested; see comment-status"
+            " request, or the comment step reported no status; see comment-status"
         )
         return Outcome(code=3, reason=reason)
     try:
