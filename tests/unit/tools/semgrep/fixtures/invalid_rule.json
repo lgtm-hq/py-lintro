@@ -1,0 +1,18 @@
+{
+  "version": "1.189.0",
+  "results": [],
+  "errors": [
+    {
+      "code": 2,
+      "level": "error",
+      "type": "Rule parse error",
+      "rule_id": "broken-pattern",
+      "message": "Rule parse error in rule broken-pattern:\n Invalid pattern for Python: Stdlib.Parsing.Parse_error\n----- pattern -----\nos.system(\n----- end pattern -----\n"
+    }
+  ],
+  "paths": {
+    "scanned": ["big.py"]
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}

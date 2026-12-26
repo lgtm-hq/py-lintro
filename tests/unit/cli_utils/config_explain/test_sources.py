@@ -188,7 +188,7 @@ def test_tool_a_default_run_leaves_out_says_so(
 
 
 # What this repository sets for each tool: .lintro-config.yaml enables ruff
-# and prettier with no options and leaves semgrep at its defaults, sets
+# and prettier with no options, gives semgrep two jobs, sets
 # enforce.line_length = 88 (passed to Ruff as --line-length, so it wins over
 # [tool.lintro] line_length in pyproject.toml) and
 # execution.auto_install_deps. Every option not listed must come from the
@@ -205,7 +205,7 @@ _REPOSITORY_SOURCES: dict[str, dict[str, tuple[str, str | None]]] = {
         "format": ("run", None),
         "format_check": ("run", None),
     },
-    "semgrep": _RUN_FLAGS,
+    "semgrep": {**_RUN_FLAGS, "jobs": ("lintro-config", "tools.semgrep.jobs")},
     "prettier": _RUN_FLAGS,
 }
 

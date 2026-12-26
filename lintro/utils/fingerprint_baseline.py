@@ -110,15 +110,24 @@ def fingerprint(
         return None
 
 
-def baseline_incomplete_reason(result: ToolResult) -> str | None:
+def baseline_incomplete_reason(
+    result: ToolResult,
+    *,
+    applying: bool = False,
+) -> str | None:
     """Explain why a producer cannot safely acknowledge its findings.
 
     Args:
         result: Producer's completed result.
+        applying: Ask whether existing acknowledgements may suppress findings,
+            rather than whether the baseline may be written or pruned. A
+            ``partial_coverage`` result qualifies: suppressing a finding
+            already acknowledged records nothing about the part not analysed.
 
     Returns:
-        Incompleteness reason, or None for a complete verdict.
+        Incompleteness reason, or None for a verdict complete enough.
     """
+    partial = applying and result.partial_coverage
     if result.skipped:
         return "tool was skipped"
     if result.no_files:
@@ -131,12 +140,12 @@ def baseline_incomplete_reason(result: ToolResult) -> str | None:
         return "residual findings are unknown"
     if result.parse_failures_count:
         return f"report has {result.parse_failures_count} parse failure(s)"
-    if result.inspected_files is not True:
+    if result.inspected_files is not True and not partial:
         return "file inspection was not confirmed"
     if result.issues_count != len(result.issues or []):
         return "finding count does not match the parsed report"
     if not result.success:
-        if not result.findings_complete:
+        if not result.findings_complete and not partial:
             return "producer does not certify complete findings for baselining"
         if result.issues_count <= 0:
             return "failed verdict is not explained by findings"

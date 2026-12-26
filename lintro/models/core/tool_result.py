@@ -190,6 +190,14 @@ class ToolResult:
     # None preserves the original reporting schema when baselining is absent.
     baselined_count: int | None = field(default=None)
 
+    # The producer's statement that its findings and pass/fail verdict are
+    # sound but part of the input was not analysed (a Semgrep fixpoint timeout,
+    # or coverage loss under ``incomplete=warn``, #3613). It sits beside
+    # ``inspected_files=None`` and ``findings_complete=False``, which keep
+    # baseline writes, prunes and severity deltas refused; only applying
+    # existing acknowledgements is allowed.
+    partial_coverage: bool = field(default=False, kw_only=True)
+
     # A producer that knows part of its run timed out while another part
     # failed for a different reason (trufflehog's batches, #2400) names that
     # second failure here. Neither flag implies it: the per-file runner sets

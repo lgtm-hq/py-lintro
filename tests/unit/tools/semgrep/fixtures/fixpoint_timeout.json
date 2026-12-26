@@ -1,0 +1,152 @@
+{
+  "version": "1.189.0",
+  "results": [
+    {
+      "check_id": "taint-demo",
+      "path": "big.py",
+      "start": {
+        "line": 3,
+        "col": 5,
+        "offset": 30
+      },
+      "end": {
+        "line": 3,
+        "col": 12,
+        "offset": 37
+      },
+      "extra": {
+        "message": "tainted",
+        "metadata": {},
+        "severity": "ERROR",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": ["big.py"]
+  },
+  "time": {
+    "rules": [],
+    "rules_parse_time": 0.00033020973205566406,
+    "profiling_times": {
+      "config_time": 0.11307191848754883,
+      "core_time": 20.97525191307068,
+      "ignores_time": 7.605552673339844e-5,
+      "total_time": 21.096793174743652
+    },
+    "parsing_time": {
+      "total_time": 19.853940963745117,
+      "per_file_time": {
+        "mean": 19.853940963745117,
+        "std_dev": 0.0
+      },
+      "very_slow_stats": {
+        "time_ratio": 1.0,
+        "count_ratio": 1.0
+      },
+      "very_slow_files": [
+        {
+          "fpath": "big.py",
+          "ftime": 19.853940963745117
+        }
+      ]
+    },
+    "scanning_time": {
+      "total_time": 20.798489093780518,
+      "per_file_time": {
+        "mean": 20.798489093780518,
+        "std_dev": 0.0
+      },
+      "very_slow_stats": {
+        "time_ratio": 1.0,
+        "count_ratio": 1.0
+      },
+      "very_slow_files": [
+        {
+          "fpath": "big.py",
+          "ftime": 20.798489093780518
+        }
+      ]
+    },
+    "matching_time": {
+      "total_time": 0.1868588924407959,
+      "per_file_and_rule_time": {
+        "mean": 0.1868588924407959,
+        "std_dev": 0.0
+      },
+      "very_slow_stats": {
+        "time_ratio": 1.0,
+        "count_ratio": 1.0
+      },
+      "very_slow_rules_on_files": [
+        {
+          "fpath": "big.py",
+          "rule_id": "taint-demo",
+          "time": 0.1868588924407959
+        }
+      ]
+    },
+    "tainting_time": {
+      "total_time": 0.5672099590301514,
+      "per_def_and_rule_time": {
+        "mean": 0.2836049795150757,
+        "std_dev": 0.03288345305817586
+      },
+      "very_slow_stats": {
+        "time_ratio": 1.0,
+        "count_ratio": 1.0
+      },
+      "very_slow_rules_on_defs": [
+        {
+          "fpath": "big.py",
+          "fline": 1,
+          "rule_id": "taint-demo",
+          "time": 0.10226702690124512
+        },
+        {
+          "fpath": "big.py",
+          "fline": 1,
+          "rule_id": "taint-demo",
+          "time": 0.46494293212890625
+        }
+      ]
+    },
+    "fixpoint_timeouts": [
+      {
+        "error_type": "Fixpoint timeout",
+        "severity": "warn",
+        "message": "Fixpoint timeout while performing taint analysis at big.py:1:4 [rules: 1, first: taint-demo]",
+        "location": {
+          "path": "big.py",
+          "start": {
+            "line": 1,
+            "col": 5,
+            "offset": 4
+          },
+          "end": {
+            "line": 1,
+            "col": 6,
+            "offset": 5
+          }
+        }
+      }
+    ],
+    "prefiltering": {
+      "project_level_time": 0.0,
+      "file_level_time": 0.0,
+      "rules_with_project_prefilters_ratio": 0.0,
+      "rules_with_file_prefilters_ratio": 1.0,
+      "rules_selected_ratio": 1.0,
+      "rules_matched_ratio": 1.0
+    },
+    "targets": [],
+    "total_bytes": 0,
+    "max_memory_bytes": 3588525376
+  },
+  "engine_requested": "OSS",
+  "skipped_rules": []
+}
