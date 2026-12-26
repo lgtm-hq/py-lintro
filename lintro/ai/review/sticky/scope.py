@@ -53,6 +53,13 @@ def _scope_line(*, runs: tuple[RunRecord, ...], round_number: int) -> str:
             "every eligible file carried coverage from earlier rounds "
             "(use `--full` to re-read)."
         )
+    if coverage.delta_reason == str(DeltaReason.CARRIED_VERIFIED):
+        return (
+            f"🔁 Round {round_number} re-reviewed no files: "
+            "every eligible file carried coverage from earlier rounds; the diff "
+            "and changed files were sent to the provider only to re-check moved "
+            "findings (use `--full` to re-review)."
+        )
     if coverage.delta_since:
         return (
             f"🔁 Round {round_number} read the delta since "

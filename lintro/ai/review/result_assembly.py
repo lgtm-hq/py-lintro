@@ -24,6 +24,7 @@ from lintro.ai.review.coverage import (
 )
 from lintro.ai.review.coverage_rounds import resolve_run_flags
 from lintro.ai.review.degradation_carry import carried_degradations
+from lintro.ai.review.delta_round import reason_after_reads
 from lintro.ai.review.diff_gate import DiffGateCounts
 from lintro.ai.review.enums.coverage_degradation_reason import (
     CoverageDegradationReason,
@@ -269,7 +270,12 @@ def assemble_review_result(
         generated_questions=questions.lines if questions else (),
         questions_diff_trimmed=questions.diff_trimmed if questions else False,
         delta_since=plan.delta.since_sha or "",
-        delta_reason=str(plan.delta.reason),
+        delta_reason=str(
+            reason_after_reads(
+                reason=plan.delta.reason,
+                files_sent=outcome.moved is not None and outcome.moved.sent,
+            ),
+        ),
         merge_base=plan.merge_base,
         reviewed_ranges=plan.reviewed_ranges,
         relocated_findings=plan.resume.relocations,
