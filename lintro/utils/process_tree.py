@@ -143,32 +143,6 @@ def _until(done: Callable[[], bool], seconds: float) -> bool:
     return True
 
 
-def _has_exited(process: subprocess.Popen[bytes]) -> bool:
-    """Report whether the child exited, without reaping it on POSIX.
-
-    ``Popen.poll`` would reap it and so free its pid for reuse while the
-    process group may still have to be signalled.
-
-    Args:
-        process: The child.
-
-    Returns:
-        True once it has exited.
-    """
-    if process.returncode is not None:
-        return True
-    if sys.platform == "win32":
-        return process.poll() is not None
-    try:
-        return _is_zombie(process.pid)
-    except ChildProcessError:
-        # Reaped elsewhere (``SIGCHLD`` is ignored, or something waits for any
-        # child), so the pid may be reused. ``poll`` records a status, which
-        # is what keeps the pid from being signalled from now on.
-        process.poll()
-        return True
-
-
 def _is_zombie(pid: int) -> bool:
     """Report whether a child exited, leaving it unreaped.
 
@@ -250,6 +224,8 @@ class _ProcessTree:
         on_windows = sys.platform == "win32"
         self.command = cmd[0]
         self.job: WindowsJob | None = None
+        #: Set once the child was reaped elsewhere: its pid may be reused.
+        self.ownership_lost = False
         self.readers: list[_PipeReader] = []
         with _LOCK:
             self.process: subprocess.Popen[bytes] = (
@@ -266,10 +242,37 @@ class _ProcessTree:
             )
             _RUNNING.add(self)
             if on_windows:
-                self.job = WindowsJob.owning(self.process)
-                if self.job is None or not self.job.resume(self.process):
+                owned, failure = False, None
+                try:
+                    self.job = WindowsJob.owning(self.process)
+                    owned = self.job is not None and self.job.resume(self.process)
+                except (OSError, AttributeError) as exc:
+                    failure = exc
+                if not owned:
                     self.end(kill=True)
-                    raise OSError(f"No Job Object could own {self.command}")
+                    raise OSError(
+                        f"No Job Object could own {self.command}",
+                    ) from failure
+
+    def _has_exited(self) -> bool:
+        """Report whether the child exited, without reaping it on POSIX.
+
+        ``Popen.poll`` would reap it and so free its pid for reuse while the
+        process group may still have to be signalled.
+
+        Returns:
+            True once it has exited.
+        """
+        if self.ownership_lost or self.process.returncode is not None:
+            return True
+        if sys.platform == "win32":
+            return self.process.poll() is not None
+        try:
+            return _is_zombie(self.process.pid)
+        except ChildProcessError:
+            # ``SIGCHLD`` is ignored, or something waits for any child.
+            self.ownership_lost = True
+            return True
 
     def read_output(self) -> None:
         """Start collecting stdout and stderr."""
@@ -300,8 +303,8 @@ class _ProcessTree:
             if remaining <= 0:
                 return False
             reading = next((r for r in self.readers if r.is_alive()), None)
-            if (reading is None or not for_output) and _has_exited(self.process):
-                return True
+            if (reading is None or not for_output) and self._has_exited():
+                return time.monotonic() < deadline  # The check may be delayed.
             if waits_cancelled():
                 raise RuntimeError(f"Interrupted while running {self.command}")
             if reading is None:
@@ -321,7 +324,7 @@ class _ProcessTree:
         if sys.platform != "win32":
             self._signal_group(signal.SIGINT)
         _until(
-            lambda: hurry() or _has_exited(self.process),
+            lambda: hurry() or self._has_exited(),
             INTERRUPT_GRACE_SECONDS,
         )
 
@@ -339,8 +342,8 @@ class _ProcessTree:
         if sys.platform == "win32":
             return
         with _LOCK:
-            _has_exited(self.process)  # Notices a child reaped elsewhere.
-            if self.process.returncode is None:
+            self._has_exited()  # Notices a child reaped elsewhere.
+            if not self.ownership_lost and self.process.returncode is None:
                 # macOS answers EPERM for a group of zombies.
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(self.process.pid, signum)
@@ -353,8 +356,9 @@ class _ProcessTree:
             elif self.job is None or not self.job.terminate():
                 _taskkill(self.process.pid)
             # Covers a child that left its group, or a failed ``taskkill``.
-            with contextlib.suppress(OSError):
-                self.process.kill()
+            if not self._has_exited():
+                with contextlib.suppress(OSError):
+                    self.process.kill()
 
     def end(self, *, kill: bool) -> None:
         """Release the child within a bounded time, whatever holds its pipes.
@@ -379,7 +383,7 @@ class _ProcessTree:
 
     def _reap(self) -> None:
         """Collect the exit status, so that no zombie stays behind."""
-        exited = _until(lambda: _has_exited(self.process), REAP_SECONDS)
+        exited = _until(self._has_exited, REAP_SECONDS)
         with _LOCK:
             # Together, so a signal handler never finds a tree whose child
             # was just reaped by another thread.

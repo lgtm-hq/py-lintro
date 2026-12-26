@@ -365,6 +365,40 @@ def test_child_no_job_can_own_is_ended_without_running(
     assert_that(commands).is_length(0 if failing == "NtResumeProcess" else 1)
 
 
+@pytest.mark.parametrize("missing", ["ntdll", "NtResumeProcess"])
+def test_child_that_cannot_be_resumed_is_cleaned_up(
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[list[str]],
+    missing: str,
+) -> None:
+    """A lookup that raises ends the suspended child and closes its job.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        commands: Commands run instead of the job.
+        missing: What Windows does not have.
+    """
+
+    def load(name: str) -> object:
+        if missing == "ntdll":
+            raise OSError(f"{name} not found")
+        return object()
+
+    kernel32 = _Kernel32()
+    monkeypatch.setattr(windows_job, "_load_kernel32", lambda: kernel32)
+    monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
+
+    with pytest.raises(OSError, match="No Job Object could own pytest"):
+        process_tree._ProcessTree(["pytest"], {})
+
+    assert_that(_Child.latest.killed).is_true()
+    assert_that(kernel32.killed).is_equal_to([_CHILD_HANDLE])
+    assert_that(kernel32.open).is_false()
+    running = [tree.process for tree in process_tree._RUNNING]
+    assert_that(running).does_not_contain(_Child.latest)
+    assert_that(commands).is_empty()
+
+
 def test_failed_job_falls_back_to_taskkill_and_the_child(
     monkeypatch: pytest.MonkeyPatch,
     commands: list[list[str]],

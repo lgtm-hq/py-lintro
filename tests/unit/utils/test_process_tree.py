@@ -742,3 +742,60 @@ def test_ctrl_c_while_handlers_are_swapped_does_not_leak_them(
             real(number, handler)
 
     assert_that(after).is_equal_to([signal.SIG_DFL, signal.SIG_DFL])
+
+
+@posix_only
+def test_reaped_child_is_not_signalled_while_poll_cannot_tell(
+    signalled_groups: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lost ownership is recorded even if ``Popen`` has no status to show.
+
+    Args:
+        signalled_groups: Groups that were signalled.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tree = process_tree._ProcessTree([sys.executable, "-c", "pass"], {})
+    tree.read_output()
+    child: Any = tree.process
+    os.waitpid(child.pid, 0)
+    signalled: list[int] = []
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "kill", lambda pid, _signum: signalled.append(pid))
+        # Another thread in ``poll`` holds this, which makes ours return None.
+        with child._waitpid_lock:
+            tree.kill()
+            status = child.returncode
+    tree.end(kill=False)
+
+    assert_that(status).is_none()
+    assert_that(tree.ownership_lost).is_true()
+    assert_that(signalled_groups + signalled).is_empty()
+
+
+@posix_only
+def test_exit_noticed_after_the_deadline_is_a_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An exit check that outlasts the deadline does not report success.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    tree = process_tree._ProcessTree([sys.executable, "-c", "pass"], {})
+    try:
+        tree.read_output()
+        assert_that(tree.wait(time.monotonic() + 30)).is_true()
+        is_zombie = process_tree._is_zombie
+
+        def delayed(pid: int) -> bool:
+            time.sleep(0.6)
+            return is_zombie(pid)
+
+        monkeypatch.setattr(process_tree, "_is_zombie", delayed)
+        finished = tree.wait(time.monotonic() + 0.3)
+    finally:
+        tree.end(kill=True)
+
+    assert_that(finished).is_false()
