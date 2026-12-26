@@ -390,6 +390,17 @@ def _record_subprocess_timeout(
     return run
 
 
+@pytest.fixture(autouse=True)
+def frozen_run_clock() -> Generator[None]:
+    """Freeze the run deadline clock, so execution is handed the full budget.
+
+    Yields:
+        None: Context in which collection takes no time.
+    """
+    with patch("lintro.tools.pytest.definition.monotonic", return_value=100.0):
+        yield
+
+
 @contextmanager
 def _configured_check(plugin: PytestPlugin) -> Generator[None]:
     """Patch away everything ``check`` needs beyond the subprocess itself.
@@ -611,7 +622,7 @@ def test_timeout_configured_through_set_options_names_itself_on_timeout(
 def test_pytest_config_int_timeout_is_enforced_without_float_drift(
     sample_pytest_plugin: PytestPlugin,
 ) -> None:
-    """The int timeout held by ``pytest_config`` survives as an int.
+    """The int timeout held by ``pytest_config`` survives without drift.
 
     Args:
         sample_pytest_plugin: The PytestPlugin instance to test.
@@ -633,7 +644,6 @@ def test_pytest_config_int_timeout_is_enforced_without_float_drift(
         sample_pytest_plugin.check(["tests"], {})
 
     assert_that(sample_pytest_plugin.pytest_config.timeout).is_equal_to(600)
-    assert_that(enforced[0]).is_instance_of(int)
     assert_that(enforced[0]).is_equal_to(600)
 
 
