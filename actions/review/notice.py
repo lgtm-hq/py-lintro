@@ -87,9 +87,15 @@ RED_REASONS: Final[frozenset[str]] = frozenset(
     },
 )
 
-#: On-request scopes a head move must not drop: the push run of the new head
-#: reviews only the delta.
-REQUEST_MODES: Final[frozenset[str]] = frozenset({"full", "paths"})
+#: On-request scopes only their requester can ask for again, with the command
+#: that does: the push run of a new head reviews only the delta.
+REQUEST_COMMANDS: Final[dict[str, str]] = {
+    "full": "`@lintro review`",
+    "paths": "`@lintro review <path...>` with the same paths",
+}
+
+#: On-request scopes a head move must not drop.
+REQUEST_MODES: Final[frozenset[str]] = frozenset(REQUEST_COMMANDS)
 
 #: Marks the comment that says a requested review was not delivered. It is not
 #: the failure-notice marker on purpose: the push run that follows the head
@@ -901,8 +907,11 @@ def run_link(env: Mapping[str, str]) -> str:
     return given if _URL_RE.fullmatch(given) else ""
 
 
-def _retry(link: str) -> str:
+def _retry(link: str, mode: str = "") -> str:
     log = f"The [run log]({link}) has the details. " if link else ""
+    command = REQUEST_COMMANDS.get(mode)
+    if command:
+        return f"{log}Comment {command} to request it again."
     return f"{log}Push a commit or re-run the job to try again."
 
 
@@ -1104,9 +1113,7 @@ def _post_dropped(
     Returns:
         ``comment-status`` and URL.
     """
-    command = "@lintro review" if mode == "full" else "@lintro review <path...>"
     scope = "full" if mode == "full" else "path"
-    same = "" if mode == "full" else " with the same paths"
     log = run_link(env)
     link = f" [Run log]({log})." if log else ""
     body = (
@@ -1114,7 +1121,8 @@ def _post_dropped(
         "## Requested review not delivered\n\n"
         f"> The pull request head moved while the requested {scope} review was"
         " running, so nothing was posted for it.\n\n"
-        f"Once the branch is quiet, comment `{command}`{same} to request it again."
+        f"Once the branch is quiet, comment {REQUEST_COMMANDS[mode]} to request it"
+        " again."
         f"{link}"
     )
     api = GitHub(env=env, token=env.get("INPUT_POST_TOKEN", ""))
@@ -1132,9 +1140,10 @@ def _source_verdict(
     """Let the source runtime's wrapper decide the check, as it always has.
 
     Its exit status already covers lane verdicts, partial and degraded rounds
-    and every no-review. A clean exit with no result is a request it skipped
-    because the pull request stopped being eligible. A deadline or a cancel
-    is red, as a killed job was.
+    and every no-review, but not a failed post: a full or path request with an
+    unconfirmed delivery is red, as no other run restores it. A clean exit with
+    no result is a request it skipped because the pull request stopped being
+    eligible. A deadline or a cancel is red, as a killed job was.
 
     Args:
         state: Preflight, install and run record.
@@ -1154,7 +1163,8 @@ def _source_verdict(
         return verdict
     if code == 0 and (result is None or result.get("exit_code") is None):
         return replace(SUPERSEDED, reason="not_eligible")
-    return replace(verdict, red=code != 0)
+    undelivered = state.get("request") in REQUEST_MODES and verdict.owed
+    return replace(verdict, red=code != 0 or undelivered)
 
 
 def decide(
@@ -1233,6 +1243,7 @@ def _write(
     target: Target,
     verdict: Verdict,
     result: Mapping[str, Any] | None,
+    mode: str = "",
 ) -> tuple[str, str]:
     """Do the one write the verdict calls for, after verifying the target.
 
@@ -1245,6 +1256,7 @@ def _write(
         target: Pull request and attempt.
         verdict: The attempt's verdict.
         result: The CLI's result file.
+        mode: ``full`` or ``paths`` for a requested review, else empty.
 
     Returns:
         ``comment-status`` and URL.
@@ -1277,9 +1289,8 @@ def _write(
     if cli_notice:
         status = settle(api, target, author)
         return ("cli" if status == "reconciled" else status), link
-    guidance = " ".join(
-        part for part in (verdict.guidance, _retry(run_link(env))) if part
-    )
+    retry = _retry(run_link(env), mode)
+    guidance = " ".join(part for part in (verdict.guidance, retry) if part)
     body = render(target=target, detail=verdict.detail, guidance=guidance)
     hint = env.get("INPUT_NOTICE_AUTHOR", "").strip()
     return publish(api, target, body, author, hint)
@@ -1326,7 +1337,7 @@ def report(env: Mapping[str, str]) -> int:
     elif target is None or not may_post:
         comment_status, url = "skipped", ""
     else:
-        comment_status, url = _write(env, target, verdict, result)
+        comment_status, url = _write(env, target, verdict, result, mode)
     # Superseded also means a newer attempt's notice won, so ask the head.
     dropped = bool(
         target
@@ -1372,9 +1383,11 @@ def report(env: Mapping[str, str]) -> int:
         },
     )
     level = "error" if red else "notice"
+    # The log keeps the command when GitHub refuses the notice too.
+    again = f" {_retry('', mode)}" if red and mode in REQUEST_MODES else ""
     print(
         f"::{level} title=lintro review::{verdict.status} ({verdict.reason});"
-        f" notice {comment_status}.",
+        f" notice {comment_status}.{again}",
     )
     return 1 if red else 0
 

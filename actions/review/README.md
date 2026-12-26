@@ -112,7 +112,8 @@ It differs from the default `release` runtime in these ways:
   the head moves: each attempt is bound to one head, and a moved head gets up to two new
   attempts under the same deadline. If none delivers, the check is red and the pull
   request gets a "Requested review not delivered" comment. Push and `delta` rounds end
-  green as `superseded`.
+  green as `superseded`. A full or path request whose post GitHub does not confirm is
+  red too, and its notice asks for the command again instead of a push.
 - The caller's step `env` carries `LINTRO_REVIEW_CHAIN` (led by `lane`),
   `LINTRO_REVIEW_LANES` and each chain lane's credential under its secret name. Only
   those, the on-request `REVIEW_REQUEST_*` values, the artifact runtime token and the

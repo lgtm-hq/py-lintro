@@ -1840,7 +1840,8 @@ def supervise(
                 stray.pop(os.getpid(), None)
                 _signal_tree(stray, signal.SIGKILL)
                 _reap()
-            return "finished"
+            # A signal seen in this same tick must not start another attempt.
+            return "cancelled" if cancelled else "finished"
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

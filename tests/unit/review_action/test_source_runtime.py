@@ -17,6 +17,7 @@ import pytest
 from assertpy import assert_that
 
 from actions.review import notice, review
+from lintro.ai.review.attempt import ReviewAttempt
 from tests.unit.review_action.harness import (
     ActionRun,
     Sandbox,
@@ -298,9 +299,12 @@ _PLAYS = textwrap.dedent(
                       head_sha="f" * 40, posting="not-attempted", comment_kind=None)
     if play == "post-refused":
         record.update(posting="failed", comment_kind=None)
+    if play.startswith("undelivered:"):
+        record.update(posting=play.split(":")[1])
     with open(os.environ["LINTRO_REVIEW_RESULT_FILE"], "w") as handle:
         json.dump(record, handle)
-    sys.exit(0 if play == "reviewed" else 1)
+    # lintro exits 0 when only the post failed.
+    sys.exit(0 if play == "reviewed" or play.startswith("undelivered:") else 1)
     """,
 )
 
@@ -388,6 +392,53 @@ def test_a_head_that_keeps_moving_is_reported_on_the_pull_request(
     assert_that(box.api.notices()).is_empty()
 
 
+def _posting_after(status: int) -> str:
+    """Return what lintro records when GitHub answers the sticky with *status*."""
+    attempt = ReviewAttempt(repository=None, pull_request=7, posting="not-attempted")
+    attempt.publication(
+        kind="sticky",
+        comment_id=None,
+        comment_url=None,
+        status=status,
+    )
+    return attempt.posting
+
+
+@pytest.mark.parametrize("status", [422, 503])
+@pytest.mark.parametrize(
+    ("mode", "command"),
+    [
+        ("full", "Comment `@lintro review` to request it again."),
+        (
+            "paths",
+            "Comment `@lintro review <path...>` with the same paths to request"
+            " it again.",
+        ),
+    ],
+)
+def test_a_failed_post_after_retargeting_is_red_and_asks_for_the_command(
+    box: Sandbox,
+    mode: str,
+    command: str,
+    status: int,
+) -> None:
+    """A push cannot restore a requested scope, so the check must not be green."""
+    old = box.api.head_sha
+    box.api.move_after, box.api.moved_sha = 2, sha("pushed")
+    play = f"undelivered:{_posting_after(status)}"
+
+    run = _requested(box, mode, "moved-at-collection", play)
+
+    assert_that(_heads(box)).is_equal_to([old, sha("pushed")])
+    assert_that(run.failed).described_as(run.log).is_true()
+    assert_that(run.outputs["comment-status"]).is_equal_to("posted")
+    assert_that(box.api.notices()).is_length(1)
+    body = box.api.notices()[0]["body"]
+    assert_that(body).contains(command)
+    assert_that(body).does_not_contain("Push a commit")
+    assert_that(run.log).contains(command)
+
+
 @pytest.mark.parametrize("mode", ["", "delta"])
 def test_a_delta_round_overtaken_stays_with_the_newer_run(
     box: Sandbox,
@@ -418,6 +469,30 @@ def test_a_moved_head_does_not_turn_a_stopped_review_green(
 
     assert_that(verdict.red).is_true()
     assert_that(verdict.reason).is_equal_to(f"cli_{outcome}")
+
+
+def test_a_cancel_seen_as_the_review_exits_is_not_swallowed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signal in the same poll tick as the exit still reports a cancellation."""
+    process = subprocess.Popen(  # nosec B603 - fixed script, shell=False
+        ["/bin/bash", "-c", "exit 0"],
+        start_new_session=True,
+    )
+    wait = process.wait
+
+    def wait_then_cancel(timeout: float | None = None) -> int:
+        code = wait(timeout=10)
+        signal.raise_signal(signal.SIGTERM)
+        return code
+
+    monkeypatch.setattr(process, "wait", wait_then_cancel)
+
+    outcome = review.supervise(process, tmp_path, seconds=60.0)
+
+    assert_that(outcome).is_equal_to("cancelled")
+    assert_that(process.returncode).is_equal_to(0)
 
 
 @pytest.mark.skipif(not Path("/bin/ps").exists(), reason="needs /bin/ps")
