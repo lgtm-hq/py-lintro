@@ -550,7 +550,7 @@ def record_provenance(
     source: str,
     *,
     version: str,
-    observed: str = "",
+    probe: Path | None = None,
 ) -> None:
     """Write the summary line now and keep the facts for the report step.
 
@@ -559,7 +559,7 @@ def record_provenance(
         state: Current state.
         source: Name of a ``provenance.Source`` member.
         version: Pinned version.
-        observed: Version the installed lintro reported.
+        probe: File with the installed lintro's ``--version`` output, if it ran.
     """
     provenance = _load(PROVENANCE, "lintro_action_provenance")
     member = provenance.Source[source]
@@ -568,7 +568,7 @@ def record_provenance(
         {**env, "PROVENANCE_REF": state.action_ref},
         member,
         version=version,
-        observed=provenance.observed_version(observed),
+        observed=provenance.probed_version(probe) if probe else "",
     )
 
 
@@ -1177,6 +1177,28 @@ def _install_tools(
         cwd=installer_cwd,
         env=child,
     )
+    lintro = directory / "bin" / "lintro"
+    version_text = directory / "lintro-version.txt"
+    probe: Path | None = None
+    try:
+        _run_checked(
+            [str(lintro), "--version"],
+            label="lintro --version",
+            cwd=installer_cwd,
+            env=child,
+            output=version_text,
+        )
+        probe = version_text
+    finally:
+        # Lintro is installed: no later failure may report it as not run.
+        record_provenance(
+            env,
+            state,
+            "MANIFEST",
+            version=state.pins["lintro"],
+            probe=probe,
+        )
+        write_state(directory, state)
     _run_checked(
         [
             str(tools["npm"]),
@@ -1193,23 +1215,6 @@ def _install_tools(
         cwd=installer_cwd,
         env=child,
     )
-    lintro = directory / "bin" / "lintro"
-    version_text = directory / "lintro-version.txt"
-    _run_checked(
-        [str(lintro), "--version"],
-        label="lintro --version",
-        cwd=installer_cwd,
-        env=child,
-        output=version_text,
-    )
-    record_provenance(
-        env,
-        state,
-        "MANIFEST",
-        version=state.pins["lintro"],
-        observed=version_text.read_text(encoding="utf-8", errors="replace"),
-    )
-    write_state(directory, state)
     _run_checked(
         [str(cli_binary(directory, binary)), "--version"],
         label="agent CLI --version",

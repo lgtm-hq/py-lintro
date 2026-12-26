@@ -96,7 +96,8 @@ reason='Could not install the locked Lintro wheels with Python 3.14'
 ./uv --no-config --no-python-downloads venv --python 3.14 .venv
 ./uv --no-config --no-python-downloads pip install --require-hashes --only-binary :all: \
 	--python .venv/bin/python -r "$GITHUB_ACTION_PATH/requirements.txt"
-record manifest "$lintro_version" "$(.venv/bin/lintro --version 2>&1 || true)"
+.venv/bin/lintro --version >"$work/version.txt" 2>&1 || true
+record manifest "$lintro_version" "$work/version.txt"
 reason='Could not install locked commitlint and its conventional preset'
 cp "$GITHUB_ACTION_PATH"/{package.json,bun.lock} .
 ./bun install --frozen-lockfile --ignore-scripts

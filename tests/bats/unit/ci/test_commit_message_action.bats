@@ -15,6 +15,8 @@ setup() {
 		"$PROJECT_ROOT/actions/runtime.json" >actions/runtime.json
 	export GITHUB_WORKSPACE="$PWD/workspace" GITHUB_OUTPUT="$PWD/out" GITHUB_STEP_SUMMARY="$PWD/summary"
 	export CHECK_DIRECTORY=. CHECK_CONFIG='' ALLOW_REPO_CONFIG=false
+	REPORTED_VERSION=$(jq -r .lintro actions/runtime.json)
+	export REPORTED_VERSION
 	export CHECK_MESSAGE=$'--"quotes" \'single\' `exit` $(touch injected)\r\n\n--line\n'
 	cat >bin/uname <<'STUB'
 #!/usr/bin/env bash
@@ -37,6 +39,16 @@ fi
 STUB
 	cat >bin/lintro <<'STUB'
 #!/usr/bin/env bash
+if [[ $* == --version ]]; then
+	if [[ -n ${NOISY_VERSION:-} ]]; then
+		# Larger than any platform accepts as a single argument.
+		printf 'lintro, version %s\n' "$REPORTED_VERSION"
+		head -c 3000000 /dev/zero | tr '\0' x
+	else
+		printf 'lintro, version %s\n' "$REPORTED_VERSION"
+	fi
+	exit 0
+fi
 [[ $* == 'chk --tools commitlint --tool-options commitlint:message_from=stdin --exit-code-detail --output-format json --output '* ]] || exit 3
 echo "${LINTRO_GLOBAL_CONFIG-unset} ${LINTRO_PROFILE-unset}" >"$RUNNER_TEMP/isolation"
 if [[ -n ${CRASH:-} ]]; then
@@ -81,6 +93,24 @@ STUB
 	[[ $(cat "$GITHUB_OUTPUT") == "lintro-version=$version"$'\nlintro-source=action manifest\nverdict=findings\nexit-code=1' ]]
 	grep -q findings "$GITHUB_STEP_SUMMARY"
 	grep -q "^Lintro $version · action manifest" "$GITHUB_STEP_SUMMARY"
+}
+
+@test "the installed lintro's own version is reported, not the pin" {
+	local pinned
+	pinned=$REPORTED_VERSION
+	export REPORTED_VERSION=999.0.0 MOCK_CODE=0
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	assert_success
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=999.0.0\n'* ]]
+	grep -qF "Lintro 999.0.0 · action manifest · **warning:** runtime.json pins lintro $pinned" "$GITHUB_STEP_SUMMARY"
+}
+
+@test "oversized version output still records provenance" {
+	export NOISY_VERSION=1 REPORTED_VERSION=999.0.0 MOCK_CODE=0
+	run bash "$GITHUB_ACTION_PATH/check.sh"
+	assert_success
+	[[ $output != *'Argument list too long'* ]]
+	[[ $(cat "$GITHUB_OUTPUT") == $'lintro-version=999.0.0\nlintro-source=action manifest\n'* ]]
 }
 
 @test "a crash before the report is no verdict and shows its output safely" {

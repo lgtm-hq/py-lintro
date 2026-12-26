@@ -15,7 +15,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Final
 
-_VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+#: No leading zeros, and at most six digits in each component.
+_PART: Final = r"(?:0|[1-9][0-9]{0,5})"
+_VERSION: Final = re.compile(rf"{_PART}\.{_PART}\.{_PART}")
+#: Longest prefix of captured ``--version`` output that is read.
+_PROBE_CHARS: Final = 64 * 1024
 _DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}")
 _REF: Final = re.compile(r"[A-Za-z0-9._/-]{1,100}")
 #: The image runs ``python -m lintro``, which names itself that way.
@@ -66,6 +70,26 @@ def observed_version(output: str) -> str:
     return match.group(1) if match else ""
 
 
+def probed_version(path: Path) -> str:
+    """Read the version from a file of ``lintro --version`` output.
+
+    A file, not an argument: oversized output would not fit in ``argv``.
+
+    Args:
+        path: Captured, untrusted output.
+
+    Returns:
+        The version, or an empty string when the file is missing or names none.
+    """
+    output = ""
+    with (
+        contextlib.suppress(OSError),
+        path.open(encoding="utf-8", errors="replace") as stream,
+    ):
+        output = stream.read(_PROBE_CHARS)
+    return observed_version(output)
+
+
 def summarize(
     env: Mapping[str, str],
     source: Source,
@@ -104,19 +128,27 @@ def summarize(
     return effective
 
 
-def export(env: Mapping[str, str], source: Source, version: str = "") -> None:
-    """Write the ``lintro-version`` and ``lintro-source`` step outputs.
+def export(
+    env: Mapping[str, str],
+    source: Source,
+    version: str = "",
+    digest: str = "",
+) -> None:
+    """Write the provenance step outputs.
 
     Args:
         env: Step environment.
         source: Where the runtime came from.
         version: Effective version; dropped unless it is one.
+        digest: Pinned image digest; ``lintro-digest`` is set only for a valid one.
     """
-    _append(
-        env,
-        "GITHUB_OUTPUT",
-        f"lintro-version={_valid(_VERSION, version)}\nlintro-source={source.value}\n",
-    )
+    lines = [
+        f"lintro-version={_valid(_VERSION, version)}",
+        f"lintro-source={source.value}",
+    ]
+    if _valid(_DIGEST, digest):
+        lines.append(f"lintro-digest={digest}")
+    _append(env, "GITHUB_OUTPUT", "".join(f"{line}\n" for line in lines))
 
 
 class Recorder:
@@ -154,7 +186,7 @@ class Recorder:
             digest=digest,
             observed=observed,
         )
-        export(self.env, source, effective)
+        export(self.env, source, effective, digest)
         self.done = True
 
 
@@ -162,18 +194,18 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
     """Record provenance for a shell step.
 
     Args:
-        argv: Source name, then optionally the pinned version and the output of
-            ``lintro --version``.
+        argv: Source name, then optionally the pinned version and a file holding
+            the output of ``lintro --version``.
         env: Step environment.
 
     Returns:
         Always 0.
     """
-    version, output = [*argv[1:], "", ""][:2]
+    version, probe = [*argv[1:], "", ""][:2]
     Recorder(env)(
         Source[argv[0].upper()],
         version=version,
-        observed=observed_version(output),
+        observed=probed_version(Path(probe)) if probe else "",
     )
     return 0
 

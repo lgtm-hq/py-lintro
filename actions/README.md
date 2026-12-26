@@ -80,9 +80,10 @@ Lintro 1.2.3 · action manifest (`actions-v2.0.0`) · sha256:<image digest>
 | `rejected`              | The pinned runtime is invalid or older than the action needs |
 
 `caller override` is reserved: no action accepts a version override. The digest appears
-for image runs only. When the installed or containerised lintro reports another version
-than `runtime.json` pins, the reported one is shown with a warning. Provenance never
-goes into a pull request comment.
+for image runs only, and `actions/check` also sets it as the `lintro-digest` output.
+When the installed or containerised lintro reports another version than `runtime.json`
+pins, the reported one is shown with a warning. Provenance never goes into a pull
+request comment.
 
 ## Renovate
 

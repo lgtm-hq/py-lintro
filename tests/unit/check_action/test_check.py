@@ -71,7 +71,11 @@ def test_action_contract() -> None:
             "comment-url",
             "lintro-version",
             "lintro-source",
+            "lintro-digest",
         },
+    )
+    assert_that(action["outputs"]["lintro-digest"]["value"]).is_equal_to(
+        "${{ steps.run.outputs.lintro-digest }}",
     )
     steps = action["runs"]["steps"]
     for step in steps:
@@ -111,6 +115,7 @@ def test_verdicts(box: Sandbox, mode: str, verdict: str) -> None:
     assert_that(body).starts_with(f"Lintro {mode}: {verdict}\n")
     assert_that(run.outputs["lintro-source"]).is_equal_to("preprovisioned (bare)")
     assert_that(run.outputs["lintro-version"]).is_equal_to(__version__)
+    assert_that(run.outputs["lintro-digest"]).is_empty()
     posted = Path(run.outputs["comment-body-path"]).read_text(encoding="utf-8")
     assert_that(posted).does_not_contain("preprovisioned")
     assert_that(run.summary.count("### Lintro")).is_equal_to(1)
@@ -451,6 +456,48 @@ def test_image_provenance(
     assert_that(summary).starts_with(f"Lintro {version} · action manifest · ")
     assert_that(summary).contains(pins["app_digest"])
     assert_that("**warning:**" in summary).is_equal_to(bool(observed))
+    output = (tmp_path / "output").read_text(encoding="utf-8")
+    assert_that(output).contains(f"lintro-digest={pins['app_digest']}\n")
+
+
+@pytest.mark.parametrize(
+    ("digest", "docker", "source"),
+    [
+        (None, "exit 0", "rejected"),
+        ("sha256:abc", "exit 0", "rejected"),
+        ("sha256:" + "a" * 64 + "\nverdict=pass", "exit 0", "rejected"),
+        ("sha256:" + "a" * 64, "exit 1", "not run (skipped)"),
+    ],
+    ids=["missing", "short", "injected", "pull-failed"],
+)
+def test_no_digest_without_a_resolved_image(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    digest: str | None,
+    docker: str,
+    source: str,
+) -> None:
+    """A missing or invalid pin, or a failed pull, publishes no image digest."""
+    pins = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
+    pins["app_digest"] = digest
+    if digest is None:
+        del pins["app_digest"]
+    manifest = tmp_path / "runtime.json"
+    manifest.write_text(json.dumps(pins), encoding="utf-8")
+    monkeypatch.setattr(runtime, "MANIFEST", manifest)
+    _fake_docker(tmp_path, monkeypatch, docker)
+    for target in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+        env[target] = str(tmp_path / target)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert_that(check.main()).is_equal_to(3)
+    output = (tmp_path / "GITHUB_OUTPUT").read_text(encoding="utf-8")
+    assert_that(output).contains(f"lintro-source={source}\n")
+    assert_that(output).does_not_contain("lintro-digest")
+    assert_that(output).does_not_contain("sha256:")
+    summary = (tmp_path / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8")
+    assert_that(summary).does_not_contain("sha256:")
 
 
 @pytest.mark.parametrize(

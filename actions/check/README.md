@@ -76,6 +76,7 @@ jobs:
 | `comment-url`       | The comment, when known.                                               |
 | `lintro-version`    | The Lintro that ran. Empty when unknown, and in `mode: comment`.       |
 | `lintro-source`     | See [runtime provenance](../README.md#runtime-provenance).             |
+| `lintro-digest`     | The pinned image digest, `sha256:…`. Empty unless an image was pulled. |
 
 | `verdict`     | `exit-code` | Meaning                                                                                                                                  |
 | ------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

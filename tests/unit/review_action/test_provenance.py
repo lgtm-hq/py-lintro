@@ -55,3 +55,29 @@ def test_review_provenance(
     assert_that(run.summary.count(source)).is_equal_to(1)
     for notice in api.notices():
         assert_that(notice["body"]).does_not_contain("action manifest")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [{"npm": "fail"}, {"version": "fail"}],
+    ids=["agent-cli-install", "version-probe"],
+)
+def test_provenance_survives_a_later_install_failure(
+    box: Sandbox,
+    api: FakeGitHub,
+    failure: dict[str, str],
+) -> None:
+    """Once lintro is installed, a failing later step cannot report it as skipped."""
+    box.scenario.update(failure)
+    box.write_scenario()
+    run = run_action(box, default_inputs(api))
+    assert_that(run.outputs).contains_entry(
+        {"reason": "install_failed"},
+        {"lintro-source": "action manifest"},
+        {"lintro-version": "0.190.0"},
+    )
+    assert_that(run.summary).contains(
+        "Lintro 0.190.0 · action manifest (`actions-v2.0.0`)\n",
+    )
+    assert_that(run.summary).does_not_contain("not run (skipped)")
+    assert_that(run.summary.count("action manifest")).is_equal_to(1)

@@ -333,6 +333,8 @@ FAKE_LINTRO = textwrap.dedent(
     import json, os, sys, time, urllib.request
     scenario = json.load(open({scenario!r}))
     if sys.argv[1:] == ["--version"]:
+        if scenario.get("version") == "fail":
+            sys.exit(1)
         print("lintro {version}")
         sys.exit(0)
     if sys.argv[1:] == ["review", "--help"]:
@@ -420,7 +422,9 @@ FAKE_UV = textwrap.dedent(
 FAKE_NPM = textwrap.dedent(
     """\
     #!{python}
-    import os, sys
+    import json, os, sys
+    if json.load(open({scenario!r})).get("npm") == "fail":
+        sys.exit(1)
     prefix = sys.argv[sys.argv.index("--prefix") + 1]
     binary = "codex" if "@openai/codex" in sys.argv[-1] else "claude"
     target = os.path.join(prefix, "node_modules", ".bin", binary)

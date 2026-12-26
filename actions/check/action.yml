@@ -84,6 +84,11 @@ outputs:
       action manifest, preprovisioned (bare), not run (skipped) or rejected;
       empty in mode comment
     value: ${{ steps.run.outputs.lintro-source }}
+  lintro-digest:
+    description: >-
+      Pinned image digest of an image run; empty for bare, when no image was
+      resolved and in mode comment
+    value: ${{ steps.run.outputs.lintro-digest }}
 runs:
   using: composite
   steps:
