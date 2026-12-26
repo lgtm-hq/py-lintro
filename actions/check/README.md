@@ -86,7 +86,22 @@ jobs:
 | `no-verdict`  | 3           | Lintro or a tool could not finish, a selected tool is missing, there is no usable report, or the token test ended `refused` or `failed`. |
 
 Missing tools always count as `no-verdict`. Tools that were skipped, did not run or did
-not finish are listed with the reason in the summary and the comment.
+not finish are listed with the reason in the summary and the comment. Their `Issues`
+cell shows `-` when the tool did not run, `ERROR` when it gave no usable count and
+`unknown` when what remains could not be measured.
+
+The summary and the comment also show, apart from the findings:
+
+| Section                     | Content                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Notes`                     | Each tool's notes, such as Semgrep's taint analysis timeouts, and its diagnostics: the parts it could not analyze, with path, line and rule when it names them. |
+| `Warnings`                  | Lintro config problems, and tools that came close to their timeout budget. A tool that did time out is listed as incomplete.                                    |
+| `Baseline and suppressions` | How many findings a baseline hid, and how many suppressions are expired or stale.                                                                               |
+
+None of these change the verdict or the exit code. Long lists are cut and say how many
+entries were left out; the report at `report-path` has all of them. The step log words
+notes, diagnostics and warnings at much greater length, within limits of its own. Counts
+above 1,000,000,000 show as `1000000000+`.
 
 ## Runtime
 

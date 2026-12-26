@@ -568,20 +568,68 @@ def test_unprintable_report_text_is_replaced(tmp_path: Path) -> None:
 
 def test_body_is_bounded_and_inert() -> None:
     """Hostile report values stay in code spans and the body stays small."""
-    evil = "`@org/team` <!-- lintro-ai-review --> ![x](https://e.example)\n# h" * 40
+    evil = (
+        "`@org/team` <!-- lintro-ai-review --> ![x](https://e.example)\n# h |"
+        " </details> \x1b[31m\x07\u202e\r::error::x #1 "
+    ) * 40
     issue = {"file": evil, "line": evil, "code": evil, "message": evil}
+    # Distinct texts, so deduplication cannot hide an unbounded list.
+    texts = [f"{index} {evil}" for index in range(300)]
+    bad: list[Any] = [None, 1, "x", [], {"summary": 1, "message": ["x"]}]
+    notes = [{"summary": text, "message": text} for text in texts]
+    diagnostics = [
+        {"path": text, "line": 10**30, "rule_id": text, "type": text, "message": text}
+        for text in texts
+    ]
     result: dict[str, Any] = {
         "tool": evil,
         "status": evil,
         "issues_count": evil,
         "incomplete_reason": evil,
+        "skip_reason": f"a {evil}",
+        "unavailable_reason": f"b {evil}",
+        "residual_unknown_reason": f"c {evil}",
+        "parse_failures_count": 10**30,
+        "baselined_count": 10**30,
+        "metadata": {
+            "notes": bad + notes,
+            "suppressions": bad + [{"status": "expired"}, {"status": "stale"}] * 500,
+        },
+        "diagnostics": bad + diagnostics,
         "issues": [issue] * 500,
     }
-    outcome = check.Outcome(code=3, reason="r", report={"results": [result] * 200})
+    idle = [
+        {"tool": evil, "status": "not_run", "not_run_reason": text} for text in texts
+    ]
+    report = {
+        "results": [result] * 70 + idle,
+        "diagnostics": bad
+        + [
+            {"code": text, "location": text, "message": text, "suggestion": text}
+            for text in texts
+        ],
+        "summary": {
+            "total_baselined": 10**30,
+            "timeout_budget_warnings": bad + [{"message": text} for text in texts],
+        },
+    }
+    outcome = check.Outcome(code=3, reason="r", report=report)
     body = check.render(outcome, "check", "image", "a" * 40)
     assert_that(len(body)).is_less_than(55_000)
+    # The poster lengthens what it makes inert, and cuts at 60,000.
+    assert_that(len(comment._LIVE.sub("\\g<0> ", body))).is_less_than(60_000)
+    assert_that(body).contains(
+        "**Skipped or incomplete**",
+        "**Not run**",
+        "**Notes**",
+        "**Warnings**",
+        "**Baseline and suppressions**",
+        "- … and ",
+        "findings</summary>",
+    )
+    assert_that(body).does_not_match("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]")
     outside = re.sub(r"`[^`\n]*`", "", body)
-    for text in ("@", "<!--", "![", "# h"):
+    for text in ("@", "<!--", "![", "# h", "::error", "#1"):
         assert_that(outside).does_not_contain(text)
 
 
