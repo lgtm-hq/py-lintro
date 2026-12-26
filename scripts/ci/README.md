@@ -69,6 +69,11 @@ partial run that deleted nothing or skipped a package raises a warning.
 
 `docker-ci.yml` rolls up dogfooding lint attempts through these helpers:
 
+- `dogfood-lint-setup.sh` / `dogfood-lintro-shim.sh` — let `./actions/check` run
+  `runtime: bare` against the image under test.
+- `dogfood-lint-verdict.sh` — map the action's verdict to the `status` / `exit-code`
+  outputs below; no lint run means no output, and `143` survives as runner loss.
+- `dogfood-changed-files.sh` — select the changed files for the changed-scope run.
 - `evaluate-code-quality-gate.sh` — pick the effective lint attempt (prefer retry
   whenever it ran) and normalize upstream outputs.
 - `run-code-quality-gate.sh` — orchestrate evaluation plus `assert-required-check.sh`

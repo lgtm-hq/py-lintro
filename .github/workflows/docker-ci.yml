@@ -3,7 +3,7 @@
 ---
 name: CI - Docker
 
-# Docker build once → dogfooding quality (reusable-quality-lint + CI image) →
+# Docker build once → dogfooding quality (actions/check + CI image) →
 # integration tests → security audit → publish (main).
 #
 # Path filtering: 🐳 Build Docker Images, 🔐 Security Audit, and
@@ -165,7 +165,8 @@ jobs:
             full-lint:
               # The linter itself: behavior changes affect every file.
               - 'lintro/**'
-              # CI scripts and workflows drive how lint runs.
+              # CI scripts, workflows and the check action drive how lint runs.
+              - 'actions/**'
               - 'scripts/**'
               - '.github/**'
               # The Docker context builds the lint image and its tool stack.
@@ -577,22 +578,16 @@ jobs:
       needs.changes.outputs.pipeline != 'false' &&
       needs.changes.outputs.lint-scope != 'changed' &&
       needs.docker-build.result == 'success'
-    # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: ./.github/workflows/dogfood-lint.yml
     permissions:
       contents: read
-      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+      packages: read # pull lintro-image from GHCR in dogfood-lint.yml
     with:
       job-name: '🛠️ Dogfooding Lint'
-      # Disable Semgrep's startup update request; keep scan metrics auto (#2521).
-      semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: block
-      egress-preset: quality
-      allowed-endpoints-mode: append
       # Same-repo PRs: lint with the image built in this workflow run.
       # Fork PRs: CI images are not pushed to GHCR (artifact tarball only), so
       # fall back to the pinned release image — integration tests still use the
@@ -629,12 +624,21 @@ jobs:
     outputs:
       exit-code: ${{ steps.lint.outputs.exit-code }}
       status: ${{ steps.lint.outputs.status }}
+    env:
+      # Same image selection as dogfooding-lint: CI-built image for same-repo
+      # PRs, pinned release digest for forks (no CI push). Fork fallback comes
+      # from the single LINTRO_FORK_FALLBACK_IMAGE pin at the top of this
+      # file, through docker-build because `env` cannot read `env` here.
+      DOGFOOD_IMAGE: >-
+        ${{ needs.docker-build.outputs.is-fork == 'true' &&
+        needs.docker-build.outputs.fork-fallback-image
+        || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
     steps:
       - name: Harden Runner
         # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
         # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
         # #2488).
-        # Same allowlist as the reusable-quality-lint default: the container
+        # Same allowlist as dogfood-lint.yml: the container
         # sets LINTRO_AUTO_INSTALL_DEPS=1 and may fetch project deps before
         # linting.
         # yamllint disable-line rule:line-length
@@ -688,36 +692,45 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Run lintro on changed files
-        id: lint
+      - name: Select changed files
+        id: files
         env:
           BASE_REF: ${{ github.base_ref }}
+        run: scripts/ci/dogfood-changed-files.sh
+      - name: Prepare the lint image
+        if: steps.files.outputs.lint-mode != 'empty'
+        run: scripts/ci/dogfood-lint-setup.sh
+      # The action from this checkout (#3666), over the changed files only.
+      - name: Run lintro on changed files
+        id: check
+        if: steps.files.outputs.lint-mode != 'empty'
+        uses: ./actions/check
+        with:
+          runtime: bare
+          paths: ${{ steps.files.outputs.paths }}
           # Must stay in sync with the dogfooding-lint lintro-tool-options
-          # above: identical tool coverage is the contract of changed mode.
+          # below and above: identical tool coverage is the contract.
           # black:timeout=120: the 30s default timed out on the full repo (#2352).
           # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
-          TOOL_OPTIONS: >-
+          tool-options: >-
             pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-          # Same image selection as dogfooding-lint: CI-built image for
-          # same-repo PRs, pinned release digest for forks (no CI push).
-          # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE
-          # pin at the top of this file.
-          LINTRO_IMAGE: >-
-            ${{ needs.docker-build.outputs.is-fork == 'true' &&
-            env.LINTRO_FORK_FALLBACK_IMAGE
-            || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
-        run: scripts/ci/dogfood-changed-files.sh
+          comment-key: dogfood
+      - name: Report the lint verdict
+        id: lint
+        if: always()
+        env:
+          VERDICT: ${{ steps.check.outputs.verdict }}
+          LINT_MODE: ${{ steps.files.outputs.lint-mode }}
+        run: scripts/ci/dogfood-lint-verdict.sh
       - name: Upload linting report
-        # Same artifact name the full run uploads: dogfooding-pr-comment
-        # downloads `linting-report`, and only one dogfooding job runs per
-        # workflow run, so the name never collides.
+        # Same artifact names the full run uploads; only one dogfooding scope
+        # runs per workflow run, so they never collide.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linting-report
-          path: |
-            .lintro/
-            chk-output.txt
+          path: .lintro/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
       - name: Upload lint JSON report
@@ -732,6 +745,16 @@ jobs:
         with:
           name: linting-json-report
           path: .lintro/artifacts/json/results.json
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Upload lint comment body
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-comment
+          path: ${{ steps.check.outputs.comment-body-path }}
           retention-days: 7
           if-no-files-found: ignore
 
@@ -787,8 +810,8 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-  # No-silent-skip gate (#1510, #2240): the dogfooding jobs above run an
-  # external reusable workflow (no place to add a post-lint step). For a
+  # No-silent-skip gate (#1510, #2240): a separate job over the dogfooding
+  # results. For a
   # full-repo run, consume its authoritative JSON artifact instead of running
   # lintro a second time. Changed-files runs publish JSON for AI review
   # and timings, so that path retains the gate's existing full-repo
@@ -944,21 +967,16 @@ jobs:
       !cancelled() &&
       needs.dogfooding-lint.result == 'failure' &&
       needs.docker-build.result == 'success'
-    # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: ./.github/workflows/dogfood-lint.yml
     permissions:
       contents: read
-      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+      packages: read # pull lintro-image from GHCR in dogfood-lint.yml
     with:
       job-name: '🛠️ Dogfooding Lint (retry)'
-      semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: block
-      egress-preset: quality
-      allowed-endpoints-mode: append
       # Same image selection as dogfooding-lint: CI-built image for
       # same-repo PRs, pinned release digest for forks (no CI push).
       # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE pin at
@@ -1119,23 +1137,53 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.fork == false &&
       github.event.pull_request.draft == false
-    # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    name: 🛠️ Dogfooding Lint PR Comment
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: write # post lintro results as PR comment
-    with:
-      exit-code: >-
-        ${{ needs.changes.outputs.lint-scope == 'changed'
-        && needs.dogfooding-lint-changed.outputs.exit-code
-        || (
-          needs.dogfooding_lint_retry.result != 'skipped' &&
-          needs.dogfooding_lint_retry.outputs.exit-code != '' &&
-          needs.dogfooding_lint_retry.outputs.exit-code
-        )
-        || needs.dogfooding-lint.outputs.exit-code }}
-      job-name: '🛠️ Dogfooding Lint PR Comment'
-      egress-policy: block
+    concurrency: lintro-comment-${{ github.event.pull_request.number }}
+    steps:
+      - name: Harden Runner
+        # lgtm-ci's github-minimal egress preset.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: >-
+            ${{ vars.LGTM_CI_EGRESS_POLICY == 'audit' && 'audit' || 'block' }}
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+      # The only job with a write token runs the poster from the base commit,
+      # never from the pull request. The lint result is data.
+      - name: Checkout the trusted poster
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          sparse-checkout: /actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # A change set with nothing to lint uploads no body.
+      - name: Download the lint comment body
+        id: body
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linting-comment
+      - name: Post the lint comment
+        if: steps.body.outcome == 'success'
+        uses: ./trusted/actions/check
+        with:
+          mode: comment
+          comment-mode: check
+          comment-key: dogfood
+          comment-body-path: comment.md
+          token: ${{ github.token }}
 
   # Org ruleset (checks-py-lintro): lintro-code-quality / 🛠️ Lintro Code Quality
   # Always-green gate: reports success when the heavy jobs were path-skipped

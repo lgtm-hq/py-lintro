@@ -34,3 +34,40 @@ jobs:
       contents: read
       # post-failure-comment (default: true) upserts failure comments on the PR
       pull-requests: write
+
+  # The title, checked by ./actions/commit-message as this pull request has it
+  # (#3666), so an unreleased change to the action is exercised here. Not a
+  # required check: `semantic-title / 📝 Validate PR Title` stays the required
+  # one, though the all-checks gate counts this job too. No secret and a
+  # read-only token, so fork pull requests are safe.
+  commit-message-action:
+    name: 📝 Commit Message Action (PR Title)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # The hosts actions/commit-message documents for a cold run.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: >-
+            ${{ vars.LGTM_CI_EGRESS_POLICY == 'audit' && 'audit' || 'block' }}
+          allowed-endpoints: >
+            github.com:443
+            release-assets.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            registry.npmjs.org:443
+      - name: Checkout the action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check the pull request title
+        uses: ./actions/commit-message
+        with:
+          message: ${{ github.event.pull_request.title }}

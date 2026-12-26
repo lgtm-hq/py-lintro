@@ -18,13 +18,20 @@ comments so Renovate can track digest updates. Policy is enforced by
   `reusable-test-shell.yml` (`test-shell`, no coverage), plus the npm launcher's
   `bun test` suite (`test-npm`, `scripts/ci/npm/test_launcher.sh`); all four feed
   `test-gate` and the required `test-suite-coverage` check.
-- **docker-ci.yml** — Multi-stage Docker build, dogfooding quality
-  (`reusable-quality-lint.yml` + PR-only `reusable-publish-quality-summary.yml`,
-  CI-built image), integration tests, security audit, GHCR publish (main). Ephemeral
-  `ci-<run_id>` tags are retained for partial reruns (#1138) and reclaimed by the weekly
-  GHCR sweep. PRs without global-lint-impact changes lint only their changed files
-  (`dogfooding-lint-changed`, same image/tool set); merge queue, pushes, and
-  global-impact PRs keep the full-repo run (#1361)
+- **docker-ci.yml** — Multi-stage Docker build, dogfooding quality (`./actions/check`
+  from the checkout through `dogfood-lint.yml`, CI-built image; the PR comment is posted
+  by the base commit's copy of the action), integration tests, security audit, GHCR
+  publish (main). Ephemeral `ci-<run_id>` tags are retained for partial reruns (#1138)
+  and reclaimed by the weekly GHCR sweep. PRs without global-lint-impact changes lint
+  only their changed files (`dogfooding-lint-changed`, same image/tool set); merge
+  queue, pushes, and global-impact PRs keep the full-repo run (#1361)
+- **dogfood-lint.yml** — Reusable full-repo lint for `docker-ci.yml` and
+  `dogfood-nightly.yml` (#3666). Runs `./actions/check` with `runtime: bare`, where
+  `lintro` is a shim (`scripts/ci/dogfood-lintro-shim.sh`) over the image under test.
+  Hardened with lgtm-ci's `quality` egress list and agent verify scripts
+- **semantic-pr-title.yml** — Required PR title check through lgtm-ci, plus a
+  non-required job that checks the title with `./actions/commit-message` from the pull
+  request (#3666)
 - **binary-build-pr.yml** — Builds and verifies both Linux standalone binaries on pull
   requests (#3071) through the shared actions in `.github/actions/binary/` that
   `build-binaries.yml` also runs: compile in the manylinux builder, CLI and MCP
@@ -46,7 +53,7 @@ comments so Renovate can track digest updates. Policy is enforced by
   `forbidden`. Accepted posts run against a fake API in `tests/unit/check_action`. Not a
   required check
 - **dogfood-nightly.yml** — Nightly full-repo dogfooding lint on `main`
-  (`reusable-quality-lint.yml`, pinned release image) backstopping changed-files PR
+  (`dogfood-lint.yml`, image resolved at run time) backstopping changed-files PR
   linting; failures open/ping a deduplicated issue via
   `reusable-main-failure-notifier.yml`
 - **ai-contract-tests.yml** — Two-tier AI CLI contract suite (#1609 / #1119). Tier 1

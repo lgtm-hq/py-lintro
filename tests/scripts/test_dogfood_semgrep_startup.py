@@ -47,7 +47,7 @@ if '--output' in args:
 """
 
 
-@pytest.mark.parametrize("script", ["dogfood-changed-files", "dogfood-skip-gate"])
+@pytest.mark.parametrize("script", ["dogfood-lintro-shim", "dogfood-skip-gate"])
 def test_dogfood_container_disables_only_semgrep_update_check(
     tmp_path: Path,
     script: str,
@@ -58,19 +58,21 @@ def test_dogfood_container_disables_only_semgrep_update_check(
     docker = bin_dir / "docker"
     docker.write_text(f"#!{sys.executable}\n{_DOCKER}")
     docker.chmod(0o755)
-    # An unresolved diff deliberately exercises changed-files' full fallback.
-    git = bin_dir / "git"
-    git.write_text("#!/bin/sh\nexit 1\n")
-    git.chmod(0o755)
     output = tmp_path / "github-output"
+    shim = script == "dogfood-lintro-shim"
+    arguments = ["chk", f"--output={tmp_path / 'report.json'}", "--", "."]
     result = subprocess.run(  # nosec B603 - fixed local script, shell=False
-        [str(_REPO_ROOT / "scripts" / "ci" / f"{script}.sh")],
+        [
+            str(_REPO_ROOT / "scripts" / "ci" / f"{script}.sh"),
+            *(arguments if shim else []),
+        ],
         cwd=tmp_path,
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "HOME": os.environ["HOME"],
             "LINTRO_IMAGE": "offline:2521",
-            "BASE_REF": "main",
+            "DOGFOOD_IMAGE": "offline:2521",
+            "DOGFOOD_EXIT_FILE": str(tmp_path / "exit"),
             "MAP_HOST_USER": "false",
             "GITHUB_OUTPUT": str(output),
             # Deliberately hostile runner values must not leak into Docker.
@@ -83,9 +85,9 @@ def test_dogfood_container_disables_only_semgrep_update_check(
     )
     assert_that(result.returncode).described_as(result.stderr).is_equal_to(0)
     stdout = (
-        (tmp_path / "dogfood-skip-report.json.stdout").read_text()
-        if script == "dogfood-skip-gate"
-        else result.stdout
+        result.stdout
+        if shim
+        else (tmp_path / "dogfood-skip-report.json.stdout").read_text()
     )
     child_env = json.loads(
         next(line for line in stdout.splitlines() if line.startswith("{")),
@@ -93,4 +95,5 @@ def test_dogfood_container_disables_only_semgrep_update_check(
     assert_that(child_env.get("SEMGREP_ENABLE_VERSION_CHECK")).is_equal_to("0")
     # --config auto requires metrics to remain enabled/auto (#2521 correction).
     assert_that(child_env).does_not_contain_key("SEMGREP_SEND_METRICS")
-    assert_that(output.read_text()).contains("status=passed", "exit-code=0")
+    if not shim:
+        assert_that(output.read_text()).contains("status=passed", "exit-code=0")

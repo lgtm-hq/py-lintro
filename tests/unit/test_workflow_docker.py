@@ -604,44 +604,40 @@ def test_docker_ci_retries_dogfooding_lint_on_failure() -> None:
     assert_that(retry_condition).contains("needs.docker-build.result == 'success'")
 
 
-@pytest.mark.parametrize("job_id", ["dogfooding-lint", "dogfooding_lint_retry"])
-def test_dogfood_lint_callers_carry_no_githubapp_grant(job_id: str) -> None:
-    """The quality preset covers both attempts without a wildcard (#2488).
+@pytest.mark.parametrize(
+    ("workflow_name", "job_ids"),
+    [
+        ("docker-ci.yml", ("dogfooding-lint", "dogfooding_lint_retry")),
+        ("dogfood-nightly.yml", ("dogfood-full", "dogfood_full_retry")),
+    ],
+)
+def test_dogfood_callers_use_the_local_lint_workflow(
+    workflow_name: str,
+    job_ids: tuple[str, str],
+) -> None:
+    """Full-repo lint runs this commit's workflow, not a pinned reusable (#3666).
+
+    The inputs are the whole contract: hardening, the Semgrep opt-out and the
+    egress list are fixed inside dogfood-lint.yml, so a caller cannot widen
+    them (#2488, #2521).
 
     Args:
-        job_id: Dogfooding lint caller to inspect.
+        workflow_name: Calling workflow.
+        job_ids: Its first lint attempt and the bounded retry.
     """
-    options = _load_workflow(name="docker-ci.yml")["jobs"][job_id]["with"]
-    assert_that(options["egress-policy"]).is_equal_to("block")
-    assert_that(options["egress-preset"]).is_equal_to("quality")
-    assert_that(options["allowed-endpoints-mode"]).is_equal_to("append")
-    assert_that(options).does_not_contain_key("allowed-endpoints")
-
-
-@pytest.mark.parametrize("workflow_name", ["docker-ci.yml", "dogfood-nightly.yml"])
-def test_dogfood_callers_disable_semgrep_version_network_check(
-    workflow_name: str,
-) -> None:
-    """Every reusable lint caller disables the startup update request (#2521)."""
-    workflow = _load_workflow(name=workflow_name)
+    jobs = _load_workflow(name=workflow_name)["jobs"]
     callers = {
-        job_id: job
-        for job_id, job in workflow["jobs"].items()
-        if "reusable-quality-lint.yml@" in str(job.get("uses", ""))
+        job_id
+        for job_id, job in jobs.items()
+        if str(job.get("uses", "")) == "./.github/workflows/dogfood-lint.yml"
     }
-    expected = (
-        {"dogfooding-lint", "dogfooding_lint_retry"}
-        if workflow_name == "docker-ci.yml"
-        else {"dogfood-full", "dogfood_full_retry"}
-    )
-    assert_that(set(callers)).is_equal_to(expected)
-    for job_id, job in callers.items():
-        # Reusable jobs accept inputs, not env. The pinned reusable transports
-        # this input through its lint step and docker run -e to Semgrep.
-        assert_that(job["with"].get("semgrep-enable-version-check")).described_as(
-            f"{workflow_name}:{job_id}",
-        ).is_equal_to("0")
-        assert_that(job).does_not_contain_key("env")
+
+    assert_that(callers).is_equal_to(set(job_ids))
+    for job_id in job_ids:
+        assert_that(sorted(jobs[job_id]["with"])).described_as(job_id).is_equal_to(
+            ["job-name", "lintro-image", "lintro-tool-options"],
+        )
+        assert_that(jobs[job_id]).does_not_contain_key("secrets")
 
 
 @pytest.mark.parametrize(
@@ -1329,10 +1325,7 @@ def test_docker_ci_fork_fallback_resolves_through_one_env() -> None:
 
     # job id -> the expression carrying the fork-fallback selection.
     reusable_callers = ("dogfooding-lint", "dogfooding_lint_retry")
-    step_consumers = {
-        "dogfooding-lint-changed": "LINTRO_IMAGE",
-        "dogfood-skip-gate": "LINTRO_IMAGE",
-    }
+    step_consumers = {"dogfood-skip-gate": "LINTRO_IMAGE"}
     expressions: list[str] = []
     # Reusable callers must go through the job output and must NOT use `env`:
     # `env` is not an available context in `jobs.<id>.with`, so accepting it
@@ -1362,6 +1355,11 @@ def test_docker_ci_fork_fallback_resolves_through_one_env() -> None:
             "env.LINTRO_FORK_FALLBACK_IMAGE",
         )
         expressions.append(values[0])
+    # The changed-files job names its image at job level, where `env` is not
+    # available either.
+    changed = docker_ci["jobs"]["dogfooding-lint-changed"]
+    assert_that(changed["needs"]).contains("docker-build")
+    expressions.append(changed["env"]["DOGFOOD_IMAGE"])
 
     assert_that(expressions).is_length(4)
     for expression in expressions:
@@ -2077,8 +2075,8 @@ def test_docker_ci_changed_scope_publishes_the_lint_json_report() -> None:
 
     The AI review downloads ``linting-json-report`` for the PR head (#2571);
     the reusable full-repo lint already publishes it, so changed scope must
-    too, and lintro only emits the file when it sees ``GITHUB_ACTIONS=true``
-    inside the container, which the script forwards.
+    too. Lintro only emits the file when it sees ``GITHUB_ACTIONS=true``
+    inside the container, which the shim tests cover.
     """
     docker_ci = _load_workflow(name="docker-ci.yml")
     steps = docker_ci["jobs"]["dogfooding-lint-changed"]["steps"]
@@ -2095,10 +2093,7 @@ def test_docker_ci_changed_scope_publishes_the_lint_json_report() -> None:
     )
     assert_that(upload["if"]).is_equal_to("always()")
     assert_that(upload.get("continue-on-error")).is_true()
-    script = (_REPO_ROOT / "scripts" / "ci" / "dogfood-changed-files.sh").read_text(
-        encoding="utf-8",
-    )
-    assert_that(script).contains("-e GITHUB_ACTIONS=true")
+    assert_that(upload["with"]["include-hidden-files"]).is_true()
 
 
 def test_docker_ci_evidence_steps_cannot_be_execution_bypassed() -> None:
