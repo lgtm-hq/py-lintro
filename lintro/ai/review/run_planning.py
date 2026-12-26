@@ -446,6 +446,17 @@ def plan_run(
         resume=replace(resume, merge_base=recorded_merge_base),
         prior=options.prior_state,
     )
+    if (
+        options.run_builtin_checklist
+        and options.prior_state is not None
+        and not chunks
+        and not resume.queue
+        and resume.eligible
+    ):
+        # Every eligible file carried coverage from earlier rounds (#3889):
+        # do not record a full-diff or delta reason that claims the round
+        # re-read files it never sent to the provider.
+        delta = DeltaPlan.full(reason=DeltaReason.CARRIED_ONLY)
     agent_selection = select_custom_agents(
         agents=options.custom_agents,
         changed_paths=tuple(file.path for file in context.changed_files),

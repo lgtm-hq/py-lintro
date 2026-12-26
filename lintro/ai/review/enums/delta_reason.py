@@ -36,6 +36,9 @@ class DeltaReason(StrEnum):
         PRIOR_NOT_REUSABLE: The last finished round's coverage may not be
             inherited (ADR-0011 B, #2867), so its head cannot anchor a
             delta: the hunks it read are re-read in full.
+        CARRIED_ONLY: Every eligible file already carried coverage from
+            earlier rounds, so this round sent no files to the provider
+            (#3889).
     """
 
     DELTA = auto()
@@ -49,3 +52,4 @@ class DeltaReason(StrEnum):
     NO_TREE = auto()
     EXPLICIT_FULL = auto()
     PRIOR_NOT_REUSABLE = auto()
+    CARRIED_ONLY = auto()
