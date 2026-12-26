@@ -23,7 +23,8 @@ if ! python3 -I "$lib/inputs.py"; then
 	code=2
 	exit
 fi
-root="$GITHUB_WORKSPACE/$CHECK_DIRECTORY"
+# Node collapses `..` before following symlinks, so pass on only resolved paths.
+root=$(realpath -- "$GITHUB_WORKSPACE/$CHECK_DIRECTORY")
 if [[ $ALLOW_REPO_CONFIG == true ]]; then
 	reason='Repository config refused because Git credentials may be available'
 	code=2
@@ -32,6 +33,7 @@ if [[ $ALLOW_REPO_CONFIG == true ]]; then
 		check_git "$(dirname -- "$root/$CHECK_CONFIG")"
 		resolved=$(realpath -- "$root/$CHECK_CONFIG")
 		check_git "$(dirname -- "$resolved")"
+		CHECK_CONFIG=$resolved
 	fi
 	code=3
 fi
@@ -80,7 +82,8 @@ export LINTRO_ACTION_CONFIG_ROOT="$LINTRO_ACTION_INSTALL"
 if [[ $ALLOW_REPO_CONFIG == true ]]; then
 	LINTRO_ACTION_CONFIG_ROOT="$root"
 else
-	echo '{"extends":["@commitlint/config-conventional"]}' >.commitlintrc.json
+	# commitlint's default ignores would pass fixup!, revert and version titles unread.
+	echo '{"extends":["@commitlint/config-conventional"],"defaultIgnores":false}' >.commitlintrc.json
 fi
 
 cd "$work/check"

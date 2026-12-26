@@ -50,7 +50,7 @@ def publish(
     owned: bool = False,
     log: str = "",
 ) -> int:
-    """Map unexpected exits to no-verdict and publish both outputs.
+    """Map unexpected or unexplained exits to no-verdict and publish outputs.
 
     Args:
         code: Detailed exit status.
@@ -64,7 +64,8 @@ def publish(
     Returns:
         Normalized exit code for the step.
     """
-    if code not in range(len(VERDICTS)):
+    # A crash before the report also exits 1, with nothing to show for it.
+    if code not in range(len(VERDICTS)) or (code == 1 and not findings):
         code = 3
     verdict = VERDICTS[code]
     token = secrets.token_hex(32)

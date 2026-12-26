@@ -58,6 +58,15 @@ jobs:
           - case: bad
             message: invalid title
             expected: findings/1
+          - case: fixup
+            message: 'fixup! invalid title'
+            expected: findings/1
+          - case: revert
+            message: revert anything
+            expected: findings/1
+          - case: version
+            message: '1.2.3'
+            expected: findings/1
           - case: empty
             message: ''
             expected: usage-error/2

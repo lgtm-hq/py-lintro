@@ -112,7 +112,7 @@ def test_publish(tmp_path: Path, code: int, expected: str, status: int) -> None:
     """A missing executable cannot accidentally report success."""
     output = tmp_path / "outputs"
     summary = tmp_path / "summary"
-    verdict.publish(code, output, summary)
+    verdict.publish(code, output, summary, findings=[("type-empty", "fixture")])
     assert_that(output.read_text(encoding="utf-8")).is_equal_to(
         f"verdict={expected}\nexit-code={status}\n",
     )
@@ -187,3 +187,34 @@ def test_log_without_report(tmp_path: Path, contents: str | None) -> None:
     )
     report.write_text('{"results":[{}]}', encoding="utf-8")
     assert_that(verdict.diagnostics(report, "fallback", log)[2]).is_empty()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [None, "{", '{"results":[]}', '{"results":[{}]}'],
+)
+def test_exit_one_without_findings(tmp_path: Path, contents: str | None) -> None:
+    """A crash that exits 1 before reporting a finding is not a verdict."""
+    report = tmp_path / "report"
+    if contents is not None:
+        report.write_text(contents, encoding="utf-8")
+    findings, reason, _ = verdict.diagnostics(report, "fallback")
+    output = tmp_path / "outputs"
+    code = verdict.publish(
+        1,
+        output,
+        tmp_path / "summary",
+        findings=findings,
+        reason=reason,
+    )
+    assert_that(code).is_equal_to(3)
+    assert_that(output.read_text(encoding="utf-8")).is_equal_to(
+        "verdict=no-verdict\nexit-code=3\n",
+    )
+
+
+def test_trailing_newline_path_refused(tmp_path: Path) -> None:
+    """The shell could not carry such a path to commitlint unchanged."""
+    (tmp_path / "project\n").mkdir()
+    with pytest.raises(ValueError, match="newline"):
+        inputs.relative_path(tmp_path.resolve(), "project\n")

@@ -32,6 +32,9 @@ def relative_path(root: Path, value: str) -> Path:
     path = (root / value).resolve(strict=True)
     if not path.is_relative_to(root):
         raise ValueError("path escapes its root")
+    # Shell command substitution drops trailing newlines, naming another path.
+    if str(path).endswith("\n"):
+        raise ValueError("path ends with a newline")
     return path
 
 
