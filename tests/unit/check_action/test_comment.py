@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from assertpy import assert_that
 
 from actions.check import comment
+from actions.review.notice import GitHub
 from tests.unit.review_action.harness import (
     POSTER,
     REPOSITORY,
@@ -15,6 +17,7 @@ from tests.unit.review_action.harness import (
     FakeGitHub,
     Sandbox,
     run_action,
+    token,
 )
 
 MARKER = "<!-- lintro-check:default -->"
@@ -23,6 +26,7 @@ MARKER = "<!-- lintro-check:default -->"
 def _run(box: Sandbox, **inputs: str) -> ActionRun:
     given = {name.replace("_", "-"): value for name, value in inputs.items()}
     given.setdefault("token", "fixture")
+    given.setdefault("comment-mode", "check")
     return run_action(box, given, action=box.action_repo / "actions" / "check")
 
 
@@ -234,30 +238,120 @@ def test_write_token_stops_the_check_job(
     assert_that(api.comments).is_empty()
 
 
-@pytest.mark.parametrize(
-    ("limited", "status"),
-    [(False, "forbidden"), (True, "failed")],
-)
-def test_check_job_never_posts(
-    box: Sandbox,
-    api: FakeGitHub,
-    limited: bool,
-    status: str,
-) -> None:
-    """A fork's token keeps the verdict, and a used-up rate limit is not one."""
-    api.reject_posts, api.rate_limited = 403, limited
+def test_check_job_never_posts(box: Sandbox, api: FakeGitHub) -> None:
+    """A fork's token keeps the verdict and the job cannot post afterwards."""
+    api.reject_posts = 403
     (box.workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
     run = _run(box, runtime="bare", tools="ruff", comment="true")
-    assert_that(run.outputs["comment-status"]).is_equal_to(status)
+    assert_that(run.outputs["comment-status"]).is_equal_to("forbidden")
     assert_that(run.outputs["verdict"]).is_equal_to("pass")
     assert_that(run.failed).is_false()
     assert_that(api.comments).is_empty()
     # The same job cannot switch to posting afterwards.
-    api.reject_posts, api.rate_limited = None, False
+    api.reject_posts = None
     later = _post(box)
     assert_that(later.outputs["comment-status"]).is_equal_to("refused")
     assert_that(later.failed).is_true()
     assert_that(api.comments).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("code", "limited"),
+    [(403, True), (429, True), (500, False), (503, False)],
+)
+def test_inconclusive_token_test_stops_the_check_job(
+    box: Sandbox,
+    api: FakeGitHub,
+    code: int,
+    limited: bool,
+) -> None:
+    """An unverified token is treated as one that may write."""
+    api.reject_posts, api.rate_limited = code, limited
+    started = box.root / "started"
+    lintro = box.root / "bin" / "lintro"
+    lintro.unlink()
+    lintro.write_text(f"#!/bin/sh\ntouch '{started}'\n", encoding="utf-8")
+    lintro.chmod(0o755)
+    run = _run(box, runtime="bare", comment="true")
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(run.returncodes).is_equal_to({"comment": 0, "run": 3})
+    assert_that(run.outputs["verdict"]).is_equal_to("no-verdict")
+    assert_that(run.summary).contains("Lintro did not run")
+    assert_that(started.exists()).is_false()
+    assert_that((box.runner_temp / comment.EXECUTED).exists()).is_false()
+
+
+@pytest.mark.parametrize(
+    ("trusted", "forged"),
+    [("check", "format"), ("format", "check")],
+)
+def test_body_cannot_choose_the_comment(
+    box: Sandbox,
+    api: FakeGitHub,
+    trusted: str,
+    forged: str,
+) -> None:
+    """A body marked for the other mode replaces neither comment."""
+    for mode in (trusted, forged):
+        _seed(api, "1:1", marker=f"<!-- lintro-{mode}:default -->")
+    before = [dict(item) for item in api.comments]
+    run = _post(box, marker=f"<!-- lintro-{forged}:default -->", comment_mode=trusted)
+    assert_that(run.failed).is_true()
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(api.comments).is_equal_to(before)
+    assert_that(api.writes()).is_empty()
+
+
+def test_format_poster_updates_its_own_comment(
+    box: Sandbox,
+    api: FakeGitHub,
+) -> None:
+    """The format mode's marker is accepted when the caller names it."""
+    marker = "<!-- lintro-format:default -->"
+    _seed(api, "1:1", marker=marker)
+    run = _post(box, marker=marker, comment_mode="format")
+    assert_that(run.outputs["comment-status"]).is_equal_to("updated")
+    assert_that(api.comments[0]["body"]).contains("result")
+
+
+def test_duplicate_cleanup_failure_is_red(box: Sandbox, api: FakeGitHub) -> None:
+    """A duplicate that stays beside the updated comment is not a success."""
+    api.reject_deletes = 500
+    _seed(api, "1:1")
+    _seed(api, "2:1")
+    run = _post(box)
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(run.outputs["comment-url"]).is_equal_to(api.comments[0]["html_url"])
+    assert_that(run.failed).is_true()
+
+
+def test_superseded_post_is_withdrawn_when_not_listed(
+    api: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing that lags behind the post cannot leave an orphan comment."""
+    _seed(api, "9999:1")
+    before = [dict(item) for item in api.comments]
+    listed = comment.listing
+
+    def lagging(*args: Any) -> list[dict[str, Any]] | None:
+        found = listed(*args)
+        return [c for c in found or [] if c["id"] == before[0]["id"]]
+
+    monkeypatch.setattr(comment, "listing", lagging)
+    client = GitHub(env={"GITHUB_API_URL": api.url}, token=token("write"))
+    base = f"{api.url}/repos/{REPOSITORY}"
+    status, url = comment.replace(
+        client,
+        base,
+        f"{base}/issues/7/comments",
+        f"{MARKER}\n<!-- lintro-run: 4242:1 -->\nresult\n",
+        (4242, 1),
+        "",
+    )
+    assert_that(status).is_equal_to("superseded")
+    assert_that(url).is_equal_to(before[0]["html_url"])
+    assert_that(api.comments).is_equal_to(before)
 
 
 def test_poster_without_access(box: Sandbox, api: FakeGitHub) -> None:
@@ -396,6 +490,8 @@ def test_malformed_comment_entries_are_skipped(box: Sandbox, api: FakeGitHub) ->
         {"mode": "fix", "comment": "true"},
         {"mode": "check", "comment": "yes"},
         {"mode": "comment", "comment": "yes"},
+        {"mode": "comment", "comment_mode": ""},
+        {"mode": "comment", "comment_mode": "comment"},
         {"mode": "comment", "comment_author": "not a login"},
     ],
 )

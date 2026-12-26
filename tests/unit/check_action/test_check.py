@@ -243,13 +243,13 @@ def test_pull_output_cannot_issue_commands(
     assert_that(shown.count("from-docker")).is_equal_to(1)
 
 
-@pytest.mark.parametrize("status", ["refused", ""])
+@pytest.mark.parametrize("status", ["refused", "failed", ""])
 def test_only_a_known_safe_status_runs_lintro(
     env: dict[str, str],
     tmp_path: Path,
     status: str,
 ) -> None:
-    """A refusal, or a comment step that never reported, stops the run."""
+    """A refusal, an unanswered test or a silent comment step stops the run."""
     env["INPUT_COMMENT_STATUS"] = status
     outcome = check._attempt(env, tmp_path)
     assert_that(outcome.code).is_equal_to(3)
@@ -275,6 +275,84 @@ def test_failed_copy_is_removed(
     outcome = check._attempt(env, work)
     assert_that(outcome.code).is_equal_to(3)
     assert_that([path.name for path in work.iterdir()]).is_equal_to(["out"])
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["absolute-file", "absolute-directory", "relative", "dangling", "chain"],
+)
+def test_format_refuses_a_link_out_of_the_copy(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: str,
+) -> None:
+    """A tool never gets a path through which it could write the checkout."""
+    workspace = tmp_path / "ws"
+    original = workspace / "clean" / "a.py"
+    lintro = tmp_path / "bin" / "lintro"
+    lintro.parent.mkdir()
+    # Writes through whatever the copy holds, as a formatter cache would.
+    lintro.write_text(
+        '#!/bin/sh\nfor f in linked linked/a.py; do echo changed >"$f"; done\n',
+        encoding="utf-8",
+    )
+    lintro.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{lintro.parent}:/usr/bin:/bin")
+    planted = workspace / "clean" / "linked"
+    if link == "absolute-file":
+        planted.symlink_to(original)
+    elif link == "absolute-directory":
+        planted.symlink_to(workspace / "clean")
+    elif link == "relative":
+        planted.symlink_to("../../../../ws/clean/a.py")
+    elif link == "dangling":
+        planted.symlink_to(workspace / "clean" / "new-cache")
+    else:
+        (workspace / "clean" / "hop").symlink_to(original)
+        planted.symlink_to("hop")
+    before = self_test.tree(workspace)
+    env["INPUT_MODE"], env["INPUT_RUNTIME"] = "format", "bare"
+    work = tmp_path / "work"
+    work.mkdir()
+    outcome = check._attempt(env, work)
+    assert_that(outcome.code).is_equal_to(3)
+    assert_that(outcome.reason).contains("symbolic link")
+    assert_that(outcome.log).contains("clean/")
+    assert_that(self_test.tree(workspace)).is_equal_to(before)
+    assert_that((workspace / "clean" / "new-cache").exists()).is_false()
+    assert_that([path.name for path in work.iterdir()]).is_equal_to(["out"])
+
+
+def test_format_keeps_links_inside_the_copy(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """A relative link within the workspace points into the copy and is kept."""
+    del env
+    (tmp_path / "ws" / "clean" / "alias.py").symlink_to("a.py")
+    target = tmp_path / "copy"
+    check.copy_workspace((tmp_path / "ws").resolve(), target)
+    alias = target / "clean" / "alias.py"
+    assert_that(alias.is_symlink()).is_true()
+    assert_that(alias.resolve()).is_equal_to((target / "clean" / "a.py").resolve())
+
+
+def test_not_run_reasons_are_shown() -> None:
+    """A tool that declined says why, instead of reading as having no files."""
+    idle = {"status": "not_run"}
+    results = [
+        {**idle, "tool": "ruff", "not_run_reason": "No files matched"},
+        {**idle, "tool": "mypy", "not_run_reason": "No files matched"},
+        {**idle, "tool": "import-linter", "not_run_reason": "No contracts"},
+    ]
+    outcome = check.Outcome(code=0, report={"results": results})
+    body = check.render(outcome, "check", "bare", "a" * 40)
+    assert_that(body).contains(
+        "- `ruff`, `mypy`: `No files matched`\n",
+        "- `import-linter`: `No contracts`\n",
+    )
+    assert_that(body).does_not_contain("Nothing to check")
 
 
 @pytest.mark.parametrize(
@@ -420,6 +498,8 @@ def test_pull_request_poster_job() -> None:
     assert_that(set(job["permissions"].values())).is_equal_to({"read"})
     used = [s["with"] for s in job["steps"] if s.get("uses", "").startswith("./")]
     assert_that([given["mode"] for given in used]).is_equal_to(["comment"])
+    marker = f"<!-- lintro-{used[0]['comment-mode']}:default -->\n"
+    assert_that(self_test.FIXTURES["comment.md"]).starts_with(marker)
     outputs = {"comment-status": "forbidden"}
     self_test.verify_poster({"forbidden": {"outcome": "success", "outputs": outputs}})
     outputs["comment-status"] = "failed"

@@ -42,6 +42,11 @@ inputs:
   comment-body-path:
     description: For mode comment, the comment-body-path file of the check job
     default: ''
+  comment-mode:
+    description: >-
+      Required for mode comment: check or format, as the check job ran. The body
+      file is posted only when its marker matches
+    default: ''
   comment-author:
     description: >-
       For mode comment with a GitHub App token, the login that posts, such as
@@ -75,8 +80,8 @@ runs:
   using: composite
   steps:
     # First, so the only step that sees the token has ended before any pull
-    # request content runs. It fails, and lintro does not run, when that token
-    # could write to the pull request.
+    # request content runs. Lintro does not run when that token could write to
+    # the pull request, or when GitHub did not say whether it could.
     - name: Post the comment or test whether this job could
       id: comment
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
@@ -88,6 +93,7 @@ runs:
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
         INPUT_COMMENT_BODY_PATH: ${{ inputs.comment-body-path }}
+        INPUT_COMMENT_MODE: ${{ inputs.comment-mode }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         INPUT_TOKEN: ${{ inputs.token }}
       run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/comment.py"

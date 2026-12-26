@@ -5,11 +5,13 @@ and reads no checkout, so ``mode: comment`` works in a job that has neither.
 
 In ``mode: check`` or ``format`` it never posts. That job is about to run pull
 request content, so with ``comment: true`` it only reports ``refused`` when the
-token could write and ``forbidden`` when it could not. A refusal fails the step,
-and the next one then does not run lintro.
+token could write, ``forbidden`` when it could not and ``failed`` when GitHub
+did not say. A refusal fails the step. The next one runs lintro after neither a
+refusal nor a failure.
 
 In ``mode: comment`` it posts the body an earlier job produced. That file is
-untrusted: it must open with this action's marker, it is bounded, and links,
+untrusted: it must open with the marker of the caller's ``comment-mode`` and
+key, it is bounded, and links,
 images, mentions, references, HTML, code fences and further markers in it are made
 inert. The comment is matched by marker and author together and ordered by
 workflow run, so an older run never replaces a newer one.
@@ -120,7 +122,7 @@ def read_body(env: Mapping[str, str]) -> tuple[str, str]:
         The marker and the inert Markdown below it.
 
     Raises:
-        ValueError: If the file is unusable or belongs to another comment key.
+        ValueError: If the file is unusable or belongs to another comment.
     """
     key = env["INPUT_COMMENT_KEY"]
     if not _KEY.fullmatch(key):
@@ -140,8 +142,9 @@ def read_body(env: Mapping[str, str]) -> tuple[str, str]:
     except (OSError, RuntimeError, UnicodeDecodeError):
         raise ValueError("comment-body-path cannot be read") from None
     marker, _, body = text.partition("\n")
-    if marker not in {f"<!-- lintro-{mode}:{key} -->" for mode in ("check", "format")}:
-        raise ValueError("comment-body-path does not match comment-key")
+    # The caller names the mode: the file must not choose which comment it is.
+    if marker != f"<!-- lintro-{env['INPUT_COMMENT_MODE']}:{key} -->":
+        raise ValueError("comment-body-path does not match comment-mode and key")
     # A zero-width space breaks each construct and stays invisible in code spans.
     body = _LIVE.sub("\\g<0>\u200b", body)
     if len(body) > _MAX_BODY:
@@ -271,9 +274,10 @@ def upsert(
         code, data = api.call("POST", comments, {"body": text})
     if code not in {200, 201}:
         return _rejected(api, "failed" if mine else "forbidden"), ""
-    # Two runs that both found no comment leave a duplicate; the next one heals it.
-    delete(api, base, mine[1:])
     link = str(data.get("html_url") or "") if isinstance(data, dict) else ""
+    # Two runs that both found no comment leave a duplicate; the next one heals it.
+    if not delete(api, base, mine[1:]):
+        return "failed", link
     return "updated" if mine else "created", link
 
 
@@ -325,7 +329,8 @@ def replace(
         return "failed", link
     overtaken = newer(mine, attempt)
     if overtaken is not None:
-        gone = delete(api, base, [item for item in mine if item["id"] == created])
+        # By the id from the reply: the listing may not show the new comment yet.
+        gone = delete(api, base, [{"id": created}])
         return ("superseded", overtaken) if gone else ("failed", link)
     older = [item for item in mine if item["id"] < created]
     return ("created" if delete(api, base, older) else "failed"), link
@@ -346,6 +351,9 @@ def post(env: Mapping[str, str]) -> tuple[str, str]:
         print("::error::mode or comment has an unknown value")
         return "failed", ""
     posting = mode == "comment"
+    if posting and env["INPUT_COMMENT_MODE"] not in {"check", "format"}:
+        print("::error::mode comment needs comment-mode check or format")
+        return "failed", ""
     if not posting and wanted == "false":
         return "disabled", ""
     if posting and (Path(env["RUNNER_TEMP"]) / EXECUTED).exists():

@@ -142,6 +142,7 @@ jobs:
         uses: ./source/actions/check
         with:
           mode: comment
+          comment-mode: check
           comment-body-path: fixtures/comment.md
           token: ${{ github.token }}
 

@@ -6,7 +6,8 @@ extra rule: a pass or findings without a readable report is ``no-verdict``.
 ``runtime: image`` runs the digest pinned in ``actions/runtime.json`` and never
 falls back to anything else. ``mode: format`` runs on a private copy of the
 workspace, because lintro and its tools write caches next to the files they
-read even with ``--dry-run``.
+read even with ``--dry-run``. A link that leads out of that copy would take
+those writes with it, so such a workspace gets no verdict.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ _OPTION: Final = re.compile(r"[a-z0-9_][a-z0-9_-]*:[^=\s]+=[^\r\n]*")
 _SHA: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: What the comment step reports when lintro may run. Anything else, also
 #: nothing at all, stops the job before it touches repository content.
-_MAY_RUN: Final = frozenset({"disabled", "no-pull-request", "forbidden", "failed"})
+_MAY_RUN: Final = frozenset({"disabled", "no-pull-request", "forbidden"})
 _ENV_DROPPED: Final = re.compile(r"(GITHUB|INPUT|LINTRO)_")
 _MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
 _MAX_FINDINGS: Final = 50
@@ -303,6 +304,39 @@ def read_report(path: Path) -> dict[str, Any] | None:
     return dict(data)
 
 
+def _unreadable(error: OSError) -> None:
+    # os.walk skips what it cannot list unless told otherwise.
+    raise error
+
+
+def copy_workspace(workspace: Path, target: Path) -> None:
+    """Copy the workspace so that no link in the copy leads out of it.
+
+    Links stay links. One that is absolute or climbs out could take a write back
+    into the original tree, also when its target does not exist yet.
+
+    Args:
+        workspace: Resolved workspace.
+        target: New directory for the copy.
+
+    Raises:
+        NoVerdictError: When a link in the copy resolves outside it.
+    """
+    shutil.copytree(workspace, target, symlinks=True)
+    root = Path(os.path.realpath(target))
+    for parent, directories, files in os.walk(root, onerror=_unreadable):
+        for name in (*directories, *files):
+            path = Path(parent, name)
+            if path.is_symlink() and not Path(os.path.realpath(path)).is_relative_to(
+                root,
+            ):
+                raise NoVerdictError(
+                    "mode: format cannot copy a symbolic link that is absolute or"
+                    " leads out of the workspace; see the job log",
+                    f"Symbolic link: {path.relative_to(root).as_posix()!r}",
+                )
+
+
 def execute(request: Request, workspace: Path, work: Path) -> Outcome:
     """Run lintro and decide the verdict.
 
@@ -321,7 +355,7 @@ def execute(request: Request, workspace: Path, work: Path) -> Outcome:
     try:
         if request.mode == "format":
             root = work / "tree"
-            shutil.copytree(workspace, root, symlinks=True)
+            copy_workspace(workspace, root)
         code, log = runner(request, root, out)
     finally:
         if root != workspace:
@@ -441,8 +475,14 @@ def render(outcome: Outcome, mode: str, runtime_name: str, sha: str) -> str:
         lines += [f"- {_quote(tool, 40)}: {_quote(note, 150)}" for tool, note in notes]
         lines.append("")
     if idle:
-        tools = ", ".join(_quote(r.get("tool"), 40) for r in idle)
-        lines += [f"Nothing to check: {tools}", ""]
+        # A tool can also decline, so say why instead of guessing.
+        reasons: dict[str, list[str]] = {}
+        for r in idle:
+            why = _quote(r.get("not_run_reason") or "no reason given", 150)
+            reasons.setdefault(why, []).append(_quote(r.get("tool"), 40))
+        lines += ["**Not run**", ""]
+        lines += [f"- {', '.join(tools)}: {why}" for why, tools in reasons.items()]
+        lines.append("")
     found = findings(outcome)
     if found:
         shown = min(len(found), _MAX_FINDINGS)
@@ -475,14 +515,15 @@ def commit(env: Mapping[str, str]) -> str:
 
 
 def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
-    if env["INPUT_COMMENT_STATUS"] not in _MAY_RUN:
-        reason = (
-            "Lintro did not run, because this job's token can write to the pull"
-            " request, or the comment step reported no status; see comment-status"
-        )
-        return Outcome(code=3, reason=reason)
     try:
+        # First, because the comment step reports failed for a bad input too.
         request = parse(env)
+        if env["INPUT_COMMENT_STATUS"] not in _MAY_RUN:
+            reason = (
+                "Lintro did not run, because this job's token can write to the pull"
+                " request, or that could not be ruled out; see comment-status"
+            )
+            return Outcome(code=3, reason=reason)
         # Before lintro, so a crash or cancellation cannot leave it out.
         (Path(env["RUNNER_TEMP"]) / EXECUTED).touch()
         return execute(request, Path(env["GITHUB_WORKSPACE"]).resolve(), work)
