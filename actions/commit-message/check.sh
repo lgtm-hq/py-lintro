@@ -18,25 +18,38 @@ check_git() {
 	git -C "$1" config --show-scope --null --list 2>/dev/null |
 		python3 -I "$lib/inputs.py" --git
 }
+# Command substitution drops trailing newlines, naming another path.
+canonical() {
+	local path
+	path=$(realpath -- "$1" && echo x) || return 1
+	path=${path%$'\n'x}
+	[[ $path != *[$'\r\n']* ]] || return 1
+	printf '%s' "$path"
+}
 if ! python3 -I "$lib/inputs.py"; then
 	reason='Invalid inputs, unsafe path or visible credentials'
 	code=2
 	exit
 fi
+reason='Invalid inputs, unsafe path or visible credentials'
+code=2
+[[ $CHECK_CONFIG != *[$'\r\n']* ]] || exit
 # Node collapses `..` before following symlinks, so pass on only resolved paths.
-root=$(realpath -- "$GITHUB_WORKSPACE/$CHECK_DIRECTORY")
+root=$(canonical "$GITHUB_WORKSPACE/$CHECK_DIRECTORY")
 if [[ $ALLOW_REPO_CONFIG == true ]]; then
+	if [[ -n $CHECK_CONFIG ]]; then
+		resolved=$(canonical "$root/$CHECK_CONFIG")
+	fi
 	reason='Repository config refused because Git credentials may be available'
-	code=2
 	check_git "$root"
 	if [[ -n $CHECK_CONFIG ]]; then
 		check_git "$(dirname -- "$root/$CHECK_CONFIG")"
-		resolved=$(realpath -- "$root/$CHECK_CONFIG")
 		check_git "$(dirname -- "$resolved")"
 		CHECK_CONFIG=$resolved
 	fi
-	code=3
 fi
+code=3
+reason='Could not prepare action runtime'
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
 	reason='This action requires Linux x86_64'
 	exit

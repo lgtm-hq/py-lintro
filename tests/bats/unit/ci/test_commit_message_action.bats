@@ -41,6 +41,7 @@ STUB
 echo "${LINTRO_GLOBAL_CONFIG-unset} ${LINTRO_PROFILE-unset}" >"$RUNNER_TEMP/isolation"
 if [[ -n ${CRASH:-} ]]; then
 	echo '::error::ImportError: boom' >&2
+	echo '##[error]legacy boom' >&2
 	exit 1
 fi
 status=0
@@ -55,6 +56,8 @@ STUB
 printf '%s\n' "$@" >"$RUNNER_TEMP/args"
 if [[ $3 == --config ]]; then
 	[[ $4 == /* && -f $4 ]] || exit 3
+elif [[ ${ALLOW_REPO_CONFIG:-} == true ]]; then
+	[[ $1 == --cwd && -d $2 && $3 == --format ]] || exit 3
 else
 	[[ $1 == --cwd && $2 == "$LINTRO_ACTION_INSTALL" && $3 == --format && -f $2/.commitlintrc.json ]] || exit 3
 fi
@@ -84,8 +87,8 @@ STUB
 	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=no-verdict\nexit-code=3' ]]
 	local token
 	token=$(sed -n 's/^::stop-commands:://p' <<<"$output")
-	[[ $output == *"::stop-commands::$token"*'::error::ImportError: boom'*"::$token::"* ]]
-	! grep -q ImportError "$GITHUB_STEP_SUMMARY"
+	[[ $output == *"::stop-commands::$token"*'::error::ImportError: boom'*'##[error]legacy boom'*"::$token::"* ]]
+	! grep -qE 'ImportError|legacy boom' "$GITHUB_STEP_SUMMARY"
 	! compgen -G "$RUNNER_TEMP/commit-message.*"
 }
 
@@ -137,7 +140,51 @@ STUB
 		ALLOW_REPO_CONFIG=true GITHUB_ACTION_PATH="$GITHUB_ACTION_PATH" RUNNER_TEMP="$RUNNER_TEMP" \
 		GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
 		MOCK_CODE=0 bash "$GITHUB_ACTION_PATH/check.sh"
+	[[ $status == 0 ]]
+	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=pass\nexit-code=0' ]]
 	[[ $(sed -n 2p "$RUNNER_TEMP/args") == "$(pwd -P)/a" ]]
+}
+
+# A clean `head` sits beside `head<newline>`, where dropping the newline would land.
+newline_config() {
+	mkdir head $'head\n'
+	echo '{}' >$'head\n/own.js'
+	ln -s $'head\n/own.js' linked.js
+}
+
+run_newline_config() {
+	run env -i PATH="$PATH" HOME="$PWD" CHECK_CONFIG="$1" CHECK_DIRECTORY=. CHECK_MESSAGE=fixture \
+		ALLOW_REPO_CONFIG=true GITHUB_ACTION_PATH="$GITHUB_ACTION_PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+		GITHUB_WORKSPACE="$PWD" GITHUB_OUTPUT="$GITHUB_OUTPUT" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+		MOCK_CODE=0 bash "$GITHUB_ACTION_PATH/check.sh"
+}
+
+assert_newline_refused() {
+	[[ $status == 2 ]] || return 1
+	[[ $(cat "$GITHUB_OUTPUT") == $'verdict=usage-error\nexit-code=2' ]] || return 1
+	[[ ! -e $RUNNER_TEMP/received ]]
+}
+
+@test "a config in a directory ending in a newline is refused" {
+	newline_config
+	run_newline_config $'head\n/own.js'
+	assert_newline_refused
+}
+
+@test "a symlinked config resolving under a newline directory is refused" {
+	newline_config
+	run_newline_config linked.js
+	assert_newline_refused
+}
+
+@test "the shell refuses newline paths even if input validation lets them through" {
+	: >"$RUNNER_TEMP/actions/_lib/inputs.py"
+	newline_config
+	for config in $'head\n/own.js' linked.js; do
+		: >"$GITHUB_OUTPUT"
+		run_newline_config "$config"
+		assert_newline_refused
+	done
 }
 
 @test "the built-in preset turns off commitlint's default ignores" {

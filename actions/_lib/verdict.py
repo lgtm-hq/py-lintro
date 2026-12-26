@@ -1,10 +1,12 @@
 """Publish a detailed Lintro verdict without echoing caller data."""
 
+import contextlib
 import json
 import os
 import re
 import secrets
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 VERDICTS = ("pass", "findings", "usage-error", "no-verdict")
@@ -26,18 +28,25 @@ def diagnostics(
         Rule and message pairs, the best available failure explanation, and
         the captured output when there is no readable report.
     """
-    try:
+    with contextlib.suppress(
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+    ):
         result = json.loads(report.read_text(encoding="utf-8"))["results"][0]
         findings = [
-            (str(issue["code"]), str(issue["message"]))
-            for issue in result.get("issues", [])
+            (issue["code"], issue["message"]) for issue in result.get("issues", [])
         ]
-        return findings, str(result.get("incomplete_reason") or reason), ""
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
-        output = ""
-        if log is not None and log.is_file():
-            output = log.read_text(encoding="utf-8", errors="replace")
-        return [], reason, output
+        # A null or other non-string field means the report is malformed.
+        if all(isinstance(field, str) for finding in findings for field in finding):
+            return findings, str(result.get("incomplete_reason") or reason), ""
+    output = ""
+    if log is not None and log.is_file():
+        output = log.read_text(encoding="utf-8", errors="replace")
+    return [], reason, output
 
 
 def publish(
@@ -50,7 +59,7 @@ def publish(
     owned: bool = False,
     log: str = "",
 ) -> int:
-    """Map unexpected or unexplained exits to no-verdict and publish outputs.
+    """Map unexpected exits to no-verdict and publish both outputs.
 
     Args:
         code: Detailed exit status.
@@ -64,8 +73,7 @@ def publish(
     Returns:
         Normalized exit code for the step.
     """
-    # A crash before the report also exits 1, with nothing to show for it.
-    if code not in range(len(VERDICTS)) or (code == 1 and not findings):
+    if code not in range(len(VERDICTS)):
         code = 3
     verdict = VERDICTS[code]
     token = secrets.token_hex(32)
@@ -88,20 +96,35 @@ def publish(
     return code
 
 
+def main(argv: list[str], env: Mapping[str, str]) -> int:
+    """Publish the commit-message action's verdict.
+
+    Exit 1 without a finding in a readable report is no-verdict here. Other
+    callers of publish() may report findings without listing them.
+
+    Args:
+        argv: Exit status, report path, fallback reason and captured log path.
+        env: Step environment.
+
+    Returns:
+        Normalized exit code for the step.
+    """
+    code, report, fallback, log = argv
+    findings, reason, captured = diagnostics(Path(report), fallback, Path(log))
+    status = int(code)
+    # A crash before the report also exits 1, with nothing to show for it.
+    if status == 1 and not findings:
+        status = 3
+    return publish(
+        status,
+        Path(env["GITHUB_OUTPUT"]),
+        Path(env["GITHUB_STEP_SUMMARY"]),
+        findings=findings,
+        reason=reason,
+        owned=env["ALLOW_REPO_CONFIG"] == "false",
+        log=captured,
+    )
+
+
 if __name__ == "__main__":
-    issues, explanation, captured = diagnostics(
-        Path(sys.argv[2]),
-        sys.argv[3],
-        Path(sys.argv[4]),
-    )
-    raise SystemExit(
-        publish(
-            int(sys.argv[1]),
-            Path(os.environ["GITHUB_OUTPUT"]),
-            Path(os.environ["GITHUB_STEP_SUMMARY"]),
-            findings=issues,
-            reason=explanation,
-            owned=os.environ["ALLOW_REPO_CONFIG"] == "false",
-            log=captured,
-        ),
-    )
+    raise SystemExit(main(sys.argv[1:], os.environ))

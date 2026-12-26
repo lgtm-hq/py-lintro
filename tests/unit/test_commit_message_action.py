@@ -112,7 +112,7 @@ def test_publish(tmp_path: Path, code: int, expected: str, status: int) -> None:
     """A missing executable cannot accidentally report success."""
     output = tmp_path / "outputs"
     summary = tmp_path / "summary"
-    verdict.publish(code, output, summary, findings=[("type-empty", "fixture")])
+    verdict.publish(code, output, summary)
     assert_that(output.read_text(encoding="utf-8")).is_equal_to(
         f"verdict={expected}\nexit-code={status}\n",
     )
@@ -151,7 +151,8 @@ def test_safe_diagnostics(
     summary = tmp_path / "summary"
     report = tmp_path / "report"
     report.write_text(
-        '{"results":[{"issues":[{"code":"type-empty","message":"::error::unsafe"}]}]}',
+        '{"results":[{"issues":[{"code":"type-empty","message":"::error::unsafe"},'
+        '{"code":"type-empty","message":"##[error]unsafe"}]}]}',
         encoding="utf-8",
     )
     findings, reason, _ = verdict.diagnostics(report, "fallback")
@@ -168,7 +169,10 @@ def test_safe_diagnostics(
     token = log[0].removeprefix("::stop-commands::")
     assert_that(token).matches("^[0-9a-f]{64}$")
     assert_that(log[-1]).is_equal_to(f"::{token}::")
-    assert_that(log[1:-1]).contains("[type-empty] ::error::unsafe")
+    assert_that(log[1:-1]).contains(
+        "[type-empty] ::error::unsafe",
+        "[type-empty] ##[error]unsafe",
+    )
     content = summary.read_text(encoding="utf-8")
     assert_that(content).does_not_contain("unsafe")
     assert_that("type-empty" in content).is_equal_to(owned)
@@ -189,32 +193,83 @@ def test_log_without_report(tmp_path: Path, contents: str | None) -> None:
     assert_that(verdict.diagnostics(report, "fallback", log)[2]).is_empty()
 
 
-@pytest.mark.parametrize(
-    "contents",
-    [None, "{", '{"results":[]}', '{"results":[{}]}'],
-)
-def test_exit_one_without_findings(tmp_path: Path, contents: str | None) -> None:
-    """A crash that exits 1 before reporting a finding is not a verdict."""
+def _run_boundary(tmp_path: Path, contents: str | None) -> tuple[int, str]:
+    """Run the commit-message CLI boundary on exit 1 with this report."""
     report = tmp_path / "report"
     if contents is not None:
         report.write_text(contents, encoding="utf-8")
-    findings, reason, _ = verdict.diagnostics(report, "fallback")
     output = tmp_path / "outputs"
-    code = verdict.publish(
-        1,
-        output,
-        tmp_path / "summary",
-        findings=findings,
-        reason=reason,
+    code = verdict.main(
+        ["1", str(report), "fallback", str(tmp_path / "log")],
+        {
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "ALLOW_REPO_CONFIG": "false",
+        },
     )
-    assert_that(code).is_equal_to(3)
+    return code, output.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        None,
+        "{",
+        '{"results":[]}',
+        '{"results":[{}]}',
+        '{"results":[{"issues":[{"code":null,"message":"fixture"}]}]}',
+        '{"results":[{"issues":[{"code":"type-empty","message":null}]}]}',
+        '{"results":[{"issues":[{"code":1,"message":"fixture"}]}]}',
+        '{"results":[{"issues":[{"code":"type-empty","message":["fixture"]}]}]}',
+    ],
+)
+def test_exit_one_without_findings(tmp_path: Path, contents: str | None) -> None:
+    """Exit 1 without a well-formed finding is not a commit-message verdict."""
+    assert_that(_run_boundary(tmp_path, contents)).is_equal_to(
+        (3, "verdict=no-verdict\nexit-code=3\n"),
+    )
+
+
+def test_exit_one_with_findings(tmp_path: Path) -> None:
+    """A reported finding keeps the findings verdict at the CLI boundary."""
+    contents = '{"results":[{"issues":[{"code":"type-empty","message":"fixture"}]}]}'
+    assert_that(_run_boundary(tmp_path, contents)).is_equal_to(
+        (1, "verdict=findings\nexit-code=1\n"),
+    )
+
+
+@pytest.mark.parametrize("findings", [None, []])
+def test_publish_findings_are_optional(
+    tmp_path: Path,
+    findings: list[tuple[str, str]] | None,
+) -> None:
+    """A caller may publish findings that it does not list."""
+    output = tmp_path / "outputs"
+    code = verdict.publish(1, output, tmp_path / "summary", findings=findings)
+    assert_that(code).is_equal_to(1)
     assert_that(output.read_text(encoding="utf-8")).is_equal_to(
-        "verdict=no-verdict\nexit-code=3\n",
+        "verdict=findings\nexit-code=1\n",
     )
 
 
-def test_trailing_newline_path_refused(tmp_path: Path) -> None:
-    """The shell could not carry such a path to commitlint unchanged."""
-    (tmp_path / "project\n").mkdir()
-    with pytest.raises(ValueError, match="newline"):
-        inputs.relative_path(tmp_path.resolve(), "project\n")
+@pytest.mark.parametrize("name", ["head\n", "head\r", "he\nad"])
+def test_newline_path_refused(
+    environment: dict[str, str],
+    tmp_path: Path,
+    name: str,
+) -> None:
+    """The shell could not carry such a path, or its parent, unchanged."""
+    (tmp_path / name).mkdir()
+    (tmp_path / name / "own.js").touch()
+    (tmp_path / "linked.js").symlink_to(tmp_path / name / "own.js")
+    (tmp_path / "linked").symlink_to(tmp_path / name)
+    environment["ALLOW_REPO_CONFIG"] = "true"
+    for config in (f"{name}/own.js", "linked.js"):
+        environment["CHECK_CONFIG"] = config
+        with pytest.raises(ValueError, match="newline"):
+            inputs.validate(environment)
+    environment["CHECK_CONFIG"] = ""
+    for directory in (name, "linked"):
+        environment["CHECK_DIRECTORY"] = directory
+        with pytest.raises(ValueError, match="newline"):
+            inputs.validate(environment)
