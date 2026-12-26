@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from assertpy import assert_that
 
-from tests.unit.check_action.conftest import REPOSITORY
+from actions.check import comment
 from tests.unit.review_action.harness import (
     POSTER,
+    REPOSITORY,
     ActionRun,
     FakeGitHub,
     Sandbox,
@@ -23,10 +26,15 @@ def _run(box: Sandbox, **inputs: str) -> ActionRun:
     return run_action(box, given, action=box.action_repo / "actions" / "check")
 
 
-def _post(box: Sandbox, text: str = "result\n", marker: str = MARKER) -> ActionRun:
+def _post(
+    box: Sandbox,
+    text: str = "result\n",
+    marker: str = MARKER,
+    **inputs: str,
+) -> ActionRun:
     body = box.runner_temp / "comment.md"
     body.write_text(f"{marker}\n{text}", encoding="utf-8")
-    return _run(box, mode="comment", comment_body_path=str(body))
+    return _run(box, mode="comment", comment_body_path=str(body), **inputs)
 
 
 def _seed(api: FakeGitHub, run: str, login: str = POSTER, marker: str = MARKER) -> int:
@@ -86,17 +94,57 @@ def test_only_own_comment_for_this_marker_is_touched(
     assert_that([comment["id"] for comment in api.comments[3:]]).is_equal_to([kept])
 
 
-def test_untrusted_body_is_made_inert(box: Sandbox, api: FakeGitHub) -> None:
-    """A forged body cannot ping, link, embed or carry another marker."""
-    _post(
-        box,
-        "@org/team <!-- lintro-ai-review --> <img src=x> ![i](https://e.example)\n"
-        "<details><summary>s</summary>\n</details>\n",
-    )
-    body = api.comments[0]["body"].split("[Run log]")[0].split("\n", 2)[2]
-    for text in ("@org", "<!--", "<img", "](", "https://"):
-        assert_that(body).does_not_contain(text)
-    assert_that(body).contains("<details><summary>s</summary>")
+@pytest.mark.parametrize(
+    ("text", "live"),
+    [
+        ("@org/team", "@o"),
+        ("<!-- lintro-ai-review -->", "<!--"),
+        ("<img src=x>", "<img"),
+        ("![i](x)", "!["),
+        ("[i](x)", "]("),
+        ("https://evil.example", "://"),
+        ("&#64;octocat", "&#"),
+        ("&commat;octocat", "&c"),
+        ("www.evil.example/login", "www."),
+        ("_WWW.evil.example_", "WWW."),
+        ("[x][r]\n\n[r]: //evil.example/r", "]["),
+        ("[x][r]\n\n[r]: //evil.example/r", "]:"),
+        ("[x][r]\n\n[r]: //evil.example/r", "//"),
+        ("[r][]\n\n[r]: evil.example", "]["),
+        ("[r]\n\n[r]:\n/evil", "]:"),
+        ("x[^1]\n\n[^1]: note", "]:"),
+        ("mailto:a@b", "mailto:"),
+        ("mailto:a@b", "@b"),
+        ("mailto:a&#64;b", "mailto:"),
+        ("mailto:a&#64;b", "&#"),
+        ("xmpp:a@b", "xmpp:"),
+        ("$\\href{https:evil.example}{x}$", "https:"),
+        ("#1", "#1"),
+        ("\\#1", "#1"),
+        ("owner/repo#1", "#1"),
+        ("owner/repo/issues/1", "/1"),
+        ("owner/repo/pull\\/1", "/1"),
+        ("GH-1", "GH-"),
+        ("_gh-1_", "gh-"),
+        ("GH\\-1", "GH\\-"),
+    ],
+)
+def test_untrusted_body_is_made_inert(
+    box: Sandbox,
+    api: FakeGitHub,
+    text: str,
+    live: str,
+) -> None:
+    """A forged body cannot ping, link, refer, embed or carry another marker.
+
+    GitHub's own renderer turned each of these into plain text as posted.
+    """
+    assert_that(text).contains(live)
+    _post(box, f"{text}\n<details><summary>s</summary>\n</details>\n")
+    body = api.comments[0]["body"].split("\n[Run log]")[0].split("\n", 2)[2]
+    assert_that(body).does_not_contain(live)
+    assert_that(body.replace("\u200b", "")).starts_with(text)
+    assert_that(body).contains("<details><summary>s</summary>\n</details>")
 
 
 def test_long_body_is_cut_not_refused(box: Sandbox, api: FakeGitHub) -> None:
@@ -128,15 +176,40 @@ def test_unusable_body_is_not_posted(box: Sandbox, api: FakeGitHub, case: str) -
     assert_that(api.comments).is_empty()
 
 
-@pytest.mark.parametrize(("rejects", "status"), [(None, "refused"), (403, "forbidden")])
+@pytest.mark.parametrize("mode", ["check", "format"])
+def test_write_token_stops_the_check_job(
+    box: Sandbox,
+    api: FakeGitHub,
+    mode: str,
+) -> None:
+    """With a token that can write, lintro never starts and the job is red."""
+    started = box.root / "started"
+    lintro = box.root / "bin" / "lintro"
+    lintro.unlink()
+    lintro.write_text(f"#!/bin/sh\ntouch '{started}'\n", encoding="utf-8")
+    lintro.chmod(0o755)
+    run = _run(box, mode=mode, runtime="bare", comment="true")
+    assert_that(run.outputs["comment-status"]).is_equal_to("refused")
+    assert_that(run.returncodes).is_equal_to({"comment": 1, "run": 3})
+    assert_that(run.outputs["verdict"]).is_equal_to("no-verdict")
+    assert_that(run.summary).contains("Lintro did not run")
+    assert_that(started.exists()).is_false()
+    assert_that((box.runner_temp / comment.EXECUTED).exists()).is_false()
+    assert_that(api.comments).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("limited", "status"),
+    [(False, "forbidden"), (True, "failed")],
+)
 def test_check_job_never_posts(
     box: Sandbox,
     api: FakeGitHub,
-    rejects: int | None,
+    limited: bool,
     status: str,
 ) -> None:
-    """A write token is refused, a fork's is forbidden; the verdict stands."""
-    api.reject_posts = rejects
+    """A fork's token keeps the verdict, and a used-up rate limit is not one."""
+    api.reject_posts, api.rate_limited = 403, limited
     (box.workspace / "a.py").write_text("x = 1\n", encoding="utf-8")
     run = _run(box, runtime="bare", tools="ruff", comment="true")
     assert_that(run.outputs["comment-status"]).is_equal_to(status)
@@ -144,6 +217,7 @@ def test_check_job_never_posts(
     assert_that(run.failed).is_false()
     assert_that(api.comments).is_empty()
     # The same job cannot switch to posting afterwards.
+    api.reject_posts, api.rate_limited = None, False
     later = _post(box)
     assert_that(later.outputs["comment-status"]).is_equal_to("refused")
     assert_that(later.failed).is_true()
@@ -166,8 +240,161 @@ def test_outside_a_pull_request(box: Sandbox, api: FakeGitHub) -> None:
     assert_that(api.requests).is_empty()
 
 
-def test_unknown_account_writes_nothing(box: Sandbox, api: FakeGitHub) -> None:
-    """Without the author half of the match there is no post."""
+@pytest.mark.parametrize("author", ["", POSTER])
+def test_fork_token_is_forbidden_everywhere(
+    box: Sandbox,
+    api: FakeGitHub,
+    author: str,
+) -> None:
+    """GraphQL and the post both answer 403 on a fork, which is no failure."""
+    api.graphql_status = api.reject_posts = 403
+    run = _post(box, comment_author=author)
+    assert_that(run.outputs["comment-status"]).is_equal_to("forbidden")
+    assert_that(run.failed).is_false()
+    assert_that(api.comments).is_empty()
+
+
+@pytest.mark.parametrize("graphql", [200, 403])
+@pytest.mark.parametrize("author", ["", POSTER])
+def test_app_token_keeps_one_comment(
+    box: Sandbox,
+    api: FakeGitHub,
+    graphql: int,
+    author: str,
+) -> None:
+    """Without a viewer, only the login its own post proved is cleaned up."""
+    api.viewer, api.graphql_status = None, graphql
+    _seed(api, "1:1", login="someone")
+    _seed(api, "1:1", marker="<!-- lintro-format:default -->")
+    others = [dict(item) for item in api.comments]
+    _seed(api, "1:1")
+    _seed(api, "2:1")
+    run = _post(box, comment_author=author)
+    assert_that(run.failed).is_false()
+    assert_that(run.outputs["comment-status"]).is_equal_to("created")
+    assert_that(api.comments[:2]).is_equal_to(others)
+    assert_that(api.comments).is_length(3)
+    assert_that(api.comments[2]["body"]).contains("lintro-run: 4242:1", "result")
+    assert_that(run.outputs["comment-url"]).is_equal_to(api.comments[2]["html_url"])
+    assert_that([w.method for w in api.writes()]).is_equal_to(
+        ["POST", "DELETE", "DELETE"],
+    )
+
+
+@pytest.mark.parametrize(
+    ("author", "writes"),
+    [(POSTER, []), ("", ["POST", "DELETE"]), ("someone", ["POST", "DELETE"])],
+)
+def test_app_token_never_replaces_newer(
+    box: Sandbox,
+    api: FakeGitHub,
+    author: str,
+    writes: list[str],
+) -> None:
+    """A right hint stops the post; otherwise the new comment is withdrawn."""
     api.viewer = None
-    assert_that(_post(box).outputs["comment-status"]).is_equal_to("failed")
+    _seed(api, "9999:1")
+    before = [dict(item) for item in api.comments]
+    run = _post(box, comment_author=author)
+    assert_that(run.outputs["comment-status"]).is_equal_to("superseded")
+    assert_that(run.outputs["comment-url"]).is_equal_to(before[0]["html_url"])
+    assert_that(run.failed).is_false()
+    assert_that(api.comments).is_equal_to(before)
+    assert_that([w.method for w in api.writes()]).is_equal_to(writes)
+
+
+def test_app_token_cleanup_failure_is_red(box: Sandbox, api: FakeGitHub) -> None:
+    """An outdated comment left beside the new one is not reported as success."""
+    api.viewer, api.reject_deletes = None, 500
+    _seed(api, "1:1")
+    run = _post(box)
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(run.outputs["comment-url"]).is_equal_to(api.comments[1]["html_url"])
+    assert_that(run.failed).is_true()
+
+
+@pytest.mark.parametrize("graphql", [401, 502])
+def test_viewer_outage_writes_nothing(
+    box: Sandbox,
+    api: FakeGitHub,
+    graphql: int,
+) -> None:
+    """An outage or a bad token is not mistaken for an App token."""
+    api.graphql_status = graphql
+    run = _post(box)
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(run.failed).is_true()
     assert_that(api.writes()).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("code", "limited", "status"),
+    [(403, False, "forbidden"), (403, True, "failed"), (404, False, "failed")],
+)
+def test_rejected_update(
+    box: Sandbox,
+    api: FakeGitHub,
+    code: int,
+    limited: bool,
+    status: str,
+) -> None:
+    """Only a missing permission is green; a limit or a lost comment is not."""
+    _seed(api, "1:1")
+    api.reject_patches, api.rate_limited = code, limited
+    run = _post(box)
+    assert_that(run.outputs["comment-status"]).is_equal_to(status)
+    assert_that(run.failed).is_equal_to(status == "failed")
+
+
+def test_malformed_comment_entries_are_skipped(box: Sandbox, api: FakeGitHub) -> None:
+    """Entries that are not comments neither crash the poster nor match."""
+    junk: list[object] = [None, "x", {"id": 1, "user": None, "body": None}]
+    api.comments += junk  # type: ignore[arg-type]
+    assert_that(_post(box).outputs["comment-status"]).is_equal_to("created")
+    assert_that(api.comments[:3]).is_equal_to(junk)
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {"mode": "fix", "comment": "true"},
+        {"mode": "check", "comment": "yes"},
+        {"mode": "comment", "comment": "yes"},
+        {"mode": "comment", "comment_author": "not a login"},
+    ],
+)
+def test_bad_input_reaches_no_api(
+    box: Sandbox,
+    api: FakeGitHub,
+    inputs: dict[str, str],
+) -> None:
+    """An unknown value is an error before the token is used."""
+    run = _run(box, **inputs)
+    assert_that(run.failed).is_true()
+    assert_that(run.outputs["comment-status"]).is_equal_to("failed")
+    assert_that(api.requests).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("url", "written"),
+    [
+        ("https://github.com/o/r/pull/7#issuecomment-1", True),
+        ("https://github.com/o\nverdict=pass", False),
+        ("javascript:alert(1)", False),
+    ],
+)
+def test_comment_url_is_validated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    written: bool,
+) -> None:
+    """A URL from the API cannot add a line to the output file."""
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("INPUT_MODE", "comment")
+    monkeypatch.setattr(comment, "post", lambda env: ("created", url))
+    assert_that(comment.main()).is_equal_to(0)
+    assert_that(output.read_text(encoding="utf-8")).is_equal_to(
+        f"comment-status=created\ncomment-url={url if written else ''}\n",
+    )

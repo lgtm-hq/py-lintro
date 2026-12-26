@@ -15,6 +15,7 @@ FIXTURES = {
     "dirty/a.py": 'import os\nx = {  "a":1 }\n',
     "broken/a.py": "x = 1\n",
     "broken/ruff.toml": 'line-length = "wide"\n',
+    "comment.md": "<!-- lintro-check:default -->\nself-test\n",
 }
 VERDICTS = ("pass", "findings", "usage-error", "no-verdict")
 CODES = {verdict: str(code) for code, verdict in enumerate(VERDICTS)}
@@ -80,11 +81,30 @@ def verify(steps: dict[str, dict[str, Any]], mode: str, root: Path) -> None:
         raise SystemExit("Format mode changed the tree")
 
 
+def verify_poster(steps: dict[str, dict[str, Any]]) -> None:
+    """Check that GitHub refused a read-only token and that this stayed green.
+
+    Args:
+        steps: The ``steps`` context.
+
+    Raises:
+        SystemExit: If the posting step ended in any other way.
+    """
+    actual = (
+        steps["forbidden"]["outcome"],
+        steps["forbidden"]["outputs"].get("comment-status"),
+    )
+    if actual != ("success", "forbidden"):
+        raise SystemExit(f"Expected a green forbidden, got {actual}")
+
+
 if __name__ == "__main__":
     target = Path("fixtures")
     if sys.argv[1:] == ["prepare"]:
         prepare(target)
     elif sys.argv[1:] == ["verify"]:
         verify(json.loads(os.environ["STEPS"]), os.environ["MODE"], target)
+    elif sys.argv[1:] == ["verify-poster"]:
+        verify_poster(json.loads(os.environ["STEPS"]))
     else:
         raise SystemExit("Unknown self-test command")

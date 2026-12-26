@@ -5,18 +5,22 @@ and reads no checkout, so ``mode: comment`` works in a job that has neither.
 
 In ``mode: check`` or ``format`` it never posts. That job is about to run pull
 request content, so with ``comment: true`` it only reports ``refused`` when the
-token could write and ``forbidden`` when it could not.
+token could write and ``forbidden`` when it could not. A refusal fails the step,
+and the next one then does not run lintro.
 
 In ``mode: comment`` it posts the body an earlier job produced. That file is
 untrusted: it must open with this action's marker, it is bounded, and links,
-images, mentions, HTML and further markers in it are made inert. The comment is
-matched by marker and author together and ordered by workflow run, so an older
-run never replaces a newer one.
+images, mentions, references, HTML and further markers in it are made inert. The
+comment is matched by marker and author together and ordered by workflow run, so
+an older run never replaces a newer one.
+
+GitHub does not name the account of an App installation token. Such a token
+posts first, learns its login from that confirmed write, and only then deletes
+its own older comments (the rule of ``actions/review/notice.py``).
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import stat
@@ -27,6 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 # Appended, so nothing in the action repository can shadow the stdlib.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+from actions._lib import event
 
 if TYPE_CHECKING:
     from actions.review.notice import GitHub
@@ -41,8 +47,15 @@ _MAX_BODY = 60_000
 _PAGE_SIZE = 100
 _MAX_PAGES = 50
 _UNPROCESSABLE = 422
-#: Statuses that turn the posting job red; the rest are normal outcomes.
-_RED = frozenset({"refused", "failed"})
+#: Where GitHub's renderer starts a link, image, mention, reference, footnote,
+#: entity or HTML. Word boundaries would be wrong: ``_GH-1_`` is a reference. A
+#: backslash can stand before punctuation, because references are resolved after
+#: it is removed. Math and diagrams take a link from its scheme alone.
+_LIVE = re.compile(
+    r"<(?!/?(?:details|summary)>)|[&@]|!(?=\[)|\](?=[(\[:])|/(?=\\?[/0-9])"
+    r"|#(?=[0-9])|(?i:www(?=\\?\.)|gh(?=\\?-[0-9])"
+    r"|(?:https?|mailto|xmpp)(?=\\?:))",
+)
 
 
 def pull_number(env: Mapping[str, str]) -> int | None:
@@ -54,24 +67,28 @@ def pull_number(env: Mapping[str, str]) -> int | None:
     Returns:
         Its number from the runner's event file, never from job data.
     """
-    try:
-        event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        number = event["pull_request"]["number"]
-    except (KeyError, OSError, TypeError, ValueError):
-        return None
+    number = event.pull_request(env).get("number")
     return number if type(number) is int and number > 0 else None
 
 
-def _status(code: int) -> str:
-    """Classify a rejected API call.
+def _rejected(api: GitHub, missing: str = "forbidden") -> str:
+    """Classify the API call that was just rejected.
 
     Args:
-        code: HTTP status.
+        api: Client that made it.
+        missing: What a 404 means. GitHub hides what a token cannot see behind
+            one, but not a comment that was just listed.
 
     Returns:
         ``forbidden`` for a token without access, else ``failed``.
     """
-    return "forbidden" if code in {403, 404} else "failed"
+    status = {403: "forbidden", 404: missing}.get(api.status, "failed")
+    if api.limited:
+        status = "failed"
+    if status == "failed":
+        cause = "rate limit" if api.limited else f"HTTP {api.status}"
+        print(f"::warning::GitHub did not answer as expected ({cause}).")
+    return status
 
 
 def probe(api: GitHub, comments: str) -> str:
@@ -88,7 +105,7 @@ def probe(api: GitHub, comments: str) -> str:
         ``refused`` when it can write, ``forbidden`` or ``failed``.
     """
     code, _ = api.call("POST", comments, {"body": ""})
-    return "refused" if code == _UNPROCESSABLE else _status(code)
+    return "refused" if code == _UNPROCESSABLE else _rejected(api)
 
 
 def read_body(env: Mapping[str, str]) -> tuple[str, str]:
@@ -124,22 +141,98 @@ def read_body(env: Mapping[str, str]) -> tuple[str, str]:
     if marker not in {f"<!-- lintro-{mode}:{key} -->" for mode in ("check", "format")}:
         raise ValueError("comment-body-path does not match comment-key")
     # A zero-width space breaks each construct and stays invisible in code spans.
-    body = re.sub(r"<(?!/?(?:details|summary)>)", "<\u200b", body)
-    body = body.replace("@", "@\u200b").replace("](", "]\u200b(")
-    body = body.replace("![", "!\u200b[").replace("://", ":\u200b//")
+    body = _LIVE.sub("\\g<0>\u200b", body)
     if len(body) > _MAX_BODY:
         # Cut rather than refuse: a refusal would leave an outdated comment up.
         body = body[:_MAX_BODY].rpartition("\n")[0] + "\n\n</details>\n\nCut short.\n"
     return marker, body
 
 
+def listing(
+    api: GitHub,
+    comments: str,
+    author: str,
+    marker: str,
+) -> list[dict[str, Any]] | None:
+    """List one account's comments that open with the marker.
+
+    Args:
+        api: Client.
+        comments: Comment collection URL.
+        author: REST login.
+        marker: First line that identifies the comment.
+
+    Returns:
+        Its comments, oldest first, or None when GitHub did not list them all.
+    """
+    mine: list[dict[str, Any]] = []
+    for page in range(1, _MAX_PAGES + 1):
+        code, data = api.call("GET", f"{comments}?per_page={_PAGE_SIZE}&page={page}")
+        if code != 200 or not isinstance(data, list):
+            return None
+        for item in data:
+            if not isinstance(item, dict) or type(item.get("id")) is not int:
+                continue
+            user, body = item.get("user"), item.get("body")
+            if (
+                isinstance(user, dict)
+                and user.get("login") == author
+                and isinstance(body, str)
+                and body.splitlines()[:1] == [marker]
+            ):
+                mine.append(item)
+        if len(data) < _PAGE_SIZE:
+            return mine
+    return None
+
+
+def newer(mine: list[dict[str, Any]], attempt: tuple[int, int]) -> str | None:
+    """Look for a comment that a newer run wrote.
+
+    Args:
+        mine: One account's comments for the marker.
+        attempt: This run's ordering key.
+
+    Returns:
+        Its URL, or None when there is none.
+    """
+    from actions.review.notice import attempt_key
+
+    for item in mine:
+        match = _RUN.fullmatch((item["body"].splitlines()[1:2] or [""])[0])
+        other = attempt_key(match.group(1)) if match else None
+        if other is not None and other > attempt:
+            return str(item.get("html_url") or "")
+    return None
+
+
+def delete(api: GitHub, base: str, items: list[dict[str, Any]]) -> bool:
+    """Delete comments that this token's account verifiably wrote.
+
+    Args:
+        api: Client.
+        base: Repository API URL.
+        items: Comments.
+
+    Returns:
+        Whether all of them are gone.
+    """
+    gone = True
+    for item in items:
+        code, _ = api.call("DELETE", f"{base}/issues/comments/{item['id']}")
+        if code not in {204, 404}:
+            print(f"::warning::Could not delete an old comment (HTTP {code}).")
+            gone = False
+    return gone
+
+
 def upsert(
     api: GitHub,
     base: str,
     number: int,
-    marker: str,
     text: str,
     attempt: tuple[int, int],
+    hint: str,
 ) -> tuple[str, str]:
     """Create or update this account's one comment for the marker.
 
@@ -147,55 +240,93 @@ def upsert(
         api: Client.
         base: Repository API URL.
         number: Pull request number.
-        marker: First line that identifies the comment.
-        text: Complete new comment.
+        text: Complete new comment; its first line is the marker.
         attempt: This run's ordering key.
+        hint: ``comment-author``, used only when GitHub does not name the
+            token's account.
 
     Returns:
         ``comment-status`` and the comment's URL.
     """
-    from actions.review.notice import attempt_key
-
+    comments = f"{base}/issues/{number}/comments"
+    marker = text.partition("\n")[0]
     author = api.viewer()
     if author is None:
-        print("::error::GitHub did not name the token's account.")
-        return "failed", ""
-    comments = f"{base}/issues/{number}/comments"
-    mine: list[dict[str, Any]] = []
-    for page in range(1, _MAX_PAGES + 1):
-        code, data = api.call("GET", f"{comments}?per_page={_PAGE_SIZE}&page={page}")
-        if code != 200 or not isinstance(data, list):
-            return _status(code), ""
-        mine += [
-            item
-            for item in data
-            if (item.get("user") or {}).get("login") == author
-            and (item.get("body") or "").splitlines()[:1] == [marker]
-        ]
-        if len(data) < _PAGE_SIZE:
-            break
-    else:
-        return "failed", ""
-    for item in mine:
-        line = (item["body"].splitlines()[1:2] or [""])[0]
-        match = _RUN.fullmatch(line)
-        other = attempt_key(match.group(1)) if match else None
-        if other is not None and other > attempt:
-            return "superseded", str(item.get("html_url") or "")
+        # An outage is not an App token: posting then would leave a duplicate.
+        if api.limited or api.status not in {200, 403}:
+            return _rejected(api), ""
+        return replace(api, base, comments, text, attempt, hint)
+    mine = listing(api, comments, author, marker)
+    if mine is None:
+        return _rejected(api), ""
+    link = newer(mine, attempt)
+    if link is not None:
+        return "superseded", link
     if mine:
-        url = f"{base}/issues/comments/{int(mine[0]['id'])}"
+        url = f"{base}/issues/comments/{mine[0]['id']}"
         code, data = api.call("PATCH", url, {"body": text})
     else:
         code, data = api.call("POST", comments, {"body": text})
     if code not in {200, 201}:
-        return _status(code), ""
+        return _rejected(api, "failed" if mine else "forbidden"), ""
     # Two runs that both found no comment leave a duplicate; the next one heals it.
-    for item in mine[1:]:
-        code, _ = api.call("DELETE", f"{base}/issues/comments/{int(item['id'])}")
-        if code != 204:
-            print(f"::warning::Could not delete a duplicate comment (HTTP {code}).")
+    delete(api, base, mine[1:])
     link = str(data.get("html_url") or "") if isinstance(data, dict) else ""
     return "updated" if mine else "created", link
+
+
+def replace(
+    api: GitHub,
+    base: str,
+    comments: str,
+    text: str,
+    attempt: tuple[int, int],
+    hint: str,
+) -> tuple[str, str]:
+    """Post a new comment, then delete the ones it replaces.
+
+    For a token whose account GitHub does not name. Only the reply to the post
+    proves the login, so nothing is edited or deleted before it.
+
+    Args:
+        api: Client.
+        base: Repository API URL.
+        comments: Comment collection URL.
+        text: Complete new comment; its first line is the marker.
+        attempt: This run's ordering key.
+        hint: Unverified login. A newer comment by it stops the post.
+
+    Returns:
+        ``comment-status`` and the comment's URL.
+    """
+    marker = text.partition("\n")[0]
+    if hint:
+        hinted = listing(api, comments, hint, marker)
+        if hinted is None:
+            return _rejected(api), ""
+        link = newer(hinted, attempt)
+        if link is not None:
+            return "superseded", link
+    code, data = api.call("POST", comments, {"body": text})
+    if code != 201 or not isinstance(data, dict):
+        return _rejected(api), ""
+    user, created = data.get("user"), data.get("id")
+    login = user.get("login") if isinstance(user, dict) else None
+    link = str(data.get("html_url") or "")
+    mine = None
+    if isinstance(login, str) and type(created) is int:
+        mine = listing(api, comments, login, marker)
+        if hint and login != hint:
+            print("::warning::comment-author is not the account that posted.")
+    if mine is None:
+        print("::error::Posted, but older comments could not be looked up.")
+        return "failed", link
+    overtaken = newer(mine, attempt)
+    if overtaken is not None:
+        gone = delete(api, base, [item for item in mine if item["id"] == created])
+        return ("superseded", overtaken) if gone else ("failed", link)
+    older = [item for item in mine if item["id"] < created]
+    return ("created" if delete(api, base, older) else "failed"), link
 
 
 def post(env: Mapping[str, str]) -> tuple[str, str]:
@@ -207,8 +338,13 @@ def post(env: Mapping[str, str]) -> tuple[str, str]:
     Returns:
         ``comment-status`` and URL.
     """
-    posting = env["INPUT_MODE"] == "comment"
-    if not posting and env["INPUT_COMMENT"] != "true":
+    mode, wanted = env["INPUT_MODE"], env["INPUT_COMMENT"]
+    if mode not in {"check", "format", "comment"} or wanted not in {"true", "false"}:
+        # In a job that would run lintro, the next step names the bad input.
+        print("::error::mode or comment has an unknown value")
+        return "failed", ""
+    posting = mode == "comment"
+    if not posting and wanted == "false":
         return "disabled", ""
     if posting and (Path(env["RUNNER_TEMP"]) / EXECUTED).exists():
         print("::error::This job ran lintro on repository content. Post from another.")
@@ -219,12 +355,16 @@ def post(env: Mapping[str, str]) -> tuple[str, str]:
     if not env["INPUT_TOKEN"]:
         return "forbidden", ""
     # Imported late: a run that does not comment needs no Python 3.10.
-    from actions.review.notice import GitHub, attempt_key, run_link
+    from actions.review.notice import _LOGIN_RE, GitHub, attempt_key, run_link
 
     api = GitHub(env=env, token=env["INPUT_TOKEN"])
     base = f"{api.api}/repos/{env['GITHUB_REPOSITORY']}"
     if not posting:
         return probe(api, f"{base}/issues/{number}/comments"), ""
+    hint = env["INPUT_COMMENT_AUTHOR"]
+    if hint and not _LOGIN_RE.fullmatch(hint):
+        print("::error::comment-author must be a login, such as my-app[bot]")
+        return "failed", ""
     try:
         marker, body = read_body(env)
     except ValueError as error:
@@ -237,22 +377,26 @@ def post(env: Mapping[str, str]) -> tuple[str, str]:
     link = run_link(env)
     footer = f"\n[Run log]({link})\n" if link else ""
     text = f"{marker}\n<!-- lintro-run: {run} -->\n{body}{footer}"
-    return upsert(api, base, number, marker, text, attempt)
+    return upsert(api, base, number, text, attempt, hint)
 
 
 def main() -> int:
     """Set the comment outputs.
 
     Returns:
-        1 when the posting job failed to post, else 0. In a job that runs
-        lintro the comment never changes the verdict.
+        1 when the job was refused or the posting job failed to post, else 0.
     """
     status, url = post(os.environ)
+    if url:
+        from actions.review.notice import _URL_RE
+
+        url = url if _URL_RE.fullmatch(url) else ""
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
         stream.write(f"comment-status={status}\ncomment-url={url}\n")
     if status in {"refused", "forbidden", "failed", "superseded"}:
         print(f"::warning::Lintro comment: {status}")
-    return int(os.environ["INPUT_MODE"] == "comment" and status in _RED)
+    posting = os.environ["INPUT_MODE"] == "comment"
+    return int(status == "refused" or (posting and status == "failed"))
 
 
 if __name__ == "__main__":

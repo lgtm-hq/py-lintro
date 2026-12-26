@@ -42,6 +42,11 @@ inputs:
   comment-body-path:
     description: For mode comment, the comment-body-path file of the check job
     default: ''
+  comment-author:
+    description: >-
+      For mode comment with a GitHub App token, the login that posts, such as
+      my-app[bot]. It can stop a post, never authorize an edit or deletion
+    default: ''
   token:
     description: Token used only to comment; lintro never sees it
     default: ''
@@ -70,7 +75,8 @@ runs:
   using: composite
   steps:
     # First, so the only step that sees the token has ended before any pull
-    # request content runs.
+    # request content runs. It fails, and lintro does not run, when that token
+    # could write to the pull request.
     - name: Post the comment or test whether this job could
       id: comment
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
@@ -82,11 +88,13 @@ runs:
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
         INPUT_COMMENT_BODY_PATH: ${{ inputs.comment-body-path }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         INPUT_TOKEN: ${{ inputs.token }}
       run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/comment.py"
 
     - name: Run lintro
       id: run
+      # Also after a refusal: this step then reports no-verdict without lintro.
       if: ${{ !cancelled() }}
       shell: /bin/bash --noprofile --norc -eo pipefail {0}
       env:
@@ -101,4 +109,5 @@ runs:
         INPUT_RUNTIME: ${{ inputs.runtime }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
-      run: python3 -I -S -B "$GITHUB_ACTION_PATH/check.py"
+        INPUT_COMMENT_STATUS: ${{ steps.comment.outputs.comment-status }}
+      run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/check.py"

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,7 @@ def env(tmp_path: Path) -> dict[str, str]:
         "INPUT_RUNTIME": "image",
         "INPUT_COMMENT": "false",
         "INPUT_COMMENT_KEY": "default",
+        "INPUT_COMMENT_STATUS": "disabled",
     }
 
 
@@ -70,7 +73,7 @@ def test_action_contract() -> None:
     steps = action["runs"]["steps"]
     for step in steps:
         assert_that(step["run"]).matches(
-            r'^(/usr/bin/)?python3 -I -S -B "\$GITHUB_ACTION_PATH/\w+\.py"$',
+            r'^/usr/bin/python3 -I -S -B "\$GITHUB_ACTION_PATH/\w+\.py"$',
         )
     holders = [step["id"] for step in steps if "INPUT_TOKEN" in step["env"]]
     assert_that(holders).is_equal_to(["comment"])
@@ -99,7 +102,8 @@ def test_verdicts(box: Sandbox, mode: str, verdict: str) -> None:
     assert_that(run.outputs["exit-code"]).is_equal_to(str(code))
     assert_that(run.returncodes).is_equal_to({"comment": 0, "run": code})
     assert_that(run.outputs["comment-status"]).is_equal_to("disabled")
-    assert_that(run.summary).contains(f"### Lintro {mode}: {verdict}")
+    assert_that(run.summary).starts_with(f"### Lintro {mode}: {verdict}\n")
+    assert_that(run.summary.count("### Lintro")).is_equal_to(1)
     body = Path(run.outputs["comment-body-path"]).read_text(encoding="utf-8")
     assert_that(body).starts_with(f"<!-- lintro-{mode}:default -->\n")
     if verdict == "findings":
@@ -178,8 +182,8 @@ def test_arguments(env: dict[str, str]) -> None:
 
 
 def _fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
-    monkeypatch.setattr(check.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(check.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     docker = tmp_path / "bin" / "docker"
     docker.parent.mkdir()
     docker.write_text(f'#!/bin/sh\necho "$@" >>"{tmp_path}/calls"\n{body}\n')
@@ -208,7 +212,7 @@ def test_image_never_falls_back(
 ) -> None:
     """Without the image, or without its report, there is no verdict."""
     _fake_docker(tmp_path, monkeypatch, docker or "")
-    monkeypatch.setattr(check.platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "system", lambda: system)
     if docker is None:
         monkeypatch.setenv("PATH", str(tmp_path))
     work = tmp_path / "work"
@@ -218,10 +222,96 @@ def test_image_never_falls_back(
     assert_that(outcome.reason).contains(reason)
 
 
+def test_pull_output_cannot_issue_commands(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """What docker pull prints is shown only while commands are stopped."""
+    _fake_docker(tmp_path, monkeypatch, "echo ::error::from-docker\nexit 1")
+    for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+        env[name] = str(tmp_path / name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert_that(check.main()).is_equal_to(3)
+    shown = capsys.readouterr().out
+    stop, end = re.findall(r"^::(?:stop-commands::)?([0-9a-f]{64})", shown, re.M)
+    assert_that(stop).is_equal_to(end)
+    inside = shown.split(f"::stop-commands::{stop}")[1].split(f"::{stop}::")[0]
+    assert_that(inside).contains("::error::from-docker")
+    assert_that(shown.count("from-docker")).is_equal_to(1)
+
+
+@pytest.mark.parametrize("status", ["refused", ""])
+def test_only_a_known_safe_status_runs_lintro(
+    env: dict[str, str],
+    tmp_path: Path,
+    status: str,
+) -> None:
+    """A refusal, or a comment step that never reported, stops the run."""
+    env["INPUT_COMMENT_STATUS"] = status
+    outcome = check._attempt(env, tmp_path)
+    assert_that(outcome.code).is_equal_to(3)
+    assert_that(outcome.reason).contains("did not run")
+    assert_that((tmp_path / check.EXECUTED).exists()).is_false()
+
+
+def test_failed_copy_is_removed(
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy that stops halfway, as on a full disk, leaves nothing behind."""
+
+    def partial(source: Path, target: Path, **_: object) -> None:
+        (target / source.name).mkdir(parents=True)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copytree", partial)
+    env["INPUT_MODE"] = "format"
+    work = tmp_path / "work"
+    work.mkdir()
+    outcome = check._attempt(env, work)
+    assert_that(outcome.code).is_equal_to(3)
+    assert_that([path.name for path in work.iterdir()]).is_equal_to(["out"])
+
+
+@pytest.mark.parametrize(
+    ("event", "head", "expected"),
+    [
+        ("pull_request", "a" * 40, "a" * 40),
+        ("pull_request", "a\nb", "b" * 40),
+        ("pull_request", None, "b" * 40),
+        ("pull_request_target", "a" * 40, "b" * 40),
+        ("push", None, "b" * 40),
+    ],
+)
+def test_named_commit(
+    tmp_path: Path,
+    event: str,
+    head: str | None,
+    expected: str,
+) -> None:
+    """The result names the pull request head, not the temporary merge commit."""
+    path = tmp_path / "event.json"
+    payload = {"pull_request": {"head": {"sha": head}}} if head else {}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    env = {
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_EVENT_PATH": str(path),
+        "GITHUB_SHA": "b" * 40,
+    }
+    assert_that(check.commit(env)).is_equal_to(expected)
+
+
+@pytest.mark.parametrize(("mode", "install"), [("check", "1"), ("format", "0")])
 def test_image_command(
     env: dict[str, str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    install: str,
 ) -> None:
     """Only the manifest's digest runs, unprivileged and without any secret."""
     report = json.dumps({"results": [{"tool": "ruff", "status": "ok"}]})
@@ -230,6 +320,7 @@ def test_image_command(
         monkeypatch,
         f'[ "$1" = pull ] || echo \'{report}\' >"{tmp_path}/work/out/report.json"',
     )
+    env["INPUT_MODE"] = mode
     monkeypatch.setenv("GITHUB_TOKEN", "not-forwarded")
     (tmp_path / "work").mkdir()
     assert_that(check._attempt(env, tmp_path / "work").code).is_equal_to(0)
@@ -237,7 +328,9 @@ def test_image_command(
     pins = json.loads(runtime.MANIFEST.read_text(encoding="utf-8"))
     image = f"ghcr.io/lgtm-hq/py-lintro@{pins['app_digest']}"
     assert_that(pull).is_equal_to(f"pull --quiet {image}")
-    assert_that(run).contains(image, "--cap-drop=ALL", "--user=", "/code/clean chk")
+    assert_that(run).contains(image, "--cap-drop=ALL", "--user=")
+    assert_that(run).contains(f"-e LINTRO_AUTO_INSTALL_DEPS={install} ")
+    assert_that(run).contains(f"/code/clean {'chk' if mode == 'check' else 'fmt'}")
     for text in ("TOKEN", "docker.sock", "--privileged"):
         assert_that(run).does_not_contain(text)
     assert_that((tmp_path / check.EXECUTED).exists()).is_true()
@@ -319,6 +412,21 @@ def test_pull_request_job() -> None:
     assert_that(unknown_tool[0]).is_equal_to("clean")
     expected = {k: v for k, v in _CASES.items() if k != "usage-error"}
     assert_that(cases).is_equal_to(expected)
+
+
+def test_pull_request_poster_job() -> None:
+    """A real read-only token is sent to post, in a job that runs no lintro."""
+    job = yaml.safe_load(_WORKFLOW)["jobs"]["poster"]
+    assert_that(set(job["permissions"].values())).is_equal_to({"read"})
+    used = [s["with"] for s in job["steps"] if s.get("uses", "").startswith("./")]
+    assert_that([given["mode"] for given in used]).is_equal_to(["comment"])
+    outputs = {"comment-status": "forbidden"}
+    self_test.verify_poster({"forbidden": {"outcome": "success", "outputs": outputs}})
+    outputs["comment-status"] = "failed"
+    with pytest.raises(SystemExit, match="green forbidden"):
+        self_test.verify_poster(
+            {"forbidden": {"outcome": "failure", "outputs": outputs}},
+        )
 
 
 def test_self_test_rejects_a_wrong_verdict(tmp_path: Path, api: FakeGitHub) -> None:

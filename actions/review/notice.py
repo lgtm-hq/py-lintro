@@ -46,6 +46,7 @@ Rules shared by both, and by ``lintro review`` itself
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import platform
@@ -55,6 +56,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from email.message import Message
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
@@ -121,6 +123,7 @@ _STAMP_RE: Final = re.compile(
 _PAGE_SIZE: Final = 100
 _MAX_PAGES: Final = 50
 _TIMEOUT_SECONDS: Final = 30
+_ERROR_BYTES: Final = 4096
 _HTTP_OK: Final = 200
 _HTTP_ERROR: Final = 300
 
@@ -209,6 +212,11 @@ class GitHub:
             env.get("GITHUB_GRAPHQL_URL") or f"{self.api}/graphql",
         )
         self.token = token
+        #: Status of the latest call, 0 when no reply arrived.
+        self.status = 0
+        #: Whether the latest reply says the rate limit is used up. GitHub sends
+        #: that as 403 too, and for GraphQL even as 200.
+        self.limited = False
         self._opener = urllib.request.build_opener(_NoRedirect())
 
     def call(
@@ -240,6 +248,7 @@ class GitHub:
             },
         )
         request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        self.status, self.limited = 0, False
         try:
             # The base URL is https (or loopback http) by _base_url.
             # nosemgrep: dynamic-urllib-use-detected
@@ -249,10 +258,14 @@ class GitHub:
             ) as reply:
                 raw = reply.read()
                 status = reply.status
+                self.limited = _limited(reply.headers)
         except urllib.error.HTTPError as error:
+            self.status = error.code
+            self.limited = _limited(error.headers) or _names_rate_limit(error)
             return error.code, None
         except (urllib.error.URLError, OSError):
             return 0, None
+        self.status = status
         try:
             return status, json.loads(raw) if raw else None
         except ValueError:
@@ -279,6 +292,18 @@ class GitHub:
         if viewer.get("__typename") == "Bot" and not login.endswith("[bot]"):
             login += "[bot]"
         return login
+
+
+def _limited(headers: Message) -> bool:
+    return headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+
+
+def _names_rate_limit(error: urllib.error.HTTPError) -> bool:
+    # A secondary limit can arrive with neither header.
+    try:
+        return b"rate limit" in error.read(_ERROR_BYTES).lower()
+    except (OSError, http.client.HTTPException):
+        return False
 
 
 def _ok(status: int) -> bool:

@@ -31,7 +31,7 @@ if tuple(map(int, platform.python_version_tuple()[:2])) < (3, 10):
 # Appended, so nothing in the action repository can shadow the stdlib.
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from actions._lib import inputs, runtime, verdict
+from actions._lib import event, inputs, runtime, verdict
 
 __all__ = ["main"]
 
@@ -41,6 +41,10 @@ EXECUTED: Final[str] = ".lintro-check-executed"
 KEY: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _TOOL: Final = re.compile(r"[a-z0-9_][a-z0-9_-]*")
 _OPTION: Final = re.compile(r"[a-z0-9_][a-z0-9_-]*:[^=\s]+=[^\r\n]*")
+_SHA: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+#: What the comment step reports when lintro may run. Anything else, also
+#: nothing at all, stops the job before it touches repository content.
+_MAY_RUN: Final = frozenset({"disabled", "no-pull-request", "forbidden", "failed"})
 _ENV_DROPPED: Final = re.compile(r"(GITHUB|INPUT|LINTRO)_")
 _MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
 _MAX_FINDINGS: Final = 50
@@ -55,6 +59,16 @@ _IN_IMAGE: Final[str] = (
 
 class NoVerdictError(Exception):
     """Lintro could not be run at all."""
+
+    def __init__(self, reason: str, log: str = "") -> None:
+        """Keep the reason and any subprocess output.
+
+        Args:
+            reason: Fixed text for the verdict.
+            log: Untrusted output, for the step log only.
+        """
+        super().__init__(reason)
+        self.log = log
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -211,8 +225,9 @@ def run_image(request: Request, root: Path, out: Path) -> tuple[int, str]:
         raise NoVerdictError("The action's runtime manifest is invalid") from error
     code, log = _call([docker, "pull", "--quiet", image])
     if code != 0:
-        print(log)
-        raise NoVerdictError("Could not pull the pinned Lintro image")
+        raise NoVerdictError("Could not pull the pinned Lintro image", log)
+    # Format mode only verifies, so it installs nothing.
+    install = int(request.mode == "check")
     inside = Path("/code") / request.directory
     config = str(inside / request.config) if request.config else "off"
     return _call(
@@ -222,7 +237,7 @@ def run_image(request: Request, root: Path, out: Path) -> tuple[int, str]:
             f"--user={os.getuid()}:{os.getgid()}",
             *("-e", "HOME=/tmp"),  # nosec B108 - inside the container
             *("-e", f"LINTRO_GLOBAL_CONFIG={config}"),
-            *("-e", "LINTRO_AUTO_INSTALL_DEPS=1"),
+            *("-e", f"LINTRO_AUTO_INSTALL_DEPS={install}"),
             *("-e", "SEMGREP_ENABLE_VERSION_CHECK=0"),
             *("-v", f"{root}:/code", "-v", f"{out}:/out", image),
             *("python", "-I", "-c", _IN_IMAGE, str(inside)),
@@ -302,11 +317,11 @@ def execute(request: Request, workspace: Path, work: Path) -> Outcome:
     out = work / "out"
     out.mkdir()
     root = workspace
-    if request.mode == "format":
-        root = work / "tree"
-        shutil.copytree(workspace, root, symlinks=True)
     runner = run_image if request.runtime == "image" else run_bare
     try:
+        if request.mode == "format":
+            root = work / "tree"
+            shutil.copytree(workspace, root, symlinks=True)
         code, log = runner(request, root, out)
     finally:
         if root != workspace:
@@ -441,7 +456,31 @@ def render(outcome: Outcome, mode: str, runtime_name: str, sha: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def commit(env: Mapping[str, str]) -> str:
+    """Return the commit to name in the result.
+
+    Args:
+        env: Step environment.
+
+    Returns:
+        The head on ``pull_request``, where ``GITHUB_SHA`` is a temporary merge
+        commit, else ``GITHUB_SHA``.
+    """
+    if env.get("GITHUB_EVENT_NAME") == "pull_request":
+        head = event.pull_request(env).get("head")
+        sha = head.get("sha") if isinstance(head, dict) else None
+        if isinstance(sha, str) and _SHA.fullmatch(sha):
+            return sha
+    return env.get("GITHUB_SHA", "")
+
+
 def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
+    if env["INPUT_COMMENT_STATUS"] not in _MAY_RUN:
+        reason = (
+            "Lintro did not run, because this job's token can write to the pull"
+            " request or could not be tested; see comment-status"
+        )
+        return Outcome(code=3, reason=reason)
     try:
         request = parse(env)
         # Before lintro, so a crash or cancellation cannot leave it out.
@@ -450,7 +489,7 @@ def _attempt(env: Mapping[str, str], work: Path) -> Outcome:
     except ValueError as error:
         return Outcome(code=2, reason=str(error))
     except NoVerdictError as error:
-        return Outcome(code=3, reason=str(error))
+        return Outcome(code=3, reason=str(error), log=error.log)
     except (OSError, shutil.Error) as error:
         return Outcome(code=3, reason=f"The action failed ({type(error).__name__})")
 
@@ -477,25 +516,26 @@ def main() -> int:
     body = ""
     # Without a valid mode and key there is no comment this could belong to.
     if mode in {"check", "format"} and KEY.fullmatch(key):
-        sha = env.get("GITHUB_SHA", "")
-        body = render(outcome, mode, env["INPUT_RUNTIME"], sha)
+        body = render(outcome, mode, env["INPUT_RUNTIME"], commit(env))
         target = work / "comment.md"
-        target.write_text(f"<!-- lintro-{mode}:{key} -->\n{body}", encoding="utf-8")
+        target.write_text(
+            f"<!-- lintro-{mode}:{key} -->\n{body}",
+            encoding="utf-8",
+            newline="\n",
+        )
         paths["comment-body-path"] = str(target)
     with output.open("a", encoding="utf-8") as stream:
         stream.writelines(f"{name}={value}\n" for name, value in paths.items())
     found = findings(outcome)
-    code = verdict.publish(
+    return verdict.publish(
         outcome.code,
         output,
         summary,
         findings=[(rule, f"{where} {message}") for rule, where, message in found],
         reason=outcome.reason,
         log=outcome.log,
+        body=body,
     )
-    with summary.open("a", encoding="utf-8") as stream:
-        stream.write(f"\n{body}")
-    return code
 
 
 if __name__ == "__main__":
