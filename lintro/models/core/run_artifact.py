@@ -58,6 +58,8 @@ class RunArtifact:
         exit_code_detail: Whether :attr:`exit_code` follows the detailed
             contract (3 for no usable verdict, #3611). Recorded so a later
             re-derivation, such as the baseline filter, uses the same mode.
+        fail_if_no_tool_could_run: Whether a run in which no tool could run
+            fails (#3859). Recorded for the same later re-derivations.
         config_diagnostics: YAML findings for the selected tools.
     """
 
@@ -77,6 +79,7 @@ class RunArtifact:
     force_failure: bool = False
     python_formatting: PythonFormattingDecision | None = None
     exit_code_detail: bool = False
+    fail_if_no_tool_could_run: bool = False
     config_diagnostics: list[dict[str, str]] = field(default_factory=list)
 
     @property

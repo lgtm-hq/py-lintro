@@ -131,6 +131,9 @@ The configuration system works in a specific order:
      without reliable package identity, including cargo and rustup proxies, are
      re-probed. Failed probes of resolved executables are retried on the next lookup.
      Use `lintro check --no-cache` to force fresh probes in every execution directory.
+   - `fail_if_no_tool_could_run`: When `true`, a run in which no tool ran although at
+     least one could not start fails; the `--fail-if-no-tool-could-run` flag on `chk`
+     and `fmt` sets it for one run. Default `false`.
    - `strict_missing_tools`: When `true`, unavailable tools, and installed tools below
      the minimum version, fail the run (exit 1); the `--strict-missing-tools` flag on
      `chk` and `fmt` sets it for one run (see
@@ -1720,8 +1723,22 @@ for a run when the config enables it.
 | Security scanner whose version cannot be read              | `UNAVAIL`, exit 1 | `UNAVAIL`, **exit 1** |
 | No files matched the tool's patterns                       | not a failure     | not a failure         |
 | `disabled in config`, `not in enabled_tools`, `deferred`   | `SKIP`, exit 0    | `SKIP`, exit 0        |
-| Missing project config or `node_modules` (e.g. `vale`)     | `SKIP`, exit 0    | `SKIP`, exit 0        |
+| Missing project config (e.g. `vale`)                       | `SKIP`, exit 0    | `SKIP`, exit 0        |
+| Missing `node_modules`                                     | `SKIP`, exit 0    | `SKIP`, exit 0        |
 | Lintro refused the command (unreadable path, bad argument) | failed, exit 1    | failed, exit 1        |
+
+To fail only a run in which **no** tool could run, use `--fail-if-no-tool-could-run` (or
+`execution.fail_if_no_tool_could_run: true`). It fails when at least one selected tool
+could not start and none ran. A run with nothing to check, or where any tool ran, keeps
+its result. `--no-fail-if-no-tool-could-run` turns it off for one run. The
+[pre-commit hooks](pre-commit.md#when-a-tool-cannot-run) pass this flag.
+
+Under this rule, missing `node_modules` counts as "could not start" and missing project
+config does not. Any-file tools (`gitleaks`, `trufflehog`, `typos`, `commitlint`,
+`osv_scanner`, `trivy`) do not count when the file-type tools found no files and nothing
+else was blocked. A run failed by the rule says so in the console output, `console.log`
+and `report.md`; `--output-format json` also lists the tools in
+`summary.unchecked_run_tools`.
 
 A strict failure names the tool, says why it could not run and ends with the install or
 upgrade hint, in the summary row and in JSON `unavailable_reason`. It is an execution

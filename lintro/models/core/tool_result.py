@@ -114,6 +114,8 @@ class ToolResult:
     # Skip tracking for tools that didn't execute
     skipped: bool = field(default=False)
     skip_reason: str | None = field(default=None)
+    # True when the skipped tool had work but could not run (#3859).
+    could_not_start: bool = field(default=False, kw_only=True)
 
     # Probe evidence for the frozen Unavailable outcome; success carries policy.
     unavailable_reason: str | None = field(default=None, kw_only=True)

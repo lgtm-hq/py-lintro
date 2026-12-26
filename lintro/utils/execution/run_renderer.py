@@ -20,6 +20,7 @@ from loguru import logger
 from lintro.enums.action import Action
 from lintro.models.core.sarif_enrichment import AISarifEnrichment
 from lintro.models.core.severity_counts import SeverityCounts, SeverityDelta
+from lintro.utils.meaningful_run import tools_that_left_run_unchecked
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -522,6 +523,9 @@ def _render_stdout_document(
         )
 
         json_data["summary"].update(build_run_timing_summary(all_results))
+        unchecked = _unchecked_tools(artifact)
+        if unchecked:
+            json_data["summary"]["unchecked_run_tools"] = unchecked
         if artifact.config_diagnostics:
             json_data["diagnostics"] = artifact.config_diagnostics
         if ctx.profile:
@@ -865,6 +869,43 @@ def _record_severity_baseline(artifact: RunArtifact, *, ctx: RunContext) -> None
     )
 
 
+def _unchecked_tools(artifact: RunArtifact) -> list[str]:
+    """Name the tools for which the no-tool-could-run rule fails this run.
+
+    Args:
+        artifact: The completed run artifact.
+
+    Returns:
+        list[str]: The blocked tools, empty when the rule is off or not met.
+    """
+    if not artifact.fail_if_no_tool_could_run:
+        return []
+    return tools_that_left_run_unchecked(artifact.tool_results)
+
+
+def _report_unchecked_run(artifact: RunArtifact, *, ctx: RunContext) -> None:
+    """Say why a run that checked nothing failed (#3859).
+
+    The console logger keeps the line in ``console.log`` and ``report.md``, and
+    sends it to stderr when stdout carries a machine-readable document.
+
+    Args:
+        artifact: The completed run artifact.
+        ctx: Shared run context supplying the console logger.
+    """
+    blocked = _unchecked_tools(artifact)
+    if not blocked:
+        return
+    verb = "formatted" if artifact.action == Action.FIX else "checked"
+    ctx.logger.console_output(
+        text=(
+            f"Nothing was {verb}: no tool could run. Could not start: "
+            f"{', '.join(blocked)}. Run `lintro doctor` to see why."
+        ),
+        color="red",
+    )
+
+
 def render_run(
     artifact: RunArtifact,
     *,
@@ -923,6 +964,9 @@ def render_run(
             loguru_logger.warning(msg)
         else:
             ctx.logger.console_output(msg)
+
+    # Before the run files, so console.log and report.md carry the line.
+    _report_unchecked_run(artifact, ctx=ctx)
 
     _write_run_files(
         artifact,

@@ -13,6 +13,7 @@ import click
 import pytest
 import yaml
 from assertpy import assert_that
+from identify.identify import tags_from_filename
 
 from lintro.cli import cli
 
@@ -31,6 +32,7 @@ REQUIRED_KEYS = {"id", "name", "entry", "language"}
 # isolated env (Python-based tools only).
 EXPECTED_HOOK_IDS = {
     "lintro-check",
+    "lintro-check-strict",
     "lintro-format",
     "lintro-check-python",
     "lintro-format-python",
@@ -41,6 +43,7 @@ EXPECTED_HOOK_IDS = {
 # stay `python` so pre-commit provisions the isolated env.
 EXPECTED_HOOK_LANGUAGES = {
     "lintro-check": "system",
+    "lintro-check-strict": "system",
     "lintro-format": "system",
     "lintro-check-python": "python",
     "lintro-format-python": "python",
@@ -128,7 +131,10 @@ def test_hook_entries_resolve_to_real_cli_commands(
         assert_that(tokens).is_not_empty()
         assert_that(tokens[0]).is_equal_to("lintro")
         command = "check" if str(hook["id"]).startswith("lintro-check") else "format"
-        assert_that(entry).is_equal_to(f"lintro {command}")
+        flags = "--fail-if-no-tool-could-run"
+        if str(hook["id"]).endswith("strict"):
+            flags = f"--strict-missing-tools {flags}"
+        assert_that(entry).is_equal_to(f"lintro {command} {flags}")
         assert_that(hook["args"]).is_equal_to(["--"])
         assert_that(known_commands).contains(tokens[1])
 
@@ -141,3 +147,47 @@ def test_hooks_use_serial_execution(hooks: list[dict[str, object]]) -> None:
     """
     for hook in hooks:
         assert_that(hook.get("require_serial")).is_true()
+
+
+def test_hooks_show_output_when_they_pass(hooks: list[dict[str, object]]) -> None:
+    """A tool that did not run must be visible without ``--verbose`` (#3859).
+
+    pre-commit hides the output of a passing hook, so every hook sets
+    ``verbose``. That includes the strict one, which passes when another tool
+    ran beside one that lacks its ``node_modules``.
+    """
+    quiet = {str(hook["id"]) for hook in hooks if not hook.get("verbose")}
+    assert_that(quiet).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("hook_id", "names", "tags"),
+    [
+        ("lintro-check-python", ["a.py", "a.pyi", "a.yml"], ["a.sh", "a.md", "a.txt"]),
+        ("lintro-format-python", ["a.py", "a.pyi"], ["a.sh", "a.yml", "a.txt"]),
+    ],
+)
+def test_isolated_hooks_take_only_their_python_tools_files(
+    hook_id: str,
+    names: list[str],
+    tags: list[str],
+    hooks: list[dict[str, object]],
+) -> None:
+    """The isolated env ships Python tools, so other files must not trigger it.
+
+    A commit of only shell or text files would otherwise fail the hook, since
+    no tool for them is installed there (#3859).
+
+    Args:
+        hook_id: Isolated hook under test.
+        names: Filenames the hook must receive.
+        tags: Filenames the hook must not receive.
+        hooks: Parsed hook manifest.
+    """
+    hook = next(item for item in hooks if item["id"] == hook_id)
+    wanted = set(cast(list[str], hook["types_or"]))
+
+    for name in names:
+        assert_that(wanted & tags_from_filename(name)).described_as(name).is_not_empty()
+    for name in tags:
+        assert_that(wanted & tags_from_filename(name)).described_as(name).is_empty()

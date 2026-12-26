@@ -17,6 +17,7 @@ from lintro.models.core.tool_outcome import (
     Unavailable,
 )
 from lintro.models.core.tool_result import ToolResult
+from lintro.utils.meaningful_run import tools_that_left_run_unchecked
 from lintro.utils.result_reason import incomplete_reason
 
 # Constants
@@ -86,6 +87,7 @@ def determine_exit_code(
     total_remaining: int,
     *,
     detail: bool = False,
+    fail_unchecked: bool = False,
 ) -> int:
     """Determine final exit code based on results.
 
@@ -97,6 +99,8 @@ def determine_exit_code(
         detail: Whether the detailed contract is on. When it is, a run in
             which any tool has no usable verdict (see :func:`has_no_verdict`)
             exits 3, which wins over the findings code 1.
+        fail_unchecked: Whether a run in which no tool ran although at least
+            one could not start fails (#3859).
 
     Returns:
         Exit code: 0 success, 1 failure, and 3 for no usable verdict when
@@ -104,6 +108,8 @@ def determine_exit_code(
     """
     if detail and any(has_no_verdict(result) for result in all_results):
         return EXIT_CODE_NO_VERDICT
+    if fail_unchecked and tools_that_left_run_unchecked(all_results):
+        return failure_exit_code(detail=detail)
     exit_code = DEFAULT_EXIT_CODE_SUCCESS
 
     # Check for tool failures first (applies to all actions)
