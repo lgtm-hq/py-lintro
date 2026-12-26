@@ -13,7 +13,19 @@ from assertpy import assert_that
 from actions.review import notice, review
 from lintro.ai.review.github_constants import FAILURE_NOTICE_MARKER
 from lintro.ai.review.github_errors import format_failure_notice
-from tests.unit.review_action.harness import ACTION_DIR
+from tests.unit.review_action.harness import (
+    ACTION_DIR,
+    REPO_ROOT,
+    FakeGitHub,
+    Sandbox,
+    default_inputs,
+    run_action,
+)
+
+_PR_WORKFLOW = (REPO_ROOT / ".github/workflows/review-action-pr.yml").read_text(
+    encoding="utf-8",
+)
+_PR_JOB = yaml.safe_load(_PR_WORKFLOW)["jobs"]["fault"]
 
 _SCRIPT_STEP = re.compile(
     r'/usr/bin/python3 -I -S "\$GITHUB_ACTION_PATH/(?:\.\./)?(review|notice)\.py"'
@@ -179,3 +191,34 @@ def test_readme_documents_ownership_and_hosts() -> None:
     for lane in ("anthropic", "zai", "kimi", "openai"):
         for host in lanes[lane]["egress"]:
             assert_that(readme).contains(host)
+
+
+def test_pull_request_job_holds_no_secret_and_cannot_write() -> None:
+    """The job that runs pull request code is read-only and secret-free."""
+    assert_that(_PR_WORKFLOW).does_not_contain("secrets.")
+    assert_that(_PR_WORKFLOW).does_not_contain("pull_request_target")
+    assert_that(yaml.safe_load(_PR_WORKFLOW)["permissions"]).is_empty()
+    assert_that(_PR_JOB["permissions"]).is_equal_to(
+        {"contents": "read", "pull-requests": "read"},
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    _PR_JOB["strategy"]["matrix"]["include"],
+    ids=lambda case: case["case"],
+)
+def test_pull_request_job_expectations(
+    box: Sandbox,
+    api: FakeGitHub,
+    case: dict[str, str],
+) -> None:
+    """Each expected result holds for that event and a token that cannot post."""
+    box.env["GITHUB_EVENT_NAME"] = "pull_request"
+    box.env["CLAUDE_CODE_OAUTH_TOKEN"] = case["credential"]
+    api.reject_posts = 403
+    run = run_action(box, {**default_inputs(api), "comment": case["comment"]})
+    actual = f"{run.outputs['reason']}/{run.outputs['comment-status']}"
+    assert_that(actual).is_equal_to(case["expected"])
+    assert_that(run.returncodes).contains_entry({"report": 1})
+    assert_that(api.notices()).is_empty()

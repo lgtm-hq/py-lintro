@@ -35,6 +35,10 @@ comments so Renovate can track digest updates. Policy is enforced by
   decision or a green matrix and fails on a failed, cancelled or wrongly skipped build.
   `pull_request` only, `contents: read`, no secrets, no OIDC, no attestation and no
   uploads, so fork pull requests are safe. Not a ruleset-required check yet
+- **review-action-pr.yml** — Runs `./actions/review` and its finalizer from the pull
+  request (#3663) with no secret and a read-only token: missing credential, untrusted
+  event, and GitHub rejecting the notice. The other faults run against fakes in
+  `tests/unit/review_action`. Not a required check
 - **dogfood-nightly.yml** — Nightly full-repo dogfooding lint on `main`
   (`reusable-quality-lint.yml`, pinned release image) backstopping changed-files PR
   linting; failures open/ping a deduplicated issue via
