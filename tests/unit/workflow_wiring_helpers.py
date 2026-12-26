@@ -538,17 +538,8 @@ _HARDEN_RUNNER_PIN_RE = re.compile(
     r"step-security/harden-runner@[0-9a-f]{40}\s+#\s*v(\d+)\.(\d+)\.(\d+)",
 )
 
-#: Matches the lgtm-ci reusable lint workflow pin the dogfood callers use.
-_LGTM_CI_QUALITY_LINT_PIN_RE = re.compile(
-    r"lgtm-hq/lgtm-ci/\.github/workflows/reusable-quality-lint\.yml"
-    r"@[0-9a-f]{40}\s+#\s*v(\d+)\.(\d+)\.(\d+)",
-)
-
 #: First harden-runner release that allows ``*.githubapp.com`` from GitHub meta.
 _HARDEN_RUNNER_GITHUB_META_FLOOR = (2, 21, 1)
-
-#: First lgtm-ci release whose reusable lint workflow pins that harden-runner.
-_LGTM_CI_GITHUB_META_FLOOR = (0, 70, 0)
 
 
 _DELIBERATELY_UNWATCHED = frozenset(

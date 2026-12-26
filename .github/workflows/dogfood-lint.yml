@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: Dogfood Lint (reusable)
+
+# Full-repo lint with ./actions/check from the calling commit (#3666), so a
+# change to the action is linted with itself. Callers: docker-ci.yml and
+# dogfood-nightly.yml. Their job ids and `job-name` form the check names.
+#
+# Hardening is lgtm-ci's: the same block-mode allowlist as its `quality`
+# egress preset, and its agent verify/recheck scripts at the canonical pin.
+# The token is read-only and no secret is passed, so fork pull requests are
+# safe.
+
+'on':
+  workflow_call:
+    inputs:
+      job-name:
+        required: true
+        type: string
+      lintro-image:
+        description: py-lintro image to lint with
+        required: true
+        type: string
+      lintro-tool-options:
+        required: true
+        type: string
+    outputs:
+      exit-code:
+        value: ${{ jobs.lint.outputs.exit-code }}
+      status:
+        value: ${{ jobs.lint.outputs.status }}
+      timeout-flake:
+        value: ${{ jobs.lint.outputs.timeout-flake }}
+      timed-out-tools:
+        value: ${{ jobs.lint.outputs.timed-out-tools }}
+
+permissions: {}
+
+jobs:
+  lint:
+    name: ${{ inputs.job-name }}
+    runs-on: ${{ vars.LGTM_CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read # pull the lint image from GHCR
+    outputs:
+      exit-code: ${{ steps.verdict.outputs.exit-code }}
+      status: ${{ steps.verdict.outputs.status }}
+      timeout-flake: ${{ steps.verdict.outputs.timeout-flake }}
+      timed-out-tools: ${{ steps.verdict.outputs.timed-out-tools }}
+    env:
+      DOGFOOD_IMAGE: ${{ inputs.lintro-image }}
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: >-
+            ${{ vars.LGTM_CI_EGRESS_POLICY == 'audit' && 'audit' || 'block' }}
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            docker.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            bun.sh:443
+            astral.sh:443
+            releases.astral.sh:443
+            sh.rustup.rs:443
+            deb.debian.org:80
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            semgrep.dev:443
+            metrics.semgrep.dev:443
+            api.osv.dev:443
+            api.deps.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout lgtm-ci hardening scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lgtm-hq/lgtm-ci
+          ref: 0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1 lgtm-hq/lgtm-ci
+          path: .lgtm-ci-tooling
+          sparse-checkout: scripts/ci/bootstrap
+          persist-credentials: false
+      - name: Verify harden-runner agent
+        id: verify-harden-runner
+        env:
+          EGRESS_POLICY: ${{ vars.LGTM_CI_EGRESS_POLICY == 'audit' && 'audit' || 'block' }}
+          EGRESS_POLICY_INPUT: block
+          LGTM_CI_EGRESS_POLICY: ${{ vars.LGTM_CI_EGRESS_POLICY }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          LGTM_CI_ALLOW_HARDEN_RUNNER_EBPF_AGENT: >-
+            ${{ vars.LGTM_CI_ALLOW_HARDEN_RUNNER_EBPF_AGENT }}
+        run: bash .lgtm-ci-tooling/scripts/ci/bootstrap/verify-harden-runner-agent.sh
+      - name: Log in to GitHub Container Registry
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Only a default-branch push saves, so pull request code cannot seed the
+      # cache that main reads (#1955).
+      - name: Restore mypy cache
+        id: mypy-cache
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lintro-mypy-cache
+          key: >-
+            lintro-mypy-v2-${{ runner.os }}-${{ runner.arch }}-.-${{
+            inputs.lintro-image }}-${{ hashFiles('mypy.ini', '.mypy.ini',
+            'pyproject.toml', 'setup.cfg', '.lintro-config.yaml') }}
+      - name: Prepare the lint image
+        env:
+          USE_MYPY_CACHE: 'true'
+        run: scripts/ci/dogfood-lint-setup.sh
+      - name: Run lintro
+        id: lint
+        uses: ./actions/check
+        with:
+          runtime: bare
+          tool-options: ${{ inputs.lintro-tool-options }}
+          comment-key: dogfood
+      - name: Save mypy cache
+        if: >-
+          success() && github.event_name == 'push'
+          && github.ref == 'refs/heads/main'
+          && steps.lint.outputs.verdict == 'pass'
+          && steps.mypy-cache.outputs.cache-hit != 'true'
+          && steps.mypy-cache.outputs.cache-primary-key != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lintro-mypy-cache
+          key: ${{ steps.mypy-cache.outputs.cache-primary-key }}
+      # `overwrite` lets the bounded retry replace the first attempt's files.
+      - name: Upload linting report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-report
+          path: .lintro/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Upload lint JSON report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-json-report
+          path: .lintro/artifacts/json/results.json
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Upload lint comment body
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-comment
+          path: ${{ steps.lint.outputs.comment-body-path }}
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Recheck harden-runner agent
+        if: ${{ !cancelled() && steps.verify-harden-runner.outcome == 'success' }}
+        timeout-minutes: 1
+        env:
+          LGTM_CI_ALLOW_HARDEN_RUNNER_EBPF_AGENT: >-
+            ${{ vars.LGTM_CI_ALLOW_HARDEN_RUNNER_EBPF_AGENT }}
+          HARDEN_RUNNER_AGENT: ${{ steps.verify-harden-runner.outputs.agent }}
+          HARDEN_RUNNER_EGRESS: ${{ steps.verify-harden-runner.outputs.egress }}
+        run: bash .lgtm-ci-tooling/scripts/ci/bootstrap/recheck-harden-runner-agent.sh
+      # Last, so that JOB_STATUS covers every step above: a job that failed
+      # after a passing lint reports failed/1, as reusable-quality-lint did.
+      - name: Report the lint verdict
+        id: verdict
+        if: always()
+        env:
+          VERDICT: ${{ steps.lint.outputs.verdict }}
+          REPORT: ${{ steps.lint.outputs.report-path }}
+          JOB_STATUS: ${{ job.status }}
+        run: scripts/ci/dogfood-lint-verdict.sh

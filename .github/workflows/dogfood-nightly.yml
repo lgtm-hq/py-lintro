@@ -47,8 +47,8 @@ jobs:
   # always describe the same commit, and the digest-lag gate below keeps
   # meaning what it says.
   #
-  # The lint jobs cannot follow manifest-ref (#3821): dogfood-full runs
-  # lgtm-ci's reusable lint workflow, which always checks out the event
+  # The lint jobs do not follow manifest-ref (#3821): dogfood-full runs
+  # dogfood-lint.yml, which checks out the event
   # commit. So the resolver accepts a fallback image built from another commit
   # only when that commit's tool manifest, dependency files and the files
   # that pick the image's binaries (Dockerfile, install scripts) are identical
@@ -119,22 +119,18 @@ jobs:
 
   dogfood-full:
     needs: [resolve-image]
-    # Same reusable workflow and tool options as the docker-ci.yml full run
+    # Same local workflow and tool options as the docker-ci.yml full run
     # (dogfooding-lint) so nightly coverage matches the pre-merge gate.
-    # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: ./.github/workflows/dogfood-lint.yml
     permissions:
       contents: read
-      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+      packages: read # pull lintro-image from GHCR in dogfood-lint.yml
     with:
       job-name: '🌙 Nightly Dogfooding Lint'
-      # Same startup protection as docker-ci; metrics stay auto (#2521).
-      semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
       # pin is what left the nightly four releases behind the manifest it
@@ -167,19 +163,16 @@ jobs:
           needs.dogfood-full.outputs.exit-code != '1'
         )
       )
-    # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: ./.github/workflows/dogfood-lint.yml
     permissions:
       contents: read
-      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+      packages: read # pull lintro-image from GHCR in dogfood-lint.yml
     with:
       job-name: '🌙 Nightly Dogfooding Lint (retry)'
-      semgrep-enable-version-check: '0'
       # black:timeout=120: the 30s default timed out on the full repo (#2352).
       # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
         pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
-      egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
       # pin is what left the nightly four releases behind the manifest it
@@ -245,8 +238,8 @@ jobs:
           IMAGE: ${{ needs.resolve-image.outputs.image }}
         run: scripts/ci/verify-image-manifest-tools.sh
 
-  # No-silent-skip gate (#1510, epic #1508): dogfood-full runs an external
-  # reusable workflow, so this dedicated job re-derives the structured skip
+  # No-silent-skip gate (#1510, epic #1508): dogfood-full runs a reusable
+  # workflow, so this dedicated job re-derives the structured skip
   # state from the same pinned image and fails when an enabled tool silently
   # skips for a reason not covered by the committed allowlist.
   dogfood-skip-gate:

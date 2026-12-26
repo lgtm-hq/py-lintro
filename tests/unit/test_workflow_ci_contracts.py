@@ -29,10 +29,8 @@ from tests.unit.workflow_wiring_helpers import (
     _GITHUB_PULL_REQUEST_EVENT,
     _HARDEN_RUNNER_GITHUB_META_FLOOR,
     _HARDEN_RUNNER_PIN_RE,
-    _LGTM_CI_GITHUB_META_FLOOR,
     _LGTM_CI_NUMBER_INPUTS,
     _LGTM_CI_NUMBER_INPUTS_COMMON,
-    _LGTM_CI_QUALITY_LINT_PIN_RE,
     _OIDC_HOST,
     _PIPELINE_RELEVANT_TOP_LEVEL,
     _PIPELINE_SKIPPABLE_TOP_LEVEL,
@@ -528,7 +526,7 @@ def test_renovate_manages_html_validate_docs_pin() -> None:
 
 @pytest.mark.parametrize(
     "workflow_name",
-    ["docker-ci.yml", "ai-review.yml", _BUILD_BINARY_WORKFLOW],
+    ["docker-ci.yml", "dogfood-lint.yml", "ai-review.yml", _BUILD_BINARY_WORKFLOW],
 )
 def test_githubapp_free_workflows_pin_a_meta_aware_harden_runner(
     workflow_name: str,
@@ -541,8 +539,6 @@ def test_githubapp_free_workflows_pin_a_meta_aware_harden_runner(
     kills back while those guards stay green, so the premise is asserted here.
     The pin comment is read from the raw file: YAML loading drops comments,
     and the repo's pinning policy requires every action pin to carry one.
-    ``docker-ci.yml``'s dogfood callers inherit their enforcing harden-runner
-    step from lgtm-ci's reusable lint workflow, so that pin has its own floor.
 
     Args:
         workflow_name: Workflow whose harden-runner pins are under test.
@@ -560,17 +556,6 @@ def test_githubapp_free_workflows_pin_a_meta_aware_harden_runner(
         assert_that(version >= _HARDEN_RUNNER_GITHUB_META_FLOOR).described_as(
             f"{workflow_name}: harden-runner v{'.'.join(pin)} is below "
             f"v{'.'.join(map(str, _HARDEN_RUNNER_GITHUB_META_FLOOR))}",
-        ).is_true()
-
-    if workflow_name != "docker-ci.yml":
-        return
-    reusable_pins = _LGTM_CI_QUALITY_LINT_PIN_RE.findall(text)
-    assert_that(reusable_pins).described_as("dogfood reusable pins").is_not_empty()
-    for pin in reusable_pins:
-        version = tuple(int(part) for part in pin)
-        assert_that(version >= _LGTM_CI_GITHUB_META_FLOOR).described_as(
-            f"docker-ci.yml: reusable-quality-lint v{'.'.join(pin)} is below "
-            f"v{'.'.join(map(str, _LGTM_CI_GITHUB_META_FLOOR))}",
         ).is_true()
 
 
@@ -2220,4 +2205,108 @@ def test_pages_build_additions_do_not_reach_deploy() -> None:
             "archive.ubuntu.com:80",
             "security.ubuntu.com:80",
         },
+    )
+
+
+def _job_hosts(job: dict[str, Any]) -> set[str]:
+    """Return the harden-runner allowlist of a job's first step.
+
+    Args:
+        job: Parsed job whose first step is harden-runner.
+
+    Returns:
+        set[str]: Allowed ``host:port`` entries.
+    """
+    return set(str(job["steps"][0]["with"]["allowed-endpoints"]).split())
+
+
+def test_dogfood_lint_runs_the_check_action_from_the_checkout() -> None:
+    """Both lint scopes run ./actions/check as the change under test has it (#3666).
+
+    A pinned reference would lint the repository with an older copy of its own
+    behaviour, and a change under actions/ must force the full run.
+    """
+    reusable = _load_workflow(name="dogfood-lint.yml")["jobs"]["lint"]
+    changed = _load_workflow(name="docker-ci.yml")["jobs"]["dogfooding-lint-changed"]
+
+    for job in (reusable, changed):
+        uses = [str(step.get("uses", "")) for step in job["steps"]]
+        assert_that(uses).contains("./actions/check")
+        check = next(s for s in job["steps"] if s.get("uses") == "./actions/check")
+        assert_that(check["with"]["runtime"]).is_equal_to("bare")
+    # The move kept the egress list: it is the same in both lint jobs.
+    assert_that(_job_hosts(reusable)).is_equal_to(_job_hosts(changed))
+    assert_that(reusable["steps"][0]["with"]["egress-policy"]).contains("'block'")
+    detect = next(
+        step
+        for step in _load_workflow(name="docker-ci.yml")["jobs"]["changes"]["steps"]
+        if step.get("id") == "detect"
+    )
+    assert_that(detect["with"]["filters"]).contains("- 'actions/**'")
+    for path in _workflow_paths():
+        text = path.read_text(encoding="utf-8")
+        for reusable_name in ("quality-lint", "publish-quality-summary"):
+            assert_that(text).described_as(path.name).does_not_contain(
+                f"reusable-{reusable_name}.yml@",
+            )
+
+
+def test_dogfood_lint_keeps_hardening_and_the_reusable_outputs() -> None:
+    """The local workflow keeps what reusable-quality-lint guaranteed (#3666).
+
+    The agent is verified before the lint and rechecked after it, and the
+    verdict is read last, so a job that failed after a passing lint can report
+    ``failed``/``1``.
+    """
+    workflow = _load_workflow(name="dogfood-lint.yml")
+    steps = [step.get("name") for step in workflow["jobs"]["lint"]["steps"]]
+
+    assert_that(steps.index("Verify harden-runner agent")).is_less_than(
+        steps.index("Run lintro"),
+    )
+    assert_that(steps[-2:]).is_equal_to(
+        ["Recheck harden-runner agent", "Report the lint verdict"],
+    )
+    verdict = workflow["jobs"]["lint"]["steps"][-1]
+    assert_that(verdict["env"]["JOB_STATUS"]).is_equal_to("${{ job.status }}")
+    outputs = workflow["on"]["workflow_call"]["outputs"]
+    assert_that(sorted(outputs)).is_equal_to(
+        ["exit-code", "status", "timed-out-tools", "timeout-flake"],
+    )
+
+
+def test_dogfood_comment_job_never_runs_pull_request_code() -> None:
+    """The one job with a write token runs the base commit's poster (#3666)."""
+    job = _load_workflow(name="docker-ci.yml")["jobs"]["dogfooding-pr-comment"]
+    steps = job["steps"]
+    checkout = next(s for s in steps if "actions/checkout@" in str(s.get("uses")))
+    local = [str(s["uses"]) for s in steps if str(s.get("uses", "")).startswith("./")]
+
+    assert_that(job["permissions"]).is_equal_to(
+        {"contents": "read", "pull-requests": "write"},
+    )
+    assert_that(checkout["with"]["ref"]).is_equal_to(
+        "${{ github.event.pull_request.base.sha }}",
+    )
+    assert_that(checkout["with"]["path"]).is_equal_to("trusted")
+    assert_that(local).is_equal_to(["./trusted/actions/check"])
+    assert_that([step for step in steps if "run" in step]).is_empty()
+
+
+def test_pull_request_title_runs_the_commit_message_action() -> None:
+    """Every pull request exercises ./actions/commit-message, read-only (#3666).
+
+    The required title check keeps its job id and name.
+    """
+    jobs = _load_workflow(name="semantic-pr-title.yml")["jobs"]
+    job = jobs["commit-message-action"]
+
+    assert_that(jobs["semantic-title"]["with"]["job-name"]).is_equal_to(
+        "📝 Validate PR Title",
+    )
+    assert_that(job["permissions"]).is_equal_to({"contents": "read"})
+    check = job["steps"][-1]
+    assert_that(check["uses"]).is_equal_to("./actions/commit-message")
+    assert_that(check["with"]).is_equal_to(
+        {"message": "${{ github.event.pull_request.title }}"},
     )
