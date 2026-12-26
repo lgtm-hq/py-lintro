@@ -1013,3 +1013,29 @@ def test_plan_run_marks_carried_only_when_base_moved_but_patches_unchanged(
     assert_that(plan.resume.queue).is_empty()
     assert_that(plan.delta.is_delta).is_false()
     assert_that(plan.delta.reason).is_equal_to(DeltaReason.CARRIED_ONLY)
+
+    # Custom-agents-only runs: zero-queue still records CARRIED_ONLY, while a
+    # queued file (uncovered prior state) stays BASE_MOVED even with no chunks.
+    agents_only_carried = plan_run(
+        context=context,
+        options=replace(options, run_builtin_checklist=False),
+        timings=ReviewTimingRecorder(),
+    )
+    assert_that(agents_only_carried.chunks).is_empty()
+    assert_that(agents_only_carried.resume.queue).is_empty()
+    assert_that(agents_only_carried.delta.reason).is_equal_to(
+        DeltaReason.CARRIED_ONLY,
+    )
+
+    agents_only_queued = plan_run(
+        context=context,
+        options=replace(
+            options,
+            run_builtin_checklist=False,
+            prior_state=replace(prior, coverage=()),
+        ),
+        timings=ReviewTimingRecorder(),
+    )
+    assert_that(agents_only_queued.chunks).is_empty()
+    assert_that(agents_only_queued.resume.queue).is_not_empty()
+    assert_that(agents_only_queued.delta.reason).is_equal_to(DeltaReason.BASE_MOVED)

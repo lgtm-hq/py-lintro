@@ -10,10 +10,11 @@ __all__ = ["DeltaReason"]
 class DeltaReason(StrEnum):
     """What decided a round's scope.
 
-    Exactly one value is :attr:`DELTA`; every other value names why the round
-    fell back to reading the whole pull-request diff. The sticky comment
-    renders the reason so a reader knows why a round was bigger than the
-    push that triggered it.
+    :attr:`DELTA` reads only the delta, :attr:`CARRIED_ONLY` sends no files
+    because earlier rounds already covered every eligible file, and every
+    other value names why the round fell back to reading the whole
+    pull-request diff. The sticky comment renders the reason so a reader
+    knows what each round actually read.
 
     Attributes:
         DELTA: The prior round's head is an ancestor of this head; the round
