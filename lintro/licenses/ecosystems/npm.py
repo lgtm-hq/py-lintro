@@ -22,12 +22,14 @@ from lintro.licenses.models import PackageLicense
 from lintro.licenses.spdx import normalize_to_spdx
 
 # Manifests of installed packages, relative to the root ``node_modules``:
-# hoisted, nested, and in a store such as ``.pnpm/<id>/node_modules/<name>``.
+# hoisted, nested, and in the store of an isolated install,
+# ``<store>/<id>/node_modules/<name>``: ``.pnpm`` (pnpm), ``.bun`` (bun) or
+# ``.store`` (npm's linked strategy).
 # Other ``package.json`` files are package contents (module-type markers, test
 # fixtures that may be malformed on purpose), not inventory entries.
 _PACKAGE = r"(?:@[^/]+/)?[^@./][^/]*"
 _INSTALLED_MANIFEST = re.compile(
-    rf"(?:\.[^/]+/[^/]+/node_modules/)?(?:{_PACKAGE}/node_modules/)*"
+    rf"(?:\.(?:pnpm|bun|store)/[^/]+/node_modules/)?(?:{_PACKAGE}/node_modules/)*"
     rf"{_PACKAGE}/package\.json",
 )
 
@@ -116,7 +118,76 @@ def _resolve_dependency_manifest(
     return None
 
 
-def _child_dependencies(data: dict[str, Any]) -> dict[str, bool]:
+def _is_package_name(name: str) -> bool:
+    """Tell whether a dependency name is safe to resolve as a path.
+
+    Args:
+        name: Key of a dependency map or entry of a bundle list.
+
+    Returns:
+        bool: True for ``name`` or ``@scope/name``, without empty, ``.`` or
+            ``..`` segments and without backslashes or NUL characters.
+    """
+    segments = name.split("/")
+    if len(segments) != (2 if name.startswith("@") else 1):
+        return False
+    return all(
+        segment not in {"", ".", "..", "@"} and not {"\\", "\0"} & set(segment)
+        for segment in segments
+    )
+
+
+def _check_package_name(name: str, key: str, path: Path) -> None:
+    """Reject a dependency name that does not name a package.
+
+    Args:
+        name: Declared dependency name.
+        key: Manifest field that declares it.
+        path: Declaring manifest.
+
+    Raises:
+        LicenseCollectionError: The name could resolve outside an install
+            location.
+    """
+    if not _is_package_name(name):
+        kind = "scoped" if name.startswith("@") else "package"
+        raise LicenseCollectionError(
+            "npm",
+            path,
+            f"{key} contains an invalid {kind} name: {name!r}",
+        )
+
+
+def _dependency_map(data: dict[str, Any], key: str, path: Path) -> dict[str, str]:
+    """Return a validated dependency map of a manifest.
+
+    Args:
+        data: Parsed manifest.
+        key: Dependency field to read.
+        path: Manifest the data came from.
+
+    Returns:
+        dict[str, str]: Dependency name to version specifier.
+
+    Raises:
+        LicenseCollectionError: The field is not an object of package names to
+            strings.
+    """
+    mapping = data.get(key, {})
+    if not isinstance(mapping, dict):
+        raise LicenseCollectionError("npm", path, f"{key} must be a JSON object")
+    for name, spec in mapping.items():
+        if not isinstance(spec, str):
+            raise LicenseCollectionError(
+                "npm",
+                path,
+                f"{key}[{name!r}] must be a string",
+            )
+        _check_package_name(name, key, path)
+    return mapping
+
+
+def _child_dependencies(data: dict[str, Any], path: Path) -> dict[str, bool]:
     """Name the packages an installed manifest can pull in.
 
     ``dependencies`` must be installed unless ``optionalDependencies`` names
@@ -125,21 +196,38 @@ def _child_dependencies(data: dict[str, Any]) -> dict[str, bool]:
 
     Args:
         data: Parsed manifest of an installed package.
+        path: Manifest the data came from.
 
     Returns:
         dict[str, bool]: Dependency name to whether it must be installed.
+
+    Raises:
+        LicenseCollectionError: A dependency field is malformed.
     """
     children: dict[str, bool] = {}
     # Later keys win, so an optional entry overrides a required one.
     for key in ("peerDependencies", "dependencies", "optionalDependencies"):
-        mapping = data.get(key)
-        if isinstance(mapping, dict):
-            children.update(dict.fromkeys(mapping, key == "dependencies"))
+        # ``null`` and ``[]`` in a published package name nothing.
+        if data.get(key) in (None, []):
+            continue
+        mapping = _dependency_map(data, key, path)
+        children.update(dict.fromkeys(mapping, key == "dependencies"))
     for key in ("bundledDependencies", "bundleDependencies"):
-        bundled = data.get(key)
-        if isinstance(bundled, list):
-            for name in bundled:
-                children.setdefault(str(name), False)
+        # A boolean bundles the ``dependencies`` already read above.
+        bundled = data.get(key, [])
+        if isinstance(bundled, bool):
+            continue
+        if not isinstance(bundled, list) or not all(
+            isinstance(name, str) for name in bundled
+        ):
+            raise LicenseCollectionError(
+                "npm",
+                path,
+                f"{key} must be a boolean or an array of names",
+            )
+        for name in bundled:
+            _check_package_name(name, key, path)
+            children.setdefault(name, False)
     return children
 
 
@@ -181,7 +269,7 @@ class _DependencyGraph:
             self.names.setdefault(manifest, name)
 
             missing: list[str] = []
-            children = _child_dependencies(_read_manifest(manifest))
+            children = _child_dependencies(_read_manifest(manifest), manifest)
             for dep_name, required in children.items():
                 child = _resolve_dependency_manifest(manifest, dep_name)
                 if child is not None:
@@ -215,9 +303,11 @@ def _build_dependency_graph(
 ) -> _DependencyGraph:
     """Walk the installed dependency graph of a project.
 
-    Starts from the root's ``dependencies``, ``optionalDependencies`` and
-    ``devDependencies``, then from linked packages the root does not reach,
-    such as undeclared workspaces, which count as production.
+    Starts from the root's ``dependencies``, ``peerDependencies``,
+    ``optionalDependencies`` and ``devDependencies``, then from linked packages
+    the root does not reach, such as undeclared workspaces, which count as
+    production. A peer is a production requirement, also when the root lists
+    it as a development dependency to install it.
 
     Args:
         root_data: Parsed root ``package.json`` contents.
@@ -229,11 +319,14 @@ def _build_dependency_graph(
     """
     graph = _DependencyGraph()
     seeds: list[tuple[str, Path, bool]] = []
-    for key in ("dependencies", "optionalDependencies", "devDependencies"):
-        mapping = root_data.get(key)
-        if not isinstance(mapping, dict):
-            continue
-        for dep_name in mapping:
+    # Production fields come first. An uninstalled entry seeds nothing.
+    for key in (
+        "dependencies",
+        "peerDependencies",
+        "optionalDependencies",
+        "devDependencies",
+    ):
+        for dep_name in root_data.get(key, {}):
             manifest = _manifest_for_dep(node_modules=node_modules, dep_name=dep_name)
             if manifest is not None:
                 is_dev = key == "devDependencies"
@@ -289,26 +382,14 @@ def _read_root_manifest(path: Path) -> dict[str, Any] | None:
             return None
         raise
 
-    for key in ("dependencies", "devDependencies"):
-        mapping = data.get(key, {})
-        if not isinstance(mapping, dict):
-            raise LicenseCollectionError("npm", path, f"{key} must be a JSON object")
-        for name, spec in mapping.items():
-            if not isinstance(spec, str):
-                raise LicenseCollectionError(
-                    "npm",
-                    path,
-                    f"{key}[{name!r}] must be a string",
-                )
-            scope, _, package = name.partition("/")
-            if name.startswith("@") and (
-                name.count("/") != 1 or len(scope) <= 1 or not package
-            ):
-                raise LicenseCollectionError(
-                    "npm",
-                    path,
-                    f"{key} contains an invalid scoped name: {name!r}",
-                )
+    for key in (
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ):
+        if key in data:
+            data[key] = _dependency_map(data, key, path)
     return data
 
 
@@ -334,9 +415,7 @@ def _missing_dependencies(
     declared = set(root_data.get("dependencies", {}))
     if not ignore_dev:
         declared.update(root_data.get("devDependencies", {}))
-    optional = root_data.get("optionalDependencies")
-    if isinstance(optional, dict):
-        declared.difference_update(optional)
+    declared.difference_update(root_data.get("optionalDependencies", {}))
     return sorted(
         name
         for name in declared
@@ -367,16 +446,16 @@ def _find_installed(
     """Find the packages installed in or linked into ``node_modules``.
 
     A linked package is one whose install location is a link to a directory
-    outside ``node_modules``, as for a workspace or a ``file:`` dependency.
-    Links that stay inside, as in a ``.pnpm`` store, point at packages the
-    walk or the dependency graph already reaches.
+    that is not itself an install location, as for a workspace or a ``file:``
+    dependency. Other links, as between the packages of a store, point at
+    packages the walk already lists.
 
     Args:
         node_modules: Root ``node_modules`` directory.
 
     Returns:
         tuple[dict[Path, str], dict[Path, str]]: Manifest path to install name,
-            for packages inside ``node_modules`` and for linked packages.
+            for packages at install locations and for linked packages.
     """
 
     def fail(error: OSError) -> None:
@@ -410,7 +489,10 @@ def _find_installed(
             manifest = _real_manifest(path)
             if name is None or not manifest.is_file():
                 continue
-            if not manifest.is_relative_to(store):
+            if (
+                not manifest.is_relative_to(store)
+                or _install_name(store, manifest.parent) is None
+            ):
                 linked[manifest] = name
     return installed, linked
 

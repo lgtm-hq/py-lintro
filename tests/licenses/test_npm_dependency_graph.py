@@ -341,3 +341,268 @@ def test_licenses_check_fails_on_linked_or_missing_dependency(
 
     assert_that(result.exit_code).is_equal_to(1)
     assert_that(result.output).contains(expected)
+
+
+def _install(project: Path, name: str, *, layout: str, **fields: object) -> Path:
+    """Install a root-level package in a hoisted or isolated layout.
+
+    Args:
+        project: Project directory.
+        name: Package name.
+        layout: ``hoisted``, or the store directory of an isolated install.
+        **fields: Manifest fields.
+
+    Returns:
+        Path: The package's real directory.
+    """
+    location = project / "node_modules" / name
+    if layout == "hoisted":
+        return _package(location, name=name, **fields)
+    target = _package(
+        project / "node_modules" / layout / f"{name}@1" / "node_modules" / name,
+        name=name,
+        **fields,
+    )
+    _link(location, target)
+    return target
+
+
+@pytest.mark.parametrize("layout", ["hoisted", ".bun", ".pnpm", ".store"])
+def test_installed_root_peer_is_a_production_dependency(
+    tmp_path: Path,
+    layout: str,
+) -> None:
+    """A root peer a dev tool also requires is not dropped as development.
+
+    Args:
+        tmp_path: Temporary directory.
+        layout: Install layout.
+    """
+    project = _package(
+        tmp_path,
+        peerDependencies={"peer": "1"},
+        devDependencies={"peer": "1", "tool": "1"},
+    )
+    _install(project, "peer", layout=layout, license="GPL-3.0-only")
+    _install(project, "tool", layout=layout, peerDependencies={"peer": "1"})
+
+    packages = _collect(project, ignore_dev=False)
+
+    assert_that([(p.name, p.license_id, p.is_dev) for p in packages]).is_equal_to(
+        [("peer", "GPL-3.0-only", False), ("tool", "MIT", True)],
+    )
+
+
+@pytest.mark.parametrize("layout", ["hoisted", ".bun"])
+def test_installed_root_peer_requires_its_dependencies(
+    tmp_path: Path,
+    layout: str,
+) -> None:
+    """A missing required child of an installed root peer is not passed over.
+
+    Args:
+        tmp_path: Temporary directory.
+        layout: Install layout.
+    """
+    project = _package(tmp_path, peerDependencies={"peer": "1"})
+    _install(project, "peer", layout=layout, dependencies={"gone": "1"})
+
+    with pytest.raises(LicenseCollectionError, match="peer -> gone"):
+        _collect(project)
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_uninstalled_root_peer_keeps_the_inventory(
+    tmp_path: Path,
+    optional: bool,
+) -> None:
+    """A root peer that is not installed does not fail the collection.
+
+    Args:
+        tmp_path: Temporary directory.
+        optional: Whether the peer is marked optional.
+    """
+    project = _package(
+        tmp_path,
+        peerDependencies={"absent": "1"},
+        peerDependenciesMeta={"absent": {"optional": optional}},
+    )
+
+    assert_that(_collect(project)).is_empty()
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["node_modules/.local/linked", ".local/linked", "node_modules/a/test/linked"],
+)
+def test_undeclared_link_to_an_unlisted_directory_is_inventoried(
+    tmp_path: Path,
+    target: str,
+) -> None:
+    """A link is followed even when its target is not an install location.
+
+    Args:
+        tmp_path: Temporary directory.
+        target: Link target, relative to the project.
+    """
+    project = _package(tmp_path, dependencies={"a": "1"})
+    _package(project / "node_modules" / "a", name="a")
+    lib = _package(
+        project / target,
+        name="linked",
+        license="GPL-3.0-only",
+        dependencies={"deep": "1"},
+    )
+    _package(project / "node_modules" / "deep", name="deep")
+    _link(project / "node_modules" / "linked", lib)
+
+    packages = _collect(project)
+
+    assert_that([(p.name, p.license_id) for p in packages]).is_equal_to(
+        [("a", "MIT"), ("deep", "MIT"), ("linked", "GPL-3.0-only")],
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"dependencies": ["gone"]},
+        {"dependencies": "gone"},
+        {"dependencies": {"gone": 1}},
+        {"optionalDependencies": ["gone"]},
+        {"peerDependencies": ["gone"]},
+        {"bundleDependencies": {"gone": "1"}},
+        {"bundledDependencies": [1]},
+    ],
+)
+@pytest.mark.parametrize("location", ["installed", "linked"])
+def test_malformed_dependency_field_is_an_invalid_manifest(
+    tmp_path: Path,
+    fields: dict[str, object],
+    location: str,
+) -> None:
+    """A field that cannot be read cannot silently drop its children.
+
+    Args:
+        tmp_path: Temporary directory.
+        fields: Malformed manifest fields.
+        location: Where the declaring package lives.
+    """
+    project = _package(tmp_path / "app", dependencies={"a": "1"})
+    directory = project / "node_modules" / "a"
+    if location == "linked":
+        _link(directory, _package(tmp_path / "a", **fields))
+    else:
+        _package(directory, **fields)
+
+    with pytest.raises(LicenseCollectionError) as caught:
+        _collect(project)
+
+    assert_that(caught.value.reason).contains(next(iter(fields)))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"dependencies": []},
+        {"dependencies": None},
+        {"bundleDependencies": True},
+        {"bundledDependencies": False},
+    ],
+)
+def test_harmless_dependency_field_forms_are_accepted(
+    tmp_path: Path,
+    fields: dict[str, object],
+) -> None:
+    """Forms that name no extra package do not fail the collection.
+
+    Args:
+        tmp_path: Temporary directory.
+        fields: Manifest fields of the installed package.
+    """
+    project = _package(tmp_path, dependencies={"a": "1"})
+    _package(project / "node_modules" / "a", name="a", **fields)
+
+    assert_that([p.name for p in _collect(project)]).is_equal_to(["a"])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../fixture",
+        "a/../../fixture",
+        "..",
+        ".",
+        "",
+        "/abs",
+        "trailing/",
+        "a//b",
+        "a/b",
+        "a\\b",
+        "@scope/..",
+        "@scope/name/extra",
+    ],
+)
+@pytest.mark.parametrize(
+    "key",
+    ["dependencies", "peerDependencies", "bundleDependencies"],
+)
+def test_dependency_name_cannot_traverse_the_tree(
+    tmp_path: Path,
+    name: str,
+    key: str,
+) -> None:
+    """A dependency key never resolves outside an install location.
+
+    Args:
+        tmp_path: Temporary directory.
+        name: Invalid dependency name.
+        key: Manifest field of the installed package.
+    """
+    project = _package(tmp_path, dependencies={"a": "1"})
+    value: object = [name] if key == "bundleDependencies" else {name: "1"}
+    _package(project / "node_modules" / "a", **{key: value})
+    _package(project / "fixture", name="fixture", license="GPL-3.0-only")
+
+    with pytest.raises(LicenseCollectionError, match=f"{key} contains an invalid"):
+        _collect(project)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["dependencies", "peerDependencies", "optionalDependencies"],
+)
+def test_root_dependency_name_cannot_traverse_the_tree(
+    tmp_path: Path,
+    key: str,
+) -> None:
+    """Root dependency keys are validated like installed ones.
+
+    Args:
+        tmp_path: Temporary directory.
+        key: Root manifest field.
+    """
+    project = _package(tmp_path, **{key: {"../fixture": "1"}})
+    _package(project / "fixture", name="fixture", license="GPL-3.0-only")
+
+    with pytest.raises(LicenseCollectionError, match=f"{key} contains an invalid"):
+        _collect(project)
+
+
+def test_manifests_in_an_unrecognized_store_are_not_inventoried(
+    tmp_path: Path,
+) -> None:
+    """A cache directory shaped like a store does not hold installed packages.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    project = _package(tmp_path, dependencies={"a": "1"})
+    _package(project / "node_modules" / "a", name="a")
+    _package(
+        project / "node_modules" / ".cache" / "test" / "node_modules" / "fake",
+        name="fake",
+        license="GPL-3.0-only",
+    )
+
+    assert_that([p.name for p in _collect(project)]).is_equal_to(["a"])
