@@ -109,7 +109,7 @@ jobs:
         # filter true, so infrastructure trouble scans rather than silently
         # skipping the gate.
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
         with:
           filters: |
             # Anything that can change the dependency graph the release gate
@@ -183,7 +183,7 @@ jobs:
           steps.changes.outputs.changes == '' ||
           fromJSON(steps.changes.outputs.changes).deps
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/generate-sbom@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/generate-sbom@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
         with:
           target: .
           target-type: dir
@@ -198,7 +198,7 @@ jobs:
           steps.changes.outputs.changes == '' ||
           fromJSON(steps.changes.outputs.changes).deps
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/scan-vulnerabilities@8d6dc31553fa69547ebc264fcf3def11d83ab334 # v0.129.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/scan-vulnerabilities@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
         with:
           target: ${{ steps.sbom.outputs.sbom-file }}
           target-type: sbom
