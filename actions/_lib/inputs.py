@@ -25,13 +25,17 @@ def relative_path(root: Path, value: str) -> Path:
         Resolved path.
 
     Raises:
-        ValueError: For absolute paths or escapes.
+        ValueError: For absolute paths, escapes or line breaks.
     """
     if not value or Path(value).is_absolute():
         raise ValueError("expected a relative path")
     path = (root / value).resolve(strict=True)
     if not path.is_relative_to(root):
         raise ValueError("path escapes its root")
+    # Shell command substitution drops trailing newlines, naming another path,
+    # including when dirname yields a parent whose name ends in one.
+    if any(char in text for text in (value, str(path)) for char in "\r\n"):
+        raise ValueError("path contains a newline")
     return path
 
 

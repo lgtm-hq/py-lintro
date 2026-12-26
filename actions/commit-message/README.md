@@ -35,6 +35,9 @@ steps:
 | `usage-error` | 2           | Empty or whitespace-only message, invalid path or refused config.                   |
 | `no-verdict`  | 3           | Unsupported runner, failed installation, missing or broken config, or tool failure. |
 
+Exit code 1 without a finding in a readable report, such as a crash before Lintro wrote
+one, is `no-verdict`.
+
 The step writes both outputs and the summary before exiting with the detailed code.
 Publishing failures also fail the step. Set `continue-on-error: true` on the action step
 for a non-blocking check. In that case inspect `steps.title.outcome` and both outputs.
@@ -50,7 +53,13 @@ diagnostics.
 
 By default the action installs its own conventional commits preset and runs Lintro
 outside the workspace. It ignores repository tools and configuration. Paths must stay
-inside their respective roots, including through symlinks.
+inside their respective roots, including through symlinks, and commitlint receives the
+resolved paths.
+
+The built-in preset turns off commitlint's default ignores, so `fixup!`, `squash!`,
+`amend!`, revert, merge and bare version messages are checked like any other. Repository
+configuration decides this for itself: commitlint skips those messages unless that
+configuration sets `defaultIgnores: false`.
 
 Opting in lets commitlint execute repository code. **Using opt-in under
 `pull_request_target` with a checkout of the pull request head is remote code
