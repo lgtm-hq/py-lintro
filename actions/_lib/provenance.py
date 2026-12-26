@@ -36,6 +36,8 @@ class Source(Enum):
     #: Reserved: no published action accepts a version override yet.
     OVERRIDE = "caller override"
     BARE = "preprovisioned (bare)"
+    #: ``actions/review`` with ``runtime: source``.
+    CHECKOUT = "source checkout"
     SKIPPED = "not run (skipped)"
     REJECTED = "rejected"
 

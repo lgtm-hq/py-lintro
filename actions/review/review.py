@@ -27,6 +27,17 @@ must work before anything is installed.
     cancellation the whole process tree is stopped, including agent CLIs in
     sessions of their own.
 
+``runtime: source`` (py-lintro's own dogfood review, #3883) is accepted only
+when this action is itself the ``github.workflow_sha`` checkout. ``install``
+then syncs that commit's ``uv.lock`` instead of the released pin, the caller
+installs the agent CLI, and ``run`` starts that commit's
+``scripts/ci/run-ai-review.sh``, which owns lane fallback, resumed state, the
+lint-report wait and the lane verdicts.
+
+A full or path review requested by comment follows the pull request head
+(ruling 9 on #2795): every attempt is still bound to one head, and a head that
+moves under it gets a new attempt bound to the new one.
+
 Every subcommand records its outcome in ``state.json`` in the work directory
 and exits 0; the final ``notice.py report`` step owns the verdict. A
 subcommand that crashes leaves the state file unchanged, which the report
@@ -51,8 +62,8 @@ import signal
 import subprocess  # nosec B404 - runs uv, npm, ps and lintro with shell=False
 import sys
 import time
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final
@@ -152,6 +163,32 @@ INHERITED: Final[tuple[str, ...]] = (
     "NODE_EXTRA_CA_CERTS",
 )
 
+#: The switches and CLI behaviour every review runs with, in both runtimes.
+AGENT_SETTINGS: Final[dict[str, str]] = {
+    "LINTRO_AI_ENABLED": "1",
+    "LINTRO_CLI_BARE": "never",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_AUTOUPDATER": "1",
+}
+
+#: Variables the ``source`` runtime's wrapper reads from the caller's step, on
+#: top of the chain's credentials. Nothing else of the step env reaches it.
+SOURCE_PASSTHROUGH: Final[tuple[str, ...]] = (
+    "LINTRO_REVIEW_CHAIN",
+    "LINTRO_REVIEW_LANES",
+    "REVIEW_REQUEST_MODE",
+    "REVIEW_REQUEST_PATHS",
+    "REVIEW_REQUESTER",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_RESULTS_URL",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_EVENT_NAME",
+    "GITHUB_EVENT_PATH",
+    "GITHUB_REF",
+    "GITHUB_WORKSPACE",
+)
+SOURCE_WRAPPER: Final[str] = "scripts/ci/run-ai-review.sh"
+
 _REPO_RE: Final = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 _PR_RE: Final = re.compile(r"[1-9][0-9]{0,9}")
 _SHA_RE: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -169,6 +206,13 @@ WORKSPACE_ENTRY_BUDGET: Final = 200_000
 _METADATA_LIMIT: Final = 4096
 _PACKED_REFS_LIMIT: Final = 8 * 1024 * 1024
 _KILL_GRACE_SECONDS: Final = 30
+#: Total time a cancelled review gets to stop. The runner kills the step about
+#: 10 s after the first signal, and cleanup has to fit inside that.
+_CANCEL_GRACE_SECONDS: Final = 5.0
+#: Part of it kept for the rest of the tree when the leader is told first.
+_CANCEL_TREE_SECONDS: Final = 1.0
+#: New heads a requested review follows before it is reported as overtaken.
+_MAX_RETARGETS: Final = 2
 _POLL_SECONDS: Final = 0.5
 #: Scale of the ``timeout-minutes`` input.
 SECONDS_PER_MINUTE: Final = 60
@@ -224,6 +268,12 @@ class State:
     returncode: int | None = None
     timeout_minutes: int = 0
     cleanup_error: bool = False
+    runtime: str = "release"
+    #: ``full`` or ``paths`` for a review requested by comment, else empty.
+    request: str = ""
+    #: The head the latest attempt is bound to.
+    head_sha: str = ""
+    chain_credentials: list[str] = field(default_factory=list)
     lintro_version: str = ""
     lintro_source: str = ""
     action_ref: str = ""
@@ -264,6 +314,7 @@ class Inputs:
     timeout_minutes: int
     read_token: str
     post_token: str
+    runtime: str = "release"
 
 
 def work_dir(env: Mapping[str, str]) -> Path:
@@ -401,7 +452,18 @@ def read_inputs(env: Mapping[str, str]) -> Inputs:
     read_token = env.get("INPUT_READ_TOKEN", "")
     if not read_token:
         raise RefusalError("invalid_input", "read-token is required.")
+    runtime = env.get("INPUT_RUNTIME", "").strip() or "release"
+    if runtime not in {"release", "source"}:
+        raise RefusalError("invalid_input", "runtime must be release or source.")
+    # The source wrapper always posts, and reads an on-request mode and paths
+    # from REVIEW_REQUEST_*, so the inputs that would compete stay unset.
+    if runtime == "source" and not (comment and mode == "delta"):
+        raise RefusalError(
+            "invalid_input",
+            "runtime source needs comment true and leaves mode and paths unset.",
+        )
     return Inputs(
+        runtime=runtime,
         repository=repository,
         pr_number=number,
         head_sha=head,
@@ -443,7 +505,7 @@ def _notice_target(inputs: Inputs) -> Any:
     )
 
 
-def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
+def _pull_check(env: Mapping[str, str], inputs: Inputs) -> Any:
     """Verify the pull request with the read token, through ``notice.py``.
 
     The report step and the finalizer use the same verifier, so all three
@@ -454,8 +516,8 @@ def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
         inputs: Validated inputs.
 
     Returns:
-        True when the head is still the expected SHA, False when it moved.
-        Whether the head lives in a fork is checked by :func:`check_fork`.
+        The check: ``match`` or ``moved``, with the live head. Whether that
+        head lives in a fork is checked by :func:`check_fork`.
 
     Raises:
         RefusalError: Without notification, when the pull request is not
@@ -480,7 +542,55 @@ def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
             notify=False,
         )
     _FORK["fork"] = bool(check.fork)
-    return bool(check.state == "match")
+    return check
+
+
+def verify(env: Mapping[str, str], inputs: Inputs) -> bool:
+    """Return whether the pull request head is still the expected one.
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        True when the head is still the expected SHA, False when it moved.
+    """
+    return bool(_pull_check(env, inputs).state == "match")
+
+
+def follow_head(env: Mapping[str, str], inputs: Inputs) -> Inputs:
+    """Bind a requested review to the head as it is now (ruling 9 on #2795).
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        The inputs, bound to the live head.
+    """
+    check = _pull_check(env, inputs)
+    if check.state == "match":
+        return inputs
+    print(f"The head moved; the requested review follows it to {check.head_sha}.")
+    return replace(inputs, head_sha=check.head_sha)
+
+
+def requested_mode(env: Mapping[str, str], inputs: Inputs) -> str:
+    """Return the requested scope a head move must not drop.
+
+    A ``delta`` request is not one: the push run of the new head is a delta.
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+
+    Returns:
+        ``full``, ``paths`` or empty.
+    """
+    notice = _load(NOTICE, "lintro_action_notice")
+    mode = env.get("REVIEW_REQUEST_MODE", "")
+    requested = inputs.runtime == "source" and mode in notice.REQUEST_MODES
+    return mode if requested else ""
 
 
 def require_head(env: Mapping[str, str], inputs: Inputs) -> None:
@@ -558,7 +668,7 @@ def record_provenance(
         env: Step environment.
         state: Current state.
         source: Name of a ``provenance.Source`` member.
-        version: Pinned version.
+        version: Pinned version, empty when nothing pins one.
         probe: File with the installed lintro's ``--version`` output, if it ran.
     """
     provenance = _load(PROVENANCE, "lintro_action_provenance")
@@ -572,12 +682,14 @@ def record_provenance(
     )
 
 
-def lane_row(lane: str, model: str) -> dict[str, Any]:
+def lane_row(lane: str, model: str, *, pinned_cli: bool = True) -> dict[str, Any]:
     """Resolve the declared lane with the same validator the dogfood uses.
 
     Args:
         lane: Declared lane id.
         model: Optional model overlay.
+        pinned_cli: Whether this action installs the lane's agent CLI; a
+            caller that installs its own may use any declared CLI lane.
 
     Returns:
         The validated row, with the overlay applied.
@@ -595,7 +707,7 @@ def lane_row(lane: str, model: str) -> dict[str, Any]:
     except (resolver.LaneError, SystemExit) as error:
         raise RefusalError("unsupported_lane", f"lane {lane!r}: {error}") from error
     row: dict[str, Any] = dict(resolved.active)
-    if row["transport"] != "cli" or row["provider"] not in AGENT_CLIS:
+    if pinned_cli and (row["transport"] != "cli" or row["provider"] not in AGENT_CLIS):
         raise RefusalError(
             "unsupported_lane",
             f"lane {lane!r} needs the {row['provider']} agent CLI, which the"
@@ -622,12 +734,17 @@ def check_platform(env: Mapping[str, str]) -> None:
         )
 
 
-def check_credentials(env: Mapping[str, str], row: Mapping[str, Any]) -> str:
-    """Require exactly the lane's credential, by name, and nothing competing.
+def check_credentials(
+    env: Mapping[str, str],
+    row: Mapping[str, Any],
+    fallbacks: tuple[str, ...] = (),
+) -> str:
+    """Require the lane's credential, by name, and nothing competing.
 
     Args:
         env: Step environment.
         row: Resolved lane row.
+        fallbacks: Credential names of a declared chain's other lanes.
 
     Returns:
         The variable that carries the credential.
@@ -637,14 +754,14 @@ def check_credentials(env: Mapping[str, str], row: Mapping[str, Any]) -> str:
     """
     wanted = str(row["credential_secret"])
     present = sorted(name for name in CREDENTIAL_VARIABLES if env.get(name))
-    competing = [name for name in present if name != wanted]
+    competing = [name for name in present if name not in {wanted, *fallbacks}]
     if competing:
         raise RefusalError(
             "competing_credential",
             f"lane credential is {wanted}, but {', '.join(competing)} is also"
             " set; pass only the declared lane's credential.",
         )
-    if not present:
+    if wanted not in present:
         raise RefusalError(
             "no_credential",
             f"{wanted} is not set in the step environment.",
@@ -659,6 +776,70 @@ def _same_endpoint(value: str, endpoint: str) -> bool:
         right.netloc.lower(),
         right.path.rstrip("/"),
     )
+
+
+def chain_credentials(env: Mapping[str, str], lane: str) -> list[str]:
+    """Return the credential names of the declared chain the wrapper walks.
+
+    Args:
+        env: Step environment; ``LINTRO_REVIEW_CHAIN`` is the lane job's list.
+        lane: The active lane, which must lead the chain.
+
+    Returns:
+        One credential variable per chain entry, resolved from the manifest.
+
+    Raises:
+        RefusalError: When the chain is missing, malformed or names another
+            first lane.
+    """
+    try:
+        chain = json.loads(env.get("LINTRO_REVIEW_CHAIN", ""))
+    except ValueError:
+        chain = None
+    if (
+        not isinstance(chain, list)
+        or chain[:1] != [lane]
+        or not all(isinstance(item, str) and _LANE_RE.fullmatch(item) for item in chain)
+    ):
+        raise RefusalError(
+            "invalid_input",
+            "runtime source needs LINTRO_REVIEW_CHAIN: a JSON list led by lane.",
+        )
+    return [
+        str(lane_row(item, "", pinned_cli=False)["credential_secret"]) for item in chain
+    ]
+
+
+def source_root(env: Mapping[str, str]) -> Path:
+    """Return this action's repository, only as the trusted checkout.
+
+    The ``source`` runtime runs code from the tree the action came from, so
+    that tree must be a checkout of ``github.workflow_sha`` in the workspace
+    (``uses: ./actions/review``). A downloaded action has no ``.git`` and is
+    refused.
+
+    Args:
+        env: Step environment.
+
+    Returns:
+        The repository root.
+
+    Raises:
+        RefusalError: For any other origin of the action.
+    """
+    root = HERE.parents[1]
+    trusted = env.get("GITHUB_WORKFLOW_SHA", "")
+    if (
+        not root.is_relative_to(_workspace(env))
+        or not _SHA_RE.fullmatch(trusted)
+        or read_head(root / ".git") != trusted
+    ):
+        raise RefusalError(
+            "unsupported_runtime",
+            "runtime source needs `uses: ./actions/review` from a checkout of"
+            " github.workflow_sha.",
+        )
+    return root
 
 
 def check_endpoint(env: Mapping[str, str], row: Mapping[str, Any]) -> None:
@@ -934,13 +1115,19 @@ def write_outputs(env: Mapping[str, str], values: Mapping[str, str]) -> None:
 def _checks(env: Mapping[str, str], inputs: Inputs, state: State) -> None:
     check_platform(env)
     state.pins = runtime_pins()
-    state.row = lane_row(inputs.lane, inputs.model)
+    state.runtime = inputs.runtime
+    source = inputs.runtime == "source"
+    state.row = lane_row(inputs.lane, inputs.model, pinned_cli=not source)
     state.lane = inputs.lane
     state.credential_secret = str(state.row["credential_secret"])
-    check_credentials(env, state.row)
+    if source:
+        state.chain_credentials = chain_credentials(env, inputs.lane)
+    check_credentials(env, state.row, tuple(state.chain_credentials))
     check_endpoint(env, state.row)
     check_event(env)
     check_workspace(env)
+    if source:
+        source_root(env)
     check_fork()
 
 
@@ -969,7 +1156,12 @@ def preflight(env: Mapping[str, str]) -> int:
     try:
         inputs = read_inputs(env)
         state.timeout_minutes = inputs.timeout_minutes
-        require_head(env, inputs)
+        state.request = requested_mode(env, inputs)
+        if state.request:
+            inputs = follow_head(env, inputs)
+        else:
+            require_head(env, inputs)
+        state.head_sha = inputs.head_sha
         # From here on the target is verified, so a refusal may notify.
         state.notify = inputs.comment
         _checks(env, inputs, state)
@@ -1140,6 +1332,66 @@ def _fresh(path: Path) -> Path:
     return path
 
 
+def _sync_source(
+    directory: Path,
+    root: Path,
+    child: dict[str, str],
+    uv: Path,
+) -> None:
+    """Sync the trusted checkout's locked environment outside the workspace.
+
+    Args:
+        directory: Work directory.
+        root: The ``github.workflow_sha`` checkout.
+        child: Allowlisted installer environment.
+        uv: Trusted ``uv``.
+    """
+    _run_checked(
+        [str(uv), "sync", "--frozen", "--extra", "ai", "--project", str(root)],
+        label="uv sync",
+        cwd=directory / "install",
+        env={**child, "UV_PROJECT_ENVIRONMENT": str(directory / "venv")},
+    )
+
+
+def _probe_version(
+    env: Mapping[str, str],
+    directory: Path,
+    state: State,
+    lintro: Path,
+    child: dict[str, str],
+    *,
+    source: str,
+    version: str = "",
+) -> None:
+    """Smoke-test the installed lintro and record which one it is.
+
+    Args:
+        env: Step environment, for the provenance record.
+        directory: Work directory.
+        state: Current state.
+        lintro: The installed executable.
+        child: Allowlisted installer environment.
+        source: Name of a ``provenance.Source`` member.
+        version: Pinned version, empty when nothing pins one.
+    """
+    version_text = directory / "lintro-version.txt"
+    probe: Path | None = None
+    try:
+        _run_checked(
+            [str(lintro), "--version"],
+            label="lintro --version",
+            cwd=directory / "install",
+            env=child,
+            output=version_text,
+        )
+        probe = version_text
+    finally:
+        # Lintro is installed: no later failure may report it as not run.
+        record_provenance(env, state, source, version=version, probe=probe)
+        write_state(directory, state)
+
+
 def _install_tools(
     env: Mapping[str, str],
     directory: Path,
@@ -1155,14 +1407,18 @@ def _install_tools(
         state: Current state, with pins and lane row.
         child: Allowlisted installer environment.
         tools: Trusted tool paths.
-
-    Raises:
-        RefusalError: When an installer fails or lintro lacks a needed flag.
     """
-    package, binary, pin_key = AGENT_CLIS[str(state.row["provider"])]
     installer_cwd = directory / "install"
     installer_cwd.mkdir(mode=0o700, exist_ok=True)
     (installer_cwd / "npmrc").write_text("", encoding="utf-8")
+    if state.runtime == "source":
+        _sync_source(directory, source_root(child), child, tools["uv"])
+        lintro = directory / "venv" / "bin" / "lintro"
+        # The checkout's own lintro: the manifest pins nothing it must match.
+        _probe_version(env, directory, state, lintro, child, source="CHECKOUT")
+        _check_flags(directory, lintro, state, child)
+        return
+    package, binary, pin_key = AGENT_CLIS[str(state.row["provider"])]
     _run_checked(
         [
             str(tools["uv"]),
@@ -1177,28 +1433,15 @@ def _install_tools(
         cwd=installer_cwd,
         env=child,
     )
-    lintro = directory / "bin" / "lintro"
-    version_text = directory / "lintro-version.txt"
-    probe: Path | None = None
-    try:
-        _run_checked(
-            [str(lintro), "--version"],
-            label="lintro --version",
-            cwd=installer_cwd,
-            env=child,
-            output=version_text,
-        )
-        probe = version_text
-    finally:
-        # Lintro is installed: no later failure may report it as not run.
-        record_provenance(
-            env,
-            state,
-            "MANIFEST",
-            version=state.pins["lintro"],
-            probe=probe,
-        )
-        write_state(directory, state)
+    _probe_version(
+        env,
+        directory,
+        state,
+        directory / "bin" / "lintro",
+        child,
+        source="MANIFEST",
+        version=state.pins["lintro"],
+    )
     _run_checked(
         [
             str(tools["npm"]),
@@ -1221,6 +1464,27 @@ def _install_tools(
         cwd=installer_cwd,
         env=child,
     )
+    _check_flags(directory, directory / "bin" / "lintro", state, child)
+
+
+def _check_flags(
+    directory: Path,
+    lintro: Path,
+    state: State,
+    child: dict[str, str],
+) -> None:
+    """Require the flags the action uses from the installed lintro.
+
+    Args:
+        directory: Work directory.
+        lintro: The installed executable.
+        state: Current state, with pins.
+        child: Allowlisted installer environment.
+
+    Raises:
+        RefusalError: When lintro lacks a needed flag.
+    """
+    installer_cwd = directory / "install"
     help_text = directory / "review-help.txt"
     _run_checked(
         [str(lintro), "review", "--help"],
@@ -1264,6 +1528,12 @@ def install(env: Mapping[str, str]) -> int:
         NPM_CONFIG_USERCONFIG=str(directory / "install" / "npmrc"),
         NPM_CONFIG_CACHE=str(directory / "cache" / "npm"),
     )
+    if state.runtime == "source":
+        # source_root() reads these to re-verify the checkout.
+        child.update(
+            GITHUB_WORKSPACE=env.get("GITHUB_WORKSPACE", ""),
+            GITHUB_WORKFLOW_SHA=env.get("GITHUB_WORKFLOW_SHA", ""),
+        )
     try:
         tools = trusted_tools(env, child["PATH"])
         _install_tools(env, directory, state, child, tools)
@@ -1396,17 +1666,58 @@ def review_env(
     _bind_credential(env, child, row, home)
     if not row["first_party"] and row["base_url_env"]:
         child[str(row["base_url_env"])] = str(row["endpoint"])
-    child.update(
-        LINTRO_AI_ENABLED="1",
-        LINTRO_CLI_BARE="never",
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-        DISABLE_AUTOUPDATER="1",
-        GH_TOKEN=inputs.read_token,
-    )
+    child.update(AGENT_SETTINGS, GH_TOKEN=inputs.read_token)
     if inputs.comment:
         child["GITHUB_TOKEN"] = inputs.post_token
     if inputs.notice_author:
         child["LINTRO_NOTICE_AUTHOR"] = inputs.notice_author
+    if inputs.pr_budget_usd:
+        child["LINTRO_AI_REVIEW_PR_BUDGET_USD"] = inputs.pr_budget_usd
+    return child
+
+
+def source_env(
+    env: Mapping[str, str],
+    inputs: Inputs,
+    state: State,
+    directory: Path,
+    home: Path,
+) -> dict[str, str]:
+    """Build the ``source`` runtime wrapper's environment from an allowlist.
+
+    The wrapper binds one chain credential per attempt, so it receives them
+    under their secret names, and nothing else it does not read.
+
+    Args:
+        env: Step environment.
+        inputs: Validated inputs.
+        state: Current state, with the chain's credential names.
+        directory: Work directory.
+        home: The fresh review ``HOME``.
+
+    Returns:
+        The environment.
+    """
+    child = base_env(env, home, [directory / "venv" / "bin"])
+    for name in (*SOURCE_PASSTHROUGH, *state.chain_credentials):
+        if env.get(name):
+            child[name] = env[name]
+    child.update(
+        AGENT_SETTINGS,
+        GH_TOKEN=inputs.read_token,
+        GITHUB_TOKEN=inputs.post_token,
+        PR_NUMBER=str(inputs.pr_number),
+        LINTRO_REVIEW_RESULT_FILE=str(directory / "result.json"),
+        LINTRO_REVIEW_HEAD_SHA=inputs.head_sha,
+        UV_PROJECT_ENVIRONMENT=str(directory / "venv"),
+        UV_CACHE_DIR=str(directory / "cache" / "uv"),
+        UV_NO_SYNC="1",
+        UV_FROZEN="1",
+    )
+    if inputs.notice_author:
+        child["LINTRO_NOTICE_AUTHOR"] = inputs.notice_author
+    if inputs.max_cost_usd:
+        child["LINTRO_AI_MAX_COST_USD"] = inputs.max_cost_usd
     if inputs.pr_budget_usd:
         child["LINTRO_AI_REVIEW_PR_BUDGET_USD"] = inputs.pr_budget_usd
     return child
@@ -1503,36 +1814,74 @@ def _signal_tree(tree: Mapping[int, int], number: int) -> None:
             continue
 
 
+def _await(
+    done: Callable[[], bool],
+    grace: float,
+    cancelled: list[float],
+    budget: float,
+) -> None:
+    """Wait for *done*, for at most *grace*, or less once cancelled.
+
+    Args:
+        done: Whether there is nothing left to wait for.
+        grace: Seconds to wait when nobody cancels.
+        cancelled: When each cancellation signal arrived; may grow meanwhile.
+        budget: Seconds after the first signal at which the wait ends.
+    """
+    deadline = time.monotonic() + grace
+    while not done():
+        if cancelled:
+            deadline = min(deadline, cancelled[0] + budget)
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.05)
+
+
 def stop_tree(
     process: subprocess.Popen[bytes],
     directory: Path,
     grace: float | None = None,
+    *,
+    leader_first: bool = False,
+    cancelled: list[float] | None = None,
 ) -> None:
     """Stop the review and every descendant, whatever session it is in.
 
     The tree is read while the leader still lives, because an orphan's
-    parent link is lost once the leader exits. Everything gets TERM; the
-    leader is reaped on its own; whatever is still alive after the grace
-    period gets KILL, by process and by group, even when the leader has
-    already exited.
+    parent link is lost once the leader exits. Everything gets TERM; whatever
+    is still alive after the grace period gets KILL, by process and by group,
+    even when the leader has already exited. A cancellation, before or during
+    the wait, cuts the whole stop to ``_CANCEL_GRACE_SECONDS``.
 
     Args:
         process: The review process.
         directory: Work directory.
         grace: Seconds between TERM and KILL.
+        leader_first: TERM only the leader first and let it shut its children
+            down. The source wrapper forwards TERM to lintro but not to the
+            agent CLI, so that lintro can still persist the partial round.
+        cancelled: When each cancellation signal arrived.
     """
     wait = _KILL_GRACE_SECONDS if grace is None else grace
+    signals = [] if cancelled is None else cancelled
     tree = process_tree(directory, {process.pid})
     tree.setdefault(process.pid, process.pid)
-    _signal_tree(tree, signal.SIGTERM)
-    deadline = time.monotonic() + wait
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.wait(timeout=wait)
-    while time.monotonic() < deadline and any(
-        _alive(pid) for pid in tree if pid != process.pid
-    ):
+
+    def leader_gone() -> bool:
+        return process.poll() is not None
+
+    def tree_gone() -> bool:
+        if not leader_gone():
+            return False
         _reap()
-        time.sleep(0.1)
+        return not any(_alive(pid) for pid in tree if pid != process.pid)
+
+    if leader_first:
+        process.terminate()
+        budget = _CANCEL_GRACE_SECONDS - _CANCEL_TREE_SECONDS
+        _await(leader_gone, wait, signals, budget)
+    _signal_tree(tree, signal.SIGTERM)
+    _await(tree_gone, wait, signals, _CANCEL_GRACE_SECONDS)
     survivors = {pid: pgid for pid, pgid in tree.items() if _alive(pid)}
     if _SUBREAPER["on"]:
         survivors.update(process_tree(directory, {os.getpid()}))
@@ -1549,6 +1898,8 @@ def supervise(
     process: subprocess.Popen[bytes],
     directory: Path,
     seconds: float,
+    *,
+    leader_first: bool = False,
 ) -> str:
     """Wait for the review under a deadline, honouring cancellation.
 
@@ -1556,13 +1907,14 @@ def supervise(
         process: The review process, leader of its own session.
         directory: Work directory.
         seconds: Deadline.
+        leader_first: Passed to :func:`stop_tree`.
 
     Returns:
         ``finished``, ``timeout`` or ``cancelled``.
     """
-    cancelled: list[int] = []
+    cancelled: list[float] = []
     previous = {
-        sig: signal.signal(sig, lambda number, _: cancelled.append(number))
+        sig: signal.signal(sig, lambda *_: cancelled.append(time.monotonic()))
         for sig in (signal.SIGTERM, signal.SIGINT)
     }
     deadline = time.monotonic() + seconds
@@ -1572,7 +1924,12 @@ def supervise(
                 process.wait(timeout=_POLL_SECONDS)
             except subprocess.TimeoutExpired:
                 if cancelled or time.monotonic() >= deadline:
-                    stop_tree(process, directory)
+                    stop_tree(
+                        process,
+                        directory,
+                        leader_first=leader_first,
+                        cancelled=cancelled,
+                    )
                     return "cancelled" if cancelled else "timeout"
                 continue
             if _SUBREAPER["on"]:
@@ -1581,7 +1938,8 @@ def supervise(
                 stray.pop(os.getpid(), None)
                 _signal_tree(stray, signal.SIGKILL)
                 _reap()
-            return "finished"
+            # A signal seen in this same tick must not start another attempt.
+            return "cancelled" if cancelled else "finished"
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -1631,20 +1989,32 @@ def _launch(
     inputs: Inputs,
     child: dict[str, str],
     workspace: Path,
+    seconds: float,
 ) -> None:
-    cwd = _fresh(directory / "cwd")
-    shutil.rmtree(cwd / "tmp")
-    argv = review_argv(directory, inputs, state.row)
-    starts_inside = cwd.resolve().is_relative_to(workspace) or Path(
-        argv[0],
-    ).resolve().is_relative_to(workspace)
-    if starts_inside:
-        raise RefusalError(
-            "unsupported_runtime",
-            "the review would start inside the workspace.",
-        )
+    source = state.runtime == "source"
+    if source:
+        # The wrapper runs from the trusted checkout, as it needs its git
+        # repository; preflight verified that checkout is github.workflow_sha.
+        cwd = HERE.parents[1]
+        argv = ["/bin/bash", "--noprofile", "--norc", str(cwd / SOURCE_WRAPPER)]
+    else:
+        cwd = _fresh(directory / "cwd")
+        shutil.rmtree(cwd / "tmp")
+        argv = review_argv(directory, inputs, state.row)
+        starts_inside = cwd.resolve().is_relative_to(workspace) or Path(
+            argv[0],
+        ).resolve().is_relative_to(workspace)
+        if starts_inside:
+            raise RefusalError(
+                "unsupported_runtime",
+                "the review would start inside the workspace.",
+            )
     print(f"Running lintro review from {cwd} (deadline {inputs.timeout_minutes} min).")
-    with (directory / "review.json").open("wb") as stdout:
+    # The wrapper's log and annotations stream straight to the job log.
+    output = (
+        contextlib.nullcontext() if source else (directory / "review.json").open("wb")
+    )
+    with output as stdout:
         try:
             process = spawn(
                 argv,
@@ -1662,7 +2032,8 @@ def _launch(
         outcome = supervise(
             process,
             directory,
-            inputs.timeout_minutes * SECONDS_PER_MINUTE,
+            seconds,
+            leader_first=source,
         )
     state.returncode = process.returncode
     state.outcome = outcome
@@ -1670,6 +2041,80 @@ def _launch(
         state.reason = "cli_timeout" if outcome == "timeout" else "cli_cancelled"
         state.message = f"lintro review stopped ({outcome})."
         print(f"::error title=lintro review stopped::{state.message}")
+
+
+def _overtaken_head(env: Mapping[str, str], inputs: Inputs, directory: Path) -> str:
+    """Return the new head when a head move cost the attempt its delivery.
+
+    Args:
+        env: Step environment.
+        inputs: The attempt's inputs.
+        directory: Work directory.
+
+    Returns:
+        The live head, or empty when the review was delivered, the head is
+        unchanged or the pull request cannot be read.
+    """
+    notice = _load(NOTICE, "lintro_action_notice")
+    record, _ = notice.read_result(directory / "result.json", _notice_target(inputs))
+    if notice.delivered(record):
+        return ""
+    try:
+        check = _pull_check(env, inputs)
+    except RefusalError:
+        return ""
+    return str(check.head_sha) if check.state == "moved" else ""
+
+
+def _review(
+    env: Mapping[str, str],
+    inputs: Inputs,
+    state: State,
+    directory: Path,
+) -> None:
+    """Run the review, again for each new head a requested review must follow.
+
+    All attempts share one deadline, and each gets its own credential home.
+
+    Args:
+        env: Step environment.
+        inputs: Inputs bound to the head of the first attempt.
+        state: Current state.
+        directory: Work directory.
+    """
+    deadline = time.monotonic() + inputs.timeout_minutes * SECONDS_PER_MINUTE
+    retargets = _MAX_RETARGETS if state.request else 0
+    for attempt in range(retargets + 1):
+        # The latest read decides as the first did: a head repository that
+        # is now missing or foreign is a fork, and the credential stays out.
+        check_fork()
+        state.head_sha = inputs.head_sha
+        write_state(directory, state)
+        (directory / "result.json").unlink(missing_ok=True)
+        home = _fresh(directory / f"review-home-{secrets.token_hex(8)}")
+        try:
+            child = (
+                source_env(env, inputs, state, directory, home)
+                if state.runtime == "source"
+                else review_env(env, inputs, state.row, directory, home)
+            )
+            _launch(
+                state,
+                directory,
+                inputs,
+                child,
+                _workspace(env),
+                deadline - time.monotonic(),
+            )
+        finally:
+            remove_home(home, state)
+        if attempt == retargets or state.outcome != "finished":
+            return
+        head = _overtaken_head(env, inputs, directory)
+        if not head or deadline - time.monotonic() < SECONDS_PER_MINUTE:
+            return
+        print(f"The head moved during the review; reviewing {head} instead.")
+        inputs = replace(inputs, head_sha=head)
 
 
 def run(env: Mapping[str, str]) -> int:
@@ -1687,24 +2132,18 @@ def run(env: Mapping[str, str]) -> int:
         return 0
     state.phase = "run"
     write_state(directory, state)
-    home: Path | None = None
     try:
         inputs = read_inputs(env)
-        if not verify(env, inputs):
+        if state.request:
+            inputs = follow_head(env, inputs)
+        elif not verify(env, inputs):
             print("The pull request head moved; the newer run owns the review.")
             state.outcome = "superseded"
             return 0
-        # The second read decides as the first did: a head repository that
-        # is now missing or foreign is a fork, and the credential stays out.
-        check_fork()
-        home = _fresh(directory / f"review-home-{secrets.token_hex(8)}")
-        child = review_env(env, inputs, state.row, directory, home)
-        _launch(state, directory, inputs, child, _workspace(env))
+        _review(env, inputs, state, directory)
     except RefusalError as refusal:
         state.refuse(refusal)
     finally:
-        if home is not None:
-            remove_home(home, state)
         write_state(directory, state)
     return 0
 

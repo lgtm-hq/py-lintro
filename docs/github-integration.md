@@ -370,9 +370,14 @@ prefixes per request, each up to 200 characters.
 - An accepted request gets a 👀 reaction and runs the same review job as a push: the
   same sticky comment, the same review state, the same review slot (see
   [Review slots and the per-PR budget](#review-slots-and-the-per-pr-budget)) and
-  53-minute cap. A request never cancels a push's review and a push never cancels a
+  55-minute cap. A request never cancels a push's review and a push never cancels a
   request's review: both run, one after the other, and the later one updates the sticky
   comment.
+- A head that moves does not drop a full or path request. The request follows it: the
+  review is bound to the new head, at most twice more after it has started, within the
+  same deadline. Nothing is ever posted for the old head. If the request still cannot be
+  delivered, the check fails and a comment on the pull request asks you to comment
+  again. `@lintro review delta` and push reviews leave the new head to its own push run.
 - A malformed request from a writer gets a reaction and the usage text as a reply, on
   any pull request (the pull-request checks apply only to a well-formed request).
 - A request from anyone without write access or from a bot account, and a well-formed
@@ -401,8 +406,8 @@ or on-request, uses the same slot, so two rounds of one pull request never run a
 same time and never race on the sticky comment or the review state. A queued review
 waits (`cancel-in-progress: false`, `queue: max`); it is never dropped. The split is
 static: two busy pull requests of the same parity queue behind each other while the
-other slot is idle. The per-pull-request cancel group for pushes and the 53-minute cap
-are unchanged.
+other slot is idle. The per-pull-request cancel group for pushes and the job's 55-minute
+cap are unaffected.
 
 **Per-PR review budget (#2796).** `ai.review_pr_budget_usd` caps the total review spend
 across every round of one pull request: push, delta, full and targeted on-request rounds

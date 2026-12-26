@@ -21,6 +21,8 @@ import pytest
 import yaml
 from assertpy import assert_that
 
+from actions.review.review import AGENT_SETTINGS
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _LINTRO_REPORT_SCRIPT = (
@@ -1632,19 +1634,19 @@ def _dogfood_provider_egress() -> set[str]:
 
 
 def _dogfood_review_step_env() -> dict[str, str]:
-    """Return the dogfood review step's env mapping.
+    """Return the env the dogfood review runs its agent CLI with.
 
     Returns:
-        The env mapping of the step that runs ``run-ai-review.sh``.
+        The review action step's env, plus the settings the action adds.
     """
     review = _load_workflow(name=_AI_REVIEW_WORKFLOW)
     step = next(
         step
         for step in review["jobs"][_AI_REVIEW_JOB]["steps"]
-        if "run-ai-review.sh" in str(step.get("run", ""))
-        and "--locate-prior-state" not in str(step.get("run", ""))
+        if step.get("uses") == "./actions/review"
     )
-    return {name: str(value) for name, value in step["env"].items()}
+    env = {name: str(value) for name, value in step["env"].items()}
+    return {**env, **AGENT_SETTINGS}
 
 
 def _mirrored_dogfood_env(env: dict[str, str]) -> dict[str, str]:

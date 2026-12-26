@@ -167,6 +167,10 @@ unverifiable model, is a `::warning::` that leaves the verdict alone. An authent
 failure is labelled by the credential kind the lane bound, so a gateway 401 is never
 blamed on the Claude session.
 
+The workflow starts `scripts/ci/run-ai-review.sh` through `./actions/review` with
+[`runtime: source`](../actions/review/README.md#runtime-source), which adds the trust
+refusals, a deadline and the did-not-run notice.
+
 The chain is walked (ADR-0011 decision D, #2872). When an attempt exits with the review
 error status and its envelope names `auth_failed`, `insufficient_credits` or
 `quota_exceeded`, its `completed_chunks` is zero (a missing count refuses the walk) and

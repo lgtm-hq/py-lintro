@@ -83,9 +83,10 @@ name: AI Review - Dogfood
 #      never the PR head and never older than the manifest it is handed.
 #   3. Secret ordering: provider credentials (CLAUDE_CODE_OAUTH_TOKEN,
 #      CURSOR_API_KEY, ZAI_AUTH_TOKEN, KIMI_API_KEY and CODEX_AUTH_JSON) are
-#      injected only into the review step env, after the trusted checkout,
-#      the pinned CLI
-#      installs, and uv sync.
+#      injected only into the review step env, after the trusted checkout
+#      and the pinned CLI installs. That step is ./actions/review from the
+#      same checkout (#3883): it blanks every credential while it installs
+#      uv and runs uv sync.
 #   4. Credentials are selected by the resolved lane id, never by a
 #      variable's presence: each is one literal expression gated on
 #      membership of the chain the secret-free lane job published.
@@ -405,16 +406,18 @@ jobs:
     # (#1916). Invariant enforced by tests/scripts/test_run_ai_review.py;
     # bump the values together.
     #
-    # 53 (38 before the lint-report wait; 120, and 75/50/30 before that) is
-    # that floor: with the 1800 s per-chunk CLI timeout, the 600 s wait and
-    # the locate allowance the coupling test allows nothing smaller.
+    # The floor is 53 (38 before the lint-report wait): with the 1800 s
+    # per-chunk CLI timeout, the 600 s wait and the locate allowance the
+    # coupling test allows nothing smaller. The cap is 55: the review action
+    # stops the wrapper after 46 (everything above but setup), which leaves
+    # it time to post its notice (#3883).
     # Measured basis over the last 40 runs: median 10 to 14 min, p75 21 min,
     # so 38 leaves real headroom on the p75 review. The tail that used to
     # need 120 was reruns starting from scratch: a review that exhausts the
     # budget checkpoints its state (#2156) and, since #2506, a rerun resumes
     # its *own* previous attempt instead of only completed earlier runs, so
     # each attempt makes progress rather than re-reviewing the whole diff.
-    timeout-minutes: 53
+    timeout-minutes: 55
     # Two review slots (#2796, #2627 PR 3; one repo-wide slot since #2506).
     # The workflow-level group above is per-PR with cancel-in-progress, so a
     # push still supersedes its own PR's review; it keeps the default
@@ -454,7 +457,7 @@ jobs:
     # middle review — and AI Review is not in auto-rerun-on-infra-failure's
     # workflow list, so nothing would rerun it. queue: max raises the depth
     # to 100 pending runs, which is what "queued reviews wait, not cancel"
-    # requires. The cost is accepted by design: with the 53 min cap above, a
+    # requires. The cost is accepted by design: with the 55 min cap above, a
     # deep queue can leave a review pending for hours before it starts.
     concurrency:
       group: >-
@@ -637,14 +640,6 @@ jobs:
         with:
           python-version: '3.15'
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: 'latest'
-
-      - name: Install dependencies
-        run: uv sync --extra ai
-
       - name: Expose Actions runtime for state upload
         # run: steps do not receive ACTIONS_RUNTIME_TOKEN /
         # ACTIONS_RESULTS_URL (runner Node/container actions do).
@@ -663,6 +658,18 @@ jobs:
             core.setOutput('runtime-token', token)
             core.setOutput('results-url', results)
 
+      - name: Resolve the reviewed head
+        # The head as it is now, on pushes and on-request reviews alike; the
+        # action never posts for any other. A full or path request follows a
+        # head that moves afterwards, bound to the new one (#2795 ruling 9).
+        id: head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ env.AI_REVIEW_PR }}
+        run: |
+          sha="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          echo "sha=${sha}" >>"${GITHUB_OUTPUT:?}"
+
       - name: Mint lintro-review App token
         id: lintro-review-app
         # Repo-scoped installation token (#2050). Default current-repo scope —
@@ -680,15 +687,46 @@ jobs:
           permission-pull-requests: write
 
       - name: Run AI review (posts comment; fails when nothing was reviewed)
-        run: scripts/ci/run-ai-review.sh
+        # The published action (#3883): it refuses an unsafe setup, syncs
+        # this checkout's uv.lock, runs scripts/ci/run-ai-review.sh under a
+        # deadline and owns the "did not run" notice. `runtime: source` is why
+        # the lintro under review stays this commit's, not a release.
+        uses: ./actions/review
+        with:
+          runtime: source
+          repository: ${{ github.repository }}
+          pr-number: ${{ env.AI_REVIEW_PR }}
+          expected-head-sha: ${{ steps.head.outputs.sha }}
+          lane: ${{ needs.lane.outputs.lane }}
+          blocking: 'true'
+          # `gh` reads the PR with the workflow token (contents: read +
+          # pull-requests: read) and downloads the untrusted lint job's
+          # `linting-json-report` artifact (actions: read, #2571).
+          read-token: ${{ secrets.GITHUB_TOKEN }}
+          # `--post` writes as lintro-review[bot] via the App token (#2050).
+          post-token: ${{ steps.lintro-review-app.outputs.token }}
+          notice-author: lintro-review[bot]
+          # Lint-report wait (10) + locate overshoot (5) + CLI timeout (30) +
+          # posting margin (1); coupled to the job's timeout-minutes.
+          timeout-minutes: '46'
+          # Spend ceiling overlay (#2024 / #2154 / #2156). Unset falls
+          # through to committed YAML (now unset = no cap). Overlay
+          # `uncapped` is the explicit lift; overlay `0` is rejected as
+          # ambiguous. YAML `0` is still a literal $0 cap. The CLI
+          # transport treats a numeric cap as a runtime bound, not
+          # marginal dollars, under subscription auth.
+          max-cost-usd: ${{ vars.LINTRO_AI_MAX_COST_USD }}
+          # Per-PR review budget overlay (#2796): total spend across every
+          # round of one PR. Unset leaves the budget off. Same grammar as
+          # the round cap; an overlay always enforces, even under the CLI
+          # transport, where committed YAML alone is display-only.
+          pr-budget-usd: ${{ vars.LINTRO_AI_REVIEW_PR_BUDGET_USD }}
         env:
-          PR_NUMBER: ${{ env.AI_REVIEW_PR }}
           # On-request review (#2795): validated outputs of the request job,
           # empty on pull-request events. run-ai-review.sh re-validates them.
           REVIEW_REQUEST_MODE: ${{ needs.request.outputs.mode }}
           REVIEW_REQUEST_PATHS: ${{ needs.request.outputs.paths }}
           REVIEW_REQUESTER: ${{ needs.request.outputs.requester }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
           # The chain's credentials (ADR-0011 A): one literal expression per
           # credential, under its SECRET name, gated on membership of the
           # chain the secret-free lane job published. Never indexed
@@ -719,41 +757,6 @@ jobs:
           # endpoint off-host only. Nothing else routes the run.
           LINTRO_REVIEW_CHAIN: ${{ needs.lane.outputs.chain }}
           LINTRO_REVIEW_LANES: ${{ needs.lane.outputs.lanes }}
-          # `never` == do not send `--bare`, so the CLI uses its OAuth session
-          # (#1838/#1859). AUTO would resolve the same way with no API key in
-          # scope; pinning it keeps CI deterministic if that ever changes.
-          LINTRO_CLI_BARE: 'never'
-          # Keep the CLI's egress to the lane endpoint only, and keep the
-          # pinned version pinned — an autoupdate would silently swap the
-          # binary the contract tests verified.
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
-          DISABLE_AUTOUPDATER: '1'
-          # `gh` fetches the PR diff with the workflow token
-          # (contents: read + pull-requests: read) and downloads the
-          # untrusted lint job's `linting-json-report` artifact for the PR
-          # head (actions: read) — linter facts for the prompt (#2571).
-          # The job itself runs no linter and no PR code.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # `--post` writes as lintro-review[bot] via the App token (#2050).
-          GITHUB_TOKEN: ${{ steps.lintro-review-app.outputs.token }}
-          # LINTRO_AI_ENABLED is hardcoded: CI always turns the master switch
-          # on; the committed YAML stays `enabled: false` for local checkouts.
-          # Provider, transport and model are NOT variables: the wrapper
-          # exports them from the lane row (ADR-0011 A).
-          LINTRO_AI_ENABLED: '1'
-          # Spend ceiling overlay (#2024 / #2154 / #2156). Unset falls
-          # through to committed YAML (now unset = no cap). Overlay
-          # `uncapped` is the explicit lift; overlay `0` is rejected as
-          # ambiguous. YAML `0` is still a literal $0 cap. The CLI
-          # transport treats a numeric cap as a runtime bound, not
-          # marginal dollars, under subscription auth.
-          LINTRO_AI_MAX_COST_USD: ${{ vars.LINTRO_AI_MAX_COST_USD }}
-          # Per-PR review budget overlay (#2796): total spend across every
-          # round of one PR. Unset leaves the budget off. Same grammar as
-          # the round cap; an overlay always enforces, even under the CLI
-          # transport, where committed YAML alone is display-only.
-          # yamllint disable-line rule:line-length
-          LINTRO_AI_REVIEW_PR_BUDGET_USD: ${{ vars.LINTRO_AI_REVIEW_PR_BUDGET_USD }}
           # In-step persist upload (#2173). Masked outputs from the
           # github-script step above; blank when the runner omitted them.
           ACTIONS_RUNTIME_TOKEN: ${{ steps.artifact-runtime.outputs.runtime-token }}
