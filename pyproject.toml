@@ -8,7 +8,7 @@ backend-path = ["."]
 
 [project]
 name = "lintro"
-version = "0.194.0"
+version = "0.195.0"
 description = "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server"
 keywords = [
   "linting",
