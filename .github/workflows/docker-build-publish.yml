@@ -183,13 +183,9 @@ jobs:
       scan: true
       scan-exit-code: '0'
       egress-policy: block
+      # Share only image build and signing additions across targets.
       egress-preset: docker
-      # Shared allowlist, maintained once in
-      # .github/allowed-endpoints/docker-build-publish.txt: the reusable
-      # passes allowed-endpoints verbatim to step-security/harden-runner
-      # under v0.50.0+ replace semantics, so the file carries the docker
-      # preset baseline as well as the extras this build needs.
-      allowed-endpoints-mode: replace
+      allowed-endpoints-mode: append
       allowed-endpoints: ${{ needs.resolve-endpoints.outputs.endpoints }}
 
   docker-full:
@@ -275,13 +271,9 @@ jobs:
       scan: true
       scan-exit-code: '0'
       egress-policy: block
+      # Share only image build and signing additions across targets.
       egress-preset: docker
-      # Shared allowlist, maintained once in
-      # .github/allowed-endpoints/docker-build-publish.txt: the reusable
-      # passes allowed-endpoints verbatim to step-security/harden-runner
-      # under v0.50.0+ replace semantics, so the file carries the docker
-      # preset baseline as well as the extras this build needs.
-      allowed-endpoints-mode: replace
+      allowed-endpoints-mode: append
       allowed-endpoints: ${{ needs.resolve-endpoints.outputs.endpoints }}
 
   docker-ai:
@@ -375,10 +367,7 @@ jobs:
       scan: true
       scan-exit-code: '0'
       egress-policy: block
+      # Share only image build and signing additions across targets.
       egress-preset: docker
-      # Shared allowlist, maintained once in
-      # .github/allowed-endpoints/docker-build-publish.txt (see docker-base).
-      # The agent CLIs arrive prebuilt in the digest-pinned lintro-ai-tools
-      # layer, so this build needs no vendor endpoints of its own.
-      allowed-endpoints-mode: replace
+      allowed-endpoints-mode: append
       allowed-endpoints: ${{ needs.resolve-endpoints.outputs.endpoints }}
