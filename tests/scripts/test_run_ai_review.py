@@ -22,6 +22,7 @@ import yaml
 from assertpy import assert_that
 from click.testing import CliRunner
 
+from actions.review import review
 from lintro.ai import transport
 from lintro.cli import cli
 from tests.scripts._action_pins import action_pin, actions_used_in
@@ -230,7 +231,8 @@ def test_workflow_feeds_only_budget_overlays_from_repo_variables() -> None:
     ]
     assert_that(review_steps).is_length(1)
     env = review_steps[0]["env"]
-    assert_that(env["LINTRO_AI_ENABLED"]).is_equal_to("1")
+    inputs = review_steps[0]["with"]
+    assert_that(review.AGENT_SETTINGS["LINTRO_AI_ENABLED"]).is_equal_to("1")
     for routing in ("LINTRO_AI_TRANSPORT", "LINTRO_AI_PROVIDER", "LINTRO_AI_MODEL"):
         assert_that(env).does_not_contain_key(routing)
     # The selector and the model override are the lane job's inputs alone.
@@ -252,10 +254,10 @@ def test_workflow_feeds_only_budget_overlays_from_repo_variables() -> None:
     assert_that(str(loaded["jobs"]["ai-review"]["if"])).contains(
         "needs.lane.result == 'success'",
     )
-    assert_that(env["LINTRO_AI_MAX_COST_USD"]).is_equal_to(
+    assert_that(inputs["max-cost-usd"]).is_equal_to(
         "${{ vars.LINTRO_AI_MAX_COST_USD }}",
     )
-    assert_that(env["LINTRO_AI_REVIEW_PR_BUDGET_USD"]).is_equal_to(
+    assert_that(inputs["pr-budget-usd"]).is_equal_to(
         "${{ vars.LINTRO_AI_REVIEW_PR_BUDGET_USD }}",
     )
     assert_that(env).does_not_contain_key("AI_REVIEW_MAX_COST_USD")
@@ -826,7 +828,7 @@ def test_workflow_serializes_ai_review_in_two_slots() -> None:
 
 
 def test_ai_review_job_timeout_is_the_coupling_floor() -> None:
-    """The job budget is pinned at 53 minutes (#2506, #2571).
+    """The job budget is pinned at 55 minutes (#2506, #2571, #3883).
 
     53 is the smallest value ``test_review_timeout_fits_inside_the_job_timeout``
     allows with the 1800 s per-chunk CLI timeout and the 600 s wall-clock
@@ -837,11 +839,13 @@ def test_ai_review_job_timeout_is_the_coupling_floor() -> None:
     review needs — it bounds the tail. The long tail that previously argued for
     120 was reruns restarting from scratch, which #2506 fixed by resuming the
     run's own prior attempt. Raising this number is a decision about the CLI
-    timeout or the wait, not about this line: bump them together.
+    timeout or the wait, not about this line: bump them together. The other two
+    minutes let the review action stop the wrapper and post its notice after
+    its own deadline (#3883).
     """
     loaded = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
-    assert_that(loaded["jobs"]["ai-review"]["timeout-minutes"]).is_equal_to(53)
+    assert_that(loaded["jobs"]["ai-review"]["timeout-minutes"]).is_equal_to(55)
 
 
 def test_workflow_runs_on_every_pr_without_a_paths_filter() -> None:
@@ -1744,7 +1748,6 @@ def test_lint_report_fallback_passes_no_report_argument_at_all(
     [
         "step-security/harden-runner",
         "actions/checkout",
-        "astral-sh/setup-uv",
         "actions/setup-node",
         "actions/create-github-app-token",
         "actions/download-artifact",
@@ -1806,11 +1809,13 @@ def test_workflow_mints_lintro_review_app_token_for_posting() -> None:
         step for step in steps if str(step.get("name", "")).startswith("Run AI review")
     ]
     assert_that(review_steps).is_length(1)
-    review_env = review_steps[0]["env"]
-    assert_that(review_env["GITHUB_TOKEN"]).is_equal_to(
+    review_inputs = review_steps[0]["with"]
+    assert_that(review_inputs["post-token"]).is_equal_to(
         "${{ steps.lintro-review-app.outputs.token }}",
     )
-    assert_that(review_env["GH_TOKEN"]).is_equal_to("${{ secrets.GITHUB_TOKEN }}")
+    assert_that(review_inputs["read-token"]).is_equal_to(
+        "${{ secrets.GITHUB_TOKEN }}",
+    )
 
     mint_index = steps.index(mint)
     review_index = steps.index(review_steps[0])
@@ -1861,7 +1866,7 @@ def test_workflow_never_puts_an_api_key_in_scope() -> None:
 
 
 def test_workflow_forbids_bare_mode_for_the_cli_transport() -> None:
-    """The review step pins ``LINTRO_CLI_BARE`` to ``never``.
+    """The review action pins ``LINTRO_CLI_BARE`` to ``never``.
 
     ``claude --bare`` disables OAuth session login and authenticates only
     against an API key, so sending it would break the very credential this job
@@ -1876,7 +1881,10 @@ def test_workflow_forbids_bare_mode_for_the_cli_transport() -> None:
         if str(step.get("name", "")).startswith("Run AI review")
     ]
     assert_that(review_steps).is_length(1)
-    assert_that(review_steps[0]["env"]["LINTRO_CLI_BARE"]).is_equal_to("never")
+    # A step env value would not reach the wrapper: the action's allowlist
+    # drops it and sets its own.
+    assert_that(review_steps[0]["env"]).does_not_contain_key("LINTRO_CLI_BARE")
+    assert_that(review.AGENT_SETTINGS["LINTRO_CLI_BARE"]).is_equal_to("never")
 
 
 def test_workflow_installs_the_cli_from_the_dockerfile_pin() -> None:
@@ -2694,3 +2702,66 @@ def test_a_pull_request_event_review_does_not_recheck(tmp_path: Path) -> None:
 
     assert_that(output).does_not_contain("on-request review skipped")
     assert_that(argv).is_not_empty()
+
+
+def test_dogfood_review_runs_through_the_review_action() -> None:
+    """The dogfood calls ``./actions/review`` from the trusted checkout (#3883).
+
+    The expected head is read from the API just before, the lane is the lane
+    job's, an unproduced review is red, and the action's deadline covers the
+    lint-report wait, one locate and the CLI timeout inside the job's budget.
+    """
+    steps = _ai_review_steps()
+    (action,) = [step for step in steps if step.get("uses") == "./actions/review"]
+    head = next(step for step in steps if step.get("id") == "head")
+    inputs = action["with"]
+
+    assert_that(inputs["runtime"]).is_equal_to("source")
+    assert_that(inputs["lane"]).is_equal_to("${{ needs.lane.outputs.lane }}")
+    assert_that(inputs["expected-head-sha"]).is_equal_to(
+        "${{ steps.head.outputs.sha }}",
+    )
+    assert_that(head["run"]).contains("--jq .head.sha")
+    assert_that(inputs["blocking"]).is_equal_to("true")
+    assert_that(inputs).does_not_contain_key("comment")
+    floor = transport.DEFAULT_CLI_TIMEOUT / 60 + 5 + 1
+    floor += _shell_default("LINT_REPORT_WAIT_SECONDS") / 60
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ai-review"]
+    deadline = int(inputs["timeout-minutes"])
+    assert_that(deadline).is_greater_than_or_equal_to(math.ceil(floor))
+    # Room for setup before the deadline and the notice after it.
+    assert_that(job["timeout-minutes"] - deadline).is_greater_than_or_equal_to(9)
+
+
+@pytest.mark.parametrize("from_action", [True, False], ids=["action", "bare"])
+def test_the_wrapper_records_a_result_only_for_the_review_action(
+    tmp_path: Path,
+    from_action: bool,
+) -> None:
+    """The result file and head binding reach lintro only when the action asks.
+
+    Args:
+        tmp_path: Per-test scratch directory.
+        from_action: Whether the action's two variables are set.
+    """
+    result = str(tmp_path / "result.json")
+    extra = {
+        "LINTRO_REVIEW_RESULT_FILE": result,
+        "LINTRO_REVIEW_HEAD_SHA": _LINT_HEAD_SHA,
+    }
+    _, argv, _ = _run_review_with_lint_stubs(
+        tmp_path,
+        report_appears_on_poll=1,
+        wait_seconds=5,
+        extra_env=extra if from_action else None,
+    )
+
+    assert_that(argv).contains("review")
+    if from_action:
+        start = argv.index("--result-file")
+        assert_that(argv[start : start + 4]).is_equal_to(
+            ["--result-file", result, "--expect-head-sha", _LINT_HEAD_SHA],
+        )
+    else:
+        assert_that(argv).does_not_contain("--result-file")
+        assert_that(argv).does_not_contain("--expect-head-sha")

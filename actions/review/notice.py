@@ -1041,12 +1041,47 @@ def _result_verdict(result: Mapping[str, Any], blocking: bool) -> Verdict:
     )
 
 
+def _source_verdict(
+    state: Mapping[str, Any],
+    result: Mapping[str, Any] | None,
+    verdict: Verdict,
+) -> Verdict:
+    """Let the source runtime's wrapper decide the check, as it always has.
+
+    Its exit status already covers lane verdicts, partial and degraded rounds
+    and every no-review. A clean exit with no result is a request it skipped
+    because the pull request stopped being eligible. A deadline or a cancel
+    is red, as a killed job was.
+
+    Args:
+        state: Preflight, install and run record.
+        result: The CLI's result file for this attempt, or None.
+        verdict: The verdict from the records.
+
+    Returns:
+        The verdict with the wrapper's colour.
+    """
+    code = state.get("returncode")
+    outcome = state.get("outcome")
+    if verdict is SUPERSEDED:
+        return verdict
+    if outcome in {"timeout", "cancelled"}:
+        return replace(verdict, red=True)
+    if outcome != "finished":
+        return verdict
+    if code == 0 and (result is None or result.get("exit_code") is None):
+        return replace(SUPERSEDED, reason="not_eligible")
+    return replace(verdict, red=code != 0)
+
+
 def decide(
     state: Mapping[str, Any] | None,
     result: Mapping[str, Any] | None,
     blocking: bool,
 ) -> Verdict:
     """Turn the step records into one verdict.
+
+    Under ``runtime: source`` the wrapper's exit status then colours the check.
 
     Args:
         state: Preflight, install and run record, or None.
@@ -1056,6 +1091,17 @@ def decide(
     Returns:
         The verdict.
     """
+    verdict = _record_verdict(state, result, blocking)
+    if state is not None and state.get("runtime") == "source":
+        return _source_verdict(state, result, verdict)
+    return verdict
+
+
+def _record_verdict(
+    state: Mapping[str, Any] | None,
+    result: Mapping[str, Any] | None,
+    blocking: bool,
+) -> Verdict:
     if state is None:
         return _action_verdict({}, "action_failed", blocking)
     outcome = str(state.get("outcome") or "")
@@ -1183,6 +1229,8 @@ def report(env: Mapping[str, str]) -> int:
     )
     if verdict is SUPERSEDED:
         comment_status, url = "superseded", ""
+    elif verdict.reason == "not_eligible":
+        comment_status, url = "not-owed", ""
     elif not comment:
         comment_status, url = "disabled", ""
     elif target is None or not may_post:

@@ -408,10 +408,15 @@ FAKE_UV = textwrap.dedent(
     import json, os, sys
     scenario = json.load(open({scenario!r}))
     json.dump({{n: os.environ.get(n) for n in os.environ}}, open({installer_env!r}, "w"))
-    if sys.argv[1:2] != ["tool"] or scenario.get("uv") == "fail":
+    if sys.argv[1:2] not in (["tool"], ["sync"]) or scenario.get("uv") == "fail":
         sys.exit(1)
-    target = os.path.join(os.environ["UV_TOOL_BIN_DIR"], "lintro")
-    os.makedirs(os.environ["UV_TOOL_BIN_DIR"], exist_ok=True)
+    if sys.argv[1] == "sync":
+        json.dump(sys.argv, open({sync_argv!r}, "w"))
+        bin_dir = os.path.join(os.environ["UV_PROJECT_ENVIRONMENT"], "bin")
+    else:
+        bin_dir = os.environ["UV_TOOL_BIN_DIR"]
+    target = os.path.join(bin_dir, "lintro")
+    os.makedirs(bin_dir, exist_ok=True)
     open(target, "w").write(open({lintro!r}).read())
     os.chmod(target, 0o755)
     """,
@@ -540,6 +545,7 @@ def make_sandbox(root: Path, api: FakeGitHub) -> Sandbox:
         "scenario": str(root / "scenario.json"),
         "observed": str(box.observed_path),
         "installer_env": str(root / "installer-env.json"),
+        "sync_argv": str(root / "sync-argv.json"),
         "lintro": str(root / "fake-lintro"),
         "pidfile": str(root / "lintro.pid"),
         "repository": REPOSITORY,

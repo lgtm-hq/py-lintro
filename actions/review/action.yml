@@ -53,6 +53,12 @@ inputs:
   timeout-minutes:
     description: Deadline for lintro review; keep it below the job timeout
     default: '40'
+  runtime:
+    description: >-
+      release (default) runs the pinned lintro release. source is py-lintro's
+      own review: only with `uses: ./actions/review` from a checkout of
+      github.workflow_sha; see the README
+    default: release
 outputs:
   status:
     description: reviewed, skipped, no-review or refused
@@ -104,6 +110,7 @@ runs:
         INPUT_POST_TOKEN: ${{ inputs.post-token }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        INPUT_RUNTIME: ${{ inputs.runtime }}
       run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" preflight
 
     - name: Install uv
@@ -169,7 +176,10 @@ runs:
         INPUT_POST_TOKEN: ${{ inputs.post-token }}
         INPUT_NOTICE_AUTHOR: ${{ inputs.notice-author }}
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
-      run: /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" run
+        INPUT_RUNTIME: ${{ inputs.runtime }}
+      # exec: a cancel signals the step's own process, which must be the
+      # supervisor, not a shell waiting on it.
+      run: exec /usr/bin/python3 -I -S "$GITHUB_ACTION_PATH/review.py" run
 
     - name: Post or reconcile the failure notice
       id: report

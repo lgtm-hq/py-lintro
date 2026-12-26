@@ -91,6 +91,30 @@ The runner needs `/bin/bash`, `/bin/ps` and `/usr/bin/python3` (3.10 or later), 
 `uv`, `node`, `npm`, `gh` and `git` on `PATH` outside the workspace. GitHub-hosted
 Ubuntu runners have all of them. Linux X64 and ARM64 runners only.
 
+## `runtime: source`
+
+py-lintro's [own review](../../.github/workflows/ai-review.yml) reviews with the
+unreleased lintro of its base branch. It sets `runtime: source`, which is of no use to
+other callers: the action accepts it only as `uses: ./actions/review` inside a checkout
+of `github.workflow_sha` of the repository that holds this action. A downloaded action
+is refused (`unsupported_runtime`).
+
+It differs from the default `release` runtime in these ways:
+
+- The install step runs `uv sync --frozen --extra ai` on that commit's `uv.lock`, into
+  `RUNNER_TEMP`. The caller installs the lane's agent CLI before the action, so any
+  declared lane works, Cursor included.
+- The review step runs [`run-ai-review.sh`](../../scripts/ci/run-ai-review.sh) from the
+  checkout, which owns lane fallback, resumed review state, the lint-report wait and the
+  lane verdicts. Its exit status is the check's colour; `blocking` does not change it. A
+  deadline or a cancellation is red.
+- The caller's step `env` carries `LINTRO_REVIEW_CHAIN` (led by `lane`),
+  `LINTRO_REVIEW_LANES` and each chain lane's credential under its secret name. Only
+  those, the on-request `REVIEW_REQUEST_*` values, the artifact runtime token and the
+  runner's event variables reach the wrapper. A credential outside the chain is still
+  `competing_credential`.
+- `comment` must stay `true`, and `mode` and `paths` stay unset.
+
 ## What the caller must guarantee
 
 A composite action cannot protect a secret from a workflow the pull request already
@@ -166,8 +190,8 @@ before it installs anything:
 - **Lane binding.** The lane row is resolved by `scripts/ci/resolve_review_lanes.py`,
   the same validator the dogfood review uses. The credential is rebound to the row's
   `credential_env` (or written to the review `HOME` for a file-form session). A gateway
-  row's endpoint is set through `base_url_env`. The action runs one lane and never falls
-  back to another.
+  row's endpoint is set through `base_url_env`. The `release` runtime runs one lane and
+  never falls back to another.
 
 Without a working tree the agent reviews the diff that `gh` returns; the PR head is not
 fetched into the isolated directory.
