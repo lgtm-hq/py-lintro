@@ -58,6 +58,7 @@ def publish(
     reason: str = "",
     owned: bool = False,
     log: str = "",
+    body: str = "",
 ) -> int:
     """Map unexpected exits to no-verdict and publish both outputs.
 
@@ -69,6 +70,7 @@ def publish(
         reason: Explanation when the check could not run.
         owned: Whether the action controlled all rule names.
         log: Raw Lintro output to show only in the step log.
+        body: Inert Markdown for the job summary, instead of the default one.
 
     Returns:
         Normalized exit code for the step.
@@ -90,6 +92,9 @@ def publish(
     with output.open("a", encoding="utf-8") as stream:
         stream.write(f"verdict={verdict}\nexit-code={code}\n")
     with summary.open("a", encoding="utf-8") as stream:
+        if body:
+            stream.write(body)
+            return code
         stream.write(f"### Lintro\n\n**{verdict}** (exit code {code})\n")
         for rule in sorted(rules):
             stream.write(f"\n- `{rule}`\n")

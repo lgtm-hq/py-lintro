@@ -1,0 +1,119 @@
+---
+name: Lintro check
+description: >-
+  Run lintro chk or a verify-only lintro fmt --dry-run and report a verdict,
+  or post an earlier job's result as one sticky pull request comment
+inputs:
+  mode:
+    description: >-
+      check, format (verify only, never changes the tree) or comment (post the
+      body an earlier job produced; needs no checkout and no lintro)
+    default: check
+  working-directory:
+    description: Directory under the workspace to run lintro in
+    default: '.'
+  paths:
+    description: Existing paths, one per line, inside working-directory
+    default: '.'
+  tools:
+    description: Comma-separated tool names; empty uses the project's selection
+    default: ''
+  tool-options:
+    description: Comma-separated tool:option=value entries
+    default: ''
+  config:
+    description: >-
+      Lintro config file inside working-directory, used as the base layer that
+      the project's own config overrides
+    default: ''
+  runtime:
+    description: >-
+      image (the digest-pinned app image, Linux with Docker) or bare (the
+      lintro and tools already on PATH)
+    default: image
+  comment:
+    description: >-
+      Report whether this job could comment. A job that ran lintro on a pull
+      request never posts; use mode comment in a separate job
+    default: 'false'
+  comment-key:
+    description: Name that keeps this check's comment apart from others
+    default: default
+  comment-body-path:
+    description: For mode comment, the comment-body-path file of the check job
+    default: ''
+  comment-mode:
+    description: >-
+      Required for mode comment: check or format, as the check job ran. The body
+      file is posted only when its marker matches
+    default: ''
+  comment-author:
+    description: >-
+      For mode comment with a GitHub App token, the login that posts, such as
+      my-app[bot]. It can stop a post, never authorize an edit or deletion
+    default: ''
+  token:
+    description: Token used only to comment; lintro never sees it
+    default: ''
+outputs:
+  verdict:
+    description: pass, findings, usage-error or no-verdict
+    value: ${{ steps.run.outputs.verdict }}
+  exit-code:
+    description: Detailed Lintro exit code (0, 1, 2 or 3)
+    value: ${{ steps.run.outputs.exit-code }}
+  report-path:
+    description: Path of Lintro's JSON report, empty when there is none
+    value: ${{ steps.run.outputs.report-path }}
+  comment-body-path:
+    description: Path of the bounded comment body for the posting job
+    value: ${{ steps.run.outputs.comment-body-path }}
+  comment-status:
+    description: >-
+      disabled, no-pull-request, refused, forbidden, failed, created, updated
+      or superseded
+    value: ${{ steps.comment.outputs.comment-status }}
+  comment-url:
+    description: URL of the sticky comment, when known
+    value: ${{ steps.comment.outputs.comment-url }}
+runs:
+  using: composite
+  steps:
+    # First, so the only step that sees the token has ended before any pull
+    # request content runs. Lintro does not run when that token could write to
+    # the pull request, or when GitHub did not say whether it could.
+    - name: Post the comment or test whether this job could
+      id: comment
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        # Bash still sources BASH_ENV (and sh mode ENV) with --norc.
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
+        INPUT_COMMENT_BODY_PATH: ${{ inputs.comment-body-path }}
+        INPUT_COMMENT_MODE: ${{ inputs.comment-mode }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/comment.py"
+
+    - name: Run lintro
+      id: run
+      # Also after a refusal: this step then reports no-verdict without lintro.
+      if: ${{ !cancelled() }}
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        BASH_ENV: /dev/null
+        ENV: /dev/null
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_TOOL_OPTIONS: ${{ inputs.tool-options }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_RUNTIME: ${{ inputs.runtime }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_KEY: ${{ inputs.comment-key }}
+        INPUT_COMMENT_STATUS: ${{ steps.comment.outputs.comment-status }}
+      run: /usr/bin/python3 -I -S -B "$GITHUB_ACTION_PATH/check.py"

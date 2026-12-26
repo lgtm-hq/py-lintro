@@ -14,6 +14,18 @@ _CREDENTIAL = re.compile(
 )
 
 
+def is_credential(name: str) -> bool:
+    """Tell whether an environment variable name looks like a credential.
+
+    Args:
+        name: Variable name.
+
+    Returns:
+        Whether it must not reach repository code.
+    """
+    return _CREDENTIAL.search(name) is not None
+
+
 def relative_path(root: Path, value: str) -> Path:
     """Resolve an existing relative path without leaving its root.
 
@@ -62,7 +74,7 @@ def validate(env: Mapping[str, str]) -> None:
         if config:
             raise ValueError("config requires allow-repo-config")
         return
-    if any(value and _CREDENTIAL.search(key) for key, value in env.items()):
+    if any(value and is_credential(key) for key, value in env.items()):
         raise ValueError("repository config refused with visible credentials")
     if config and not relative_path(directory, config).is_file():
         raise ValueError("config must be a file")

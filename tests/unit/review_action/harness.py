@@ -90,6 +90,11 @@ class FakeGitHub:
     viewer: str | None = "lintro-review"
     reject_posts: int | None = None
     reject_deletes: int | None = None
+    reject_patches: int | None = None
+    #: Status of every GraphQL reply; a token without access can get 403.
+    graphql_status: int = 200
+    #: Send every rejection as GitHub does when the rate limit is used up.
+    rate_limited: bool = False
     #: Pull reads answered before the head moves to ``moved_sha``.
     move_after: int | None = None
     moved_sha: str = ""
@@ -167,6 +172,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if self.state.rate_limited:
+            self.send_header("x-ratelimit-remaining", "0")
         self.end_headers()
         self.wfile.write(data)
 
@@ -237,7 +244,10 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path, body = self._record()
         if path == "/graphql":
-            if self.state.viewer is None:
+            if self.state.graphql_status != 200:
+                message = "Resource not accessible by integration"
+                self._reply(self.state.graphql_status, {"message": message})
+            elif self.state.viewer is None:
                 self._reply(200, {"errors": [{"message": "forbidden"}]})
             else:
                 viewer = {"__typename": "Bot", "login": self.state.viewer}
@@ -245,6 +255,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == f"/repos/{REPOSITORY}/issues/7/comments":
             if self.state.reject_posts:
                 self._reply(self.state.reject_posts, {"message": "rejected"})
+                return
+            if not body["body"]:
+                self._reply(422, {"message": "Validation Failed"})
                 return
             with self.lock:
                 created = self.state.add_comment(body["body"])
@@ -258,6 +271,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self) -> None:
         path, body = self._record()
+        if self.state.reject_patches:
+            self._reply(self.state.reject_patches, {"message": "rejected"})
+            return
         match = re.fullmatch(rf"/repos/{REPOSITORY}/issues/comments/(\d+)", path)
         with self.lock:
             found = [
@@ -618,7 +634,7 @@ def _substitute(value: str, context: Mapping[str, Any]) -> str:
 def _condition(condition: str | None, context: Mapping[str, Any], failed: bool) -> bool:
     if condition is None:
         return not failed
-    if condition == "always()":
+    if condition in {"always()", "${{ !cancelled() }}"}:
         return True
     match = re.fullmatch(r"steps\.(\w+)\.outputs\.([\w-]+) == '(\w+)'", condition)
     assert match, f"unsupported condition {condition}"

@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: MIT
+---
+name: CI - Check Action
+
+# Runs ./actions/check with the pinned image on fixtures outside the checkout,
+# with no secret and a token that cannot write (#3665). A second job asks GitHub
+# to post with that token and must be told no. Accepted posts, the missing Docker
+# case and hostile reports run in tests/unit/check_action.
+'on':
+  pull_request:
+    branches: [main]
+    paths:
+      - 'actions/_lib/**'
+      - 'actions/check/**'
+      - 'actions/review/notice.py'
+      - 'actions/runtime.json'
+      - '.github/workflows/check-action-pr.yml'
+
+permissions: {}
+
+concurrency:
+  group: check-action-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fixtures:
+    name: Check action (${{ matrix.mode }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [check, format]
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          sparse-checkout: /actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Write the fixtures
+        run: python3 -I source/actions/check/tests/self_test.py prepare
+
+      # Each step id is the verdict it must produce.
+      - name: Clean tree
+        id: pass
+        continue-on-error: true
+        uses: ./source/actions/check
+        with:
+          mode: ${{ matrix.mode }}
+          working-directory: fixtures/clean
+          tools: ruff
+          comment: 'true'
+          token: ${{ github.token }}
+
+      - name: Tree with findings
+        id: findings
+        continue-on-error: true
+        uses: ./source/actions/check
+        with:
+          mode: ${{ matrix.mode }}
+          working-directory: fixtures/dirty
+          tools: ruff
+          comment: 'true'
+          token: ${{ github.token }}
+
+      - name: Unknown tool
+        id: usage-error
+        continue-on-error: true
+        uses: ./source/actions/check
+        with:
+          mode: ${{ matrix.mode }}
+          working-directory: fixtures/clean
+          tools: no-such-tool
+          comment: 'true'
+          token: ${{ github.token }}
+
+      - name: Tool that cannot start
+        id: no-verdict
+        continue-on-error: true
+        uses: ./source/actions/check
+        with:
+          mode: ${{ matrix.mode }}
+          working-directory: fixtures/broken
+          tools: ruff
+          comment: 'true'
+          token: ${{ github.token }}
+
+      - name: Verify verdicts, comment status and tree
+        env:
+          MODE: ${{ matrix.mode }}
+          STEPS: ${{ toJSON(steps) }}
+        run: python3 -I source/actions/check/tests/self_test.py verify
+
+  poster:
+    name: Check action (comment)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # What a fork's token gets: it can read the comments and not write one.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          sparse-checkout: /actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Write the fixtures
+        run: python3 -I source/actions/check/tests/self_test.py prepare
+
+      - name: Post with a token that cannot write
+        id: forbidden
+        continue-on-error: true
+        uses: ./source/actions/check
+        with:
+          mode: comment
+          comment-mode: check
+          comment-body-path: fixtures/comment.md
+          token: ${{ github.token }}
+
+      - name: Verify the comment status
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: python3 -I source/actions/check/tests/self_test.py verify-poster

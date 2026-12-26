@@ -39,6 +39,12 @@ comments so Renovate can track digest updates. Policy is enforced by
   request (#3663) with no secret and a read-only token: missing credential, untrusted
   event, and GitHub rejecting the notice. The other faults run against fakes in
   `tests/unit/review_action`. Not a required check
+- **check-action-pr.yml** — Runs `./actions/check` with the pinned image on fixtures
+  outside the checkout (#3665), in both modes, with no secret and a read-only token:
+  each of the four verdicts, `comment-status: forbidden`, and an unchanged tree after
+  format. A second job asks GitHub to post with a read-only token and expects a green
+  `forbidden`. Accepted posts run against a fake API in `tests/unit/check_action`. Not a
+  required check
 - **dogfood-nightly.yml** — Nightly full-repo dogfooding lint on `main`
   (`reusable-quality-lint.yml`, pinned release image) backstopping changed-files PR
   linting; failures open/ping a deduplicated issue via
