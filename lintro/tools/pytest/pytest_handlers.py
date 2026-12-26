@@ -7,6 +7,7 @@ like listing plugins, collecting tests, listing fixtures, etc.
 
 import re
 import shlex
+import subprocess  # nosec B404 - only the timeout exception is used
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -114,22 +115,26 @@ def handle_check_plugins(
 def handle_collect_only(
     tool: "PytestPlugin",
     target_files: list[str],
+    timeout: int | float | None = None,
 ) -> ToolResult:
     """Handle collect-only mode.
 
     Args:
         tool: PytestTool instance.
         target_files: Files or directories to collect tests from.
+        timeout: Seconds to allow the collection. ``None`` leaves the tool to
+            fall back to its persisted options.
 
     Returns:
         ToolResult: Results with collected test list.
     """
+    collect_cmd: list[str] = []
     try:
         collect_cmd = tool._get_executable_command(tool_name="pytest")
         collect_cmd.append("--collect-only")
         collect_cmd.extend(target_files)
 
-        success, output = tool._run_subprocess(collect_cmd)
+        success, output = tool._run_subprocess(collect_cmd, timeout)
         if not success:
             return ToolResult.from_outcome(
                 ToolOutcome(execution=Checked(success=False)),
@@ -163,6 +168,11 @@ def handle_collect_only(
             name=tool.definition.name,
             issues=[],
             output="\n".join(output_lines),
+        )
+    except subprocess.TimeoutExpired as e:
+        return tool.error_handler.handle_timeout_error(
+            e.timeout if timeout is None else timeout,
+            collect_cmd,
         )
     except (OSError, ValueError, RuntimeError) as e:
         logger.exception(f"Error collecting tests: {e}")

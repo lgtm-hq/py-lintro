@@ -193,7 +193,9 @@ Features** are recently added capabilities that extend the baseline functionalit
 - **Usage:** `lintro test --tool-options pytest:timeout=900,pytest:test_timeout=300`
 - **`timeout`:** deadline for the whole run; also the per-test deadline when
   `test_timeout` is unset. Test collection and execution share it, and on expiry pytest
-  is stopped together with every process it spawned
+  is stopped together with the processes it spawned (on macOS and Linux, except a
+  process that called `setsid()` to leave pytest's process group). Processes started
+  while collecting are stopped when collection ends
 - **`test_timeout`:** deadline for each test
 - **Note:** Requires pytest-timeout plugin to be installed
 - **Options:** `timeout_method` (signal/thread, default: signal)

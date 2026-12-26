@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import sys
+import textwrap
+import time
+from collections.abc import Generator
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -10,7 +17,7 @@ from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.plugins.base import BaseToolPlugin
-from lintro.utils.process_tree import process_tree_requested
+from lintro.utils.process_tree import requested_process_tree
 
 if TYPE_CHECKING:
     from lintro.models.core.tool_result import ToolResult
@@ -119,11 +126,164 @@ def test_every_pytest_subprocess_owns_its_process_tree(
         *_args: object,
         **_kwargs: object,
     ) -> SubprocessResult:
-        requested.append(process_tree_requested())
+        requested.append(requested_process_tree() is not None)
         return SubprocessResult(returncode=0, stdout="", stderr="", output="")
 
     with patch.object(BaseToolPlugin, "_run_subprocess_result", new=run):
         sample_pytest_plugin._run_subprocess(["pytest"])
 
     assert_that(requested).is_equal_to([True])
-    assert_that(process_tree_requested()).is_false()
+    assert_that(requested_process_tree()).is_none()
+
+
+#: Stands in for pytest. Collection may leave a sleeper behind or hang, and
+#: execution records that it started, then hangs.
+_FAKE_PYTEST = textwrap.dedent(
+    """
+    import subprocess, sys, time
+    from pathlib import Path
+
+    here, mode = Path(sys.argv[1]), sys.argv[2]
+    if "--collect-only" in sys.argv:
+        if mode == "leaves-sleeper":
+            sleeper = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            (here / "sleeper").write_text(str(sleeper.pid))
+        print("collected 3 items", flush=True)
+        if mode != "hangs":
+            sys.exit(0)
+    else:
+        (here / "executed").touch()
+    time.sleep(60)
+    """,
+)
+
+
+def _alive(pid: int) -> bool:
+    """Report whether a process that is not our child still runs.
+
+    Args:
+        pid: Its pid.
+
+    Returns:
+        False once it is gone.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.fixture
+def fake_run(
+    sample_pytest_plugin: PytestPlugin,
+    tmp_path: Path,
+) -> Generator[PytestPlugin]:
+    """Provide a plugin whose pytest is :data:`_FAKE_PYTEST`.
+
+    Args:
+        sample_pytest_plugin: The PytestPlugin instance to test.
+        tmp_path: Directory the script reports through; a ``mode`` file in it
+            chooses how the script behaves.
+
+    Yields:
+        PytestPlugin: The plugin.
+    """
+    script = tmp_path / "fake_pytest.py"
+    script.write_text(_FAKE_PYTEST)
+
+    def command(**_kwargs: object) -> list[str]:
+        mode = (tmp_path / "mode").read_text()
+        return [sys.executable, str(script), str(tmp_path), mode]
+
+    with (
+        patch.object(sample_pytest_plugin, "_verify_tool_version", return_value=None),
+        patch.object(
+            sample_pytest_plugin,
+            "_get_executable_command",
+            side_effect=command,
+        ),
+    ):
+        yield sample_pytest_plugin
+    sleeper = tmp_path / "sleeper"
+    if sleeper.exists() and _alive(int(sleeper.read_text())):
+        os.kill(int(sleeper.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_nothing_started_by_collection_survives_a_timeout(
+    fake_run: PytestPlugin,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A sleeper left by a successful collection does not outlive the run.
+
+    Args:
+        fake_run: Plugin with a scripted pytest.
+        tmp_path: Directory the script reports through.
+        capsys: Captures the banner with the collected count.
+    """
+    (tmp_path / "mode").write_text("leaves-sleeper")
+
+    result = fake_run.check(["tests"], {"timeout": 4})
+
+    assert_that(result.timed_out).is_true()
+    assert_that((tmp_path / "executed").exists()).is_true()
+    assert_that(capsys.readouterr().out).contains("Tests: 3 ")
+    sleeper = int((tmp_path / "sleeper").read_text())
+    limit = time.monotonic() + 5
+    while _alive(sleeper) and time.monotonic() < limit:
+        time.sleep(0.02)
+    assert_that(_alive(sleeper)).is_false()
+
+
+def test_preparing_the_environment_counts_against_the_deadline(
+    fake_run: PytestPlugin,
+    tmp_path: Path,
+) -> None:
+    """A budget spent between the last check and the spawn starts no tests.
+
+    Args:
+        fake_run: Plugin with a scripted pytest.
+        tmp_path: Directory the script reports through.
+    """
+    (tmp_path / "mode").write_text("plain")
+    prepared: list[float] = []
+
+    def slow(env: dict[str, str] | None) -> dict[str, str] | None:
+        prepared.append(time.monotonic())
+        if len(prepared) == 2:
+            time.sleep(3.05)
+        return env
+
+    with patch.object(fake_run, "_cache_env", side_effect=slow):
+        result = fake_run.check(["tests"], {"timeout": 3})
+
+    assert_that(prepared).is_length(2)
+    assert_that(result.timed_out).is_true()
+    assert_that((tmp_path / "executed").exists()).is_false()
+
+
+def test_collect_only_mode_respects_the_invocation_timeout(
+    fake_run: PytestPlugin,
+    tmp_path: Path,
+) -> None:
+    """A timeout passed for one call bounds a hanging ``collect_only`` run.
+
+    Args:
+        fake_run: Plugin with a scripted pytest.
+        tmp_path: Directory the script reports through.
+    """
+    (tmp_path / "mode").write_text("hangs")
+    fake_run.set_options(collect_only=True, timeout=20)
+    started = time.monotonic()
+
+    result = fake_run.check(["tests"], {"timeout": 1})
+
+    assert_that(result.timed_out).is_true()
+    assert_that(result.output).contains("timed out after 1s")
+    assert_that(time.monotonic() - started).is_less_than(15.0)

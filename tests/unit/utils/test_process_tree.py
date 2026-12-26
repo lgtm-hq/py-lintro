@@ -19,8 +19,9 @@ from assertpy import assert_that
 from lintro.plugins.subprocess_executor import run_subprocess
 from lintro.utils import process_tree
 from lintro.utils.process_tree import (
+    ProcessTreeRequest,
     killing_process_tree,
-    process_tree_requested,
+    requested_process_tree,
     run_in_process_tree,
 )
 from lintro.utils.wait_cancel import run_cancellable
@@ -49,13 +50,16 @@ _GRANDCHILD = textwrap.dedent(
 #: Spawns the grandchild, waits until it holds the lock, then hangs or exits.
 _CHILD = textwrap.dedent(
     """
-    import os, subprocess, sys, time
+    import os, signal, subprocess, sys, time
 
     script, lock, ready, mode = sys.argv[1:]
+    if mode == "ignores-ctrl-c":
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     subprocess.Popen(
         [sys.executable, "-c", script, lock, ready],
-        **({} if mode == "holds-pipes" else quiet),
+        start_new_session=mode == "escapes",
+        **({} if mode in ("holds-pipes", "escapes") else quiet),
     )
     while not os.path.exists(ready):
         time.sleep(0.01)
@@ -82,7 +86,9 @@ class _Tree:
         """Build the child command.
 
         Args:
-            mode: ``holds-pipes``, ``quiet`` or ``exits``.
+            mode: ``holds-pipes``, ``quiet``, ``exits``, ``ignores-ctrl-c`` or
+                ``escapes`` (the grandchild holds the pipes from a session of
+                its own).
 
         Returns:
             The argv.
@@ -189,7 +195,7 @@ def test_plugin_subprocess_timeout_kills_the_tree_when_requested(
         run_subprocess(tree.command(), timeout=3)
 
     assert_that(tree.grandchild_alive()).is_false()
-    assert_that(process_tree_requested()).is_false()
+    assert_that(requested_process_tree()).is_none()
 
 
 @posix_only
@@ -337,62 +343,263 @@ def test_completed_run_reports_status_and_both_streams() -> None:
     assert_that(result.stderr.strip()).is_equal_to("err")
 
 
-class _FakeProcess:
-    """A child that only records being killed."""
-
-    pid = 4321
-
-    def __init__(self) -> None:
-        """Start alive."""
-        self.killed = False
-
-    def kill(self) -> None:
-        """Record the direct kill."""
-        self.killed = True
-
-
-def test_windows_kills_the_tree_with_taskkill(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Windows ends descendants through ``taskkill /T``, then the child.
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the pid of every child started through ``subprocess.Popen``.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The pids, filled in as children start.
     """
-    commands: list[list[str]] = []
+    pids: list[int] = []
 
-    def record(cmd: list[str], **_kwargs: Any) -> None:
-        commands.append(cmd)
+    class Recording(subprocess.Popen):  # type: ignore[type-arg]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            pids.append(self.pid)
 
-    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(subprocess, "run", record)
-    child = _FakeProcess()
+    monkeypatch.setattr(subprocess, "Popen", Recording)
+    return pids
 
-    process_tree.kill_process_tree(child)  # type: ignore[arg-type]
 
-    assert_that(commands).is_equal_to(
-        [[r"D:\Win\System32\taskkill.exe", "/F", "/T", "/PID", "4321"]],
+@pytest.fixture
+def ctrl_c() -> Generator[None]:
+    """Make ``SIGINT`` raise ``KeyboardInterrupt``, whatever the runner set.
+
+    Yields:
+        None: While the default handler is installed.
+    """
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, previous)
+
+
+def _assert_reaped(pid: int) -> None:
+    """Assert that no child, running or zombie, is left under *pid*.
+
+    Args:
+        pid: Pid of a direct child of this process.
+    """
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+@posix_only
+def test_ctrl_c_reaps_a_child_that_ignores_it(
+    tree: _Tree,
+    spawned: list[int],
+    ctrl_c: None,
+) -> None:
+    """One Ctrl-C kills a child that ignores it and leaves no zombie.
+
+    Args:
+        tree: Process tree under test.
+        spawned: Pids of started children.
+        ctrl_c: Installs the default Ctrl-C handler.
+    """
+    watcher = _when_ready(tree, lambda: os.kill(os.getpid(), signal.SIGINT))
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_process_tree(tree.command("ignores-ctrl-c"), timeout=60)
+
+    watcher.join(timeout=5)
+    _assert_reaped(spawned[0])
+    assert_that(tree.grandchild_alive()).is_false()
+
+
+@posix_only
+def test_second_ctrl_c_still_kills_and_reaps(
+    tree: _Tree,
+    spawned: list[int],
+    ctrl_c: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another Ctrl-C during the grace period shortens it, nothing more.
+
+    Args:
+        tree: Process tree under test.
+        spawned: Pids of started children.
+        ctrl_c: Installs the default Ctrl-C handler.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(process_tree, "INTERRUPT_GRACE_SECONDS", 20.0)
+    sent: list[float] = []
+
+    def press_twice() -> None:
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(1.0)
+        os.kill(os.getpid(), signal.SIGINT)
+        sent.append(time.monotonic())
+
+    watcher = _when_ready(tree, press_twice)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_process_tree(tree.command("ignores-ctrl-c"), timeout=60)
+    returned = time.monotonic()
+
+    watcher.join(timeout=5)
+    _assert_reaped(spawned[0])
+    assert_that(tree.grandchild_alive()).is_false()
+    assert_that(sent).is_length(1)
+    assert_that(returned - sent[0]).is_less_than(10.0)
+
+
+@posix_only
+def test_ctrl_c_right_after_the_spawn_does_not_leak_the_child(
+    ctrl_c: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signal between the spawn and its registration waits its turn.
+
+    Args:
+        ctrl_c: Installs the default Ctrl-C handler.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    pids: list[int] = []
+
+    class Interrupted(subprocess.Popen):  # type: ignore[type-arg]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            pids.append(self.pid)
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    command = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_process_tree(command, timeout=60)
+
+    _assert_reaped(pids[0])
+
+
+@posix_only
+def test_leftovers_are_ended_before_the_child_is_reaped(
+    tree: _Tree,
+    spawned: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The group is signalled only while the finished child holds its pid.
+
+    Args:
+        tree: Process tree under test.
+        spawned: Pids of started children.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    signalled: list[int] = []
+    killpg = os.killpg
+
+    def checked(pgid: int, signum: int) -> None:
+        # Raises ProcessLookupError once the pid was reaped; a zombie is fine.
+        os.kill(pgid, 0)
+        signalled.append(pgid)
+        killpg(pgid, signum)
+
+    monkeypatch.setattr(os, "killpg", checked)
+
+    result = run_in_process_tree(
+        tree.command("exits"),
+        timeout=30,
+        request=ProcessTreeRequest(end_leftovers=True),
     )
-    assert_that(child.killed).is_true()
+
+    assert_that(result.returncode).is_equal_to(0)
+    assert_that(result.stdout).contains("spawned")
+    assert_that(signalled).is_equal_to(spawned)
+    assert_that(tree.grandchild_alive()).is_false()
+    _assert_reaped(spawned[0])
 
 
-def test_windows_still_kills_the_child_when_taskkill_cannot_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A missing ``taskkill`` falls back to killing the direct child.
+class _WindowsStylePopen(subprocess.Popen):  # type: ignore[type-arg]
+    """Reads pipes as ``Popen`` does on Windows: in threads, to their end.
 
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
+    Closing a buffered pipe waits for the read in progress, which is how a
+    surviving pipe holder blocks ``Popen.__exit__`` there.
     """
 
-    def missing(cmd: list[str], **_kwargs: Any) -> None:
-        raise FileNotFoundError(cmd[0])
+    def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
+        """Wait for the pipes in reader threads, up to *timeout*.
 
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(subprocess, "run", missing)
-    child = _FakeProcess()
+        Args:
+            input: Unused.
+            timeout: Seconds to wait.
 
-    process_tree.kill_process_tree(child)  # type: ignore[arg-type]
+        Returns:
+            Empty output.
 
-    assert_that(child.killed).is_true()
+        Raises:
+            subprocess.TimeoutExpired: A pipe is still open.
+        """
+        if not hasattr(self, "_pipe_threads"):
+            self._pipe_threads = [
+                threading.Thread(target=pipe.read, daemon=True)
+                for pipe in (self.stdout, self.stderr)
+                if pipe is not None
+            ]
+            for thread in self._pipe_threads:
+                thread.start()
+        limit = time.monotonic() + (timeout or 0)
+        for thread in self._pipe_threads:
+            thread.join(max(0.0, limit - time.monotonic()))
+            if thread.is_alive():
+                raise subprocess.TimeoutExpired(self.args, timeout or 0)
+        self.wait()
+        return "", ""
+
+
+@posix_only
+def test_surviving_pipe_holder_does_not_block_the_cleanup(
+    tree: _Tree,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stray process with the pipes open costs the drain time at most.
+
+    Args:
+        tree: Process tree under test.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(subprocess, "Popen", _WindowsStylePopen)
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        run_in_process_tree(tree.command("escapes"), timeout=3)
+
+    assert_that(time.monotonic() - started).is_less_than(15.0)
+    assert_that(raised.value.output).contains("spawned")
+    # It left the group, so it is the documented survivor; the fixture ends it.
+    assert_that(tree.grandchild_alive(wait=0)).is_true()
+
+
+def test_passed_deadline_spawns_nothing(tmp_path: Path) -> None:
+    """The absolute deadline wins over a relative timeout with time left.
+
+    Args:
+        tmp_path: Temporary directory.
+    """
+    marker = tmp_path / "ran"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_in_process_tree(
+            command,
+            timeout=30,
+            request=ProcessTreeRequest(deadline=time.monotonic()),
+        )
+
+    assert_that(marker.exists()).is_false()
+
+
+def test_nested_requests_keep_the_stricter_terms() -> None:
+    """An inner block cannot extend the deadline or spare leftovers."""
+    with killing_process_tree(deadline=5.0, end_leftovers=True):
+        with killing_process_tree(deadline=9.0):
+            later = requested_process_tree()
+        with killing_process_tree(deadline=2.0):
+            earlier = requested_process_tree()
+        with killing_process_tree():
+            unset = requested_process_tree()
+
+    assert_that(later).is_equal_to(ProcessTreeRequest(5.0, True))
+    assert_that(earlier).is_equal_to(ProcessTreeRequest(2.0, True))
+    assert_that(unset).is_equal_to(ProcessTreeRequest(5.0, True))

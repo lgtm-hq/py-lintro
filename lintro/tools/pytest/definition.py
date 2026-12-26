@@ -256,7 +256,8 @@ class PytestPlugin(BaseToolPlugin):
         """Run a pytest subprocess that owns its process tree (#3886).
 
         Tests spawn processes of their own, so a timeout or interruption has
-        to end all of them, not only pytest.
+        to end all of them, not only pytest. The deadline is fixed here, so
+        preparing the environment counts against it.
 
         Args:
             cmd: Command and arguments to run.
@@ -270,10 +271,11 @@ class PytestPlugin(BaseToolPlugin):
         Returns:
             SubprocessResult with the return code and separated stdout/stderr.
         """
-        with killing_process_tree():
+        seconds = self._get_effective_timeout(timeout)
+        with killing_process_tree(deadline=monotonic() + seconds):
             return super()._run_subprocess_result(
                 cmd,
-                timeout,
+                seconds,
                 cwd,
                 env,
                 stdin,
@@ -432,7 +434,12 @@ class PytestPlugin(BaseToolPlugin):
             elif special_mode == PytestSpecialMode.CHECK_PLUGINS:
                 return handle_check_plugins(self, mode_value)
             elif special_mode == PytestSpecialMode.COLLECT_ONLY:
-                return handle_collect_only(self, target_files)
+                with killing_process_tree(end_leftovers=True):
+                    return handle_collect_only(
+                        self,
+                        target_files,
+                        timeout=timeout_val,
+                    )
             elif special_mode == PytestSpecialMode.LIST_FIXTURES:
                 return handle_list_fixtures(self, target_files)
             elif special_mode == PytestSpecialMode.FIXTURE_INFO:
@@ -466,12 +473,15 @@ class PytestPlugin(BaseToolPlugin):
             # out must surface as a timed-out ToolResult rather than escaping
             # as subprocess.TimeoutExpired (collect_tests_once catches only
             # OSError, ValueError and RuntimeError). Collection and execution
-            # share one run timeout (#3886).
+            # share one run timeout (#3886). Whatever collection started is
+            # ended with it: once pytest is reaped nothing can name its
+            # process group safely, so a later timeout could not.
             run_deadline = monotonic() + timeout_val
-            total_available_tests = self.executor.prepare_test_execution(
-                target_files,
-                timeout=timeout_val,
-            )
+            with killing_process_tree(deadline=run_deadline, end_leftovers=True):
+                total_available_tests = self.executor.prepare_test_execution(
+                    target_files,
+                    timeout=timeout_val,
+                )
 
             # Display run configuration summary
             self.executor.display_run_config(
@@ -495,10 +505,11 @@ class PytestPlugin(BaseToolPlugin):
                     cmd,
                     initial_count=0,
                 )
-            success, output, return_code = self.executor.execute_tests(
-                cmd,
-                timeout=remaining,
-            )
+            with killing_process_tree(deadline=run_deadline):
+                success, output, return_code = self.executor.execute_tests(
+                    cmd,
+                    timeout=remaining,
+                )
 
             # Parse output
             issues = self._parse_output(
