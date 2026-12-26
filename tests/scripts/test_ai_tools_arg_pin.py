@@ -20,10 +20,12 @@ from assertpy import assert_that
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "ai_tools_arg_pin.py"
 DOCKERFILE = REPO_ROOT / "docker" / "ai-tools.Dockerfile"
+TOOLS_DOCKERFILE = REPO_ROOT / "docker" / "tools.Dockerfile"
 
-DOCKERFILE_SAMPLE = """\
-FROM scratch AS ai-tools
-ARG NODE_VERSION=24.18.0
+NODE_STAGE = f"FROM node:24.18.0-trixie-slim@sha256:{'a' * 64} AS npm\n"
+
+DOCKERFILE_SAMPLE = f"""\
+{NODE_STAGE}FROM scratch AS ai-tools
 ARG CLAUDE_CODE_VERSION=2.1.220
 ARG UNPINNED=
 ARG MOVING_TAG=latest
@@ -160,18 +162,63 @@ def test_real_dockerfile_pins_the_versions_ci_installs(
 ) -> None:
     """The committed ai-tools Dockerfile still carries both pins CI reads.
 
-    The dogfood workflow resolves these two ARGs by name; renaming or dropping
-    either would break the review job at install time rather than here.
+    The dogfood workflow resolves these two pins by name; renaming or dropping
+    either would break the review job at install time rather than here. The Node
+    pin must also match the tools image, whose Node runs the baked CLIs (#3619).
 
     Args:
         pin_module: The loaded resolver module.
     """
     dockerfile_text = DOCKERFILE.read_text(encoding="utf-8")
+    tools_text = TOOLS_DOCKERFILE.read_text(encoding="utf-8")
 
-    for name in ("NODE_VERSION", "CLAUDE_CODE_VERSION"):
-        assert_that(
-            pin_module.resolve_arg(dockerfile_text=dockerfile_text, name=name),
-        ).described_as(name).is_not_empty()
+    assert_that(
+        pin_module.resolve_arg(
+            dockerfile_text=dockerfile_text,
+            name="CLAUDE_CODE_VERSION",
+        ),
+    ).is_not_empty()
+    assert_that(
+        pin_module.resolve_node_version(dockerfile_text=dockerfile_text),
+    ).is_equal_to(pin_module.resolve_node_version(dockerfile_text=tools_text))
+
+
+@pytest.mark.parametrize(
+    "dockerfile_text",
+    [
+        pytest.param("FROM scratch AS ai-tools\n", id="no-node-stage"),
+        pytest.param("ARG NODE_VERSION=24.18.0\n", id="arg-only"),
+        pytest.param("FROM node:24.18.0-trixie-slim AS npm\n", id="no-digest"),
+        pytest.param(NODE_STAGE.replace("24.18.0", "24"), id="floating-version"),
+        pytest.param(NODE_STAGE * 2, id="two-node-stages"),
+    ],
+)
+def test_node_version_needs_one_exact_digest_pinned_stage(
+    *,
+    pin_module: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    dockerfile_text: str,
+) -> None:
+    """A missing, floating or ambiguous Node pin fails the resolving step.
+
+    Args:
+        pin_module: The loaded resolver module.
+        tmp_path: Temporary directory holding the fixture Dockerfile.
+        capsys: Capture fixture for stdout and stderr.
+        dockerfile_text: Dockerfile without a usable Node pin.
+    """
+    dockerfile = tmp_path / "ai-tools.Dockerfile"
+    dockerfile.write_text(dockerfile_text, encoding="utf-8")
+
+    exit_code = pin_module.main(
+        argv=["NODE_VERSION", "--dockerfile", str(dockerfile)],
+    )
+
+    captured = capsys.readouterr()
+    assert_that(exit_code).is_equal_to(1)
+    assert_that(captured.out).is_empty()
+    assert_that(captured.err).contains("FROM node:")
 
 
 @pytest.mark.parametrize("name", ["MOVING_TAG", "MOVING_RANGE"])
@@ -237,11 +284,10 @@ def test_real_dockerfile_pins_are_exact_versions(*, pin_module: ModuleType) -> N
     """
     dockerfile_text = DOCKERFILE.read_text(encoding="utf-8")
 
-    for name in ("NODE_VERSION", "CLAUDE_CODE_VERSION"):
-        assert_that(
-            pin_module.resolve_arg(
-                dockerfile_text=dockerfile_text,
-                name=name,
-                exact=True,
-            ),
-        ).described_as(name).matches(r"^\d+\.\d+\.\d+$")
+    assert_that(
+        pin_module.resolve_arg(
+            dockerfile_text=dockerfile_text,
+            name="CLAUDE_CODE_VERSION",
+            exact=True,
+        ),
+    ).matches(r"^\d+\.\d+\.\d+$")

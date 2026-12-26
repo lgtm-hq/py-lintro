@@ -2955,10 +2955,10 @@ docker run --rm \
 
 The agent CLIs live in `/opt/ai-tools`, installed from the digest-pinned
 `ghcr.io/lgtm-hq/lintro-ai-tools` base image and refreshed weekly. Only
-`/opt/ai-tools/bin` goes on `PATH`, so the lint toolchain's own runtimes are untouched.
-Because the bundled CLIs are rebuilt on a weekly cadence while the vendors release far
-more often, the [CLI compatibility guard](#cli-compatibility-floors) is what absorbs the
-lag.
+`/opt/ai-tools/bin` goes on `PATH`. The npm-installed CLIs share the lint toolchain's
+Node.js, and the image does not ship `npm` or `npx`. Because the bundled CLIs are
+rebuilt on a weekly cadence while the vendors release far more often, the
+[CLI compatibility guard](#cli-compatibility-floors) is what absorbs the lag.
 
 Building locally, the base image adds the AI _extras_ (SDKs, not CLIs) with
 `WITH_AI=true`, and the full `ai` variant is its own build target:

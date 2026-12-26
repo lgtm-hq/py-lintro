@@ -22,6 +22,7 @@ from lintro.ai.providers.cli_contracts import cli_contracts
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _AI_TOOLS_DOCKERFILE = _REPO_ROOT / "docker" / "ai-tools.Dockerfile"
+_TOOLS_DOCKERFILE = _REPO_ROOT / "docker" / "tools.Dockerfile"
 _ROOT_DOCKERFILE = _REPO_ROOT / "Dockerfile"
 _INSTALLER = _REPO_ROOT / "scripts" / "utils" / "install-ai-tools.sh"
 _RENOVATE = _REPO_ROOT / "renovate.json"
@@ -130,15 +131,27 @@ def test_installer_verifies_every_declared_cli_binary(binary: str) -> None:
 
 
 def test_ai_tools_image_builds_on_the_pinned_tools_base() -> None:
-    """The AI image extends lintro-tools by immutable digest."""
+    """The AI image extends lintro-tools; the node stage only lends its npm.
+
+    The node stage must be the exact image the tools runtime is copied from, so
+    the repository pins one Node.js (#3619).
+    """
     from_lines = [
         line
         for line in _read(_AI_TOOLS_DOCKERFILE).splitlines()
         if line.startswith("FROM ")
     ]
 
-    assert_that(from_lines).is_length(1)
-    assert_that(from_lines[0]).matches(
+    tools_node_from = next(
+        line
+        for line in _read(_TOOLS_DOCKERFILE).splitlines()
+        if line.startswith("FROM node:")
+    )
+    assert_that(from_lines).is_length(2)
+    assert_that(from_lines[0]).is_equal_to(
+        tools_node_from.replace(" AS node-runtime", " AS npm"),
+    )
+    assert_that(from_lines[1]).matches(
         r"^FROM ghcr\.io/lgtm-hq/lintro-tools:latest@sha256:[a-f0-9]{64} AS ",
     )
 
@@ -194,6 +207,20 @@ def test_ai_tools_publish_workflow_rebuilds_on_installer_changes() -> None:
             "scripts/utils/install-ai-tools.sh",
             "scripts/ci/smoke-test-ai-tools.sh",
         )
+
+
+def test_ai_tools_publish_workflow_cannot_reach_nodejs_org() -> None:
+    """No Node.js is downloaded while building the AI image (#3619)."""
+    workflow = _load_workflow(name="docker-ai-tools-publish.yml")
+    inputs = workflow["jobs"]["ai-tools-image"]["with"]
+
+    assert_that(inputs["egress-policy"]).is_equal_to("block")
+    # Docker Hub, which serves the node image, comes from the docker preset.
+    assert_that(inputs["egress-preset"]).is_equal_to("docker")
+    assert_that(inputs["allowed-endpoints-mode"]).is_equal_to("append")
+    assert_that(inputs["allowed-endpoints"].split()).contains(
+        "registry.npmjs.org:443",
+    ).does_not_contain("nodejs.org:443")
 
 
 def test_ai_stage_copies_from_the_pinned_ai_tools_image() -> None:

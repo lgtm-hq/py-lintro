@@ -25,15 +25,21 @@
 # lintro/ai/providers/cli_contracts.py.
 # =============================================================================
 
+# Only npm comes from this stage, bind-mounted while the CLIs install; the image
+# runs them on the Node.js it inherits from lintro-tools (#3619). The multi-arch
+# index digest pins each architecture's content, so nothing is downloaded from
+# nodejs.org. Same pin as docker/tools.Dockerfile; Renovate moves both together,
+# and scripts/ci/ai_tools_arg_pin.py reads NODE_VERSION from this line.
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS npm
+
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
 FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:ec6a8b56b1124629ba70c7e3a9c1d36f10a38b2343e93fc4e171fa9bbc4f2cba AS ai-tools
 
-# Renovate: npm datasource for the two published CLIs, node-version for the
-# runtime. CURSOR_AGENT_VERSION has no Renovate datasource -- Cursor ships the
+# Renovate: npm datasource for the two published CLIs.
+# CURSOR_AGENT_VERSION has no Renovate datasource -- Cursor ships the
 # agent CLI only as a tarball behind https://cursor.com/install, with no
 # registry or release feed to query -- so it is bumped by hand; the weekly
 # rebuild keeps everything around it fresh regardless.
-ARG NODE_VERSION=26.15.1
 ARG CLAUDE_CODE_VERSION=2.1.318
 ARG CODEX_VERSION=0.159.2
 ARG CURSOR_AGENT_VERSION=2026.07.23-e383d2b
@@ -55,8 +61,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY scripts/utils/install-ai-tools.sh /tmp/install-ai-tools.sh
 
-RUN chmod +x /tmp/install-ai-tools.sh && \
-    NODE_VERSION="${NODE_VERSION}" \
+RUN --mount=type=bind,from=npm,source=/usr/local/lib/node_modules/npm,target=/tmp/npm \
+    chmod +x /tmp/install-ai-tools.sh && \
+    NPM_CLI=/tmp/npm/bin/npm-cli.js \
     CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION}" \
     CODEX_VERSION="${CODEX_VERSION}" \
     CURSOR_AGENT_VERSION="${CURSOR_AGENT_VERSION}" \

@@ -634,15 +634,15 @@ normal local setup, where the CLIs are bring-your-own.
 **Features:**
 
 - Installs `claude`, `codex` and Cursor's `agent` under one prefix
-- Bundles the Node.js runtime those CLIs need, so the image's bun-as-node alias keeps
-  serving the lint toolchain unchanged
+- Runs them on the Node.js the `lintro-tools` image already carries in `/opt/node`, and
+  refuses to install when that is missing or is Bun
 - Pins every version and the Cursor tarball hashes through the environment, and verifies
   each binary runs
 
 **Usage:**
 
 ```bash
-NODE_VERSION=24.18.0 \
+NPM_CLI=/path/to/npm/bin/npm-cli.js \
 CLAUDE_CODE_VERSION=2.1.220 \
 CODEX_VERSION=0.145.0 \
 CURSOR_AGENT_VERSION=2026.07.23-e383d2b \

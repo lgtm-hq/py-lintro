@@ -105,12 +105,14 @@ jobs:
       scan-exit-code: '0'
       egress-policy: block
       egress-preset: docker
+      # downloads.cursor.com serves the pinned Cursor agent package. Node.js
+      # comes from the lintro-tools base and npm from the digest-pinned node
+      # image on Docker Hub, so nodejs.org is not needed (#3619).
       allowed-endpoints-mode: append
       allowed-endpoints: >-
         deb.debian.org:80
         pypi.org:443
         files.pythonhosted.org:443
-        nodejs.org:443
         downloads.cursor.com:443
         registry.npmjs.org:443
         oauth2.sigstore.dev:443

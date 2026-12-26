@@ -580,9 +580,9 @@ jobs:
 
       - name: Resolve pinned agent-CLI versions
         id: pins
-        # Single pin site: the Node and claude-code versions live in
-        # docker/ai-tools.Dockerfile's Renovate-managed ARGs, so the CLI this
-        # job drives is the one lintro ships and the contract tests verify.
+        # Single pin site: docker/ai-tools.Dockerfile's Renovate-managed node
+        # image tag and claude-code ARG, so the CLI this job drives is the one
+        # lintro ships and the contract tests verify.
         run: |
           python3 scripts/ci/ai_tools_arg_pin.py NODE_VERSION CLAUDE_CODE_VERSION \
             --exact --format github >>"$GITHUB_OUTPUT"

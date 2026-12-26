@@ -1715,7 +1715,6 @@ def test_tools_image_preset_additions(workflow: str, job: str) -> None:
             "deb.debian.org:80",
             "downloads.cursor.com:443",
             "files.pythonhosted.org:443",
-            "nodejs.org:443",
             "oauth2.sigstore.dev:443",
             "pypi.org:443",
             "registry.npmjs.org:443",

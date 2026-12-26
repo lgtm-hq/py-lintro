@@ -12,19 +12,18 @@ set -euo pipefail
 # Everything lands under a single prefix ($AI_TOOLS_PREFIX, default
 # /opt/ai-tools) so the consuming image can pick it up with one COPY --from:
 #
-#   $PREFIX/node/       pinned Node.js runtime + npm, and the npm-global
-#                       `claude` / `codex` install trees
+#   $PREFIX/npm/        npm-global `claude` / `codex` install trees
 #   $PREFIX/cursor/     Cursor agent release tree (standalone native binary)
 #   $PREFIX/bin/        launcher shims -- the only directory that needs to be
 #                       on PATH
 #
-# The bundled Node.js is deliberate rather than redundant: the lintro-tools
-# base image symlinks `node` to bun, and the agent CLIs are not bun-compatible.
-# The shims prepend $PREFIX/node/bin to PATH for their own process only, so the
-# lint toolchain keeps resolving `node` to bun exactly as before.
+# No Node.js is installed here: the CLIs run on the one the lintro-tools base
+# image already carries in /opt/node (#3619). The app image is built on the same
+# base, so that path exists wherever $PREFIX is copied. npm is needed only while
+# installing, so the caller supplies it and it never lands under $PREFIX.
 #
 # Usage:
-#   NODE_VERSION=24.18.0 \
+#   NPM_CLI=/path/to/npm/bin/npm-cli.js \
 #   CLAUDE_CODE_VERSION=2.1.220 \
 #   CODEX_VERSION=0.145.0 \
 #   CURSOR_AGENT_VERSION=2026.07.23-e383d2b \
@@ -32,16 +31,17 @@ set -euo pipefail
 #     ./scripts/utils/install-ai-tools.sh
 #
 # Environment:
-#   NODE_VERSION           Node.js version, no leading "v"       (required)
+#   NPM_CLI                npm's npm-cli.js, run by the shared Node (required)
 #   CLAUDE_CODE_VERSION    npm @anthropic-ai/claude-code version (required)
 #   CODEX_VERSION          npm @openai/codex version             (required)
 #   CURSOR_AGENT_VERSION   Cursor agent release id               (required)
 #   CURSOR_AGENT_SHA256_X64    sha256 of the linux/x64 Cursor tarball  (required)
 #   CURSOR_AGENT_SHA256_ARM64  sha256 of the linux/arm64 tarball       (required)
 #   AI_TOOLS_PREFIX        Install prefix (default /opt/ai-tools)
+#   NODE_BIN_DIR           Directory of the shared `node` (default /opt/node/bin)
 #
-# Cursor publishes no checksum sidecar next to the agent tarball, so unlike the
-# Node.js download there is nothing to fetch and verify against. Both
+# Cursor publishes no checksum sidecar next to the agent tarball, so there is
+# nothing to fetch and verify against. Both
 # architectures' hashes are therefore pinned by hand alongside the version and
 # required here, rather than left opt-in: the agent runs against user
 # codebases and API keys, so a silently substituted binary is not an
@@ -53,25 +53,27 @@ Usage: install-ai-tools.sh [--help]
 
 AI Agent CLI Installation Script
 Installs the agent CLIs lintro's `--transport cli` providers shell out to
-(claude, codex, Cursor's agent) under a single prefix, together with the
-Node.js runtime they need.
+(claude, codex, Cursor's agent) under a single prefix. They run on the Node.js
+the lintro-tools image already carries.
 
 Options:
   --help, -h     Show this help message
 
 Environment:
-  NODE_VERSION           Node.js version, no leading "v"       (required)
+  NPM_CLI                npm's npm-cli.js                      (required)
   CLAUDE_CODE_VERSION    npm @anthropic-ai/claude-code version (required)
   CODEX_VERSION          npm @openai/codex version             (required)
   CURSOR_AGENT_VERSION   Cursor agent release id               (required)
   CURSOR_AGENT_SHA256_X64    sha256 of the linux/x64 tarball   (required)
   CURSOR_AGENT_SHA256_ARM64  sha256 of the linux/arm64 tarball (required)
   AI_TOOLS_PREFIX        Install prefix (default /opt/ai-tools)
+  NODE_BIN_DIR           Directory of the shared node (default /opt/node/bin)
 EOF
 	exit 0
 fi
 
 PREFIX="${AI_TOOLS_PREFIX:-/opt/ai-tools}"
+NODE_BIN_DIR="${NODE_BIN_DIR:-/opt/node/bin}"
 
 log_step() {
 	echo "==> $1"
@@ -85,15 +87,14 @@ require_env() {
 	fi
 }
 
-require_env NODE_VERSION
+require_env NPM_CLI
 require_env CLAUDE_CODE_VERSION
 require_env CODEX_VERSION
 require_env CURSOR_AGENT_VERSION
 require_env CURSOR_AGENT_SHA256_X64
 require_env CURSOR_AGENT_SHA256_ARM64
 
-# Both vendors label the same two architectures identically, so one mapping
-# serves the Node.js tarball and the Cursor download alike.
+# Architecture label in Cursor's download URL.
 detect_arch() {
 	local machine
 	machine="$(uname -m)"
@@ -109,23 +110,19 @@ detect_arch() {
 
 ARCH="$(detect_arch)"
 
-install_node() {
-	log_step "Installing Node.js ${NODE_VERSION} (${ARCH})"
-	local tarball url base tmp
-	# .tar.gz rather than the smaller .tar.xz: xz-utils is not in the base
-	# image and pulling it in just to unpack one tarball is not worth a layer.
-	tarball="node-v${NODE_VERSION}-linux-${ARCH}.tar.gz"
-	base="https://nodejs.org/dist/v${NODE_VERSION}"
-	url="${base}/${tarball}"
-	tmp="$(mktemp -d)"
-
-	curl -fsSL "$url" -o "${tmp}/${tarball}"
-	curl -fsSL "${base}/SHASUMS256.txt" -o "${tmp}/SHASUMS256.txt"
-	(cd "$tmp" && grep " ${tarball}\$" SHASUMS256.txt | sha256sum -c -)
-
-	mkdir -p "${PREFIX}/node"
-	tar -xzf "${tmp}/${tarball}" -C "${PREFIX}/node" --strip-components=1
-	rm -rf "$tmp"
+# The agent CLIs are not bun-compatible, and a missing runtime would only show up
+# as a broken shebang after the downloads, so check it first.
+check_shared_node() {
+	log_step "Checking the shared Node.js in ${NODE_BIN_DIR}"
+	if [ ! -x "${NODE_BIN_DIR}/node" ]; then
+		echo "ERROR: no node in ${NODE_BIN_DIR}; build on the lintro-tools image" >&2
+		exit 1
+	fi
+	if ! "${NODE_BIN_DIR}/node" -e 'process.exit(process.versions.bun ? 1 : 0)'; then
+		echo "ERROR: ${NODE_BIN_DIR}/node is not a working Node.js runtime" >&2
+		exit 1
+	fi
+	"${NODE_BIN_DIR}/node" --version
 }
 
 install_npm_clis() {
@@ -133,9 +130,9 @@ install_npm_clis() {
 	# Both packages resolve a platform-specific native binary through
 	# optionalDependencies plus a postinstall step, so they must be installed
 	# with the real npm on the target architecture -- never with --ignore-scripts.
-	PATH="${PREFIX}/node/bin:${PATH}" "${PREFIX}/node/bin/npm" install \
+	PATH="${NODE_BIN_DIR}:${PATH}" "${NODE_BIN_DIR}/node" "$NPM_CLI" install \
 		--global \
-		--prefix "${PREFIX}/node" \
+		--prefix "${PREFIX}/npm" \
 		--no-fund \
 		--no-audit \
 		"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
@@ -165,16 +162,15 @@ install_cursor_agent() {
 	rm -rf "$tmp"
 }
 
-# Write a launcher that runs *target* with the bundled Node.js ahead of the
-# image's bun-as-node symlink on PATH.
+# Write a launcher that runs *target* with the image's shared Node.js first on
+# PATH, so a `node` from the linted repository can never run an agent CLI.
 write_shim() {
 	local name="$1" target="$2"
 	cat >"${PREFIX}/bin/${name}" <<EOF
 #!/bin/sh
 # Generated by scripts/utils/install-ai-tools.sh -- do not edit.
-# The lintro-tools base image aliases \`node\` to bun; the agent CLIs need the
-# real runtime, so put it first for this process only.
-PATH="${PREFIX}/node/bin:\$PATH"
+# Put the image's shared Node.js first for this process only.
+PATH="${NODE_BIN_DIR}:\$PATH"
 export PATH
 exec "${target}" "\$@"
 EOF
@@ -184,8 +180,8 @@ EOF
 install_shims() {
 	log_step "Writing launcher shims"
 	mkdir -p "${PREFIX}/bin"
-	write_shim "claude" "${PREFIX}/node/bin/claude"
-	write_shim "codex" "${PREFIX}/node/bin/codex"
+	write_shim "claude" "${PREFIX}/npm/bin/claude"
+	write_shim "codex" "${PREFIX}/npm/bin/codex"
 	# `agent` is the binary name lintro's Cursor provider looks up;
 	# `cursor-agent` is the vendor's legacy alias, kept for parity with the
 	# official installer.
@@ -209,7 +205,7 @@ verify() {
 	log_step "All AI agent CLIs verified"
 }
 
-install_node
+check_shared_node
 install_npm_clis
 install_cursor_agent
 install_shims

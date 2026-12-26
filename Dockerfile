@@ -227,10 +227,10 @@ FROM full AS ai
 
 LABEL org.opencontainers.image.description="Lintro with bundled AI agent CLIs; GHCR package py-lintro-ai"
 
-# One directory holds the bundled Node.js runtime, the npm-global claude/codex
-# trees, the Cursor agent release and the launcher shims — see
-# scripts/utils/install-ai-tools.sh for the layout. Only /opt/ai-tools/bin goes
-# on PATH, so `node` keeps resolving to bun for the lint toolchain.
+# One directory holds the npm-global claude/codex trees, the Cursor agent release
+# and the launcher shims — see scripts/utils/install-ai-tools.sh for the layout.
+# The CLIs run on the Node.js in /opt/node that `full` inherits from `tools`
+# (#3619). Only /opt/ai-tools/bin goes on PATH.
 COPY --from=aitools /opt/ai-tools /opt/ai-tools
 
 ENV PATH="/opt/ai-tools/bin:${PATH}"

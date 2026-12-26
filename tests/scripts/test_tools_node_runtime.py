@@ -64,7 +64,7 @@ def test_renovate_keeps_the_node_lts_major_and_variant() -> None:
         rule
         for rule in config["packageRules"]
         if rule.get("matchDatasources") == ["docker"]
-        and rule.get("matchFileNames") == [_RECIPE]
+        and rule.get("matchFileNames") == [_RECIPE, "docker/ai-tools.Dockerfile"]
         and rule.get("matchPackageNames") == ["node"]
     )
     allowed = re.compile(rule["allowedVersions"].strip("/"))
