@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import subprocess  # nosec B404 - runs a repo script with a fixed argv
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -62,7 +64,8 @@ def _make_npm_tree(root: Path, version: str) -> Path:
     _write_manifest(
         npm_dir / mod.META_PACKAGE / "package.json",
         {
-            "name": "lintro",
+            "name": "@lgtm-hq/lintro",
+            "lintro": {"minGlibcVersion": mod.read_glibc_floor()},
             "version": version,
             "optionalDependencies": {
                 f"@lgtm-hq/lintro-{plat}": version for plat in mod.PLATFORM_PACKAGES
@@ -213,6 +216,74 @@ def test_repo_manifests_are_internally_consistent() -> None:
     assert_that(mismatches).is_empty()
 
 
+def test_launcher_floor_is_the_floor_the_binaries_are_gated_at() -> None:
+    """The packaged launcher and the binary gate agree on glibc (#3908).
+
+    The manifest is a derived copy: the gate's own ``show glibc`` is asked for
+    the authority. The launcher tests exercise the packaged value.
+    """
+    mod = _load_module()
+    shown = subprocess.run(  # nosec B603 - fixed argv, shell=False
+        [sys.executable, str(mod.GLIBC_FLOOR_SOURCE), "show", "glibc"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    manifest = json.loads(mod.meta_manifest_path().read_text(encoding="utf-8"))
+    assert_that(manifest["lintro"]["minGlibcVersion"]).is_equal_to(shown)
+
+
+def test_check_mode_fails_when_the_launcher_floor_drifts(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--check``, which the stage job runs, exits 1 on a stale floor."""
+    mod = _load_module()
+    monkeypatch.setattr(mod, "read_glibc_floor", lambda: "2.99")
+
+    assert_that(mod.main(["--check"])).is_equal_to(1)
+    output = capsys.readouterr().out
+    assert_that(output).contains(
+        "lintro.minGlibcVersion",
+        "(expected '2.99')",
+        "Update the listed fields",
+    )
+
+
+def test_read_glibc_floor_rejects_a_source_without_one(tmp_path: Path) -> None:
+    """A renamed constant fails the sync instead of shipping no floor."""
+    mod = _load_module()
+    source = tmp_path / "glibc_floor.py"
+    source.write_text('OTHER = "2.28"\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Missing or invalid GLIBC_FLOOR"):
+        mod.read_glibc_floor(source)
+
+
+def test_docs_install_the_scoped_npm_package() -> None:
+    """Install examples for npm and bun name ``@lgtm-hq/lintro``, never ``lintro``."""
+    unscoped = re.compile(
+        r"\b(?:npm (?:install|i)|bun (?:add|install)|pnpm add|yarn (?:global )?add"
+        r"|npx|bunx)\b(?:\s+-\S+)*\s+[\"']?lintro(?![\w./-])",
+    )
+    docs = [
+        _REPO_ROOT / "README.md",
+        _REPO_ROOT / ".pre-commit-hooks.yaml",
+        *(_REPO_ROOT / "docs").rglob("*.md"),
+    ]
+    offenders = [
+        f"{doc.relative_to(_REPO_ROOT)}: {match.group(0)}"
+        for doc in docs
+        for match in unscoped.finditer(doc.read_text(encoding="utf-8"))
+    ]
+
+    assert_that(unscoped.search("npm install -g lintro")).is_not_none()
+    assert_that(offenders).is_empty()
+    assert_that((_REPO_ROOT / "docs" / "pre-commit.md").read_text("utf-8")).contains(
+        "npm install -g @lgtm-hq/lintro\n",
+    )
+
+
 def test_all_manifest_paths_covers_four_packages() -> None:
     """The tree exposes exactly the meta package plus three platforms."""
     mod = _load_module()
@@ -257,6 +328,21 @@ def test_sync_versions_updates_all_fields(tmp_path: Path) -> None:
     assert_that(meta["version"]).is_equal_to("2.3.4")
     for pin in meta["optionalDependencies"].values():
         assert_that(pin).is_equal_to("2.3.4")
+
+
+def test_sync_glibc_floor_writes_the_manifest_once(tmp_path: Path) -> None:
+    """A missing floor is written, checked clean, and then left alone."""
+    mod = _load_module()
+    npm_dir = _make_npm_tree(tmp_path, "1.0.0")
+    manifest = mod.meta_manifest_path(npm_dir)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["lintro"]
+    _write_manifest(manifest, data)
+
+    assert_that(mod.check_versions("1.0.0", npm_dir=npm_dir)).is_length(1)
+    assert_that(mod.sync_versions("1.0.0", npm_dir=npm_dir)).is_equal_to([manifest])
+    assert_that(mod.check_versions("1.0.0", npm_dir=npm_dir)).is_empty()
+    assert_that(mod.sync_versions("1.0.0", npm_dir=npm_dir)).is_empty()
 
 
 def test_sync_versions_is_idempotent(tmp_path: Path) -> None:

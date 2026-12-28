@@ -19,7 +19,7 @@ system install gives you the full tool set.
    ```bash
    uv tool install lintro
    # or: brew tap lgtm-hq/tap && brew install lintro
-   # or: npm install -g lintro
+   # or: npm install -g @lgtm-hq/lintro
    ```
 
 2. Install the pre-commit framework (once, per machine):

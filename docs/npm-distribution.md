@@ -54,12 +54,15 @@ when the runtime gives no report (bun on Alpine).
 
 The launcher refuses only when it is certain the binary cannot run: musl with no glibc
 loader on the system, or a glibc version that parses as `major.minor[.patch…]` and is
-below `MIN_GLIBC_VERSION` in `npm/lintro/lib/resolve.js`. It then exits 1 with a message
-that names the required glibc version and points at `uv tool install lintro` /
-`pip install lintro` or the Docker image. Every uncertain case runs the binary: an
-unreadable report, a glibc version that does not parse, or a musl runtime on a system
-that also has a glibc loader. `MIN_GLIBC_VERSION` is the only place the floor is stated;
-it is the highest glibc symbol version the released binaries require (#3622).
+below the floor, glibc 2.28. It then exits 1 with a message that names the required
+glibc version and points at `uv tool install lintro` / `pip install lintro` or the
+Docker image. Every uncertain case runs the binary: an unreadable report, a glibc
+version that does not parse, or a musl runtime on a system that also has a glibc loader.
+
+The binary gate and launcher both use `GLIBC_FLOOR` in `scripts/build/glibc_floor.py`
+(#3622). When the floor changes, update `lintro.minGlibcVersion` in the checked-in
+manifest and the install docs. The launcher reads that field. The sync script's
+`--check` mode detects drift and the tests check the documented minimum (#3908).
 
 ## Build
 
@@ -75,14 +78,14 @@ release gate verifies them and writes the `SHA256SUMS` the GitHub Release carrie
 
 In-repo manifests carry a `0.0.0-dev` placeholder. At publish time,
 `scripts/ci/npm/sync_npm_version.py --version <tag>` injects the release version into
-every manifest and into the meta-package's `@lgtm-hq/lintro-*` pins. The same script's
-`--check` mode guards internal consistency in CI.
+every manifest and into the meta-package's `@lgtm-hq/lintro-*` pins, and refreshes the
+launcher's glibc floor. The same script's `--check` mode guards both.
 
 ## Publishing
 
-`.github/workflows/publish-npm.yml` runs two jobs. It is invoked from the tag pipeline
-(`publish-pypi-on-tag.yml`) after the GitHub Release job has attached the gated assets;
-stable releases only.
+`.github/workflows/publish-npm.yml` runs three jobs. It is invoked from the tag pipeline
+(`publish-pypi-on-tag.yml`) after the GitHub Release job attaches the verified assets.
+Stable tags publish by default. Release candidates can use the validation channels.
 
 **`stage`** (this repository, no environment):
 
@@ -95,14 +98,25 @@ stable releases only.
    binary without a build attestation fails here, before anything is staged.
 3. `stage_binaries.py` copies them into `npm/<platform>/bin/lintro`;
    `sync_npm_version.py --version` / `--check` inject and verify the version.
-4. `smoke_test.sh` packs the meta and host-platform packages, installs them into a
-   scratch project and runs `lintro --version` — twice, the second time with the
-   installed binary stripped to mode 0644 to prove the launcher's exec-bit repair.
-5. `write_package_checksums.py` writes `npm/SHA256SUMS`: one line per file
+4. `write_package_checksums.py` writes `npm/SHA256SUMS`: one line per file
    `npm pack --dry-run` would ship, for all four packages, relative to `npm/`.
-6. `actions/attest-build-provenance` attests exactly those subjects
+5. `actions/attest-build-provenance` attests exactly those subjects
    (`subject-checksums: npm/SHA256SUMS`), signing as `publish-npm.yml`, and the whole
    `npm/` tree is uploaded as the `npm-dist` artifact.
+
+**`smoke`** (Linux x64, Linux arm64 and macOS arm64; read-only token) downloads
+`npm-dist` and runs `smoke_test.sh`, which packs the meta and matching platform
+packages, installs them into a scratch project and asserts:
+
+- the launcher repairs a binary at mode 0644 and prints the release version;
+- a real prettier check exits 1 with a finding on one file and 0 on another;
+- the installed binary is the staged one, a decoy `lintro` on `PATH` never answers, and
+  the launcher refuses once the platform package is gone.
+
+The Linux legs do all of that inside the floor image `glibc_floor.py` names (AlmaLinux
+8), with Node 24 mounted from the runner, because Node 26 needs `libatomic` there. The
+job runs release binaries, so it is separate from the job that signs, and `publish`
+needs it to pass (#3908).
 
 **`publish`** — lgtm-ci's `reusable-publish-npm-set.yml`, pinned at the repo-wide
 lgtm-ci SHA, with `packages-dir: npm`, `artifact-name: npm-dist`,
@@ -157,9 +171,9 @@ passes `entry-workflows: .github/workflows/publish-pypi-on-tag.yml` whenever `dr
 is false, and `tests/unit/test_workflow_wiring.py` pins that name to a workflow that
 exists and really calls `publish-npm.yml`. A `dry_run: true` dispatch — the dispatch
 default — leaves the allowlist empty (the guard only warns) so the whole pipeline can be
-rehearsed without publishing; the reusable never contacts the registry on a dry-run.
-Note that a live dispatch of `Publish - npm` still consumes an `npm` approval on `stage`
-before the guard refuses it: do not approve one.
+rehearsed without publishing; the reusable never contacts the registry on a dry-run. Do
+not approve a live dispatch of `Publish - npm`. The `npm` environment gate is on the
+publish job.
 
 The workflow accepts a `dist_tag` input (default `latest`). When backfilling a version
 older than the registry's current `latest`, set `dist_tag` to a non-latest value such as
@@ -175,9 +189,11 @@ Sigstore bundles) → npm; npm no longer waits on the Homebrew dispatch (#2562).
 the npm deployment only after the GitHub Release job has attached the binaries and
 `SHA256SUMS` — `stage` fails without the manifest.
 
-**The only supported way to publish or backfill a tag** is through that tag's
-`Publish - PyPI Production` (`publish-pypi-on-tag.yml`) run — it is the entry path npm
-trusts:
+Before approving npm recovery, confirm that all three launcher smoke tests passed for
+the original package set. Recovery checks the artifact signatures and hashes but does
+not run those tests. A staged artifact alone cannot prove compatibility.
+
+To retry publication through the original tag workflow, follow these steps.
 
 1. Open the run for the tag under Actions → `Publish - PyPI Production`.
 2. If it already finished or failed, choose **Re-run failed jobs**; the rerun keeps the

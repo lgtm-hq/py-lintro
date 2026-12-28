@@ -1,78 +1,88 @@
 #!/usr/bin/env bash
 # smoke_test.sh
-# Verify a packed lintro meta-package resolves and launches its platform
-# binary in a Python-free environment. Runs against locally packed tarballs
-# so it works before anything is published to a registry.
+# Install the staged lintro launcher with its platform package and run a real
+# check through it, on the oldest system the binary supports (#3908). Runs
+# against locally packed tarballs, before anything is published to a registry.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 NPM_DIR="$REPO_ROOT/npm"
+# shellcheck source=../../utils/utils.sh disable=SC1091
+source "$SCRIPT_DIR/../../utils/utils.sh"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 	cat <<'EOF'
-Smoke-test the lintro npm meta-package launcher.
+Smoke-test the staged lintro npm launcher.
 
 Usage: smoke_test.sh
 
-Detects the host platform, packs the meta-package and the matching
-@lgtm-hq/lintro-<platform> package, installs them into a scratch project, and runs
-`lintro --version`, asserting a zero exit code. Requires the platform binary
-to already be staged into npm/<platform>/bin/lintro.
+Packs the meta-package and the @lgtm-hq/lintro-<platform> package matching the
+host, then runs smoke_installed_launcher.mjs, which installs both into a scratch
+project and asserts the version, a real check (output and exit status) and that
+only the installed platform package can have answered.
 
-The run is repeated with the installed platform binary stripped of its
-executable bit (mode 0644): that is how the binary reaches the publish job,
-because the artifact handoff between jobs drops file modes, so the launcher
-must restore it before anything is published.
+macOS runs it on the host with a minimal environment. Linux runs it in the
+glibc floor image scripts/build/glibc_floor.py names, with the host's Node.js
+mounted; that Node.js must itself run there (Node 24 does, Node 26 needs
+libatomic, which the image lacks). Needs Docker on Linux.
+
+Requires the platform binary in npm/<platform>/bin/lintro and synced manifests:
+run stage_binaries.py and sync_npm_version.py first.
 EOF
 	exit 0
 fi
 
-node_platform="$(node -e 'process.stdout.write(process.platform)')"
-node_arch="$(node -e 'process.stdout.write(process.arch)')"
-platform_key="${node_platform}-${node_arch}"
-
-platform_dir="$NPM_DIR/$platform_key"
-if [[ ! -d "$platform_dir" ]]; then
-	echo "Unsupported host platform for smoke test: $platform_key" >&2
+platform_key="$(node -p 'process.platform + "-" + process.arch')"
+if [[ "$platform_key" != "${EXPECTED_PLATFORM:-$platform_key}" ]]; then
+	log_error "Expected $EXPECTED_PLATFORM, running on $platform_key"
 	exit 1
 fi
-
-binary="$platform_dir/bin/lintro"
-if [[ ! -x "$binary" ]]; then
-	echo "Platform binary not staged/executable: $binary" >&2
-	echo "Run scripts/ci/npm/stage_binaries.py first." >&2
+platform_dir="$NPM_DIR/$platform_key"
+if [[ ! -d "$platform_dir" ]]; then
+	log_error "Unsupported host platform for smoke test: $platform_key"
+	exit 1
+fi
+if [[ ! -f "$platform_dir/bin/lintro" ]]; then
+	log_error "Platform binary not staged: $platform_dir/bin/lintro (run stage_binaries.py)"
 	exit 1
 fi
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
+mkdir "$workdir/home" "$workdir/tmp"
 
 meta_tarball="$(cd "$NPM_DIR/lintro" && npm pack --pack-destination "$workdir" | tail -n1)"
 platform_tarball="$(cd "$platform_dir" && npm pack --pack-destination "$workdir" | tail -n1)"
+cp "$SCRIPT_DIR/smoke_installed_launcher.mjs" "$workdir/"
+# The staged bytes, for the installed binary to be compared with.
+cp "$platform_dir/bin/lintro" "$workdir/staged-binary"
 
-cd "$workdir"
-npm init -y >/dev/null 2>&1
-npm install --no-save "$workdir/$platform_tarball" "$workdir/$meta_tarball"
+# The real check needs a tool to run. Prettier is plain JavaScript, so the one
+# Renovate-managed pin works on every platform.
+prettier="$(node -p 'require(process.argv[1]).devDependencies.prettier' "$REPO_ROOT/package.json")"
+node_bin="$(dirname "$(node -p process.execPath)")"
+args=("$meta_tarball" "$platform_tarball" "prettier@$prettier")
 
-echo "==> lintro --version"
-./node_modules/.bin/lintro --version
-
-# The publish job receives the staged set as a workflow artifact, whose zip
-# lands every file as 0644, so the published binary may lack +x. Prove the
-# launcher repairs that (npm/lintro/lib/resolve.js ensureExecutable) here,
-# before the set is attested and handed over.
-installed_binary="./node_modules/@lgtm-hq/lintro-${platform_key}/bin/lintro"
-if [[ ! -f "$installed_binary" ]]; then
-	echo "Installed platform binary not found: $installed_binary" >&2
-	exit 1
+if [[ "$platform_key" != linux-* ]]; then
+	cd "$workdir"
+	env -i HOME="$workdir/home" TMPDIR="$workdir/tmp" PATH="$node_bin:/usr/bin:/bin" \
+		node smoke_installed_launcher.mjs "${args[@]}"
+	exit 0
 fi
-chmod 0644 "$installed_binary"
-echo "==> lintro --version (platform binary stripped of its exec bit)"
-./node_modules/.bin/lintro --version
-if [[ ! -x "$installed_binary" ]]; then
-	echo "Launcher ran but did not restore the exec bit on $installed_binary" >&2
-	exit 1
-fi
-echo "Smoke test passed: launcher resolved and executed the platform binary, with and without its exec bit."
+
+floor_glibc="$(python3 "$REPO_ROOT/scripts/build/glibc_floor.py" show glibc)"
+floor_image="$(python3 "$REPO_ROOT/scripts/build/glibc_floor.py" show floor-image)"
+docker_pull_with_retry "$floor_image"
+docker run --rm --init \
+	--user "$(id -u):$(id -g)" \
+	--volume "$(dirname "$node_bin"):/opt/node:ro" \
+	--volume "$workdir:$workdir" \
+	--workdir "$workdir" \
+	--env HOME="$workdir/home" \
+	--env TMPDIR="$workdir/tmp" \
+	--env PATH="/opt/node/bin:/usr/bin:/bin" \
+	--env EXPECTED_GLIBC="$floor_glibc" \
+	"$floor_image" \
+	node smoke_installed_launcher.mjs "${args[@]}"

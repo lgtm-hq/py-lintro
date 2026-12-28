@@ -8,6 +8,11 @@ platform packages (``npm/<platform>``). Every ``package.json`` carries a
 keeps all of them in lock-step with the canonical project version declared
 in ``lintro/__init__.py``.
 
+The meta-package manifest also carries the oldest glibc the Linux binaries run
+on (``lintro.minGlibcVersion``), which the launcher enforces. Its source in both
+modes is ``GLIBC_FLOOR`` in ``scripts/build/glibc_floor.py``, the floor the
+binaries are gated at (#3908).
+
 Two modes are supported:
 
 * Write mode (default): rewrite every manifest so its version matches the
@@ -25,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import runpy
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,10 +47,12 @@ PLATFORM_PACKAGES = (
 
 _VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
+GLIBC_FLOOR_SOURCE = PROJECT_ROOT / "scripts" / "build" / "glibc_floor.py"
+
 
 @dataclass(frozen=True)
 class VersionMismatch:
-    """A single manifest field whose version differs from the expected one.
+    """A manifest field that differs from its expected value.
 
     Attributes:
         manifest: Path to the offending ``package.json`` (repo-relative).
@@ -75,6 +83,25 @@ def read_project_version() -> str:
         msg = f"Could not find __version__ in {init_path}"
         raise ValueError(msg)
     return match.group(1)
+
+
+def read_glibc_floor(source: Path = GLIBC_FLOOR_SOURCE) -> str:
+    """Read the glibc floor the Linux binaries are built and gated at.
+
+    Args:
+        source: Path to ``glibc_floor.py``.
+
+    Returns:
+        The floor, e.g. ``"2.28"``.
+
+    Raises:
+        ValueError: If the build script has no valid ``GLIBC_FLOOR``.
+    """
+    floor = runpy.run_path(str(source)).get("GLIBC_FLOOR")
+    if not isinstance(floor, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", floor):
+        msg = f"Missing or invalid GLIBC_FLOOR in {source}"
+        raise ValueError(msg)
+    return floor
 
 
 def read_meta_version(npm_dir: Path = NPM_DIR) -> str:
@@ -131,7 +158,7 @@ def all_manifest_paths(npm_dir: Path = NPM_DIR) -> list[Path]:
 
 
 def check_versions(version: str, *, npm_dir: Path = NPM_DIR) -> list[VersionMismatch]:
-    """Collect every manifest field that does not match ``version``.
+    """Check package versions and the launcher's minimum glibc version.
 
     Args:
         version: The expected version string.
@@ -154,6 +181,18 @@ def check_versions(version: str, *, npm_dir: Path = NPM_DIR) -> list[VersionMism
                     expected=version,
                 ),
             )
+        if path == meta_manifest_path(npm_dir):
+            floor = read_glibc_floor()
+            current = data.get("lintro", {}).get("minGlibcVersion", "")
+            if current != floor:
+                mismatches.append(
+                    VersionMismatch(
+                        manifest=rel,
+                        field="lintro.minGlibcVersion",
+                        found=current,
+                        expected=floor,
+                    ),
+                )
         opt_deps = data.get("optionalDependencies", {})
         for dep_name, dep_version in opt_deps.items():
             if dep_name.startswith("@lgtm-hq/lintro-") and dep_version != version:
@@ -173,7 +212,8 @@ def sync_versions(version: str, *, npm_dir: Path = NPM_DIR) -> list[Path]:
 
     Both top-level ``version`` fields and the meta-package's
     ``@lgtm-hq/lintro-*`` optional-dependency pins are updated. Files are written
-    only when their content actually changes.
+    only when their content actually changes. The meta-package also gets the
+    minimum glibc version from the binary build script.
 
     Args:
         version: The version string to write.
@@ -187,6 +227,8 @@ def sync_versions(version: str, *, npm_dir: Path = NPM_DIR) -> list[Path]:
         original = path.read_text(encoding="utf-8")
         data = json.loads(original)
         data["version"] = version
+        if path == meta_manifest_path(npm_dir):
+            data.setdefault("lintro", {})["minGlibcVersion"] = read_glibc_floor()
         opt_deps = data.get("optionalDependencies")
         if isinstance(opt_deps, dict):
             for dep_name in opt_deps:
@@ -365,10 +407,13 @@ def _run(args: argparse.Namespace) -> int:
         )
         mismatches = check_versions(version)
         if mismatches:
-            print(f"npm manifests out of sync (expected {version}):")
+            print("npm manifests out of sync:")
             for mm in mismatches:
-                print(f"  {mm.manifest}: {mm.field} = {mm.found!r}")
-            print("Run: python scripts/ci/npm/sync_npm_version.py")
+                print(
+                    f"  {mm.manifest}: {mm.field} = {mm.found!r} "
+                    f"(expected {mm.expected!r})",
+                )
+            print("Update the listed fields to their expected values.")
             return 1
         print(f"All npm manifests are in sync at version {version}.")
         return 0

@@ -10,7 +10,7 @@
 #         # - id: lintro-format  # opt in for auto-formatting
 #
 # The default hooks use `language: system` and expect lintro on PATH
-# (uv tool install lintro / brew install lintro / npm i -g lintro).
+# (uv tool install lintro / brew install lintro / npm i -g @lgtm-hq/lintro).
 # lintro is written in Python but it's not a Python-only tool: it drives
 # native binaries (hadolint, shellcheck, ...) that a pip-isolated hook env
 # cannot provide, so a system install is the default experience.

@@ -25,13 +25,16 @@ _SCRIPT = _REPO_ROOT / "scripts" / "build" / "glibc_floor.py"
 _FLOOR_DOCS = (
     _REPO_ROOT / "README.md",
     _REPO_ROOT / "docs" / "getting-started.md",
+    _REPO_ROOT / "docs" / "npm-distribution.md",
 )
 
 # Scripts that must read the floor from glibc_floor.py instead of restating it.
 _FLOOR_READERS = (
     _REPO_ROOT / "scripts" / "build" / "build_linux_in_manylinux.sh",
     _REPO_ROOT / "scripts" / "build" / "smoke_floor_distro.sh",
+    _REPO_ROOT / "scripts" / "ci" / "npm" / "smoke_test.sh",
     _REPO_ROOT / ".github" / "workflows" / "build-binaries.yml",
+    _REPO_ROOT / ".github" / "workflows" / "publish-npm.yml",
 )
 
 _BUILD_BINARIES = _REPO_ROOT / ".github" / "workflows" / "build-binaries.yml"

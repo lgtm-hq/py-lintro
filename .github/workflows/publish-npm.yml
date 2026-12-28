@@ -5,15 +5,17 @@ name: Publish - npm
 # (the esbuild/biome model). Publishing uses npm trusted publishing (OIDC):
 # no NODE_AUTH_TOKEN secret is required.
 #
-# Two jobs (#2632):
+# Three jobs (#2632, #3908):
 #
 #   stage    Downloads the three release binaries plus the release's
 #            SHA256SUMS, verifies each binary's digest and its
 #            build-binaries.yml attestation, stages them into the npm tree,
-#            injects the version, smoke-tests the launcher, writes a
-#            SHA256SUMS over every file npm would pack, attests that set and
-#            uploads it as the `npm-dist` artifact. No environment: nothing
-#            here is irreversible.
+#            injects the version and the glibc floor, writes a SHA256SUMS over
+#            every file npm would pack, attests that set and uploads it as the
+#            `npm-dist` artifact. No environment: nothing here is irreversible.
+#   smoke    Installs the launcher and the matching platform package from that
+#            artifact and runs a real check, on Linux x64 and arm64 inside the
+#            glibc floor image and on macOS arm64.
 #   publish  lgtm-ci's reusable-publish-npm-set.yml: re-verifies every packed
 #            file against the manifest and the stage job's attestation
 #            BEFORE npm pack, publishes platform packages first and the meta
@@ -103,9 +105,8 @@ jobs:
     steps:
       - name: Harden Runner
         # gh release download (api + release-assets), gh attestation verify
-        # (api + Sigstore TUF root), setup-node, the pre-publish smoke's npm
-        # install, attest-build-provenance (OIDC token + Sigstore) and the
-        # artifact upload service.
+        # (api + Sigstore TUF root), setup-node, attest-build-provenance (OIDC
+        # token + Sigstore) and the artifact upload service.
         # yamllint disable-line rule:line-length
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -221,7 +222,7 @@ jobs:
         # Jobs have isolated filesystems: the reusable downloads this artifact
         # into its packages-dir. The zip drops file modes (every file lands
         # as 644), so the launcher restores the binary's exec bit at run time
-        # and smoke_test.sh above proves that path before anything ships.
+        # and the smoke job proves that path before anything ships.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: npm-dist
@@ -231,18 +232,84 @@ jobs:
           # later still finds the verified, attested set.
           retention-days: 90
 
-      - name: Smoke test launcher (Linux x64)
-        # Deliberately LAST, after the manifest is attested and the artifact
-        # uploaded: this step executes a release binary, and anything that
-        # runs as the runner user could rewrite files in this workspace, so
-        # nothing it could touch is what gets published (the reusable
-        # downloads the immutable artifact). A failed smoke test still fails
-        # this job and the publish job never starts (Codex review on #2667).
+  smoke:
+    name: Smoke test launcher (${{ matrix.platform }})
+    # #3908: installs the staged launcher with its platform package and runs a
+    # real check through it, on every platform npm serves. The Linux legs run
+    # inside the glibc floor image, where v0.195.0's launcher refused to start.
+    # A job of its own because it executes release binaries: it can neither
+    # sign nor touch the workspace the attested set came from (Codex review on
+    # #2667), and publish needs it.
+    needs: stage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      # read: checkout; the artifact comes from this run and needs no scope
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-26.04
+          - platform: linux-arm64
+            runner: ubuntu-26.04-arm
+          - platform: darwin-arm64
+            runner: macos-latest
+
+    steps:
+      - name: Harden Runner
+        # The artifact service, setup-node, the smoke's npm install and, for
+        # the floor image, quay.io with its CDN (as in build-binaries.yml).
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            nodejs.org:443
+            registry.npmjs.org:443
+            quay.io:443
+            cdn.quay.io:443
+            cdn01.quay.io:443
+            cdn02.quay.io:443
+            cdn03.quay.io:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        # Node 24, not 26: this Node.js also runs inside the floor image, and
+        # the official Node 26 build needs libatomic, which AlmaLinux 8 does
+        # not ship by default.
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Download staged package set
+        # The bytes the publish job packs, over the checked-out npm/ tree.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-dist
+          path: npm/
+
+      - name: Smoke test launcher
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
         run: scripts/ci/npm/smoke_test.sh
 
   publish:
     name: Publish npm package set
-    needs: stage
+    needs: [stage, smoke]
     # yamllint disable-line rule:line-length
     uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-npm-set.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     permissions:
