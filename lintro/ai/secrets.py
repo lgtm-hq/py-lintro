@@ -11,7 +11,9 @@ Three passes scrub a text, in this order (#3485):
    the surrounding delimiters stay, so ``password = "<literal>"`` becomes
    ``password = "[REDACTED]"`` and the statement still reads as code.
    :mod:`lintro.ai.secret_spans` measures each value by its context.
-3. **Self-contained tokens** (``ghp_...``, ``sk-...``) are replaced whole.
+3. **Self-contained tokens** (``ghp_...``, ``sk-...``) are replaced whole,
+   and so is the masked form a provider's 401 quotes (the prefix, a run of
+   three or more asterisks, then the key's real last characters; #2780).
 
 A keyed value counts only when it opens with a minimum-length run of value
 characters: 20 for API keys and tokens, 16 for the AWS names, and six for the
@@ -105,7 +107,33 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
         cursor = end.end()
 
 
+#: Masked sk- and ghp_ tokens in provider errors (#2780). A provider may
+#: abbreviate a run of stars with an ellipsis, including just before the tail.
+#: Keep a trailing sentence period and Markdown's closing triple asterisk.
+#: Recognise common escaped delimiters without treating "task-" as a prefix.
+#: The visible head is bounded to keep repeated prefixes cheap to scan.
+_MASKED_KEY_PATTERN = re.compile(
+    r"""
+    (?:
+        (?<![A-Za-z0-9]) | (?<=\\[nrt])
+      | (?<=%[0-9a-fA-F]{2}) | (?<=\\x[0-9a-fA-F]{2}) | (?<=\\u[0-9a-fA-F]{4})
+    )
+    (?: sk- | ghp_ ) [A-Za-z0-9_-]{0,256}+
+    (?:
+        (?:
+            \*{3,}+ (?: (?: … | \.{3} | \\+u2026 ) \**+ )*
+            (?: \.? [A-Za-z0-9_-]++ )++
+        )++
+      | \*{4,}+
+    )
+    """,
+    re.VERBOSE,
+)
+
 _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    # First: the full-key patterns below would take a long visible head alone
+    # and leave the tail behind.
+    ("masked provider key", _MASKED_KEY_PATTERN),
     ("ghp_ GitHub personal access token", re.compile(r"ghp_[A-Za-z0-9]{36}")),
     # OpenAI/Anthropic API key. Hyphens are part of the body so the segmented
     # Anthropic form (sk-ant-api03-...) is redacted whole rather than stopping

@@ -233,10 +233,11 @@ or `openai`), base URL, model, and `key_env` — the name of the environment var
 repository secret is injected into, never a credential value — so a gateway is a row
 rather than code. A failure — credit exhaustion included — posts a red
 `ai-provider-smoke/<row>` commit status on `main` and files the error text on the
-deduplicated tracker issue under the `ai-provider-smoke` label; that error text is
-dropped whole if it echoes the credential and otherwise redacted, so a gateway quoting
-the key back cannot leak it onto an issue. A row whose credential variable is empty
-reports a pending status and a skip notice, never a pass.
+deduplicated tracker issue under the `ai-provider-smoke` label. The smoke check
+withholds any detail that appears to quote the full credential or a fragment beside an
+asterisk mask. It also withholds masked text containing the credential's last four
+characters. The failure still appears in the log, job summary and tracker. A row whose
+credential variable is empty reports a pending status and a skip notice, never a pass.
 
 **Unfunded probes can be parked explicitly** (#2837). A row's optional `parked` field
 holds a non-empty, single-line reason. Parked rows are still validated but excluded from

@@ -787,6 +787,107 @@ def test_a_key_shaped_literal_in_provider_text_is_redacted(
     assert_that(written).contains("[REDACTED]")
 
 
+@pytest.mark.parametrize("raised", [True, False], ids=["error", "answer"])
+@pytest.mark.parametrize(
+    ("head", "mask", "tail"),
+    [
+        ("sk-" + "proj-", "*" * 40, "Zq7X"),
+        ("sk-" + "proj-", "****…", "Zq7X"),
+        ("sk-" + "proj-", "****...", "Zq7X"),
+        ("sk-" + "proj-", "****", ".7X"),
+        ("Vw", "****", "Zq7X"),
+        ("", "****", "Zq7X"),
+        ("", "****…", "Zq7X"),
+        ("", r"****\u2026", "7X"),
+        ("", r"****\\u2026", "7X"),
+        ("", "**** - ", "Zq7X"),
+        ("", "****", "Q"),
+        ("Vw", "****", ""),
+    ],
+    ids=[
+        "vendor-prefix",
+        "ellipsis",
+        "dots",
+        "period-in-tail",
+        "no-prefix",
+        "tail-only",
+        "tail-after-ellipsis",
+        "escaped-ellipsis",
+        "nested-json-ellipsis",
+        "separated-tail",
+        "single-character",
+        "head-only",
+    ],
+)
+def test_a_masked_credential_leaves_no_remnant_in_any_output(
+    smoke: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raised: bool,
+    head: str,
+    mask: str,
+    tail: str,
+) -> None:
+    """A 401 quoting the key masked must not publish its real tail (#2780).
+
+    Args:
+        smoke: The loaded smoke runner module.
+        tmp_path: Temporary directory for the Actions output files.
+        monkeypatch: Environment patcher.
+        capsys: Captures the job log.
+        raised: Whether the text arrives as an exception or as the answer.
+        head: Start of the synthetic credential, which the mask leaves visible.
+        mask: Characters used to abbreviate the credential.
+        tail: Visible end of the synthetic credential.
+    """
+    masked = head + mask + tail
+    message = f"Incorrect API key provided: {masked}. Check your account."
+
+    def _run(_coro: Any) -> str:
+        if raised:
+            raise RuntimeError(message)
+        return message
+
+    monkeypatch.setattr(smoke.asyncio, "run", _run)
+    monkeypatch.setattr(smoke, "_complete", lambda **_kwargs: None)
+    summary = tmp_path / "summary"
+    error_file = tmp_path / "smoke-error.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("LINTRO_SMOKE_CREDENTIAL", head + "0" * 24 + tail)
+
+    code = smoke.run_smoke(
+        row=smoke.load_table(path=_TABLE)[0],
+        credential_env="LINTRO_SMOKE_CREDENTIAL",
+        error_file=error_file,
+    )
+
+    assert_that(code).is_equal_to(1)
+    captured = capsys.readouterr()
+    for where, text in (
+        ("log", captured.out + captured.err),
+        ("summary", summary.read_text(encoding="utf-8")),
+        ("error file", error_file.read_text(encoding="utf-8")),
+    ):
+        assert_that(text).described_as(where).contains("RedactedProviderError")
+        for remnant in filter(bool, (head, tail, "***")):
+            assert_that(text).described_as(where).does_not_contain(remnant)
+
+
+def test_unrelated_asterisks_keep_the_provider_diagnostic(
+    smoke: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preserve ordinary emphasis without a matching credential fragment."""
+    monkeypatch.setenv("LINTRO_SMOKE_CREDENTIAL", _FAKE_CREDENTIAL)
+    text = "Please retry ***later***."
+
+    assert_that(
+        smoke._safe_detail(text, env_name="LINTRO_SMOKE_CREDENTIAL"),
+    ).is_equal_to(text)
+
+
 def test_the_skip_notice_names_the_variable_and_holds_no_credential(
     smoke: ModuleType,
     tmp_path: Path,
