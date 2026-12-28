@@ -1,10 +1,13 @@
 <!-- markdownlint-disable MD033 MD041 -->
 <!--
 Keep these headings, also for a small change. Everything above Details is for a person
-who arrives cold: short and plain. Everything technical goes in Details.
+who arrives cold: short and plain. Everything technical goes in Details, which may be
+left out when there is nothing technical to add.
 
 The title decides the version bump (squash merge): feat = minor, fix or perf = patch,
-an exclamation mark after the type = major. Examples:
+an exclamation mark after the type = major. A breaking change footer also gives a major
+bump. The Breaking line below only informs readers and does not change the version.
+Examples:
 feat(cli): add --group-by, fix(parser): handle empty config
 -->
 
