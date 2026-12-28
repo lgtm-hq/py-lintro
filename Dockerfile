@@ -15,7 +15,7 @@
 # Built from docker/tools.Dockerfile and published by docker-tools-publish.yml
 # (cosign-signed, SBOM + provenance). Renovate manages the digest bump (#1360).
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:15af261323eb1bce887f196678f5063ef6de14c3526566e030ecc6e09dcd6273 AS tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:c7fac54a22f1a27e5a8821e24efe7045e191d6e5f0be736c47f6078500c3c810 AS tools
 
 # -----------------------------------------------------------------------------
 # Stage: full — lintro application (default target)
@@ -218,7 +218,7 @@ CMD ["--help"]
 # manages the digest bump. Only the `ai` target below depends on this stage, so
 # `--target base` / `--target full` builds never pull it.
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:d98287c65bd2ea0e154358c2810ebf71ba7ed75b02c896d896a4fa89fb5f6f7e AS aitools
+FROM ghcr.io/lgtm-hq/lintro-ai-tools:latest@sha256:b21fb530640daca68e8b069d0f733ea929e2f285854524029135840803d4dd3f AS aitools
 
 # -----------------------------------------------------------------------------
 # Stage: ai — full image plus the agent CLIs `--transport cli` drives

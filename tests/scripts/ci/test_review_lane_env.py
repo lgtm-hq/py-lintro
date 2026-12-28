@@ -48,7 +48,8 @@ def gate() -> ModuleType:
 @pytest.fixture
 def lanes() -> dict[str, Any]:
     """Return the committed manifest's rows."""
-    return copy.deepcopy(json.loads(MANIFEST.read_text(encoding="utf-8"))["lanes"])
+    rows: dict[str, Any] = json.loads(MANIFEST.read_text(encoding="utf-8"))["lanes"]
+    return copy.deepcopy(rows)
 
 
 def _env(

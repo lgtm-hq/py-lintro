@@ -57,6 +57,8 @@ mis = "mis"
 # "ands" is the plural of the boolean operator, used in a test name
 # (``test_master_switch_ands_with_sub_toggles``).
 ands = "ands"
+# "ontext" is the text handler of a sax 2 parser (apps/site/scripts/built-links.mjs).
+ontext = "ontext"
 # "edn" is the Clojure EDN file extension, listed in the review corpus schema.
 edn = "edn"
 # "intoto" is the in-toto attestation framework; `<asset>.intoto.jsonl` is the

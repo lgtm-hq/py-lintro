@@ -66,7 +66,7 @@ jobs:
     steps:
       - name: Harden runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -94,7 +94,7 @@ jobs:
     name: Generate and verify SBOM
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     with:
       target: .
       target-type: dir
@@ -128,7 +128,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     permissions:
       # read: checkout and build sdist/wheel (reusable-build-python-dist)
       contents: read
@@ -202,7 +202,7 @@ jobs:
         # Artifact service hops for download/upload-artifact, the GitHub API
         # for the attestations, and the sigstore TUF root gh verifies with.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -323,7 +323,7 @@ jobs:
     steps:
       - name: Harden runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           # lgtm-ci workflow-contract.md § PyPI upload (OIDC)
@@ -347,7 +347,7 @@ jobs:
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
         with:
           artifact-name: python-dist
           python-version: '3.14'
@@ -370,7 +370,7 @@ jobs:
     needs: [classify-tag, pypi-upload]
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     permissions:
       # write: create GitHub Release and upload the gated assets
       contents: write
@@ -624,7 +624,7 @@ jobs:
         # same entry release-gate carries; S1 of #2633 (v0.160.3rc1) died in
         # "Verify attestations on the staging digests" without it.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -774,7 +774,7 @@ jobs:
     steps:
       - name: Harden runner
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -798,14 +798,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lgtm-hq/lgtm-ci
-          ref: 0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1 lgtm-hq/lgtm-ci
+          ref: 78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0 lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
           sparse-checkout: scripts/ci/
           persist-credentials: false
       - name: Mint release app token
         id: app
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -851,7 +851,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     permissions:
       # read: failed-job logs for the infra-signature classifier
       actions: read
@@ -871,13 +871,41 @@ jobs:
       max-reruns: 3
       # Same extra signatures as the auto-rerun call so the two classifiers
       # cannot disagree (pinned by the same wiring test).
-      signatures: |-
-        fetching ambient OIDC credentials
-        retrieving ID token
-        reading ID token
-        Get "https://registry-1.docker.io/v2/": context deadline exceeded
-        No lint verdict (runner loss); auto-rerun will retry
-        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/
+      signatures: "\
+        Sign promoted digests (keyless)\t\
+        fetching ambient OIDC credentials\n\
+        Sign promoted digests (keyless)\t\
+        retrieving ID token\n\
+        Sign promoted digests (keyless)\t\
+        reading ID token\n\
+        Sign staging digests (keyless)\t\
+        fetching ambient OIDC credentials\n\
+        Sign staging digests (keyless)\t\
+        retrieving ID token\n\
+        Sign staging digests (keyless)\t\
+        reading ID token\n\
+        Set up Docker Buildx\t\
+        Get \"https://registry-1.docker.io/v2/\": context deadline exceeded\n\
+        Set up Docker Buildx (fork)\t\
+        Get \"https://registry-1.docker.io/v2/\": context deadline exceeded\n\
+        Setup Docker Buildx\t\
+        Get \"https://registry-1.docker.io/v2/\": context deadline exceeded\n\
+        Evaluate and assert code quality gate\t\
+        No lint verdict (runner loss); auto-rerun will retry\n\
+        Build Docker image (fork)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build and push Docker image (GHCR CI tag)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build Base Docker image (fork)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build and push Base Docker image (GHCR CI tag)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build AI Docker image (validation only)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build and push (linux/amd64)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/\n\
+        Build and push (linux/arm64)\t\
+        ResourceExhausted: failed to compute cache key: write /var/lib/buildkit/"
       # The reusable hardens its own runner first and resolves the
       # github-minimal allowlist itself; the caller passes no endpoints.
       egress-policy: block
