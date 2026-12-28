@@ -84,11 +84,12 @@ after) is lgtm-ci's `reusable-publish-npm-set.yml` (#2632). See the
 
 | Script                         | Purpose                                                              | Usage                                                                                 |
 | ------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `sync_npm_version.py`          | Sync/check versions across all `npm/*/package.json`                  | `python scripts/ci/npm/sync_npm_version.py --version 1.2.3`                           |
+| `sync_npm_version.py`          | Sync/check versions and the launcher's glibc floor in `npm/`         | `python scripts/ci/npm/sync_npm_version.py --version 1.2.3`                           |
 | `stage_binaries.py`            | Copy downloaded platform binaries into the npm tree                  | `python scripts/ci/npm/stage_binaries.py --artifacts-dir <dir>`                       |
 | `download_release_binaries.sh` | Download release binaries plus `SHA256SUMS` for staging              | `./scripts/ci/npm/download_release_binaries.sh v1.2.3 <dir>`                          |
 | `verify_release_binaries.sh`   | Check each downloaded binary's digest and attestation before staging | `BINARIES_DIR=<dir> ATTESTATION_REPO=... ./scripts/ci/npm/verify_release_binaries.sh` |
-| `smoke_test.sh`                | Pack + install the meta-package and run `lintro --version`           | `./scripts/ci/npm/smoke_test.sh`                                                      |
+| `smoke_test.sh`                | Install the staged packages and run a real check (Linux: at floor)   | `./scripts/ci/npm/smoke_test.sh`                                                      |
+| `smoke_installed_launcher.mjs` | Install the packed tarballs and assert the launcher's behaviour      | run by `smoke_test.sh`                                                                |
 | `write_package_checksums.py`   | Write `SHA256SUMS` over every file npm would pack (reusable input)   | `python scripts/ci/npm/write_package_checksums.py --packages-dir npm --output <file>` |
 | `test_launcher.sh`             | Run the npm launcher's unit tests (`bun test npm/lintro`)            | `./scripts/ci/npm/test_launcher.sh`                                                   |
 

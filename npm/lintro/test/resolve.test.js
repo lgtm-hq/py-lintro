@@ -81,15 +81,16 @@ const GLIBC_OK = { family: 'glibc', version: MIN_GLIBC_VERSION };
 
 describe('compareVersions', () => {
   it('orders dotted versions numerically, not lexically', () => {
-    expect(compareVersions('2.35', '2.38')).toBeLessThan(0);
-    expect(compareVersions('2.9', '2.38')).toBeLessThan(0);
-    expect(compareVersions('2.40', '2.38')).toBeGreaterThan(0);
-    expect(compareVersions('3.0', '2.38')).toBeGreaterThan(0);
+    expect(compareVersions('2.27', '2.28')).toBeLessThan(0);
+    expect(compareVersions('2.9', '2.28')).toBeLessThan(0);
+    expect(compareVersions('2.100', '2.28')).toBeGreaterThan(0);
+    expect(compareVersions('3.0', '2.28')).toBeGreaterThan(0);
+    expect(compareVersions('10.0', '9.99')).toBeGreaterThan(0);
   });
 
   it('treats missing trailing parts as zero', () => {
-    expect(compareVersions('2.38', '2.38.0')).toBe(0);
-    expect(compareVersions('2.38.1', '2.38')).toBeGreaterThan(0);
+    expect(compareVersions('2.28', '2.28.0')).toBe(0);
+    expect(compareVersions('2.28.1', '2.28')).toBeGreaterThan(0);
   });
 });
 
@@ -204,6 +205,10 @@ describe('detectLibc', () => {
 });
 
 describe('libcProblem', () => {
+  it('uses the minimum glibc version shipped in the manifest', () => {
+    expect(MIN_GLIBC_VERSION).toBe(require('../package.json').lintro.minGlibcVersion);
+  });
+
   it('names musl and points at pip/uv and Docker', () => {
     const message = libcProblem('linux', { family: 'musl' });
     expect(message).toContain('musl');
@@ -212,17 +217,37 @@ describe('libcProblem', () => {
     expect(message).toContain('docker run');
   });
 
-  it('reports a glibc older than the floor with both versions', () => {
-    const message = libcProblem('linux', { family: 'glibc', version: '2.35' });
-    expect(message).toContain(`glibc ${MIN_GLIBC_VERSION} or newer`);
-    expect(message).toContain('glibc 2.35');
-    expect(message).toContain('uv tool install lintro');
-  });
+  // Neighbours of the floor, whatever it is: 2.27 / 2.28 / 2.29 today.
+  const [major, minor] = MIN_GLIBC_VERSION.split('.').map(Number);
 
-  it('accepts a glibc at or above the floor', () => {
-    expect(libcProblem('linux', GLIBC_OK)).toBeNull();
-    expect(libcProblem('linux', { family: 'glibc', version: '2.41' })).toBeNull();
-  });
+  for (const version of [`${major}.${minor - 1}`, `${major}.${minor - 1}.99`, `${major}.9`]) {
+    it(`refuses glibc ${version}, below the floor, naming both versions`, () => {
+      const message = libcProblem('linux', { family: 'glibc', version });
+      expect(message).toContain(`glibc ${MIN_GLIBC_VERSION} or newer`);
+      expect(message).toContain(`this system has glibc ${version}.`);
+      expect(message).toContain('uv tool install lintro');
+      expect(message).toContain('docker run');
+    });
+  }
+
+  for (const version of [
+    MIN_GLIBC_VERSION,
+    `${MIN_GLIBC_VERSION}.1`,
+    `${major}.${minor + 1}`,
+    `${major}.100`,
+    `${major + 1}.0`,
+  ]) {
+    it(`accepts glibc ${version}, at or above the floor`, () => {
+      expect(libcProblem('linux', { family: 'glibc', version })).toBeNull();
+    });
+  }
+
+  // Debian 12 and Ubuntu 22.04, which v0.195.0's launcher refused (#3908).
+  for (const version of ['2.35', '2.36']) {
+    it(`accepts the supported distributions on glibc ${version}`, () => {
+      expect(libcProblem('linux', { family: 'glibc', version })).toBeNull();
+    });
+  }
 
   it('lets an unknown C library through', () => {
     expect(libcProblem('linux', null)).toBeNull();
@@ -246,8 +271,8 @@ describe('resolveBinary', () => {
 
   it('refuses a glibc older than the floor on arm64 too', () => {
     expect(() =>
-      resolveBinary(() => ({ path: 'x' }), 'linux', 'arm64', { family: 'glibc', version: '2.31' })
-    ).toThrow(/glibc 2\.31/);
+      resolveBinary(() => ({ path: 'x' }), 'linux', 'arm64', { family: 'glibc', version: '2.17' })
+    ).toThrow(/glibc 2\.17/);
   });
 
   it('does not run the Linux check for macOS', () => {

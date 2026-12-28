@@ -46,7 +46,7 @@ def test_publish_npm_calls_the_lgtm_ci_package_set_reusable() -> None:
         {"contents": "read", "id-token": "write", "attestations": "write"},
     )
     needs = publish["needs"]
-    assert_that([needs] if isinstance(needs, str) else needs).is_equal_to(["stage"])
+    assert_that(needs).is_equal_to(["stage", "smoke"])
 
     # The tag pipeline's caller job must in turn grant what the nested
     # reusable and the attesting stage job request.
@@ -73,7 +73,8 @@ def test_publish_npm_binds_the_environment_approval_to_the_publish_job() -> None
     assert_that(jobs["stage"]).does_not_contain_key("environment")
     assert_that(jobs["publish"]).does_not_contain_key("environment")
     assert_that(jobs["publish"]["with"]["environment"]).is_equal_to("npm")
-    assert_that(jobs["publish"]["needs"]).is_equal_to("stage")
+    assert_that(jobs["publish"]["needs"]).is_equal_to(["stage", "smoke"])
+    assert_that(jobs["publish"]).does_not_contain_key("if")
 
 
 def test_publish_npm_reusable_verifies_artifacts_before_packing() -> None:
@@ -155,7 +156,7 @@ def test_publish_npm_stage_verifies_release_binaries_before_staging() -> None:
 
     Order matters: download (binaries + SHA256SUMS) → verify each binary
     against the manifest and its build-binaries.yml attestation → stage →
-    version → smoke → write the package-set manifest → attest it → upload.
+    version → write the package-set manifest → attest it → upload.
     The attestation's subjects are exactly the manifest the reusable reads,
     so the bytes it packs are the bytes this job verified and signed.
     """
@@ -174,16 +175,10 @@ def test_publish_npm_stage_verifies_release_binaries_before_staging() -> None:
     checksums = index_of("scripts/ci/npm/write_package_checksums.py", runs)
     attest = index_of("actions/attest-build-provenance@", uses)
     upload = index_of("actions/upload-artifact@", uses)
-    smoke = index_of("scripts/ci/npm/smoke_test.sh", runs)
-    # The smoke test executes a release binary, so it runs LAST: after the
-    # manifest is attested and the artifact uploaded, nothing it could
-    # rewrite in the workspace is what gets published (Codex review on
-    # #2667). It must still be a step of this job so a failure blocks the
-    # publish job.
-    assert_that(
-        [download, verify, stage, checksums, attest, upload, smoke],
-    ).is_sorted()
-    assert_that(smoke).is_equal_to(len(steps) - 1)
+    assert_that([download, verify, stage, checksums, attest, upload]).is_sorted()
+    # The smoke test executes a release binary, so it never runs here, where
+    # it could rewrite the workspace or sign (Codex review on #2667, #3908).
+    assert_that([run for run in runs if "smoke_test.sh" in run]).is_empty()
 
     verify_step = steps[verify]
     assert_that(verify_step["run"].strip()).is_equal_to(
@@ -200,6 +195,40 @@ def test_publish_npm_stage_verifies_release_binaries_before_staging() -> None:
     assert_that(steps[upload]["with"]["name"]).is_equal_to("npm-dist")
     assert_that(steps[upload]["with"]["path"]).is_equal_to("npm/")
     assert_that(steps[upload]["with"]["retention-days"]).is_equal_to(90)
+
+
+def test_publish_npm_smokes_the_staged_launcher_on_every_platform() -> None:
+    """Each platform npm serves runs the staged launcher before publish (#3908).
+
+    The job takes the bytes the publish job packs (the ``npm-dist`` artifact),
+    holds no write scope because it executes release binaries, and cannot be
+    skipped or made advisory: ``publish`` needs it, with no ``if`` of its own.
+    """
+    job = _publish_npm_jobs()["smoke"]
+    platforms = {
+        entry["platform"]: entry["runner"]
+        for entry in job["strategy"]["matrix"]["include"]
+    }
+    assert_that(platforms).is_equal_to(
+        {
+            "linux-x64": "ubuntu-26.04",
+            "linux-arm64": "ubuntu-26.04-arm",
+            "darwin-arm64": "macos-latest",
+        },
+    )
+    assert_that([*platforms, "lintro"]).contains_only(*_NPM_PACKAGE_ORDER)
+    assert_that(job["runs-on"]).is_equal_to("${{ matrix.runner }}")
+    assert_that(job["needs"]).is_equal_to("stage")
+    assert_that(job["permissions"]).is_equal_to({"contents": "read"})
+    for scope in (job, *job["steps"]):
+        assert_that(scope).does_not_contain_key("if")
+        assert_that(scope).does_not_contain_key("continue-on-error")
+
+    download, smoke = job["steps"][-2:]
+    assert_that(download["uses"]).starts_with("actions/download-artifact@")
+    assert_that(download["with"]).is_equal_to({"name": "npm-dist", "path": "npm/"})
+    assert_that(smoke["env"]["EXPECTED_PLATFORM"]).is_equal_to("${{ matrix.platform }}")
+    assert_that(smoke["run"]).is_equal_to("scripts/ci/npm/smoke_test.sh")
 
 
 def test_publish_npm_has_no_local_publish_script() -> None:

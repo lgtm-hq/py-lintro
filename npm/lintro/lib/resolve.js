@@ -42,14 +42,14 @@ const UNSUPPORTED_PLATFORM_HINTS = Object.freeze({
 });
 
 /**
- * Minimum glibc the prebuilt Linux binaries need. This is the ONLY place the
- * floor is stated. 2.38 is the highest glibc symbol version the released
- * binaries require (measured in #3622; the build runners themselves ship
- * 2.39), and lowering the floor there is a one-line edit here. The `libc`
- * field in the Linux package manifests cannot carry a version, so the
- * launcher enforces it.
+ * Minimum glibc the prebuilt Linux binaries need. Never state it here: the
+ * authority is `GLIBC_FLOOR` in `scripts/build/glibc_floor.py`, which also
+ * gates the binaries. `scripts/ci/npm/sync_npm_version.py` copies it into
+ * this package's manifest when the package set is staged, and its `--check`
+ * mode fails on drift (#3908). The `libc` field in the Linux package
+ * manifests cannot carry a version, so the launcher enforces it.
  */
-const MIN_GLIBC_VERSION = '2.38';
+const MIN_GLIBC_VERSION = require('../package.json').lintro.minGlibcVersion;
 
 /**
  * A glibc version the launcher can compare: `major.minor` with optional
@@ -69,7 +69,7 @@ function isNumericVersion(version) {
 }
 
 /**
- * Compare two dotted numeric versions (`"2.35"` vs `"2.38"`). Both must pass
+ * Compare two dotted numeric versions (`"2.9"` vs `"2.28"`). Both must pass
  * {@link isNumericVersion}; callers check first.
  *
  * @param {string} a - Left version.
