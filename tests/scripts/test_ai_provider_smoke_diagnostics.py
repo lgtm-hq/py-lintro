@@ -920,7 +920,14 @@ def test_the_row_protocol_breaks_a_tie_between_envelope_shapes(
             {"error": {"message": "Authentication Failed"}},
             ["HTTP status: 401", "header x-request-id: req-1", "Authentication"],
         ),
+        (
+            401,
+            {"x-request-id": "req-1"},
+            {"error": {"message": "Invalid key " + "****…" + _FAKE_CREDENTIAL[-4:]}},
+            ["HTTP status: 401", "header x-request-id: req-1", "RedactedProviderError"],
+        ),
     ],
+    ids=["rate-limit", "authentication", "masked-credential"],
 )
 def test_a_refused_call_writes_the_exchange_next_to_the_error(
     smoke: ModuleType,
@@ -970,6 +977,9 @@ def test_a_refused_call_writes_the_exchange_next_to_the_error(
     recorded = error_file.read_text(encoding="utf-8")
     assert_that(code).is_equal_to(1)
     assert_that(recorded).contains(f"RuntimeError: Error code: {status}")
+    if status == 401:
+        assert_that(recorded).does_not_contain("****")
+        assert_that(recorded).does_not_contain(_FAKE_CREDENTIAL[-4:])
     for line in expected:
         assert_that(recorded).contains(line)
 

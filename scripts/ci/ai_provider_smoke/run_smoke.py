@@ -29,9 +29,8 @@ Two subcommands:
     argv. It is read where it is used and is never stored on a row, held on a
     config object that is rendered, or interpolated into any message: the
     table's ``key_env`` is the *name* of that variable, never a value.
-    Provider error text is dropped whole when it echoes the live credential and
-    then run through lintro's ``redact_secrets`` for key-shaped literals, before
-    anything is printed, summarised or written to the error file.
+    Drop provider errors quoting the live credential, even when masked.
+    Scrub other key-shaped literals before reporting the remaining text.
 
 Outcomes are reported twice over: as an exit code (0 answered, 1 failed, with
 the error text written to the job summary and to ``--error-file`` so the
@@ -411,16 +410,9 @@ async def _complete(*, row: ProviderRow, credential_env: str) -> str:
 def _safe_detail(text: str, *, env_name: str) -> str:
     """Return provider error text with no credential left in it.
 
-    A gateway that 401s likes to quote what it was sent, so the provider's own
-    error is the one string in this script that can carry the live credential —
-    and it is written to three places that outlive the job (the log, the step
-    summary, the error file the tracker issue quotes). Two defences, in order:
-
-    1. If the text contains the credential at all, the whole text is dropped.
-       Nothing derived from the credential is kept, not even a masked remnant.
-    2. Whatever survives still goes through lintro's own ``redact_secrets``,
-       which replaces key-shaped literals (``sk-...``, ``ghp_...``, bearer
-       tokens) that some *other* account's key could hide in.
+    Check the original text first. Replacing just part of a masked key can
+    hide the mask while leaving its tail visible. Drop the whole detail on
+    a match, then scrub other accounts' key-shaped literals in surviving text.
 
     Args:
         text: The provider's error text.
@@ -433,8 +425,8 @@ def _safe_detail(text: str, *, env_name: str) -> str:
 
     if _credential_appears_in(text, env_name=env_name):
         return (
-            "RedactedProviderError: the provider error echoed the credential, "
-            "so it was dropped in full. See the job log's step for the "
+            "RedactedProviderError: the error may contain a full or masked "
+            "credential. The detail was withheld. See the job log for the "
             "provider's HTTP status."
         )
     return redact_secrets(text)
@@ -451,10 +443,25 @@ def _credential_appears_in(text: str, *, env_name: str) -> bool:
         env_name: Name of the environment variable holding the credential.
 
     Returns:
-        True when the environment variable's value occurs in the text.
+        True for a full credential or a masked prefix or suffix.
     """
     value = os.environ.get(env_name, "").strip()
-    return bool(value) and value in text
+    if not value:
+        return False
+    if value in text:
+        return True
+    if "***" not in text:
+        return False
+    # Providers may separate the last four characters from the mask with
+    # punctuation or whitespace. Check shorter fragments next to a mask only.
+    if value[-4:] in text:
+        return True
+    # Prefer losing a diagnostic to printing even one matching character.
+    normalized = re.sub(r"(?<=\*)(?:…|\.{3}|\\+u2026)", "", text)
+    return any(
+        f"***{value[-size:]}" in normalized or f"{value[:size]}***" in normalized
+        for size in range(1, len(value) + 1)
+    )
 
 
 def _http_capture() -> ModuleType:

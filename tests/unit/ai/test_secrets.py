@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 from assertpy import assert_that
 
-from lintro.ai.secrets import redact_secrets, scan_for_secrets
+from lintro.ai.secrets import (
+    count_redactions,
+    redact_secrets,
+    redact_secrets_with_position,
+    redacted_line_indices,
+    scan_for_secrets,
+)
 
 # -- scan_for_secrets: no secrets ---------------------------------------------
 
@@ -293,3 +299,150 @@ def test_redact_preserves_surrounding_text() -> None:
 def test_empty_string_redact() -> None:
     """Empty string returns empty string."""
     assert_that(redact_secrets("")).is_equal_to("")
+
+
+# -- masked keys quoted by a provider's 401 (#2780) ----------------------------
+
+#: Synthetic pieces of a masked key, joined at runtime.
+_MASK = "*" * 24
+_MASK_TAIL = "Zq" + "7X"
+_MASKED_KEY = "sk-" + "proj-" + _MASK + _MASK_TAIL
+
+
+@pytest.mark.parametrize(
+    "masked",
+    [
+        _MASKED_KEY,
+        "sk-" + "***" + _MASK_TAIL,
+        "sk-" + "ab_C-d" + _MASK + "Z_q-" + "7X",
+        "sk-" + "ant-" + "api03-" + "A" * 24 + _MASK + _MASK_TAIL,
+        "sk-" + "proj-" + "****…****" + _MASK_TAIL,
+        "sk-" + "proj-" + "****...****" + _MASK_TAIL,
+        "sk-" + "proj-" + "****…" + _MASK_TAIL,
+        "sk-" + "proj-" + "****..." + _MASK_TAIL,
+        "sk-" + "proj-" + r"****\u2026" + _MASK_TAIL,
+        "sk-" + _MASK + ".7X",
+        "sk-" + "A" * 150 + _MASK + _MASK_TAIL,
+        "sk-" + "ab" + _MASK + "cd" + _MASK + _MASK_TAIL,
+        "sk-" + "abcd" + _MASK,
+        "ghp_" + _MASK + _MASK_TAIL,
+    ],
+    ids=[
+        "segmented",
+        "short-mask",
+        "punctuated-parts",
+        "long-visible-head",
+        "ellipsis",
+        "dotted-ellipsis",
+        "ellipsis-before-tail",
+        "dots-before-tail",
+        "json-ellipsis",
+        "period-in-tail",
+        "extended-head",
+        "two-masks",
+        "no-tail",
+        "github",
+    ],
+)
+def test_redact_replaces_the_whole_masked_key(masked: str) -> None:
+    """A masked key is replaced as one token: head, mask and tail."""
+    text = f"Incorrect API key provided: {masked} was rejected"
+
+    assert_that(count_redactions(text)).is_equal_to(
+        ("Incorrect API key provided: [REDACTED] was rejected", 1),
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", ". You can find your key online."),
+        ("'", "', 'code': 'invalid_api_key'"),
+        ('{"message": "key ', '"}'),
+        ("(", "), retry"),
+        ("`", "`:"),
+        ("<", ">"),
+        ("Bearer ", "\nnext line"),
+        ("**", "**"),
+        ("api_key=", "&user=x"),
+        (r"first\n", r"\nlast"),
+        ("%20", "%20"),
+        (r"\u0027", r"\u0027"),
+        ("%3D", "&next"),
+        ("%22", "%22"),
+        (r"\u003c", r"\u003e"),
+        (r"\x27", r"\x27"),
+    ],
+    ids=[
+        "sentence",
+        "quoted",
+        "json",
+        "parentheses",
+        "code",
+        "brackets",
+        "bearer",
+        "markdown",
+        "query",
+        "newline",
+        "url-space",
+        "unicode-quote",
+        "url-equals",
+        "url-quote",
+        "unicode-angle",
+        "hex-quote",
+    ],
+)
+def test_redact_masked_key_keeps_adjacent_punctuation(
+    before: str,
+    after: str,
+) -> None:
+    """Only the token goes; what touches it on either side stays."""
+    assert_that(redact_secrets(f"{before}{_MASKED_KEY}{after}")).is_equal_to(
+        f"{before}[REDACTED]{after}",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "task-****done and disk-***full",
+        "***sk-learn*** is a package",
+        "**sk-learn** and sk-*glob and sk-**kwargs",
+        "a **** b ****" + _MASK_TAIL,
+        "sk-proj- **** separate words",
+    ],
+    ids=["inside-word", "bold-italic", "short-runs", "no-prefix", "spaced"],
+)
+def test_redact_leaves_text_that_only_resembles_a_masked_key(text: str) -> None:
+    """Asterisks and ``sk-`` alone do not make a masked key."""
+    assert_that(redact_secrets(text)).is_equal_to(text)
+
+
+def test_redact_masked_key_maps_positions_before_inside_and_after() -> None:
+    """A diagnostic offset stays on the same text around a masked key."""
+    prefix, suffix = "bad key ", " at END"
+    text = f"{prefix}{_MASKED_KEY}{suffix}"
+    expected = f"{prefix}[REDACTED]{suffix}"
+
+    for position, mapped in (
+        (3, 3),
+        (text.index(_MASK_TAIL), len(prefix)),
+        (text.index("END"), expected.index("END")),
+    ):
+        assert_that(redact_secrets_with_position(text, position)).is_equal_to(
+            (expected, mapped),
+        )
+
+
+def test_redacted_line_indices_marks_the_masked_key_line() -> None:
+    """Only the line holding the masked key is reported as scrubbed."""
+    lines = ["error:", f"key {_MASKED_KEY}.", "done"]
+
+    assert_that(redacted_line_indices(lines)).is_equal_to(frozenset({1}))
+
+
+def test_repeated_prefixes_without_a_mask_are_unchanged() -> None:
+    """Repeated prefixes with no mask do not blow up the scan."""
+    text = "sk-_" * 50_000
+
+    assert_that(redact_secrets(text)).is_equal_to(text)
