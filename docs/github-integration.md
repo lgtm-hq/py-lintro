@@ -922,6 +922,14 @@ Using Lintro in GitHub Actions provides:
 This integration transforms your repository into a high-quality, maintainable codebase
 with automated quality assurance! 🚀
 
+## Review history and failure notices
+
+Inside GitHub Actions, prior review state comes only from the workflow artifacts. State
+found in a PR comment is ignored there, because anyone who can comment could have
+written it. When the artifacts are missing or expired, the next round starts a fresh
+history. A local `--post` run without a ledger entry still reads state left in the
+sticky comment by an older lintro.
+
 When finished prior review state is recoverable, a failed attempt re-renders the
 findings board with a failure banner and removes any separate failure notice. When state
 is unavailable, lintro leaves an existing board byte-for-byte unchanged and upserts a

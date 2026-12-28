@@ -11,8 +11,14 @@ Both halves live here now. Reading prefers the authoritative store for the
 environment: workflow artifacts under CI, the local ledger otherwise. Neither
 crosses into the other, which is the #2154 trust boundary.
 
-When neither store has anything and the run is going to post, the sticky
-comment's own leftover blob is the last resort — the same fallback
+Under CI the artifacts are the *only* source of prior state (#2930). The sticky
+comment is found by its marker, not by its author, so anyone who can comment on
+the pull request can plant a state blob in one. An empty artifact store
+therefore means a first round, and :func:`resolve_prior_state` enforces that
+for every posting surface, not only for the loader here.
+
+Outside CI, when the ledger has nothing and the run is going to post, the
+sticky comment's own leftover blob is the last resort — the same fallback
 :func:`~lintro.ai.review.github.post_review_to_github` applies before it
 renders. It is read *here*, once, so the board and the state written beside it
 describe the same history: a round that rendered three recovered runs and then
@@ -26,12 +32,13 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import replace
+from http.client import HTTPException
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from lintro.ai.enums.cost_basis import SHADOW_COST_BASES
 from lintro.ai.review.enums.changed_file_status import ChangedFileStatus
-from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.sticky_request import StickyRequest
 from lintro.ai.review.state_store import (
@@ -43,6 +50,10 @@ from lintro.ai.review.state_store import (
     write_state_part,
 )
 from lintro.ai.review.sticky import advance_review_state
+
+if TYPE_CHECKING:
+    from lintro.ai.review.models.review_context import ReviewContext
+    from lintro.ai.review.models.review_result import ReviewResult
 
 __all__ = [
     "departed_paths",
@@ -69,13 +80,18 @@ def load_prior_review_state(
 ) -> ReviewState:
     """Load the state this round continues from.
 
+    Inside GitHub Actions only the workflow artifacts are read. The sticky
+    comment is never consulted there, even when the artifact store is empty,
+    because anyone who can comment on the pull request can forge its state
+    (#2930). A local run still falls back to the sticky.
+
     Args:
         pr_number: Pull request number, or ``None`` for a local branch run.
         head_ref: Head ref reviewed in this round, part of the ledger key.
         repo: ``owner/name`` slug the state must belong to.
-        post: Whether this run will comment on the pull request. Only then is
-            the sticky comment consulted, so a run that writes nothing also
-            reads nothing over the network.
+        post: Whether this run will comment on the pull request. Only then,
+            and only outside GitHub Actions, is the sticky comment consulted,
+            so a run that writes nothing also reads nothing over the network.
 
     Returns:
         ReviewState: The prior state, or an empty state for a first round.
@@ -85,7 +101,7 @@ def load_prior_review_state(
         head_ref=head_ref,
         repo=repo,
     )
-    if not post:
+    if not post or _in_actions():
         return stored
     return resolve_prior_state(
         prior_state=stored,
@@ -131,6 +147,9 @@ def _load_stored_state(
 def _sticky_state(*, pr_number: int | None, repo: str) -> ReviewState:
     """Recover whatever state the sticky comment still carries.
 
+    Local runs only: :func:`load_prior_review_state` never calls this inside
+    GitHub Actions (#2930).
+
     Nothing has *written* this blob since #2154 moved authoritative state to
     workflow artifacts, so it only ever answers for a comment an older lintro
     left behind. Reaching GitHub can fail for reasons that are not this
@@ -139,9 +158,11 @@ def _sticky_state(*, pr_number: int | None, repo: str) -> ReviewState:
     be read.
 
     Only the transport-and-parse families are caught. ``urllib`` raises
-    ``URLError`` (an ``OSError``) and the JSON decoder raises a ``ValueError``;
-    anything else escaping here is a defect in this package, and swallowing it
-    would turn a bug into a pull request whose history quietly restarts.
+    ``URLError`` (an ``OSError``), a connection that breaks mid-response raises
+    an ``http.client.HTTPException`` (which is not an ``OSError``), and the JSON
+    decoder raises a ``ValueError``; anything else escaping here is a defect in
+    this package, and swallowing it would turn a bug into a pull request whose
+    history quietly restarts.
 
     Args:
         pr_number: Pull request number, or ``None`` when it is unknown.
@@ -157,7 +178,7 @@ def _sticky_state(*, pr_number: int | None, repo: str) -> ReviewState:
         _existing, state = load_sticky_comment(
             reporter=GitHubPRReporter(pr_number=pr_number, repo=repo or None),
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, HTTPException, ValueError) as exc:
         logger.debug(
             "Could not read the sticky comment for prior state ({}); this "
             "round starts a fresh history",
@@ -175,23 +196,32 @@ def resolve_prior_state(
     """Pick the state a round continues from.
 
     The loaded state wins whenever it carries anything at all. An empty one
-    means this invocation found no artifact and no ledger entry, and the
-    fallback is whatever an older lintro left behind in the sticky comment's
-    own body. Every posting surface asks the same question, so they ask it
-    here rather than each re-deriving the predicate.
+    means this invocation found no artifact and no ledger entry.
+
+    Inside GitHub Actions that is the answer: the artifacts are the trusted
+    store, and ``sticky_state`` is discarded because the comment it came from
+    is matched by marker only and can be written by anyone (#2930). Outside
+    Actions the fallback is whatever an older lintro left behind in the sticky
+    comment's own body.
+
+    Every posting surface asks the same question, so they ask it here rather
+    than each re-deriving the predicate.
 
     Args:
         prior_state: State already loaded for this invocation, if any.
         sticky_state: State recovered from the sticky comment's own body.
+            Ignored inside GitHub Actions.
 
     Returns:
         ReviewState: The state to render and match against.
     """
-    if prior_state is None or not (
+    if _in_actions():
+        return prior_state if prior_state is not None else ReviewState()
+    if prior_state is not None and (
         prior_state.coverage or prior_state.runs or prior_state.findings
     ):
-        return sticky_state
-    return prior_state
+        return prior_state
+    return sticky_state
 
 
 def _state_pr_number(pr_number: int | None) -> int:
@@ -247,8 +277,8 @@ def _checkpointed_totals(*, repo: str, pr_number: int | None) -> tuple[float, fl
 
 def persist_review_state(
     *,
-    result: object,
-    context: object,
+    result: ReviewResult,
+    context: ReviewContext,
     prior: ReviewState | None,
     pr_number: int | None,
     repo: str,
@@ -257,9 +287,7 @@ def persist_review_state(
     """Advance the state for this round and write it where the next one looks.
 
     Args:
-        result: This round's review result. A value that is not a
-            :class:`~lintro.ai.review.models.review_result.ReviewResult` is
-            ignored, so a short-circuited run persists nothing.
+        result: This round's review result.
         context: Review context carrying the base and head refs.
         prior: State this round continued from.
         pr_number: Pull request number, or ``None`` for a local branch run.
@@ -269,9 +297,7 @@ def persist_review_state(
     """
     from importlib.metadata import version as pkg_version
 
-    if not isinstance(result, ReviewResult):
-        return
-    head_sha = str(getattr(context, "head_ref", "") or "")
+    head_sha = context.head_ref
     advanced = advance_review_state(
         request=StickyRequest(
             result=result,
@@ -288,7 +314,7 @@ def persist_review_state(
         advanced,
         repo=repo,
         pr_number=pr_number,
-        base_sha=str(getattr(context, "base_ref", "") or ""),
+        base_sha=context.base_ref,
         head_sha=head_sha,
         workflow=_WORKFLOW,
         event=os.environ.get("GITHUB_EVENT_NAME", ""),
