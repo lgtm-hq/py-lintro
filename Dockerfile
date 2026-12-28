@@ -15,7 +15,7 @@
 # Built from docker/tools.Dockerfile and published by docker-tools-publish.yml
 # (cosign-signed, SBOM + provenance). Renovate manages the digest bump (#1360).
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:a11599c17b9c87d77213fe4e54ccd5459fff57be4531032111ef5bb439d25977 AS tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:c7fac54a22f1a27e5a8821e24efe7045e191d6e5f0be736c47f6078500c3c810 AS tools
 
 # -----------------------------------------------------------------------------
 # Stage: full — lintro application (default target)
