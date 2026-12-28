@@ -113,3 +113,19 @@ def test_gh_json_returns_none_for_an_empty_body(
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     assert_that(github_api_module.gh_json("--method", "DELETE", "orgs/x")).is_none()
+
+
+def test_gh_json_reports_a_timeout_as_a_failed_call(
+    *,
+    github_api_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hung ``gh`` surfaces like any other API failure."""
+
+    def fake_run(*args: object, **kwargs: object) -> SimpleNamespace:
+        raise subprocess.TimeoutExpired(cmd="gh", timeout=float(str(kwargs["timeout"])))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="timed out after 5"):
+        github_api_module.gh_json("repos/lgtm-hq/py-lintro", timeout=5)
