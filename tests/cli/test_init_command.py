@@ -2,11 +2,36 @@
 
 from pathlib import Path
 
+import pytest
+import yaml
 from assertpy import assert_that
 from click.testing import CliRunner
 
 from lintro.cli import cli
 from lintro.cli_utils.commands.init import init_command
+from lintro.config.config_loader import load_config
+
+# The user settings here differ from what ``lintro init`` generates for a Python
+# project, so an overwrite cannot pass for a merge. ``mypy`` is a generated tool
+# with user settings, ``ruff`` is enabled in both lists, and ``prettier`` is
+# only enabled here.
+EXISTING_PROJECT_CONFIG = """\
+enforce:
+  line_length: 100
+execution:
+  enabled_tools: [ruff, prettier]
+  fail_fast: true
+  max_workers: 3
+defaults:
+  prettier:
+    singleQuote: true
+tools:
+  mypy:
+    enabled: false
+    auto_install: false
+  prettier:
+    enabled: true
+"""
 
 
 def test_init_command_help() -> None:
@@ -122,3 +147,122 @@ def test_init_always_prints_detected_line_in_empty_project() -> None:
         assert_that(result.exit_code).is_equal_to(0)
         assert_that(result.output).contains("Detected:")
         assert_that(result.output).contains("Profile:")
+
+
+def test_init_merges_into_existing_project_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain ``init`` adds missing entries and keeps every existing setting.
+
+    Args:
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    runner = CliRunner()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    fresh_file = tmp_path / "fresh.yaml"
+    Path("app.py").touch()
+    fresh_result = runner.invoke(cli, ["init", "--output", str(fresh_file)])
+    assert_that(fresh_result.exit_code).is_equal_to(0)
+    fresh = yaml.safe_load(fresh_file.read_text(encoding="utf-8"))
+
+    config_file = Path(".lintro-config.yaml")
+    config_file.write_text(EXISTING_PROJECT_CONFIG, encoding="utf-8")
+    existing = yaml.safe_load(EXISTING_PROJECT_CONFIG)
+    # Guard the premise: init has entries to add, and one to leave alone.
+    assert_that(fresh["tools"]).contains("black", "mypy", "ruff")
+    assert_that(fresh["tools"]).does_not_contain("prettier")
+    assert_that(fresh["execution"]["enabled_tools"]).contains("black", "ruff")
+    assert_that(fresh["execution"]["enabled_tools"]).does_not_contain("prettier")
+
+    result = runner.invoke(cli, ["init"])
+
+    assert_that(result.exit_code).is_equal_to(0)
+    merged = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+
+    # User-managed keys survive, and no generated value replaces them.
+    assert_that(merged["enforce"]).is_equal_to(existing["enforce"])
+    assert_that(merged["defaults"]).is_equal_to(existing["defaults"])
+    assert_that(merged["execution"]["fail_fast"]).is_true()
+    assert_that(merged["execution"]["max_workers"]).is_equal_to(3)
+
+    # Existing tool settings survive and the missing entries appear.
+    assert_that(merged["tools"]).is_equal_to(fresh["tools"] | existing["tools"])
+
+    # Enabled tools are the union of both lists, each named once.
+    enabled_tools = merged["execution"]["enabled_tools"]
+    assert_that(enabled_tools).does_not_contain_duplicates()
+    assert_that(set(enabled_tools)).is_equal_to(
+        set(existing["execution"]["enabled_tools"])
+        | set(fresh["execution"]["enabled_tools"]),
+    )
+
+    # The merged file is still a config lintro accepts.
+    loaded = load_config(config_path=config_file)
+    assert_that(loaded.enforce.line_length).is_equal_to(100)
+
+
+def test_init_leaves_a_merged_project_config_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second plain ``init`` finds nothing to add and keeps the same bytes.
+
+    Args:
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    runner = CliRunner()
+    monkeypatch.chdir(tmp_path)
+    Path("app.py").touch()
+    config_file = Path(".lintro-config.yaml")
+    config_file.write_text(EXISTING_PROJECT_CONFIG, encoding="utf-8")
+
+    first = runner.invoke(cli, ["init"])
+    assert_that(first.exit_code).is_equal_to(0)
+    assert_that(" ".join(first.output.split())).contains("Merged new entries")
+    merged_bytes = config_file.read_bytes()
+
+    second = runner.invoke(cli, ["init"])
+
+    assert_that(second.exit_code).is_equal_to(0)
+    assert_that(" ".join(second.output.split())).contains("already up to date")
+    assert_that(config_file.read_bytes()).is_equal_to(merged_bytes)
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        pytest.param(b"tools: [ruff\r\n", "Could not parse", id="malformed"),
+        pytest.param(b"- ruff\r\n- black\r\n", "not a YAML mapping", id="sequence"),
+        pytest.param(b"# to do\r\n", "not a YAML mapping", id="comment-only"),
+    ],
+)
+def test_init_refuses_unmergeable_project_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes,
+    message: str,
+) -> None:
+    """Plain ``init`` rejects a config it cannot merge and leaves its bytes alone.
+
+    Args:
+        tmp_path: Temporary directory path for test files.
+        monkeypatch: Pytest monkeypatch fixture.
+        content: Existing file content; CRLF endings expose a text-mode rewrite.
+        message: Text that names the reason for the refusal.
+    """
+    runner = CliRunner()
+    monkeypatch.chdir(tmp_path)
+    config_file = Path(".lintro-config.yaml")
+    config_file.write_bytes(content)
+
+    result = runner.invoke(cli, ["init"])
+
+    assert_that(result.exit_code).is_equal_to(1)
+    assert_that(" ".join(result.output.split())).contains(message)
+    assert_that(result.output).contains("--force")
+    assert_that(config_file.read_bytes()).is_equal_to(content)
