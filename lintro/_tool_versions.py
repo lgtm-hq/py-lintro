@@ -113,7 +113,7 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.GITLEAKS: "8.30.1",
     ToolName.GOLANGCI_LINT: "2.16.0",
     ToolName.HADOLINT: "2.16.1",
-    ToolName.OSV_SCANNER: "2.8.0",
+    ToolName.OSV_SCANNER: "2.8.1",
     ToolName.RUSTC: "1.100.1",
     # Bundled with the rustc toolchain — bump only alongside rustc (#2205).
     ToolName.RUSTFMT: "1.11.0",
