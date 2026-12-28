@@ -11,10 +11,12 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from lintro import __version__
+from lintro.config.config_loader import clear_config_cache
 from lintro.plugins.execution_preparation import verify_tool_version
 from lintro.plugins.protocol import ToolDefinition
 from lintro.tools.core import snapshots
@@ -567,23 +569,47 @@ def test_disk_io_failure_keeps_fresh_probe_and_cleans_tempfiles(
     operation: str,
 ) -> None:
     """An optional cache's read/write failure cannot hide a healthy tool."""
+    cache_file = (tmp_path / snapshots.SNAPSHOT_CACHE_RELPATH).resolve()
+    real_read_text, real_replace = Path.read_text, Path.replace
+    failed: list[str] = []
+    staged: list[Path] = []
+    probed: list[str] = []
 
-    def fail(*args: object, **kwargs: object) -> None:
-        raise OSError("transient disk failure")
+    # Only the snapshot cache fails: config loading shares these Path methods.
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == cache_file:
+            failed.append("read")
+            raise OSError("transient disk failure")
+        return real_read_text(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text" if operation == "read" else "replace", fail)
-    monkeypatch.setattr(
-        snapshots,
-        "probe_tool",
-        lambda name, **kw: snapshots.ToolSnapshot(
-            name=name,
-            available=True,
-            version="fresh",
-        ),
-    )
+    def replace_path(self: Path, target: str | Path) -> Path:
+        if Path(target) == cache_file:
+            failed.append("replace")
+            staged.extend(cache_file.parent.glob("*.tmp"))
+            raise OSError("transient disk failure")
+        return real_replace(self, target)
+
+    def probe(name: str, **kwargs: object) -> snapshots.ToolSnapshot:
+        probed.append(name)
+        return snapshots.ToolSnapshot(name=name, available=True, version="fresh")
+
+    if operation == "read":
+        # Exercise config reads under the patch regardless of test order.
+        clear_config_cache()
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        monkeypatch.setattr(Path, "replace", replace_path)
+    monkeypatch.setattr(snapshots, "probe_tool", probe)
     result = snapshots.get_tool_snapshot("ruff", cache_root=tmp_path)
+    assert failed == [operation]
+    assert probed == ["ruff"]
+    assert result.available is True
     assert result.version == "fresh"
-    assert list((tmp_path / ".lintro-cache").glob("*.tmp")) == []
+    # A failed read still publishes the probe; a failed replace had one temp file
+    # on disk to clean up and publishes nothing.
+    assert len(staged) == (1 if operation == "replace" else 0)
+    assert cache_file.exists() is (operation == "read")
+    assert list(cache_file.parent.glob("*.tmp")) == []
 
 
 @pytest.mark.parametrize(
