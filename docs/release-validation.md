@@ -55,6 +55,10 @@ version of the validation packages is the mapped form.
 
 ## Before you start
 
+For new validation runs, tag the exact commit pushed to `main`. Both `CI - Tests` and
+`CI - Docker` must succeed on that push before publication, including for checkpoint and
+release candidate tags. Record the run links and attempt numbers.
+
 - Every sibling of #2633 is merged and pinned: #2562, #2632, #2670, lgtm-hq/lgtm-ci#964
   and lgtm-hq/lgtm-ci#966, lgtm-hq/homebrew-tap#471.
 - Four candidates were cut in order with the checkpoint procedure in

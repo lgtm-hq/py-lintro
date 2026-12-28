@@ -185,6 +185,8 @@ jobs:
     # downloads the Sigstore bundles, assembles the release-assets artifact
     # the GitHub Release attaches, and writes release-manifest.json. Fails
     # closed: nothing downstream runs unless every check passed.
+    # Last, it waits for CI - Tests and CI - Docker of the tagged commit
+    # (#3907). They run alongside the builds, so only the remainder is waited.
     needs: [classify-tag, sbom, pypi-build, build-binaries, docker-build]
     if: >-
       github.ref_type == 'tag' &&
@@ -196,7 +198,10 @@ jobs:
       # read: gh attestation verify/download read the attestations API. With
       # an explicit permissions block an omitted scope is `none`.
       attestations: read
-    timeout-minutes: 15
+      # read: CI runs of the tagged commit
+      actions: read
+    # Keep 15 minutes for artifacts outside the CI and recovery step.
+    timeout-minutes: 140
     steps:
       - name: Harden runner
         # Artifact service hops for download/upload-artifact, the GitHub API
@@ -213,6 +218,7 @@ jobs:
             pipelines.actions.githubusercontent.com:443
             results-receiver.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
+            pypi.org:443
             tuf-repo-cdn.sigstore.dev:443
       - name: Checkout scripts
         # yamllint disable-line rule:line-length
@@ -283,6 +289,17 @@ jobs:
           ASSETS_DIR: release-assets
           OUTPUT: release-manifest.json
         run: python3 scripts/ci/release-gate/write_manifest.py
+      - name: Wait for green CI on the tagged commit
+        # After the 120-minute wait, recovery may still need two PyPI reads
+        # and a tag lookup through up to five annotated tags (210s total
+        # request budget). Allow five minutes including local verification.
+        timeout-minutes: 125
+        # Before the uploads: without release-assets neither this run nor
+        # release-recover.yml has anything to publish.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/ci/release-gate/require_ci_green.py --wait-minutes 120
       - name: Upload release assets
         # yamllint disable-line rule:line-length
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -318,6 +335,8 @@ jobs:
       contents: read
       # read: prepare-pypi-upload's require-attestation verifies dist/*
       attestations: read
+      # read: CI runs of the tagged commit
+      actions: read
       # write: OIDC JWT for PyPI trusted publishing (this workflow file)
       id-token: write
     steps:
@@ -344,6 +363,16 @@ jobs:
             rekor.sigstore.dev:443
             tuf-repo-cdn.sigstore.dev:443
             oauth2.sigstore.dev:443
+      - name: Checkout scripts
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/ci/github_api.py
+            scripts/ci/release-gate/require_ci_green.py
+            scripts/ci/release-gate/preflight_pypi_upload.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
@@ -355,10 +384,26 @@ jobs:
           # The dist attestation was made inside lgtm-ci's build reusable,
           # which is the signer identity Fulcio recorded.
           signer-workflow: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml
+      - name: Compare attested distributions with PyPI
+        id: preflight
+        timeout-minutes: 7
+        env:
+          DIST_DIR: ${{ steps.prepare.outputs.dist-path }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/release-gate/preflight_pypi_upload.py "$DIST_DIR"
+      # The `pypi` approval can come days after release-gate passed (#3907).
+      - name: Require green CI for the tagged commit
+        env:
+          PYPI_UPLOAD: ${{ steps.preflight.outputs.upload }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/ci/release-gate/require_ci_green.py
       # Last step on purpose: once this succeeds nothing can be re-run into
       # a different state (#2562). The attest step that used to follow it
       # moved to the build stage, where it is a hard failure.
       - name: Upload to PyPI
+        if: steps.preflight.outputs.upload == 'true'
         # yamllint disable-line rule:line-length
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:

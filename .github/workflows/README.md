@@ -331,17 +331,52 @@ the recovery workflow (lgtm-hq/lgtm-ci#966).
 - `github-release` attaches `release-assets` with `immutable-assets`: an asset already
   on the release with the same digest is a no-op, a different or unverifiable digest
   fails the job with the recovery rule instead of overwriting. No job in the tag
-  pipeline deletes or renames a published asset any more; the former upload-then-swap
-  path and its `<asset>.new` recovery are gone with the upload jobs. This is the
-  reusable's own guard, not GitHub's immutable releases: that is a repository setting
-  (Settings → General → Releases → "Immutable releases") which, once the owner enables
-  it, locks every published release's assets and tag at the API level; releases show
-  `immutable: false` until then.
+  pipeline deletes or renames a published asset. Check the release's `immutable` field
+  before planning recovery. GitHub locks the tag and assets of an immutable release.
+  Disposable Actions artifacts are separate from published assets.
 - `docker-promote` verifies and cosign-signs the staging digests before its retags,
   which are the job's last steps and pin to the digests the build stage exported; a
   rerun retags the same digests again (registry no-op).
 - `npm-publish` runs under the trusted workflow identity it needs on a rerun, because it
   is still called from the tag pipeline.
+
+## Green CI before publication
+
+The release gate verifies the tag commit against the latest attempts of `test-ci.yml`
+and `docker-ci.yml` triggered by a push to `main`. A PR check or a run on another commit
+cannot satisfy this check. Builds run alongside CI. After verifying artifacts, the gate
+waits up to 120 minutes for a verdict. Missing or unreadable results block the release
+after at most five minutes of retries. A completed failure stops the first upload
+immediately. If an infrastructure retry later succeeds, confirm both workflows are green
+for the tagged commit, then rerun the failed jobs in the original publish run. A CI
+retry never restarts publication automatically.
+
+After approval, the PyPI job compares the attested files with the release and project
+indexes, then checks CI again with a two-minute budget. This also happens on a rerun of
+just the upload job. A successful upload job rules out a second upload even if PyPI
+returns a cached absence. A confirmed non-start can retry. If an upload failed or the
+runner stopped reporting steps, wait for the longer of PyPI’s advertised cache lifetimes
+(15 minutes) to pass, then rerun the job. The two endpoints must agree the version is
+absent across repeated reads. If only part of the release reached PyPI, cut a new patch
+version instead of replacing files.
+
+## Recovering a stable release
+
+Check the publication inventory before retrying. If only disposable build artifacts
+exist, fix the workflow and rerun from the original tag. Require green CI before the
+first PyPI upload. If the source must change, use a new version.
+
+Once PyPI has the complete verified distributions, skip the upload. If the gate cannot
+confirm green CI, it reports the commit, the reason and any available run link. If the
+release is safe, restore the same version to missing channels using the original
+verified artifacts. For example, if npm or Homebrew failed, resume only the missing
+publication. Verify all channels before announcing the release, then address the
+underlying workflow failure.
+
+If a serious defect or vulnerability is discovered, stop further distribution and follow
+the incident response process. A moved tag, mismatched digest, partial PyPI upload,
+yanked file or failed attestation also blocks publication. Never rebuild a published
+version to change its contents. Ship a corrected version when needed.
 
 ## Validation-only switches
 
