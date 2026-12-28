@@ -5,15 +5,20 @@
 The BATS suite stubs lgtm-ci's ``create-signed-commit.sh``, so it pins how
 ``publish-mirror-release.sh`` calls the helper but not whether the helper at
 the pinned commit accepts those flags, prints ``commit-sha=``, or moves the
-bump branch the way the publisher assumes (#2835 review). These tests fetch
+bump branch the way the publisher assumes (#2835 review). These tests take
 the helper and the libraries it sources at the exact commit the mirror
 workflow checks out, then run the whole publisher against it with only
 ``gh`` mocked: git runs for real against a local bare "mirror" origin, and
 the ``gh`` mock answers only the argv shapes the helper and publisher are
 known to send, failing loudly on anything else.
 
-The fetch needs raw.githubusercontent.com (allowed by the Python test jobs'
-egress policy); without network the tests skip with the reason.
+The files come from the ``.lgtm-ci-tooling`` checkout that job setup stages
+before pytest, read out of git at the pinned commit (#3912). Under GitHub
+Actions that checkout is required: the tests never download anything, and a
+missing checkout, wrong revision or missing file is a setup error naming the
+cause. On a developer machine without a matching checkout the files are
+downloaded from raw.githubusercontent.com; without network the tests skip
+with the reason.
 """
 
 from __future__ import annotations
@@ -38,7 +43,11 @@ from assertpy import assert_that
 
 ROOT = Path(__file__).resolve().parents[3]
 PUBLISH_SCRIPT = ROOT / "scripts" / "ci" / "mirror" / "publish-mirror-release.sh"
-MIRROR_WORKFLOW = ROOT / ".github" / "workflows" / "mirror-release.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+MIRROR_WORKFLOW = WORKFLOWS / "mirror-release.yml"
+# Where lgtm-ci's reusable-test-python.yml and site-quality.yml stage lgtm-ci.
+TOOLING_CHECKOUT = ROOT / ".lgtm-ci-tooling"
+LGTM_CI_URL = "https://github.com/lgtm-hq/lgtm-ci"
 
 MIRROR_REPO = "lgtm-hq/lintro-pre-commit"
 VERSION = "1.2.3"
@@ -194,6 +203,11 @@ def _pinned_lgtm_ci_ref() -> str:
     return ref
 
 
+def _in_ci() -> bool:
+    """Return whether the tests run under GitHub Actions."""
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
 def _helper_unavailable(message: str) -> NoReturn:
     """Fail in CI, skip locally, when the pinned helper cannot be used.
 
@@ -204,9 +218,73 @@ def _helper_unavailable(message: str) -> NoReturn:
     Args:
         message: Why the pinned helper is unavailable.
     """
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        pytest.fail(f"{message} (required in CI)")
+    if _in_ci():
+        pytest.fail(f"mirror helper setup failed: {message} (required in CI)")
     pytest.skip(message)
+
+
+class ToolingCheckoutError(Exception):
+    """The staged lgtm-ci checkout cannot supply the pinned helper."""
+
+
+def _isolated_env() -> dict[str, str]:
+    """Return the environment without CI context or ambient git settings."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GITHUB_", "GIT_", "COMMIT_", "LGTM_CI_"))
+    }
+
+
+def _read_checkout(*, checkout: Path, ref: str) -> dict[str, bytes]:
+    """Read the helper files from a local lgtm-ci checkout at exactly *ref*.
+
+    The bytes come from git's objects for the pinned commit, not from the
+    working tree, so a file edited or added there after checkout is never
+    executed. Lazy fetching is off: an incomplete partial clone is an error,
+    not a download.
+
+    Args:
+        checkout: The lgtm-ci checkout to read.
+        ref: The commit the mirror workflow pins.
+
+    Returns:
+        File contents by repo-relative path.
+
+    Raises:
+        ToolingCheckoutError: If the checkout is absent, is not lgtm-ci, is at
+            another revision or lacks a helper file.
+    """
+    git_dir = checkout / ".git"
+    if not git_dir.exists():
+        raise ToolingCheckoutError(f"no lgtm-ci checkout at {checkout}")
+    env = _isolated_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+
+    def read(*args: str, problem: str) -> bytes:
+        result = subprocess.run(  # nosec B603 B607 - fixed git argv; shell=False
+            ["git", "--git-dir", str(git_dir), *args],
+            capture_output=True,
+            check=False,
+            env=env,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode(errors="replace").strip()
+            raise ToolingCheckoutError(f"{problem} in {checkout}: {detail}")
+        return result.stdout
+
+    origin = read("config", "--get", "remote.origin.url", problem="no origin remote")
+    if origin.decode().strip().removesuffix(".git") != LGTM_CI_URL:
+        raise ToolingCheckoutError(f"{checkout} is not a checkout of {LGTM_CI_URL}")
+    head = read("rev-parse", "--verify", "HEAD^{commit}", problem="unreadable HEAD")
+    if head.decode().strip() != ref:
+        raise ToolingCheckoutError(
+            f"wrong lgtm-ci revision in {checkout}: found {head.decode().strip()}, "
+            f"but {MIRROR_WORKFLOW.name} pins {ref}",
+        )
+    return {
+        rel: read("cat-file", "blob", f"{ref}:{rel}", problem=f"{rel} is missing")
+        for rel in HELPER_FILES
+    }
 
 
 def _fetch_helper_file(*, url: str, rel: str, ref: str, deadline: float) -> bytes:
@@ -252,9 +330,54 @@ def _fetch_helper_file(*, url: str, rel: str, ref: str, deadline: float) -> byte
     _helper_unavailable(f"could not fetch pinned lgtm-ci helper {url}: {last_error}")
 
 
+def _download_helper_files(ref: str) -> dict[str, bytes]:
+    """Download the helper files at *ref*, for local runs without a checkout.
+
+    Args:
+        ref: The commit the mirror workflow pins.
+
+    Returns:
+        File contents by repo-relative path.
+    """
+    deadline = time.monotonic() + _FETCH_BUDGET_SECONDS
+    return {
+        rel: _fetch_helper_file(
+            url=f"https://raw.githubusercontent.com/lgtm-hq/lgtm-ci/{ref}/{rel}",
+            rel=rel,
+            ref=ref,
+            deadline=deadline,
+        )
+        for rel in HELPER_FILES
+    }
+
+
+def _stage_tooling(*, tooling: Path, checkout: Path, ref: str) -> Path:
+    """Write the pinned helper files into *tooling*.
+
+    Args:
+        tooling: Empty directory to fill.
+        checkout: The lgtm-ci checkout job setup stages.
+        ref: The commit the mirror workflow pins.
+
+    Returns:
+        *tooling*, laid out like the workflow's sparse lgtm-ci checkout.
+    """
+    try:
+        files = _read_checkout(checkout=checkout, ref=ref)
+    except ToolingCheckoutError as exc:
+        if _in_ci():
+            _helper_unavailable(str(exc))
+        files = _download_helper_files(ref)
+    for rel, body in files.items():
+        target = tooling / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    return tooling
+
+
 @pytest.fixture(scope="module")
 def lgtm_ci_tooling(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Fetch the pinned helper and its sourced libraries into a tooling dir.
+    """Stage the pinned helper and its sourced libraries in a tooling dir.
 
     Args:
         tmp_path_factory: Pytest factory for a module-scoped temp dir.
@@ -265,16 +388,11 @@ def lgtm_ci_tooling(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for tool in ("jq", "git"):
         if shutil.which(tool) is None:
             _helper_unavailable(f"{tool} is not available; the pinned helper needs it")
-    ref = _pinned_lgtm_ci_ref()
-    tooling = tmp_path_factory.mktemp("lgtm-ci-tooling")
-    deadline = time.monotonic() + _FETCH_BUDGET_SECONDS
-    for rel in HELPER_FILES:
-        url = f"https://raw.githubusercontent.com/lgtm-hq/lgtm-ci/{ref}/{rel}"
-        body = _fetch_helper_file(url=url, rel=rel, ref=ref, deadline=deadline)
-        target = tooling / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(body)
-    return tooling
+    return _stage_tooling(
+        tooling=tmp_path_factory.mktemp("lgtm-ci-tooling"),
+        checkout=TOOLING_CHECKOUT,
+        ref=_pinned_lgtm_ci_ref(),
+    )
 
 
 @dataclass(frozen=True)
@@ -299,6 +417,21 @@ def _git(*args: str, cwd: Path, env: dict[str, str]) -> str:
     ).stdout.strip()
 
 
+def _git_env(tmp_path: Path) -> dict[str, str]:
+    """Return an isolated environment with a throwaway git identity."""
+    git_config = tmp_path / "gitconfig"
+    git_config.write_text(
+        "[user]\n\tname = t\n\temail = t@example.com\n"
+        "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n"
+        "[init]\n\tdefaultBranch = main\n",
+        encoding="utf-8",
+    )
+    return _isolated_env() | {
+        "GIT_CONFIG_GLOBAL": str(git_config),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+
 def _run_publisher(
     *,
     tmp_path: Path,
@@ -311,7 +444,7 @@ def _run_publisher(
 
     Args:
         tmp_path: Per-test temp dir.
-        tooling: The fetched lgtm-ci tooling dir.
+        tooling: The staged lgtm-ci tooling dir.
         branch_exists: Whether the bump branch is left over from a run.
         open_prs: The API's open PRs for the bump branch head, any base.
         graphql_error: When set, createCommitOnBranch answers this error.
@@ -319,20 +452,7 @@ def _run_publisher(
     Returns:
         The run's result, gh calls and the mirror main's commit.
     """
-    git_config = tmp_path / "gitconfig"
-    git_config.write_text(
-        "[user]\n\tname = t\n\temail = t@example.com\n"
-        "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n"
-        "[init]\n\tdefaultBranch = main\n",
-        encoding="utf-8",
-    )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("GITHUB_", "GIT_", "COMMIT_", "LGTM_CI_"))
-    }
-    env["GIT_CONFIG_GLOBAL"] = str(git_config)
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env = _git_env(tmp_path)
 
     origin = tmp_path / "origin.git"
     seed = tmp_path / "seed"
@@ -588,3 +708,216 @@ def test_pinned_helper_graphql_error_leaves_the_bump_branch_untouched(
     assert_that(temp_deletes).is_not_empty()
     assert_that(_index(calls, lambda a: a[:2] == ["pr", "create"])).is_empty()
     assert_that(_index(calls, lambda a: a[:2] == ["pr", "merge"])).is_empty()
+
+
+@dataclass(frozen=True)
+class FakeCheckout:
+    """A local git repository standing in for the staged lgtm-ci checkout."""
+
+    path: Path
+    ref: str
+
+
+def _fake_checkout(
+    tmp_path: Path,
+    *,
+    helper: str = "exit 0\n",
+    omit: str = "",
+    origin: str = LGTM_CI_URL,
+) -> FakeCheckout:
+    """Commit placeholder helper files to a repository and return its HEAD.
+
+    Args:
+        tmp_path: Per-test temp dir.
+        helper: Body of create-signed-commit.sh.
+        omit: Helper file to leave out of the commit.
+        origin: URL of the origin remote.
+
+    Returns:
+        The checkout and its commit.
+    """
+    env = _git_env(tmp_path)
+    path = tmp_path / "checkout"
+    _git("init", "-q", str(path), cwd=tmp_path, env=env)
+    _git("remote", "add", "origin", origin, cwd=path, env=env)
+    for rel in HELPER_FILES:
+        if rel == omit:
+            continue
+        target = path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        body = helper if rel == HELPER_FILES[0] else f"# {rel}\n"
+        target.write_text(body, encoding="utf-8")
+    _git("add", ".", cwd=path, env=env)
+    _git("commit", "-q", "-m", "tooling", cwd=path, env=env)
+    return FakeCheckout(path=path, ref=_git("rev-parse", "HEAD", cwd=path, env=env))
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Refuse every download and record the URLs that were tried.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The URLs requested so far.
+    """
+    urls: list[str] = []
+
+    def refuse(url: str, **_: object) -> NoReturn:
+        urls.append(url)
+        raise urllib.error.URLError("network disabled")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    return urls
+
+
+def test_ci_stages_the_committed_files_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offline: list[str],
+) -> None:
+    """A checkout at the pin is enough, and working-tree edits are ignored."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    checkout = _fake_checkout(tmp_path)
+    (checkout.path / HELPER_FILES[0]).write_text("echo tampered\n", encoding="utf-8")
+
+    tooling = _stage_tooling(
+        tooling=tmp_path / "tooling",
+        checkout=checkout.path,
+        ref=checkout.ref,
+    )
+
+    staged = {
+        str(path.relative_to(tooling)): path.read_text(encoding="utf-8")
+        for path in tooling.rglob("*")
+        if path.is_file()
+    }
+    expected = {rel: f"# {rel}\n" for rel in HELPER_FILES}
+    expected[HELPER_FILES[0]] = "exit 0\n"
+    assert_that(staged).is_equal_to(expected)
+    assert_that(offline).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        pytest.param("absent", "no lgtm-ci checkout at", id="no-checkout"),
+        pytest.param("revision", "wrong lgtm-ci revision", id="wrong-revision"),
+        pytest.param("file", f"{HELPER_FILES[3]} is missing", id="missing-file"),
+        pytest.param("origin", "is not a checkout of", id="wrong-repository"),
+    ],
+)
+def test_ci_fails_setup_when_the_staged_checkout_is_unusable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offline: list[str],
+    case: str,
+    message: str,
+) -> None:
+    """CI names the setup problem and never downloads a replacement."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    checkout = _fake_checkout(
+        tmp_path,
+        omit=HELPER_FILES[3] if case == "file" else "",
+        origin="https://github.com/example/fork" if case == "origin" else LGTM_CI_URL,
+    )
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _stage_tooling(
+            tooling=tmp_path / "tooling",
+            checkout=tmp_path / "nowhere" if case == "absent" else checkout.path,
+            ref="0" * 40 if case == "revision" else checkout.ref,
+        )
+
+    assert_that(str(failure.value)).contains("mirror helper setup failed", message)
+    assert_that(offline).is_empty()
+
+
+def test_local_run_without_checkout_or_network_skips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offline: list[str],
+) -> None:
+    """Outside CI the download is still tried, and an outage skips the tests."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        _stage_tooling(
+            tooling=tmp_path / "tooling",
+            checkout=tmp_path / "nowhere",
+            ref="0" * 40,
+        )
+
+    assert_that(str(skipped.value)).contains("network disabled")
+    assert_that(offline).is_length(_FETCH_ATTEMPTS)
+    assert_that(offline[0]).ends_with(f"/{'0' * 40}/{HELPER_FILES[0]}")
+
+
+@pytest.mark.parametrize(
+    ("helper", "message"),
+    [
+        pytest.param(
+            'echo "unknown option: $1" >&2\nexit 2\n',
+            "unknown option: --mode",
+            id="rejects-flags",
+        ),
+        pytest.param("exit 0\n", "reported no commit-sha", id="no-commit-sha"),
+    ],
+)
+def test_a_helper_that_breaks_the_contract_fails_the_publisher(
+    tmp_path: Path,
+    helper: str,
+    message: str,
+) -> None:
+    """A correctly staged but incompatible helper fails the run, not the setup."""
+    if shutil.which("jq") is None:
+        _helper_unavailable("jq is not available; the publisher needs it")
+    checkout = _fake_checkout(tmp_path, helper=helper)
+    tooling = _stage_tooling(
+        tooling=tmp_path / "tooling",
+        checkout=checkout.path,
+        ref=checkout.ref,
+    )
+
+    run = _run_publisher(tmp_path=tmp_path, tooling=tooling, branch_exists=False)
+
+    output = run.result.stdout + run.result.stderr
+    assert_that(run.result.returncode).described_as(output).is_not_equal_to(0)
+    assert_that(output).contains(message)
+    assert_that(_index(run.calls, lambda a: a[:2] == ["pr", "create"])).is_empty()
+
+
+def test_every_ci_run_of_this_module_stages_the_pinned_tooling() -> None:
+    """Both CI entry points supply lgtm-ci at the mirror pin before pytest.
+
+    ``reusable-test-python.yml`` checks lgtm-ci out at its own commit, so its
+    ``uses:`` pin decides the revision as long as no ``tooling-ref`` overrides
+    it. The site workflow runs ``tests/scripts/ci`` directly and needs its own
+    checkout step.
+    """
+    ref = _pinned_lgtm_ci_ref()
+
+    test_ci = yaml.safe_load((WORKFLOWS / "test-ci.yml").read_text(encoding="utf-8"))
+    for job_id in ("test-compat", "test-coverage"):
+        job = test_ci["jobs"][job_id]
+        assert_that(job["uses"]).ends_with(f"/reusable-test-python.yml@{ref}")
+        assert_that(job["with"]).does_not_contain_key("tooling-ref")
+
+    site = yaml.safe_load((WORKFLOWS / "site-quality.yml").read_text(encoding="utf-8"))
+    steps = site["jobs"]["test"]["steps"]
+    names = [step["name"] for step in steps]
+    checkout_index = names.index("Checkout lgtm-ci tooling")
+    assert_that(checkout_index).is_less_than(names.index("Run site tests"))
+    assert_that(steps[checkout_index]["uses"]).starts_with("actions/checkout@")
+    assert_that(steps[checkout_index]["with"]).is_equal_to(
+        {
+            "repository": "lgtm-hq/lgtm-ci",
+            "path": TOOLING_CHECKOUT.name,
+            "ref": ref,
+            "sparse-checkout": "scripts/ci/",
+            "sparse-checkout-cone-mode": True,
+            "persist-credentials": False,
+        },
+    )

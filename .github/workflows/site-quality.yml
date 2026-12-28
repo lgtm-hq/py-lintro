@@ -232,6 +232,18 @@ jobs:
       - name: Type-check site
         run: ./scripts/ci/site/check.sh
 
+      # test-all.sh runs tests/scripts/ci, whose mirror contract tests need the
+      # helper at mirror-release.yml's pin and never download it in CI (#3912).
+      - name: Checkout lgtm-ci tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lgtm-hq/lgtm-ci
+          path: .lgtm-ci-tooling
+          ref: 0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+          sparse-checkout: scripts/ci/
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+
       - name: Run site tests
         run: ./scripts/ci/site/test-all.sh
 
