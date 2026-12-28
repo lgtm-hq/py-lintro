@@ -532,7 +532,7 @@ def test_release_gate_needs_every_build_job_and_verifies_per_signer() -> None:
     gate = publish["jobs"]["release-gate"]
     assert_that(set(gate["needs"])).is_equal_to({"classify-tag", *_BUILD_STAGE_JOBS})
     assert_that(gate["permissions"]).is_equal_to(
-        {"contents": "read", "attestations": "read"},
+        {"contents": "read", "attestations": "read", "actions": "read"},
     )
     assert_that(_normalize_github_expr(str(gate["if"]))).contains(
         "github.ref_type == 'tag'",
@@ -591,12 +591,26 @@ def test_no_job_has_a_step_after_its_irreversible_step() -> None:
     assert_that(upload["needs"]).is_equal_to(["release-gate"])
     assert_that(upload["environment"]).is_equal_to("pypi")
     assert_that(upload["permissions"]).is_equal_to(
-        {"contents": "read", "attestations": "read", "id-token": "write"},
+        {
+            "contents": "read",
+            "attestations": "read",
+            "actions": "read",
+            "id-token": "write",
+        },
     )
     names = [str(step.get("uses", "")) for step in upload["steps"]]
     assert_that(names[-1]).starts_with("pypa/gh-action-pypi-publish@")
-    assert_that(names[-2]).contains("actions/prepare-pypi-upload@")
-    prepare = upload["steps"][-2]["with"]
+    assert_that(names[-4]).contains("actions/prepare-pypi-upload@")
+    prepare = upload["steps"][-4]["with"]
+    preflight = upload["steps"][-3]
+    assert_that(preflight["id"]).is_equal_to("preflight")
+    assert_that(preflight["run"]).contains("preflight_pypi_upload.py")
+    assert_that(preflight["env"]["DIST_DIR"]).is_equal_to(
+        "${{ steps.prepare.outputs.dist-path }}",
+    )
+    assert_that(upload["steps"][-1]["if"]).is_equal_to(
+        "steps.preflight.outputs.upload == 'true'",
+    )
     assert_that(str(prepare["require-attestation"])).is_equal_to("true")
     assert_that(prepare["signer-workflow"]).is_equal_to(_DIST_SIGNER_WORKFLOW)
     assert_that(" ".join(names)).does_not_contain("attest-build-provenance")

@@ -1,0 +1,163 @@
+{
+  "v0.192.0": {
+    "tag_object": "3487b0792f35ed97a43bffbd0206ffdb4fc8dbb9",
+    "commit": "5a008ee386babdb2f84d6edd2d544bf49273dc5c",
+    "runs": [
+      {
+        "id": 50879136459,
+        "name": "CI - Tests",
+        "path": ".github/workflows/test-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "5a008ee386babdb2f84d6edd2d544bf49273dc5c",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/50879136459",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "success",
+            "run_started_at": "2026-12-21T19:19:55Z",
+            "updated_at": "2026-12-21T19:48:48Z"
+          }
+        ],
+        "run_number": 9060
+      },
+      {
+        "id": 50879136782,
+        "name": "CI - Docker",
+        "path": ".github/workflows/docker-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "5a008ee386babdb2f84d6edd2d544bf49273dc5c",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/50879136782",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "failure",
+            "run_started_at": "2026-12-21T19:19:55Z",
+            "updated_at": "2026-12-21T19:43:26Z"
+          }
+        ],
+        "run_number": 9060
+      }
+    ]
+  },
+  "v0.194.0": {
+    "tag_object": "32c879d5563b9ad67d86284bbb965acce946305b",
+    "commit": "f8ca17bb4406c8cdd278e046e7ea4efe86a547dc",
+    "runs": [
+      {
+        "id": 51884966911,
+        "name": "CI - Tests",
+        "path": ".github/workflows/test-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "f8ca17bb4406c8cdd278e046e7ea4efe86a547dc",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/51884966911",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "failure",
+            "run_started_at": "2026-12-26T02:36:54Z",
+            "updated_at": "2026-12-26T03:07:12Z"
+          },
+          {
+            "conclusion": "success",
+            "run_started_at": "2026-12-26T03:07:49Z",
+            "updated_at": "2026-12-26T03:45:13Z"
+          }
+        ],
+        "run_number": 9200
+      },
+      {
+        "id": 51884966781,
+        "name": "CI - Docker",
+        "path": ".github/workflows/docker-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "f8ca17bb4406c8cdd278e046e7ea4efe86a547dc",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/51884966781",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "success",
+            "run_started_at": "2026-12-26T02:36:54Z",
+            "updated_at": "2026-12-26T03:03:22Z"
+          }
+        ],
+        "run_number": 9200
+      }
+    ]
+  },
+  "v0.195.0": {
+    "tag_object": "0b47450ac447a24cd3306914962ef605b93790fc",
+    "commit": "f43a851b85eb2130c20169d1b8912d5442130941",
+    "runs": [
+      {
+        "id": 51967136854,
+        "name": "CI - Tests",
+        "path": ".github/workflows/test-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "f43a851b85eb2130c20169d1b8912d5442130941",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/51967136854",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "success",
+            "run_started_at": "2026-12-26T15:19:09Z",
+            "updated_at": "2026-12-26T15:53:20Z"
+          }
+        ],
+        "run_number": 9300
+      },
+      {
+        "id": 51967136773,
+        "name": "CI - Docker",
+        "path": ".github/workflows/docker-ci.yml",
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": "f43a851b85eb2130c20169d1b8912d5442130941",
+        "html_url": "https://github.com/lgtm-hq/py-lintro/actions/runs/51967136773",
+        "repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "head_repository": {
+          "full_name": "lgtm-hq/py-lintro"
+        },
+        "attempts": [
+          {
+            "conclusion": "success",
+            "run_started_at": "2026-12-26T15:19:09Z",
+            "updated_at": "2026-12-26T15:41:29Z"
+          }
+        ],
+        "run_number": 9300
+      }
+    ]
+  }
+}
