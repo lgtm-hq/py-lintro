@@ -314,26 +314,33 @@ def possible_write(
     )
     if not isinstance(pages, list) or not pages:
         raise BlockedError("missing PyPI job history")
-    # A queued run can be cancelled before GitHub creates any jobs.
-    # An empty response after a rerun could hide an earlier upload.
+    jobs = [job for page in pages for job in page["jobs"]]
+    if len(jobs) != pages[0]["total_count"]:
+        raise BlockedError("incomplete PyPI job history")
+    # filter=all retains jobs from older attempts even when a later attempt
+    # never started. Only a complete listing can establish that none ran.
     if (
         before is None
+        and len(pages) == 1
+        and pages[0]["jobs"] == []
         and run.get("status") == "completed"
         and run.get("conclusion") in {"cancelled", "startup_failure"}
-        and run.get("run_attempt") == 1
-        and len(pages) == 1
-        and pages[0]["total_count"] == 0
-        and pages[0]["jobs"] == []
     ):
         return False
-    jobs = [job for page in pages for job in page["jobs"]]
+    if (
+        before is not None
+        and all(job["run_attempt"] == before for job in jobs)
+        and any(job["name"] == "Upload to PyPI" for job in jobs)
+    ):
+        # The current upload job is visible, but no earlier attempt had jobs.
+        return False
     previous = [
         job
         for job in jobs
         if job["name"] == "Upload to PyPI"
         and (before is None or job["run_attempt"] < before)
     ]
-    if not previous or len(jobs) != pages[0]["total_count"]:
+    if not previous:
         raise BlockedError("incomplete PyPI job history")
     return any(may_have_published(job) for job in previous)
 

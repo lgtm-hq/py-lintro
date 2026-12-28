@@ -521,7 +521,8 @@ def test_retry_when_an_upload_never_started_or_failed_before_writing(
         ("completed", "startup_failure", 0, 1, "true"),
         ("completed", "cancelled", 1, 1, "incomplete PyPI job history"),
         ("completed", "success", 0, 1, "incomplete PyPI job history"),
-        ("completed", "cancelled", 0, 2, "incomplete PyPI job history"),
+        ("completed", "cancelled", 0, 2, "true"),
+        ("completed", "startup_failure", 0, 2, "true"),
         ("in_progress", None, 0, 1, "incomplete PyPI job history"),
     ],
 )
@@ -534,7 +535,7 @@ def test_empty_job_history_requires_confirmed_non_start(
     attempt: int,
     expected: str,
 ) -> None:
-    """A first attempt that never ran any jobs could not have uploaded files."""
+    """A complete history with no jobs rules out an upload on any attempt."""
     original = MODULE.gh_json
 
     def history(endpoint: str, *args: str, **kwargs: Any) -> Any:
@@ -553,6 +554,43 @@ def test_empty_job_history_requires_confirmed_non_start(
             )
             result["total_count"] += 1
         return result
+
+    monkeypatch.setattr(MODULE, "gh_json", history)
+    pypi = PyPI(ABSENT)
+    assert_that(run(pypi)).contains(expected)
+    if expected == "true":
+        assert_that(pypi.reads).is_equal_to(MODULE.ABSENT_READS)
+
+
+@pytest.mark.parametrize(
+    ("prior", "count", "expected"),
+    [
+        pytest.param(None, 1, "true", id="no-earlier-jobs"),
+        pytest.param(None, 2, "incomplete PyPI job history", id="truncated"),
+        pytest.param("Build", 2, "incomplete PyPI job history", id="missing-upload"),
+        pytest.param("Upload to PyPI", 2, "a prior upload may have run", id="success"),
+    ],
+)
+def test_rerun_after_a_jobless_attempt(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    prior: str | None,
+    count: int,
+    expected: str,
+) -> None:
+    """An empty attempt must neither hide an older upload nor block a first one."""
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
+    original = MODULE.gh_json
+
+    def history(endpoint: str, *args: str, **kwargs: Any) -> Any:
+        if "/runs/42/jobs" not in endpoint:
+            return original(endpoint, **kwargs)
+        assert_that(endpoint).contains("filter=all")
+        assert_that(args).contains("--paginate", "--slurp")
+        jobs = [{"name": "Upload to PyPI", "run_attempt": 3}]
+        if prior:
+            jobs.append({"name": prior, "run_attempt": 1, "conclusion": "success"})
+        return [{"jobs": jobs, "total_count": count}]
 
     monkeypatch.setattr(MODULE, "gh_json", history)
     pypi = PyPI(ABSENT)
