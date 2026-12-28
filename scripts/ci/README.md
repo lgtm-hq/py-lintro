@@ -69,8 +69,9 @@ partial run that deleted nothing or skipped a package raises a warning.
 
 `docker-ci.yml` rolls up dogfooding lint attempts through these helpers:
 
-- `evaluate-code-quality-gate.sh` — pick the effective lint attempt (prefer retry
-  whenever it ran) and normalize upstream outputs.
+- `evaluate-code-quality-gate.sh` — pick the effective lint attempt (the retry when it
+  ran, but a retry that timed out or was killed never replaces a genuine primary
+  failure) and normalize upstream outputs.
 - `run-code-quality-gate.sh` — orchestrate evaluation plus `assert-required-check.sh`
   for the required gate job.
 - `is-infra-flake-failure.sh` — classify runner infra flakes (cancelled jobs, exit 143,

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Evaluate docker-ci upstream jobs for the required lintro-code-quality gate.
 #
-# Selects the effective dogfooding lint attempt (retry when it ran) and writes
+# Selects the effective dogfooding lint attempt (the retry when it ran, unless it
+# has no verdict of its own and the primary has a genuine failure) and writes
 # normalized upstream values for assert-required-check.sh.
 #
 # This script only normalizes; the pass/fail verdict is written by
@@ -108,6 +109,18 @@ normalize_timeout_flake() {
 	[[ "${1:-}" == "true" ]] && printf 'true' || printf 'false'
 }
 
+# A failure that lint really reported: not a SIGTERM'd run (143), which may leave
+# a stale status=failed behind, and not a proven tool-execution timeout, which
+# lintro also reports as failed/1. Same precedence as is-infra-flake-failure.sh.
+has_genuine_failure_verdict() {
+	local status="$1"
+	local exit_code="$2"
+	local timeout_flake="$3"
+
+	[[ "${exit_code}" != "143" && "${timeout_flake}" != "true" ]] &&
+		reports_genuine_lint_failure "${status}" "${exit_code}"
+}
+
 # The tool list is log-only. Restrict it to the shape lintro tool names can
 # take so nothing env-derived reaches a log line (or a GITHUB_OUTPUT record)
 # with unexpected characters.
@@ -122,34 +135,56 @@ effective_conclusion="${PRIMARY_LINT_CONCLUSION:-}"
 effective_timeout_flake="$(normalize_timeout_flake "${PRIMARY_LINT_TIMEOUT_FLAKE:-}")"
 effective_timed_out_tools="$(sanitize_timed_out_tools "${PRIMARY_LINT_TIMED_OUT_TOOLS:-}")"
 
+# Succeeds when the retry attempt supplies the verdict.
+#
 # The retry (full-run only) exists to give a genuinely flaked primary a second
 # chance, so it becomes authoritative only when it is itself authoritative:
 #   - it passed (the tree is clean; a real violation is deterministic and would
 #     have failed the retry too), or
 #   - it reported its own genuine lint failure.
-# It must NOT override the primary when the retry itself flaked (killed at 143,
-# cancelled, empty outputs): otherwise a primary that reported failed/1 would be
-# replaced by an absorbable retry result and the real failure would be masked
-# (Greptile P1 on #1650). When the primary already flaked too, we prefer the
-# retry as the later of two non-verdicts. Since #2296 that terminal case is
-# fail-closed rather than absorbed: run-code-quality-gate.sh writes
-# passed=false / status=no-verdict / infra-flake=true and the required check
-# goes red until the auto-rerun produces a real verdict.
-if [[ "${RETRY_LINT_RESULT:-}" == "success" || "${RETRY_LINT_RESULT:-}" == "failure" ]]; then
-	if [[ "${RETRY_LINT_RESULT}" == "success" ]] ||
-		reports_genuine_lint_failure "${RETRY_LINT_STATUS:-}" "${RETRY_LINT_EXIT_CODE:-}" ||
-		! reports_genuine_lint_failure "${PRIMARY_LINT_STATUS:-}" "${PRIMARY_LINT_EXIT_CODE:-}"; then
-		effective_result="${RETRY_LINT_RESULT}"
-		effective_status="${RETRY_LINT_STATUS:-}"
-		effective_exit_code="${RETRY_LINT_EXIT_CODE:-}"
-		effective_conclusion="${RETRY_LINT_CONCLUSION:-}"
-		effective_timeout_flake="$(
-			normalize_timeout_flake "${RETRY_LINT_TIMEOUT_FLAKE:-}"
-		)"
-		effective_timed_out_tools="$(
-			sanitize_timed_out_tools "${RETRY_LINT_TIMED_OUT_TOOLS:-}"
-		)"
+# It must NOT override a genuine primary failure when the retry itself flaked
+# (killed at 143, tool-execution timeout, cancelled, empty outputs): otherwise a
+# primary that reported failed/1 would be replaced by an absorbable retry result
+# and the real failure would be masked (Greptile P1 on #1650, #2926). When the
+# primary already flaked too, we prefer the retry as the later of two
+# non-verdicts. Since #2296 that terminal case is fail-closed rather than
+# absorbed: run-code-quality-gate.sh writes passed=false / status=no-verdict /
+# infra-flake=true and the required check goes red until the auto-rerun produces
+# a real verdict.
+retry_is_effective() {
+	local retry_status="${RETRY_LINT_STATUS:-}"
+	local retry_exit_code="${RETRY_LINT_EXIT_CODE:-}"
+	local primary_status="${PRIMARY_LINT_STATUS:-}"
+	local primary_exit_code="${PRIMARY_LINT_EXIT_CODE:-}"
+
+	case "${RETRY_LINT_RESULT:-}" in
+	success) return 0 ;;
+	failure) ;;
+	*) return 1 ;;
+	esac
+
+	if has_genuine_failure_verdict "${primary_status}" "${primary_exit_code}" \
+		"${PRIMARY_LINT_TIMEOUT_FLAKE:-}"; then
+		has_genuine_failure_verdict "${retry_status}" "${retry_exit_code}" \
+			"${RETRY_LINT_TIMEOUT_FLAKE:-}"
+		return
 	fi
+
+	# The primary has no genuine verdict, so the retry wins. The exception is a
+	# primary that reported failed (a timeout, or a stale status next to 143)
+	# followed by a retry that did not: keeping the primary's flake evidence
+	# leaves the gate retryable even when the retry's outputs are empty.
+	reports_genuine_lint_failure "${retry_status}" "${retry_exit_code}" ||
+		! reports_genuine_lint_failure "${primary_status}" "${primary_exit_code}"
+}
+
+if retry_is_effective; then
+	effective_result="${RETRY_LINT_RESULT}"
+	effective_status="${RETRY_LINT_STATUS:-}"
+	effective_exit_code="${RETRY_LINT_EXIT_CODE:-}"
+	effective_conclusion="${RETRY_LINT_CONCLUSION:-}"
+	effective_timeout_flake="$(normalize_timeout_flake "${RETRY_LINT_TIMEOUT_FLAKE:-}")"
+	effective_timed_out_tools="$(sanitize_timed_out_tools "${RETRY_LINT_TIMED_OUT_TOOLS:-}")"
 fi
 
 if [[ "${effective_result}" == "success" ]]; then

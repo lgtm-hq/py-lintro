@@ -5,7 +5,8 @@ it, and it is the only place in the review that creates, edits, or replaces
 one of the review's pull-request comments. The success path, the error path
 and the converged path all reach GitHub through :func:`upsert_comment`, so a
 leftover comment from another actor is handled the same way whichever surface
-happens to run into it.
+happens to run into it. The one later edit of a board this round already wrote
+goes through :func:`refresh_comment`.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ __all__ = [
     "UpsertOutcome",
     "load_sticky_comment",
     "locate_comment",
+    "refresh_comment",
     "upsert_archive",
     "upsert_comment",
 ]
@@ -188,9 +190,12 @@ def load_sticky_comment(
 
     Authoritative state lives in workflow artifacts since #2154, so the
     decoded state is only ever a fallback for a comment written by an older
-    lintro. A pre-v2 blob decodes as no state at all (#2305). Failure
-    notices are not collected here: clearing them needs the posting
-    account and the attempt order (#3663), see
+    lintro. The comment is matched by marker, not author, so the state is
+    untrusted: pass it through
+    :func:`~lintro.ai.review.lifecycle.state.resolve_prior_state`, which
+    discards it inside GitHub Actions (#2930). A pre-v2 blob decodes as no
+    state at all (#2305). Failure notices are not collected here: clearing
+    them needs the posting account and the attempt order (#3663), see
     :mod:`lintro.ai.review.lifecycle.notices`.
 
     Args:
@@ -282,6 +287,30 @@ def upsert_comment(
             new=body,
         )
     return record(_apply_supersede(reporter=reporter, plan=plan))
+
+
+def refresh_comment(
+    *,
+    reporter: CommentClient,
+    comment_id: int,
+    body: str,
+) -> bool:
+    """Edit a comment this round already wrote, and nothing else.
+
+    :func:`upsert_comment` decides again when an edit is refused and records
+    the write as the attempt's publication. Neither fits a refresh: the board
+    is already published, so a refused edit must leave it in place rather than
+    replace it, and must not turn a confirmed publication into a failed one.
+
+    Args:
+        reporter: GitHub client used to edit the comment.
+        comment_id: The live comment to edit.
+        body: New Markdown body.
+
+    Returns:
+        bool: True when the edit took effect.
+    """
+    return reporter.update_issue_comment(comment_id=comment_id, body=body)
 
 
 def upsert_archive(*, reporter: CommentClient, body: str | None) -> UpsertOutcome:

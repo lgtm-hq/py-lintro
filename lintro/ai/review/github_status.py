@@ -87,7 +87,8 @@ def post_review_error_to_github(
         repo: Optional repository override (owner/name).
         reporter: Optional preconfigured GitHub reporter.
         prior_state: Artifact or local ledger state already loaded for this
-            invocation. When empty, the state left on the sticky is used.
+            invocation. When empty, the state left on the sticky is used,
+            except inside GitHub Actions, where it is not trusted (#2930).
 
     Returns:
         True when posting succeeded; False otherwise.
@@ -334,7 +335,8 @@ def post_review_converged_to_github(
         repo: Optional repository override (owner/name).
         reporter: Optional preconfigured GitHub reporter.
         prior_state: State already loaded for this invocation. When empty, the
-            sticky's own decoded state is used instead.
+            sticky's own decoded state is used instead, except inside GitHub
+            Actions, where it is not trusted (#2930).
 
     Returns:
         True when posting succeeded; False when there is no pull request

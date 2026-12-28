@@ -685,19 +685,38 @@ def test_infra_flake_absorbs_the_authoritative_timeout_verdict() -> None:
 
 
 @pytest.mark.parametrize(
-    ("primary_flag", "retry_flag", "expected"),
+    (
+        "primary_status",
+        "primary_exit_code",
+        "primary_flag",
+        "retry_flag",
+        "expected_flag",
+        "expected_tools",
+    ),
     [
         # The retry is authoritative here, so only its own verdict counts: a
         # stale flag from the losing primary must not be paired with it.
-        ("true", "false", "timeout-flake-output=false"),
-        ("false", "true", "timeout-flake-output=true"),
+        ("failed", "1", "true", "false", "false", "retry-tool"),
+        # A timed-out retry has no verdict, so the primary's real one stays
+        # effective together with its own flag (#2926).
+        ("failed", "1", "false", "true", "false", "primary-tool"),
+        # No flag at all is not timeout evidence: the primary is still genuine.
+        ("failed", "1", "", "true", "false", "primary-tool"),
+        # The primary has no verdict to protect, so the later attempt wins.
+        ("failed", "1", "true", "true", "true", "retry-tool"),
+        ("", "", "", "true", "true", "retry-tool"),
+        ("", "143", "", "true", "true", "retry-tool"),
+        ("failed", "143", "", "true", "true", "retry-tool"),
     ],
 )
 def test_evaluate_gate_takes_timeout_evidence_from_the_effective_attempt(
     *,
+    primary_status: str,
+    primary_exit_code: str,
     primary_flag: str,
     retry_flag: str,
-    expected: str,
+    expected_flag: str,
+    expected_tools: str,
 ) -> None:
     """Timeout evidence follows the same attempt precedence as the verdict."""
     with tempfile.NamedTemporaryFile(mode="w+", delete=False) as output_file:
@@ -710,19 +729,153 @@ def test_evaluate_gate_takes_timeout_evidence_from_the_effective_attempt(
                 "GITHUB_OUTPUT": output_path,
                 "DOCKER_BUILD_RESULT": "success",
                 "PRIMARY_LINT_RESULT": "failure",
-                "PRIMARY_LINT_STATUS": "failed",
-                "PRIMARY_LINT_EXIT_CODE": "1",
+                "PRIMARY_LINT_STATUS": primary_status,
+                "PRIMARY_LINT_EXIT_CODE": primary_exit_code,
                 "PRIMARY_LINT_TIMEOUT_FLAKE": primary_flag,
+                "PRIMARY_LINT_TIMED_OUT_TOOLS": "primary-tool",
                 "RETRY_LINT_RESULT": "failure",
                 "RETRY_LINT_STATUS": "failed",
                 "RETRY_LINT_EXIT_CODE": "1",
                 "RETRY_LINT_TIMEOUT_FLAKE": retry_flag,
+                "RETRY_LINT_TIMED_OUT_TOOLS": "retry-tool",
             },
         )
         assert_that(result.returncode).is_equal_to(0)
-        assert_that(Path(output_path).read_text()).contains(expected)
+        assert_that(Path(output_path).read_text().splitlines()).contains(
+            "status-output=failed",
+            "exit-code-output=1",
+            f"timeout-flake-output={expected_flag}",
+            f"timed-out-tools-output={expected_tools}",
+        )
     finally:
         Path(output_path).unlink(missing_ok=True)
+
+
+def test_run_gate_reports_primary_findings_when_the_retry_times_out() -> None:
+    """End-to-end: a timed-out retry must not hide real primary findings (#2926).
+
+    The exit code alone cannot catch the regression: since #2296 a masked
+    primary is red too, but as ``no-verdict`` / ``infra-flake=true``, which
+    blames the runner and triggers a rerun instead of showing the findings.
+    """
+    with tempfile.NamedTemporaryFile(mode="w+", delete=False) as output_file:
+        output_path = output_file.name
+
+    try:
+        result = _run_script(
+            "scripts/ci/run-code-quality-gate.sh",
+            env={
+                "GITHUB_OUTPUT": output_path,
+                "DOCKER_BUILD_RESULT": "success",
+                "PRIMARY_LINT_RESULT": "failure",
+                "PRIMARY_LINT_STATUS": "failed",
+                "PRIMARY_LINT_EXIT_CODE": "1",
+                "PRIMARY_LINT_TIMEOUT_FLAKE": "false",
+                "RETRY_LINT_RESULT": "failure",
+                "RETRY_LINT_STATUS": "failed",
+                "RETRY_LINT_EXIT_CODE": "1",
+                "RETRY_LINT_TIMEOUT_FLAKE": "true",
+                "RETRY_LINT_TIMED_OUT_TOOLS": "semgrep",
+            },
+        )
+        assert_that(result.returncode).is_equal_to(1)
+        assert_that(Path(output_path).read_text().splitlines()).contains(
+            "result=failure",
+            "passed=false",
+            "status=failed",
+            "infra-flake=false",
+        )
+        assert_that(
+            _matches_any_signature(
+                log=result.stdout + result.stderr,
+                signatures=_auto_rerun_signatures(),
+            ),
+        ).is_false()
+    finally:
+        Path(output_path).unlink(missing_ok=True)
+
+
+# (status, exit code, timeout flag) for one attempt whose job failed.
+_GENUINE = ("failed", "1", "false")
+_TIMED_OUT = ("failed", "1", "true")
+_KILLED = ("", "143", "")
+# SIGTERM'd runs often write a stale status=failed on the way out.
+_KILLED_STALE = ("failed", "143", "")
+_UNREPORTED = ("", "", "")
+_PASSED = ("passed", "0", "false")
+
+# (status, infra-flake) written by the gate.
+_RED = ("failed", "false")
+_NO_VERDICT = ("no-verdict", "true")
+_GREEN = ("passed", "false")
+
+
+@pytest.mark.parametrize(
+    ("primary", "retry", "expected"),
+    [
+        # A genuine primary survives every retry that has no verdict.
+        pytest.param(_GENUINE, _TIMED_OUT, _RED, id="genuine-timeout"),
+        pytest.param(_GENUINE, _KILLED, _RED, id="genuine-killed"),
+        pytest.param(_GENUINE, _KILLED_STALE, _RED, id="genuine-killed-stale"),
+        pytest.param(_GENUINE, _UNREPORTED, _RED, id="genuine-unreported"),
+        pytest.param(_GENUINE, _GENUINE, _RED, id="genuine-genuine"),
+        # A passing retry always recovers the gate.
+        pytest.param(_GENUINE, _PASSED, _GREEN, id="genuine-passed"),
+        pytest.param(_TIMED_OUT, _PASSED, _GREEN, id="timeout-passed"),
+        pytest.param(_KILLED, _PASSED, _GREEN, id="killed-passed"),
+        pytest.param(_UNREPORTED, _PASSED, _GREEN, id="unreported-passed"),
+        # A flaked primary yields to the retry's genuine verdict.
+        pytest.param(_TIMED_OUT, _GENUINE, _RED, id="timeout-genuine"),
+        pytest.param(_KILLED, _GENUINE, _RED, id="killed-genuine"),
+        pytest.param(_KILLED_STALE, _GENUINE, _RED, id="killed-stale-genuine"),
+        # The effective attempt still carries timeout or SIGTERM evidence.
+        pytest.param(_TIMED_OUT, _TIMED_OUT, _NO_VERDICT, id="timeout-timeout"),
+        pytest.param(_TIMED_OUT, _KILLED, _NO_VERDICT, id="timeout-killed"),
+        pytest.param(_TIMED_OUT, _UNREPORTED, _NO_VERDICT, id="timeout-unreported"),
+        pytest.param(_KILLED, _TIMED_OUT, _NO_VERDICT, id="killed-timeout"),
+        pytest.param(_KILLED, _KILLED, _NO_VERDICT, id="killed-killed"),
+        pytest.param(_UNREPORTED, _TIMED_OUT, _NO_VERDICT, id="unreported-timeout"),
+        # A stale failed status preserves the killed primary over an empty
+        # retry. Without that status the empty retry wins, as before #2926.
+        pytest.param(_KILLED_STALE, _UNREPORTED, _NO_VERDICT, id="stale-empty"),
+        pytest.param(_KILLED, _UNREPORTED, _RED, id="killed-empty"),
+        # Missing outputs on both attempts are not evidence of a flake (#1313).
+        pytest.param(_UNREPORTED, _UNREPORTED, _RED, id="unreported-unreported"),
+    ],
+)
+def test_run_gate_retry_precedence_matrix(
+    *,
+    tmp_path: Path,
+    primary: tuple[str, str, str],
+    retry: tuple[str, str, str],
+    expected: tuple[str, str],
+) -> None:
+    """End-to-end verdict for each pairing of primary and retry outcomes."""
+    output_path = tmp_path / "github-output"
+    expected_status, expected_infra_flake = expected
+
+    result = _run_script(
+        "scripts/ci/run-code-quality-gate.sh",
+        env={
+            "GITHUB_OUTPUT": str(output_path),
+            "DOCKER_BUILD_RESULT": "success",
+            "PRIMARY_LINT_RESULT": "failure",
+            "PRIMARY_LINT_STATUS": primary[0],
+            "PRIMARY_LINT_EXIT_CODE": primary[1],
+            "PRIMARY_LINT_TIMEOUT_FLAKE": primary[2],
+            "RETRY_LINT_RESULT": "success" if retry == _PASSED else "failure",
+            "RETRY_LINT_STATUS": retry[0],
+            "RETRY_LINT_EXIT_CODE": retry[1],
+            "RETRY_LINT_TIMEOUT_FLAKE": retry[2],
+        },
+    )
+
+    assert_that(result.returncode).is_equal_to(0 if expected == _GREEN else 1)
+    assert_that(output_path.read_text().splitlines()).contains(
+        f"passed={'true' if expected == _GREEN else 'false'}",
+        f"status={expected_status}",
+        f"infra-flake={expected_infra_flake}",
+    )
 
 
 def test_evaluate_gate_drops_timeout_evidence_on_a_build_failure() -> None:
