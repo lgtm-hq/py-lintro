@@ -267,7 +267,11 @@ def may_have_published(job: dict[str, Any]) -> bool:
     if conclusion not in {"failure", "cancelled", "timed_out", "startup_failure"}:
         return True
     steps = job["steps"]
-    if steps == [] and job.get("runner_id") == 0:
+    # GitHub documents a null runner_id before assignment and also sends 0. An
+    # absent or false value, or a named runner, does not prove a non-start.
+    runner = job.get("runner_id", False)
+    unassigned = runner is None or (type(runner) is int and runner == 0)
+    if steps == [] and unassigned and job.get("runner_name") in (None, ""):
         return False
     uploads = [step["conclusion"] for step in steps if step["name"] == "Upload to PyPI"]
     if uploads == ["skipped"]:

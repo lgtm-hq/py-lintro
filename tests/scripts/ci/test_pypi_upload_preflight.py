@@ -515,6 +515,107 @@ def test_retry_when_an_upload_never_started_or_failed_before_writing(
 
 
 @pytest.mark.parametrize(
+    ("change", "earlier", "expected"),
+    [
+        pytest.param({"runner_id": None}, None, "true", id="null"),
+        pytest.param(
+            {"runner_id": None, "runner_name": None, "completed_at": None},
+            None,
+            "true",
+            id="unassigned-without-finish-time",
+        ),
+        pytest.param(
+            {"runner_id": None, "runner_name": False},
+            None,
+            "retry after",
+            id="invalid-runner-name",
+        ),
+        pytest.param({"runner_id": 0.0}, None, "retry after", id="float"),
+        pytest.param({"runner_id": 0, "runner_name": ""}, None, "true", id="zero"),
+        pytest.param({}, None, "retry after", id="absent"),
+        pytest.param({"runner_id": False}, None, "retry after", id="false"),
+        pytest.param({"runner_id": "0"}, None, "retry after", id="string"),
+        pytest.param({"runner_id": 7}, None, "retry after", id="assigned"),
+        pytest.param(
+            {"runner_id": None, "runner_name": "runner-7"},
+            None,
+            "retry after",
+            id="null-with-runner-name",
+        ),
+        pytest.param(
+            {"runner_id": None, "steps": None},
+            None,
+            "unreadable PyPI job history",
+            id="null-with-malformed-steps",
+        ),
+        pytest.param(
+            {
+                "runner_id": None,
+                "steps": [{"name": "Upload to PyPI", "conclusion": "cancelled"}],
+            },
+            None,
+            "retry after",
+            id="null-with-interrupted-upload",
+        ),
+        pytest.param(
+            {
+                "runner_id": None,
+                "steps": [{"name": "Upload to PyPI", "conclusion": "success"}],
+            },
+            None,
+            "a prior upload may have run",
+            id="null-with-finished-upload",
+        ),
+        pytest.param(
+            {"runner_id": None, "conclusion": None},
+            None,
+            "a prior upload may have run",
+            id="null-with-unknown-outcome",
+        ),
+        pytest.param(
+            {"runner_id": None},
+            "success",
+            "a prior upload may have run",
+            id="null-after-success",
+        ),
+    ],
+)
+def test_only_an_unassigned_job_skips_the_cache_wait(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    earlier: str | None,
+    expected: str,
+) -> None:
+    """A null or zero runner proves a non-start only if nothing contradicts it."""
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
+    original = MODULE.gh_json
+    job = {
+        "name": "Upload to PyPI",
+        "run_attempt": 2,
+        "conclusion": "cancelled",
+        "steps": [],
+        "completed_at": "2026-01-01T00:00:00Z",
+    }
+    jobs = [{**job, **change}]
+    if earlier:
+        jobs.append({**job, "run_attempt": 1, "conclusion": earlier, "runner_id": 7})
+
+    def history(endpoint: str, *_args: str, **kwargs: Any) -> Any:
+        if "/jobs?" in endpoint:
+            return [{"jobs": jobs, "total_count": len(jobs)}]
+        return original(endpoint, **kwargs)
+
+    monkeypatch.setattr(MODULE, "gh_json", history)
+    # Thirty seconds after completion, well inside the cache window.
+    monkeypatch.setattr(MODULE.time, "time", lambda: 1767225630)
+    pypi = PyPI(ABSENT)
+    assert_that(run(pypi)).contains(expected)
+    if expected == "true":
+        assert_that(pypi.reads).is_equal_to(MODULE.ABSENT_READS)
+
+
+@pytest.mark.parametrize(
     ("status", "conclusion", "count", "attempt", "expected"),
     [
         ("completed", "cancelled", 0, 1, "true"),
