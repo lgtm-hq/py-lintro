@@ -14,6 +14,7 @@ from lintro.ai.review import preparation as preparation_module
 from lintro.ai.review.enums.checklist_display import ChecklistDisplay
 from lintro.ai.review.enums.custom_agent_mode import CustomAgentMode
 from lintro.ai.review.enums.review_strictness import ReviewStrictness
+from lintro.ai.review.github_constants import STICKY_MARKER
 from lintro.ai.review.models.convergence_decision import ConvergenceDecision
 from lintro.ai.review.models.flagged_file import FlaggedFile
 from lintro.ai.review.models.review_state import ReviewState
@@ -21,10 +22,12 @@ from lintro.ai.review.models.run_coverage import RunCoverage
 from lintro.ai.review.models.run_identity import RunIdentity
 from lintro.ai.review.models.run_outcome import RunOutcome
 from lintro.ai.review.models.run_record import RunRecord
+from lintro.ai.review.review_state_codec import leftover_state_block
 from lintro.ai.review.session import ReviewSessionOptions
 from lintro.cli_utils.commands import review as review_module
 from lintro.cli_utils.commands.review import review_command
 from lintro.config.review_config import ReviewConvergenceConfig
+from tests.unit.ai.review.comment_reporter import CommentReporter
 
 
 def _quiet_state(*, scores: tuple[float | None, ...]) -> ReviewState:
@@ -661,3 +664,54 @@ def test_the_event_resolved_pr_keys_the_runs_checkpoints(
     CliRunner().invoke(review_command, ["--post"])
 
     assert_that(seen).is_equal_to([42])
+
+
+@pytest.mark.parametrize(
+    "in_actions",
+    [True, False],
+    ids=["ci-ignores-the-blob", "local-trusts-the-blob"],
+)
+def test_a_sticky_blob_converges_only_a_local_run(
+    patched_review: ReviewConvergenceConfig,
+    review_calls: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    in_actions: bool,
+) -> None:
+    """A planted comment cannot make CI skip a review (#2930).
+
+    The state loader is the real one: both stores are empty and the sticky
+    carries two quiet rounds, enough to satisfy the stop rule. The local row
+    proves the blob would converge if it were trusted.
+
+    Args:
+        patched_review: Convergence config the command reads.
+        review_calls: Collaborator call counter.
+        monkeypatch: Pytest monkeypatch fixture.
+        in_actions: Whether the run is inside GitHub Actions.
+    """
+    del patched_review
+    monkeypatch.delenv("LINTRO_REVIEW_FORCE", raising=False)
+    monkeypatch.delenv("LINTRO_REVIEW_STATE_DIR", raising=False)
+    blob = leftover_state_block(state=_quiet_state(scores=(1.0, 0.5)))
+    reporter = CommentReporter((f"{STICKY_MARKER}\nplanted{blob}",))
+    monkeypatch.setattr(
+        "lintro.ai.integrations.github_pr.GitHubPRReporter",
+        lambda **_kwargs: reporter,
+    )
+    monkeypatch.setattr(
+        "lintro.ai.review.github.post_review_converged_to_github",
+        lambda **_kwargs: True,
+    )
+    monkeypatch.setattr(review_module, "_detect_pr_number_from_env", lambda: 42)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/name")
+    if in_actions:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    result = CliRunner().invoke(review_command, ["--post"])
+
+    if in_actions:
+        _assert_round_ran(result=result, review_calls=review_calls)
+    else:
+        assert_that(result.exit_code).is_zero()
+        assert_that(review_calls["run_review"]).is_zero()
+    assert_that("converged at round 3" in result.output).is_equal_to(not in_actions)

@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, NoReturn
 from unittest.mock import MagicMock
 
@@ -37,29 +37,16 @@ from lintro.ai.review.lifecycle.comments import (
     upsert_comment,
 )
 from lintro.ai.review.lifecycle.decision import ExistingComment, decide
+from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.run_identity import RunIdentity
 from lintro.ai.review.models.run_record import RunRecord
 from lintro.ai.review.state_store import (
-    load_ci_state,
     load_local_state,
     write_local_state,
 )
 from lintro.ai.review.sticky import parse_sticky_state
-
-
-def _raise_transport_error(**_kwargs: Any) -> NoReturn:
-    """Stand in for a GitHub that cannot be reached at all.
-
-    Args:
-        **_kwargs: The pull request context the caller passed.
-
-    Raises:
-        OSError: Always — ``urllib``'s ``URLError`` is one of these.
-    """
-    msg = "connection refused"
-    raise OSError(msg)
 
 
 def _raise_defect(**_kwargs: Any) -> NoReturn:
@@ -93,23 +80,15 @@ def _redirect_state_stores(
     )
 
 
-def _read_back(*, tmp_path: Path, in_actions: bool) -> ReviewState:
-    """Read the state back from wherever this environment wrote it.
+def _read_back(*, tmp_path: Path) -> ReviewState:
+    """Read the state back from the ledger a local run wrote it to.
 
     Args:
         tmp_path: Scratch directory holding the ledger and the parts.
-        in_actions: Whether the run was inside GitHub Actions, which writes
-            artifact parts instead of a ledger entry.
 
     Returns:
         ReviewState: What the next round would load.
     """
-    if in_actions:
-        return load_ci_state(
-            directory=tmp_path / "parts",
-            repo="lgtm-hq/py-lintro",
-            pr_number=7,
-        )
     return load_local_state(
         key="pr-7",
         repo="lgtm-hq/py-lintro",
@@ -810,45 +789,29 @@ def _sticky_reporter(*, body: str | None) -> MagicMock:
     return reporter
 
 
-@pytest.mark.parametrize(
-    "in_actions",
-    [False, True],
-    ids=["attr=local", "attr=ci"],
-)
-def test_a_posting_run_recovers_the_stickys_history_before_persisting(
+def test_a_local_posting_run_recovers_the_stickys_history_before_persisting(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     sample_review_result: ReviewResult,
-    in_actions: bool,
 ) -> None:
     """The board and the state written beside it describe the same history.
 
-    Both stores are empty and the sticky comment still carries a v2 blob. The
+    The ledger is empty and the sticky comment still carries a v2 blob. The
     posting path falls back to that blob to render, so the loader has to fall
     back to it too — otherwise the round renders three recovered rounds and
     persists a fresh round 1, and the next round prefers the store it just
     wrote and loses them for good.
 
-    Parametrised over the environment because the workflow is the case that
-    actually posts: the CI short-circuit reads artifacts instead of the
-    ledger, and used to return before the sticky was ever consulted. The
-    assertion follows the state to the store the next round reads.
+    Local only: inside GitHub Actions the blob is untrusted and discarded,
+    which ``test_trusted_ci_state_2930`` covers.
 
     Args:
         monkeypatch: Fixture used to redirect both state stores.
         tmp_path: Scratch directory standing in for them.
         sample_review_result: The round being persisted.
-        in_actions: Whether the run is inside GitHub Actions.
     """
     _redirect_state_stores(monkeypatch=monkeypatch, tmp_path=tmp_path)
-    (
-        monkeypatch.setenv("GITHUB_ACTIONS", "true")
-        if in_actions
-        else monkeypatch.delenv(
-            "GITHUB_ACTIONS",
-            raising=False,
-        )
-    )
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setattr(
         "lintro.ai.integrations.github_pr.GitHubPRReporter",
         lambda **_kwargs: _sticky_reporter(body=_v2_sticky_body(runs=3)),
@@ -862,12 +825,17 @@ def test_a_posting_run_recovers_the_stickys_history_before_persisting(
     )
     lifecycle_state.persist_review_state(
         result=sample_review_result,
-        context=SimpleNamespace(base_ref="main", head_ref="feature"),
+        context=ReviewContext(
+            base_ref="main",
+            head_ref="feature",
+            changed_files=[],
+            unified_diff="",
+        ),
         prior=loaded,
         pr_number=7,
         repo="lgtm-hq/py-lintro",
     )
-    persisted = _read_back(tmp_path=tmp_path, in_actions=in_actions)
+    persisted = _read_back(tmp_path=tmp_path)
 
     loaded_rounds = [run.identity.round for run in loaded.runs]
     persisted_rounds = [run.identity.round for run in persisted.runs]
@@ -958,21 +926,37 @@ def test_a_stored_state_wins_over_the_stickys_leftover_blob(
     assert_that(loaded.runs[0].identity.sha).is_equal_to("abc1234")
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("connection refused"),
+        HTTPException("bad response"),
+        IncompleteRead(b"{"),
+    ],
+    ids=["attr=unreachable", "attr=http_protocol_error", "attr=truncated_response"],
+)
 def test_an_unreachable_github_leaves_the_round_starting_fresh(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    error: Exception,
 ) -> None:
     """No token, no context, no network: a review still runs.
+
+    ``http.client.HTTPException`` is not an ``OSError``, so it needs its own
+    place in the caught families (#2930).
 
     Args:
         monkeypatch: Fixture used to redirect both state stores.
         tmp_path: Scratch directory standing in for them.
+        error: What reading the comment raises.
     """
     _redirect_state_stores(monkeypatch=monkeypatch, tmp_path=tmp_path)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    reporter = MagicMock()
+    reporter.find_issue_comment.side_effect = error
     monkeypatch.setattr(
         "lintro.ai.integrations.github_pr.GitHubPRReporter",
-        _raise_transport_error,
+        lambda **_kwargs: reporter,
     )
 
     loaded = lifecycle_state.load_prior_review_state(

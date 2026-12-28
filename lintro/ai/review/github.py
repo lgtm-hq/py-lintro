@@ -53,6 +53,7 @@ from lintro.ai.review.github_status import (
 from lintro.ai.review.lifecycle.comments import (
     load_sticky_comment,
     locate_comment,
+    refresh_comment,
     upsert_archive,
     upsert_comment,
 )
@@ -153,9 +154,10 @@ def post_review_to_github(
         repo: Optional repository override (owner/name).
         reporter: Optional preconfigured GitHub reporter.
         options: What this round renders and what the lifecycle may do.
-            Omitting it carries no state *into* the call; the state left on
-            the sticky comment is still recovered below, so an omitted
-            ``prior_state`` is not the same as a first round.
+            Omitting it carries no state *into* the call. Outside GitHub
+            Actions the state left on the sticky comment is still recovered
+            below, so an omitted ``prior_state`` is not the same as a first
+            round there; inside Actions it is (#2930).
 
     Returns:
         True when posting succeeded; False on failure or when GitHub context
@@ -450,7 +452,8 @@ def _refresh_sticky(
             "failure details could not be written to it",
         )
         return
-    if not reporter.update_issue_comment(
+    if not refresh_comment(
+        reporter=reporter,
         comment_id=existing.comment_id,
         body=render(inline_failure=failure, comment_ids=comment_ids),
     ):

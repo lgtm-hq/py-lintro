@@ -38,7 +38,8 @@ class ReviewPostOptions:
         auto_resolve: ``review.auto_resolve``. When false, an addressed thread
             still gets its banner but is left for a human to resolve.
         prior_state: Artifact or ledger state this round continues from. When
-            it carries nothing, the state left on the sticky comment is used.
+            it carries nothing, the state left on the sticky comment is used,
+            except inside GitHub Actions, where it is not trusted (#2930).
         departed_paths: Paths that left the diff this round (deletes and
             rename sources). Their open findings may resolve.
         captured_comment_ids: Optional sink for newly captured inline comment

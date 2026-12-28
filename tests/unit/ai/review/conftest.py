@@ -150,9 +150,14 @@ def _outside_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     so a test that models a local run must clear them; tests that cover the
     Actions attempt path set them explicitly.
 
+    ``GITHUB_ACTIONS`` decides whether a sticky comment's state blob is
+    trusted at all (#2930), so it is cleared for the same reason: a test that
+    recovers state from a sticky models a local run.
+
     Args:
         monkeypatch: Pytest monkeypatch fixture.
     """
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
 
