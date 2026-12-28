@@ -8,11 +8,23 @@ from __future__ import annotations
 import re
 from typing import Any
 
+# TOTAL rows as coverage.py prints them. The Missing column is blank on this row,
+# so a complete row always ends at the percentage.
+_STATEMENT_TOTAL = re.compile(
+    r"TOTAL\s+(?P<stmts>\d+)\s+(?P<miss>\d+)\s+(?P<cover>\d+(?:\.\d+)?)%",
+)
+_BRANCH_TOTAL = re.compile(
+    r"TOTAL\s+(?P<stmts>\d+)\s+(?P<miss>\d+)\s+\d+\s+\d+"
+    r"\s+(?P<cover>\d+(?:\.\d+)?)%",
+)
+
 
 def parse_coverage_summary(raw_output: str) -> dict[str, Any] | None:
     """Parse coverage summary statistics from raw pytest output.
 
-    Extracts the TOTAL line from coverage output to get summary stats.
+    Extracts the TOTAL line from coverage output to get summary stats. The table
+    header decides whether Branch and BrPart columns are expected, so a truncated
+    branch row is not mistaken for a statement-only one.
 
     Args:
         raw_output: Raw output from pytest containing coverage report.
@@ -22,9 +34,10 @@ def parse_coverage_summary(raw_output: str) -> dict[str, Any] | None:
             - total_stmts: Total number of statements
             - missing_stmts: Number of missing statements
             - covered_stmts: Number of covered statements
-            - coverage_pct: Coverage percentage
+            - coverage_pct: Coverage percentage as reported, which includes
+              branches when branch coverage is enabled
             - files_count: Number of files in coverage report
-        Returns None if no coverage data found.
+        Returns None if no coverage data found or the TOTAL line is malformed.
     """
     if not raw_output:
         return None
@@ -32,8 +45,8 @@ def parse_coverage_summary(raw_output: str) -> dict[str, Any] | None:
     lines = raw_output.split("\n")
 
     # Find the TOTAL line which contains summary stats
-    # Format: "TOTAL                    20731  12738    39%"
     total_line = None
+    total_pattern = _STATEMENT_TOTAL
     files_count = 0
     in_coverage_section = False
 
@@ -42,6 +55,8 @@ def parse_coverage_summary(raw_output: str) -> dict[str, Any] | None:
         # Detect start of coverage table (Name header line)
         if stripped.startswith("Name") and "Stmts" in stripped:
             in_coverage_section = True
+            has_branches = "Branch" in stripped.split()
+            total_pattern = _BRANCH_TOTAL if has_branches else _STATEMENT_TOTAL
             continue
 
         # Count files in coverage report (lines with coverage data)
@@ -56,15 +71,15 @@ def parse_coverage_summary(raw_output: str) -> dict[str, Any] | None:
     if not total_line:
         return None
 
-    # Parse TOTAL line: "TOTAL  20731  12738  39%" or "TOTAL  20731  12738  39.5%"
-    # Split by whitespace and extract values (support decimal percentages)
-    match = re.search(r"TOTAL\s+(\d+)\s+(\d+)\s+(\d+(?:\.\d+)?)%", total_line)
+    match = total_pattern.fullmatch(total_line)
     if not match:
         return None
 
-    total_stmts = int(match.group(1))
-    missing_stmts = int(match.group(2))
-    coverage_pct = float(match.group(3))
+    total_stmts = int(match["stmts"])
+    missing_stmts = int(match["miss"])
+    coverage_pct = float(match["cover"])
+    if missing_stmts > total_stmts or coverage_pct > 100:
+        return None
 
     return {
         "total_stmts": total_stmts,
