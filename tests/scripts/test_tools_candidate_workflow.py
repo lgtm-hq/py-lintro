@@ -211,7 +211,7 @@ def test_candidate_workflow_preserves_digest_push_security_contract() -> None:
     assert_that(mint_index).is_equal_to(commit_index - 1)
     assert_that(mint["if"]).is_equal_to("steps.update.outputs.changed == 'true'")
     assert_that(mint["uses"]).is_equal_to(
-        "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+        "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
     )
     assert_that(mint["with"]).is_equal_to(
         {

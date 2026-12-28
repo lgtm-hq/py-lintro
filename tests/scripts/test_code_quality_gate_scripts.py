@@ -1180,14 +1180,14 @@ _AUTO_RERUN_WORKFLOW = (
 
 
 def _auto_rerun_signatures() -> list[str]:
-    """Read the extra rerun signatures exactly as the reusable workflow gets them.
+    """Read the log text of the extra rerun signatures.
 
     Returns:
-        The non-empty lines of the workflow's ``signatures`` block.
+        The text after the step name on each line of the ``signatures`` input.
     """
     workflow = yaml.safe_load(_AUTO_RERUN_WORKFLOW.read_text(encoding="utf-8"))
     block = workflow["jobs"]["rerun"]["with"]["signatures"]
-    return [line for line in block.splitlines() if line.strip()]
+    return [line.rpartition("\t")[2] for line in block.splitlines() if line.strip()]
 
 
 def _matches_any_signature(*, log: str, signatures: list[str]) -> bool:

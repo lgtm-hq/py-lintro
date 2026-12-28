@@ -43,8 +43,9 @@ configure specific commands rather than tool resolution.
 With `<<: [*first, *second]`, keys in `first` take precedence over keys in `second`.
 Local keys override both. Lintro applies this on every PyYAML version. yamllint reads
 its own config with the installed PyYAML, so on PyYAML 6.0.4 it resolves a merge
-sequence whose mappings share a key of two or more characters the other way round, until
-PyYAML releases its fix.
+sequence whose mappings share a key of two or more characters the other way round.
+PyYAML 6.0.5 fixes that, except when a later mapping itself merges an earlier one
+through an alias.
 
 For duplicate local keys, the last value wins. YAML 1.1 rules still apply. For example,
 `yes` and `off` are booleans, `012` is octal, and `null` and `~` both mean null. Quote
@@ -4806,7 +4807,7 @@ runtime. Branches 3 and 4 emit a one-time warning because they require network a
 the npm registry, and a failure on either path is reported with install guidance rather
 than html-validate's raw error.
 
-**Node runtime requirement:** the pinned html-validate (currently `11.29.0`) declares
+**Node runtime requirement:** the pinned html-validate (currently `11.30.0`) declares
 `engines: { "node": "^22.22.0 || >= 24.8.0" }`. Any consumer that installs it, or that
 reaches the `bunx`/`npx` fallback, needs a Node runtime satisfying that range — Node 20,
 21, and 22.0–22.21 are not supported. Size your CI matrix accordingly.

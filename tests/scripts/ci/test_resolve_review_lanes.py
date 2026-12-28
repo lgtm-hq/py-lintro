@@ -50,7 +50,8 @@ def resolver() -> ModuleType:
 @pytest.fixture
 def manifest() -> dict[str, Any]:
     """Return a fresh copy of the committed manifest to mutate."""
-    return copy.deepcopy(json.loads(MANIFEST.read_text(encoding="utf-8")))
+    document: dict[str, Any] = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    return copy.deepcopy(document)
 
 
 def _resolve(resolver: ModuleType, document: dict[str, Any]) -> Any:

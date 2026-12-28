@@ -74,12 +74,12 @@ CEILINGS: dict[str, str] = {
 #: bumps the tag and digest together (customManager in renovate.json).
 BUILDER_IMAGES: dict[str, str] = {
     "x64": (
-        "quay.io/pypa/manylinux_2_28_x86_64:2026.12.11-1"
-        "@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
+        "quay.io/pypa/manylinux_2_28_x86_64:2026.12.24-1"
+        "@sha256:bebc4d849e2a03ded5255f6ab2bc20accf34e892eb2f2e5d9d8341acf8836058"
     ),
     "arm64": (
-        "quay.io/pypa/manylinux_2_28_aarch64:2026.12.11-1"
-        "@sha256:daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96"
+        "quay.io/pypa/manylinux_2_28_aarch64:2026.12.24-1"
+        "@sha256:d2196af56918e44fe6bac0940fd5b8eeb5ca320fa0e451b1eb314780f7516ace"
     ),
 }
 

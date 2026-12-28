@@ -30,7 +30,8 @@ def _option(document: dict[str, Any], name: str) -> dict[str, Any]:
     Returns:
         The entry.
     """
-    return next(item for item in document["options"] if item["name"] == name)
+    options: list[dict[str, Any]] = document["options"]
+    return next(item for item in options if item["name"] == name)
 
 
 def _flag_value(argv: list[str], flag: str) -> str:

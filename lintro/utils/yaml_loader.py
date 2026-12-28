@@ -20,7 +20,9 @@ class _SafeLoader(yaml.SafeLoader):
         Raises:
             ConstructorError: A merge operand is not a mapping or sequence of mappings.
         """
-        # Adapted from yaml/pyyaml#954. Keep only the last occurrence of each
+        # Adapted from yaml/pyyaml#954. PyYAML 6.0.5 fixes plain sequences, but
+        # still lets a later source win when it merges an earlier one through an
+        # alias (see test_yaml_loader.py). Keep only the last occurrence of each
         # node pair so repeated aliases cannot expand exponentially. The same
         # key node may appear with different values.
         merged: dict[tuple[Node, Node], None] = {}

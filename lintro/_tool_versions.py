@@ -91,14 +91,14 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     # repo's own osv-scanner dogfood. install-tools.sh installs this exact pin
     # with ``uv tool install`` into an isolated venv instead. Renovate tracks
     # it against the pypi datasource (see renovate.json).
-    ToolName.CHECKOV: "3.4.15",
+    ToolName.CHECKOV: "3.4.17",
     # Bundled with the rustc toolchain — bump only alongside rustc (#2205).
     # Recorded as clippy reads itself: ``cargo clippy --version`` prints
     # ``clippy 0.1.<minor>`` with no patch level, which parses as
     # ``1.<minor>.0``. Pinning rustc's patch here (1.98.1) made the runtime
     # minimum unreachable, so clippy skipped inside the image (#3282). The
     # toolchain install takes max(rustc, clippy), so it still installs RUSTC.
-    ToolName.CLIPPY: "1.100.0",
+    ToolName.CLIPPY: "1.101.0",
     # cppcheck ships no portable single binary, so both the tools image and the
     # app-image install-tools.sh bridge install Debian's package. This pin
     # therefore tracks the version in the python base image's Debian release
@@ -112,18 +112,18 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.DOTENV_LINTER: "4.0.0",
     ToolName.GITLEAKS: "8.30.1",
     ToolName.GOLANGCI_LINT: "2.16.0",
-    ToolName.HADOLINT: "2.16.1",
-    ToolName.OSV_SCANNER: "2.8.0",
-    ToolName.RUSTC: "1.100.1",
+    ToolName.HADOLINT: "2.17.0",
+    ToolName.OSV_SCANNER: "2.8.1",
+    ToolName.RUSTC: "1.101.0",
     # Bundled with the rustc toolchain — bump only alongside rustc (#2205).
-    ToolName.RUSTFMT: "1.11.0",
+    ToolName.RUSTFMT: "1.12.0",
     ToolName.SHELLCHECK: "0.12.0",
     ToolName.SHFMT: "3.15.0",
     ToolName.TAPLO: "0.10.0",
     ToolName.TRIVY: "0.77.0",
-    ToolName.TRUFFLEHOG: "3.100.2",
+    ToolName.TRUFFLEHOG: "3.101.0",
     ToolName.TYPOS: "1.53.0",
-    ToolName.VALE: "3.32.0",
+    ToolName.VALE: "3.33.1",
 }
 
 _NPM_PACKAGE_TO_TOOL: dict[str, ToolName] = {

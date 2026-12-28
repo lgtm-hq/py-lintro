@@ -48,6 +48,7 @@ from tests.unit.workflow_wiring_helpers import (
     _attestation_verifying_jobs,
     _attesting_jobs,
     _auto_rerun_signatures,
+    _auto_rerun_step_signatures,
     _canonical_lgtm_ci_pin,
     _cosign_oidc_flake_markers,
     _harden_runner_endpoints,
@@ -1809,6 +1810,30 @@ def test_auto_rerun_signatures_cover_in_step_retry_markers() -> None:
 
     assert_that(markers).is_not_empty()
     assert_that(markers).is_subset_of(signatures)
+
+
+def test_auto_rerun_signatures_name_the_failing_step() -> None:
+    """Every signature names a step, and a local step name must still exist.
+
+    Since lgtm-ci v0.131.0 a line without a step name counts only in a job with
+    no failed step, and a line whose step was renamed matches nothing.
+    """
+    # Steps of lgtm-ci's reusable Docker workflows; not in this repository.
+    upstream = {
+        "Setup Docker Buildx",
+        "Build and push (linux/amd64)",
+        "Build and push (linux/arm64)",
+    }
+    local = {
+        step.get("name")
+        for path in (_REPO_ROOT / ".github" / "workflows").glob("*.yml")
+        for job in _load_workflow(name=path.name)["jobs"].values()
+        for step in job.get("steps", [])
+    }
+    steps = {step for step, _ in _auto_rerun_step_signatures()}
+
+    assert_that(steps).is_not_empty()
+    assert_that(sorted(steps - upstream - local)).is_empty()
 
 
 def test_auto_rerun_signatures_are_fixed_strings() -> None:
