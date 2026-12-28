@@ -42,9 +42,9 @@ idna==3.22 \
     # via
     #   anyio
     #   httpx
-lintro==0.194.0 \
-    --hash=sha256:0ae52a1cf014fe541ff837b41aac615803278fb3d71b707b6b16a2afc72b7c2d \
-    --hash=sha256:88ad6f17bfc1866ba427504d9d459cdb662bdbf4ce8e0e57bd2f96ac1b4378d2
+lintro==0.195.0 \
+    --hash=sha256:3c839454351821512a138ff127c68840fabae1a18dc1340f9196aad6684479e9 \
+    --hash=sha256:cc2a22c27c936c76132736ab5665457db939fa328733dc4702e13b31c2b0a2ff
 loguru==0.8.0 \
     --hash=sha256:e0fba09d6f76ba2d2f4bd1757122942f5a670c702e988b5efaeab99dacba0069 \
     --hash=sha256:fb3e4623288e37700a0577f6e0ce776cc1860b5d95c657d67f07a2476b304867

@@ -107,7 +107,7 @@ jobs:
         # install, attest-build-provenance (OIDC token + Sigstore) and the
         # artifact upload service.
         # yamllint disable-line rule:line-length
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
           allowed-endpoints: >
@@ -244,7 +244,7 @@ jobs:
     name: Publish npm package set
     needs: stage
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-npm-set.yml@0264c52ec2482138b16cc3238d5f42d280cb3b65 # v0.130.1
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-npm-set.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
     permissions:
       # read: checkout of this repository inside the reusable
       contents: read

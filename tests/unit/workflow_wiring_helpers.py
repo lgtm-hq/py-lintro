@@ -1407,16 +1407,27 @@ _PINNED_IMAGE_SITES = {
 _COSIGN_SIGN_SCRIPT = _REPO_ROOT / "scripts" / "ci" / "cosign-sign-images.sh"
 
 
-def _auto_rerun_signatures() -> list[str]:
-    """Return the extra signatures wired into the auto-rerun matcher.
+def _auto_rerun_step_signatures() -> list[tuple[str, str]]:
+    """Return the step-scoped signatures wired into the auto-rerun matcher.
 
     Returns:
-        The non-blank lines of the ``signatures`` input passed to the
-        reusable auto-rerun workflow, one fixed-string signature per line.
+        The ``(step name, fixed string)`` pairs of the ``signatures`` input
+        passed to the reusable auto-rerun workflow. A line without a tab has an
+        empty step name.
     """
     workflow = _load_workflow(name="auto-rerun-on-infra-failure.yml")
     signatures = str(workflow["jobs"]["rerun"]["with"]["signatures"])
-    return [line.strip() for line in signatures.splitlines() if line.strip()]
+    pairs = [line.rpartition("\t") for line in signatures.splitlines() if line.strip()]
+    return [(step, text) for step, _, text in pairs]
+
+
+def _auto_rerun_signatures() -> list[str]:
+    """Return the fixed strings the auto-rerun matcher looks for in a log.
+
+    Returns:
+        The text part of every step-scoped signature.
+    """
+    return [text for _, text in _auto_rerun_step_signatures()]
 
 
 def _cosign_oidc_flake_markers() -> list[str]:

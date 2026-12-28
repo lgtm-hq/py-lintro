@@ -4,7 +4,7 @@ import { rehype } from 'rehype';
 import { visit } from 'unist-util-visit';
 import parseSrcset from 'parse-srcset';
 import { transform, transformStyleAttribute } from 'lightningcss';
-import sax from 'sax';
+import { parser as saxParser } from 'sax';
 
 const SVG_URL_ATTRIBUTES = [
   'filter',
@@ -78,9 +78,9 @@ function assetUrls(node) {
 function inspectSvg(source) {
   const ids = new Set();
   const urls = [];
-  const parser = sax.createStream(true, { xmlns: true });
+  const parser = saxParser(true, { xmlns: true });
   let style;
-  parser.on('opentag', (node) => {
+  parser.onopentag = (node) => {
     const properties = Object.fromEntries(
       Object.values(node.attributes).map(({ uri, local, name, value }) => [
         uri === 'http://www.w3.org/1999/xlink' && local === 'href' ? 'xLinkHref' : name,
@@ -92,17 +92,16 @@ function inspectSvg(source) {
     if (!node.uri || node.uri === 'http://www.w3.org/2000/svg')
       urls.push(...svgPresentationUrls(properties));
     if (node.local === 'style') style = [];
-  });
+  };
   const collectStyle = (text) => style?.push(text);
-  parser.on('text', collectStyle);
-  parser.on('cdata', collectStyle);
-  parser.on('closetag', (name) => {
+  parser.ontext = collectStyle;
+  parser.oncdata = collectStyle;
+  parser.onclosetag = (name) => {
     if (name.split(':').at(-1) !== 'style' || !style) return;
     urls.push(...cssUrls(style.join('')));
     style = undefined;
-  });
-  parser.write(source);
-  parser.end();
+  };
+  parser.write(source).close();
   return { ids, urls, bookmarks: new Map() };
 }
 

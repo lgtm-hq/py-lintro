@@ -49,15 +49,40 @@ def test_merge_sequence_first_mapping_wins() -> None:
 
 
 @pytest.mark.xfail(
-    Version(yaml.__version__) >= Version("6.0.4"),
+    Version(yaml.__version__) == Version("6.0.4"),
     strict=True,
-    reason="yaml/pyyaml#953: once fixed, delete the flatten_mapping override",
+    reason="yaml/pyyaml#953: 6.0.4 reverses the precedence; 6.0.5 fixes it",
 )
 def test_stock_pyyaml_merge_precedence() -> None:
-    """Flag a fixed upstream release while allowing pre-regression versions."""
+    """Stock PyYAML merges independent mappings correctly outside 6.0.4."""
     assert_that(yaml.safe_load(_SEQUENCE)["result"]).is_equal_to(
         {"enabled": True, "x": 1},
     )
+
+
+_SHARED_ALIAS = """
+base: &base {limit: 1}
+child: &child {<<: *base, limit: 2}
+result: {<<: [*base, *child]}
+"""
+
+
+def test_merge_sequence_with_shared_alias_first_mapping_wins() -> None:
+    """The first mapping wins even when a later one merges it too."""
+    assert_that(safe_load(_SHARED_ALIAS)["result"]).is_equal_to({"limit": 1})
+
+
+@pytest.mark.xfail(
+    Version(yaml.__version__) >= Version("6.0.4"),
+    strict=True,
+    reason=(
+        "PyYAML 6.0.5 drops the first mapping's pairs when a later one merges the "
+        "same alias; once fixed, delete the flatten_mapping override"
+    ),
+)
+def test_stock_pyyaml_shared_alias_merge_precedence() -> None:
+    """Flag the PyYAML release that makes the flatten_mapping override redundant."""
+    assert_that(yaml.safe_load(_SHARED_ALIAS)["result"]).is_equal_to({"limit": 1})
 
 
 def test_nested_merges_and_aliases() -> None:
