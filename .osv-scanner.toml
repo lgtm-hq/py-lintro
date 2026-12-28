@@ -66,7 +66,3 @@ reason = "mcp@1.29.0 in requirements-semgrep.txt, verified 2026-11-20: CVE-2026-
 # through 13.0.0, the latest. The fix (python-pillow/Pillow#10641) is merged
 # but not released, so no patched version exists to move to. Drop this entry,
 # and its pip-audit pair, once Pillow publishes a release containing it.
-[[IgnoredVulns]]
-id = "GHSA-rr9w-vmjp-9cg9"
-ignoreUntil = 2027-01-22
-reason = "pillow@13.0.0 in tools/ascii_resizer, verified 2026-12-22: CVE-2026-137940 (alias, also ignored by pip-audit through [tool.lintro.pip_audit] ignore_vulns) is a crash in ImageMath's integer divide and modulo operators when a mode-I image holding INT32_MIN meets a -1 operand. OSV lists 13.0.0, the latest release, as last affected; the fix, python-pillow/Pillow#10641 (commit f1d7ae1), is merged upstream but unreleased, so no patched version exists. Not reachable: tools/ascii_resizer imports only PIL.Image (resizer.py) to open, convert and resize images, and never imports or calls ImageMath, so the vulnerable divide and modulo code never runs. lintro itself does not depend on Pillow. Time-boxed to one month; drop this entry and the pip-audit pair once Pillow ships a release containing the fix, and raise the tools/ascii_resizer pillow floor to it. Upstream advisory: https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9"
