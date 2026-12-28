@@ -21,6 +21,31 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.1] - 2026-12-28
+
+### Changed
+
+- recognize unassigned runners on PyPI upload retries (#3939) (d245618)
+- **deps**: update dependency katex to 0.19.2 (patch) (#3926) (4f46da6)
+- **init**: protect existing project settings during configuration merges (#3934)
+  (6eea380)
+- limit simulated disk failures to the snapshot cache (#3923) (85cbb53)
+- require passing tests and Docker checks before the first PyPI upload (#3922) (dfd1afa)
+- **deps**: catch up on all Renovate updates (#3916) (2fa2de8)
+- stage the pinned mirror helper before running contract tests (#3920) (097785e)
+- verify PyPI release files before retrying an upload (#3918) (4a61a46)
+- preserve real lint failures when a retry times out (#3915) (916e54b)
+
+### Fixed
+
+- **ai**: redact masked keys in provider diagnostics (#3937) (5ec744e)
+- **npm**: align the launcher with the binary glibc floor (#3936) (518ed10)
+- **pytest**: preserve coverage summaries when branch coverage is enabled (#3935)
+  (4b16460)
+- **docker**: pin the new tools images and the lgtm-ci mirror helper (#3925) (db19f81)
+- **review**: trust only artifacts for prior review state in GitHub Actions (#3917)
+  (1caef1a)
+
 ## [0.195.0] - 2026-12-26
 
 ### Added
