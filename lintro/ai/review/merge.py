@@ -30,6 +30,7 @@ from lintro.ai.review.sensitivity import filter_findings_by_policy
 if TYPE_CHECKING:
     from lintro.ai.review.models.coverage_degradation import CoverageDegradation
     from lintro.ai.review.models.flagged_file import FlaggedFile
+    from lintro.ai.review.models.review_chunk import ReviewChunk
     from lintro.ai.review.models.review_finding import ReviewFinding
     from lintro.ai.review.sensitivity import ReviewSensitivityPolicy
 
@@ -95,6 +96,30 @@ class ChunkReviewPartial:
     truncated: bool = False
     diff_gate: DiffGateCounts = field(default_factory=DiffGateCounts)
     context_tokens: int = 0
+
+
+def count_reviewed(
+    groups: list[ReviewChunk],
+    partials: Iterable[ChunkReviewPartial | None],
+) -> int:
+    """Count original groups with reviewed files, including surviving halves."""
+    covered = {path for item in partials if item for path in item.files}
+    return sum(not covered.isdisjoint(group.files) for group in groups)
+
+
+def count_completed(
+    groups: list[ReviewChunk],
+    partials: Iterable[ChunkReviewPartial | None],
+) -> int:
+    """Count original groups for error reporting, including empty results.
+
+    Even an empty result rules out restarting the review on another CI lane.
+    """
+    finished = [item for item in partials if item is not None]
+    # A shared success can cover many groups. An empty result only occurs
+    # after individual recovery and completes exactly one original group.
+    empty = sum(not item.files for item in finished)
+    return count_reviewed(groups, finished) + empty
 
 
 def truncated_paths(*, partials: Iterable[ChunkReviewPartial]) -> set[str]:

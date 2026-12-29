@@ -43,7 +43,14 @@ provider seam that makes decision A's transport neutrality expressible.
 `lintro review` is shaped as:
 
 - **Small parallel file-group chunks.** The unit of review is a group of related files,
-  small enough to review at depth, and chunks run in parallel.
+  small enough to review at depth, and chunks run in parallel. For diffs over the
+  target, [#3903](https://github.com/lgtm-hq/py-lintro/issues/3903) lets adjacent groups
+  share a request and its context budget on a first review or full restart. Each group
+  keeps its own coverage dependencies. The whole answer must be structured. Otherwise,
+  the original groups run separately within the remaining budget. A timeout still stops
+  the round. Depth 3, resumed reviews and explicit semantic chunking keep groups
+  separate so each extra pass and retry has its own scope. Progress counts original
+  groups. Timings include the shared attempt in the first group's row.
 - **Findings-only output.** A chunk call returns findings, not prose about the chunk.
 - **One synthesis call.** A single call per round reasons over the merged findings and
   the whole-PR changed-file list, so bugs that span two chunks are not lost to chunk

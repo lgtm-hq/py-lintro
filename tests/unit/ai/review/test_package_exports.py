@@ -100,6 +100,7 @@ def test_lazy_export_names_match_runtime_map() -> None:
         "FileDomain",
         "PRMetadata",
         "REL_DIRECTORY_PREFIX",
+        "REL_PACKED",
         "REL_SINGLE_FILE",
         "REL_SOURCE_TEST",
         "REL_WORKFLOW_SCRIPT_TEST",

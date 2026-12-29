@@ -16,6 +16,7 @@ from lintro.ai.review.enums.review_context_error_code import ReviewContextErrorC
 from lintro.ai.review.exceptions import ReviewContextError
 from lintro.ai.review.group_labels import (
     REL_DIRECTORY_PREFIX,
+    REL_PACKED,
     REL_SINGLE_FILE,
     REL_SOURCE_TEST,
     REL_WORKFLOW_SCRIPT_TEST,
@@ -92,6 +93,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "BUILTIN_CHECKLIST_ITEMS",
     "REL_DIRECTORY_PREFIX",
+    "REL_PACKED",
     "REL_SINGLE_FILE",
     "REL_SOURCE_TEST",
     "REL_WORKFLOW_SCRIPT_TEST",

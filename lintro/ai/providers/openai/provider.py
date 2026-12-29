@@ -297,9 +297,11 @@ class _CodexCliTransport(CliTransport):
             input_tokens = decoded.input_tokens
             output_tokens = decoded.output_tokens
 
+        normalized, fragment = self.parsed_content(final_text)
         cost = estimate_cost(model, input_tokens, output_tokens)
         return AIResponse(
-            content=self.substitute_parsed_json(final_text),
+            content=normalized,
+            json_from_prose=fragment,
             model=model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,

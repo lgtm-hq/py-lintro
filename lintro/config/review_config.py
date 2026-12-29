@@ -296,9 +296,9 @@ class ReviewConfig(BaseModel):
     force_semantic_chunking: bool = Field(
         default=False,
         description=(
-            "Split the diff into semantic chunks even when it fits the token "
-            "budget (same as ``lintro review --semantic-chunks``). Slower "
-            "(one agent call per chunk) but can surface more per-file doc nits."
+            "Review each related file group separately, even when groups fit "
+            "together (same as ``lintro review --semantic-chunks``). This can "
+            "take longer but gives each group its own context budget."
         ),
     )
     auto_resolve: bool = Field(

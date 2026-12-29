@@ -22,7 +22,7 @@ chunk records ``SPLIT_HALF_FAILED`` for the files left unreviewed.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -44,6 +44,7 @@ from lintro.ai.review.enums.coverage_degradation_reason import (
 )
 from lintro.ai.review.merge import ChunkReviewPartial
 from lintro.ai.review.models.coverage_degradation import CoverageDegradation
+from lintro.ai.review.models.review_chunk import PackedReviewChunk
 from lintro.ai.review.response_pipeline import (
     ChunkCallResult,
     ChunkReviewRequest,
@@ -51,9 +52,10 @@ from lintro.ai.review.response_pipeline import (
     parse_review_payload_with_recovery,
     payload_to_partial,
 )
+from lintro.ai.review.shared_request import shared_answer
 
 if TYPE_CHECKING:
-    pass
+    from lintro.ai.providers.response import AIResponse
 
 __all__ = [
     "merge_half_partials",
@@ -82,6 +84,17 @@ async def _parse_call(
         request=request,
         elapsed=call.elapsed,
     )
+    return _result(request=request, call=call, response=response, payload=payload)
+
+
+def _result(
+    *,
+    request: ChunkReviewRequest,
+    call: ChunkCallResult,
+    response: AIResponse,
+    payload: dict[str, Any],
+) -> ChunkReviewPartial:
+    """Apply the same finding and coverage rules to every accepted answer."""
     partial = payload_to_partial(
         response=response,
         payload=payload,
@@ -260,6 +273,14 @@ async def review_chunk_main_pass(
         AICostBudgetExceededError: When the session cost ceiling is hit.
         AIError: When the provider call fails for a non-recoverable reason.
     """
+    if isinstance(request.chunk, PackedReviewChunk):
+        call, payload = await shared_answer(request=request)
+        return _result(
+            request=request,
+            call=call,
+            response=call.response,
+            payload=payload,
+        )
     try:
         call = await invoke_chunk_review(request=request)
     except AICostBudgetExceededError:

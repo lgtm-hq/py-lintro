@@ -33,6 +33,7 @@ from lintro.ai.exceptions import (
     AINotAvailableError,
     AIProviderError,
 )
+from lintro.ai.json_response import iter_json_candidates
 from lintro.ai.liveness import LivenessResult
 from lintro.ai.providers.batch_shim import refuse_unsafe_batch_argv
 from lintro.ai.providers.cli_capabilities import (
@@ -586,6 +587,23 @@ class CliTransport(ABC):
                 else:
                     return extracted
         return content
+
+    @classmethod
+    def parsed_content(cls, content: str) -> tuple[str, bool]:
+        """Retain whether JSON extraction discarded surrounding prose.
+
+        Args:
+            content: The complete answer from the CLI envelope.
+
+        Returns:
+            The usual normalized content and whether it is only a fragment.
+            A single JSON fence around the entire answer is harmless.
+        """
+        normalized = cls.substitute_parsed_json(content)
+        if normalized == content:
+            return content, False
+        candidate = next(iter_json_candidates(content=content), None)
+        return normalized, candidate is None or not candidate.whole
 
     @abstractmethod
     def parse_stdout(self, stdout: str, *, model: str) -> Any:

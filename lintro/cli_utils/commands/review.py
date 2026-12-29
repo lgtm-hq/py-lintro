@@ -611,7 +611,7 @@ def _advisory_provider_error(
     "--semantic-chunks",
     is_flag=True,
     help=(
-        "Split the diff into semantic chunks (slower; one agent call per chunk). "
+        "Review each related file group separately, even when groups fit together. "
         "Also enabled when review.force_semantic_chunking is true in config."
     ),
 )

@@ -117,6 +117,7 @@ class _CursorCliTransport(CliTransport):
             raise AIProviderError(f"Cursor CLI reported error: {cause}")
 
         content = decoded.result
+        normalized, fragment = self.parsed_content(content)
         if not content:
             logger.warning(
                 f"Cursor CLI returned empty result. "
@@ -128,7 +129,8 @@ class _CursorCliTransport(CliTransport):
                 # The agent CLI may prefix JSON with prose; the extracted span
                 # replaces the content only when it parses, so a plain-text
                 # answer with incidental braces stays intact.
-                content=self.substitute_parsed_json(content),
+                content=normalized,
+                json_from_prose=fragment,
                 model=model,
                 input_tokens=decoded.input_tokens,
                 output_tokens=decoded.output_tokens,
