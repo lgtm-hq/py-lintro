@@ -25,18 +25,25 @@ commitlint packages from `package.json`.
 
 The release job runs `scripts/ci/generate-action-runtime.sh` to fetch the Linux x86-64
 archives and vendor checksum files, compile the wheel hashes with the verified uv
-release, and run the manifest generator. If the root commitlint pins change, update both
-exact versions in `commit-message/package.json` and run
-`bun install --lockfile-only --ignore-scripts` in that directory in the same change. The
-generator rejects stale direct versions and unhashed packages. The tag script checks the
-locks from the selected commit.
+release, and run the manifest generator. The job checks the exact wheel against the
+release manifest in an isolated directory. Each attempt uses a fresh local uv cache. If
+the index lacks that version or wheel, the job retries after 5, 10 and 20 seconds, then
+every 30 seconds up to three more times. Verification and lock resolution share a
+150-second limit. Hash mismatches and unrelated resolution errors stop the proposal
+immediately.
 
-A failed proposal does not fail the release and notifies nobody: it shows only as a red
-"Propose public action runtime" job, with an "Action runtime PR failed" annotation, on
-the release tag's run page. Check that job after each release and before tagging an
-action release, and rerun it independently of CLI release recovery. Only one proposal
-job runs at a time; if an older release's job is rerun while a newer one is waiting, the
-newer one can be cancelled and must be rerun by hand.
+If the root commitlint pins change, update both exact versions in
+`commit-message/package.json` and run `bun install --lockfile-only --ignore-scripts` in
+that directory in the same change. The generator rejects stale direct versions and
+unhashed packages. The tag script checks the locks from the selected commit.
+
+Check **Propose public action runtime** on the tag run before tagging an action release.
+A failed proposal leaves CLI publication intact. For a visibility delay, rerun only that
+job once the wheel is available. It reuses the rolling PR. A rerun uses the original
+tag, so changes to the generator or newer pins on main require regeneration on main
+using the verified release hashes and promoted digests. Never republish the CLI to
+repair the proposal. Rerunning an older proposal can cancel a waiting newer one. Check
+the newest tag run afterward.
 
 A maintainer or authorized agent runs the following from a trusted checkout with Git,
 Python 3, jq, curl, Docker Buildx and lgtm-ai installed. Start at `2.0.0` once the first

@@ -33,7 +33,12 @@ def _load_module() -> Any:
 def _write_assets(assets: Path, *, bundles: bool = True) -> dict[str, str]:
     """Create a release-assets directory with a matching SHA256SUMS."""
     assets.mkdir()
-    names = ["lintro-1.2.3.tar.gz", "lintro-macos-arm64", "lintro.1"]
+    names = [
+        "lintro-1.2.3.tar.gz",
+        "lintro-macos-arm64",
+        "lintro.1",
+        "lintro-1.2.3-py3-none-any.whl",
+    ]
     for name in names:
         (assets / name).write_bytes(f"bytes of {name}\n".encode())
     if bundles:
@@ -76,7 +81,12 @@ def test_manifest_carries_images_and_files(env: dict[str, str]) -> None:
     )
     files = manifest["files"]
     assert_that(set(files)).is_equal_to(
-        {"lintro-1.2.3.tar.gz", "lintro-macos-arm64", "lintro.1"},
+        {
+            "lintro-1.2.3.tar.gz",
+            "lintro-macos-arm64",
+            "lintro.1",
+            "lintro-1.2.3-py3-none-any.whl",
+        },
     )
     assert_that(files["lintro-macos-arm64"]["bundle"]).is_equal_to(
         "lintro-macos-arm64.intoto.jsonl",
@@ -136,6 +146,8 @@ def test_main_writes_the_output_file(
     output = tmp_path / "release-manifest.json"
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    outputs = tmp_path / "job-outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
     monkeypatch.setenv("OUTPUT", str(output))
     assert_that(_load_module().main()).is_equal_to(0)
     written = json.loads(output.read_text(encoding="utf-8"))
@@ -143,3 +155,11 @@ def test_main_writes_the_output_file(
         "lintro-1.2.3.tar.gz.intoto.jsonl",
     )
     assert_that(written["tag"]).is_equal_to("v1.2.3")
+    key, value = outputs.read_text(encoding="utf-8").strip().split("=", 1)
+    assert_that(key).is_equal_to("dist-hashes")
+    assert_that(json.loads(value)).is_equal_to(
+        {
+            name: written["files"][name]["sha256"]
+            for name in ("lintro-1.2.3.tar.gz", "lintro-1.2.3-py3-none-any.whl")
+        },
+    )

@@ -202,6 +202,8 @@ jobs:
       actions: read
     # Keep 15 minutes for artifacts outside the CI and recovery step.
     timeout-minutes: 140
+    outputs:
+      dist-hashes: ${{ steps.manifest.outputs.dist-hashes }}
     steps:
       - name: Harden runner
         # Artifact service hops for download/upload-artifact, the GitHub API
@@ -280,6 +282,7 @@ jobs:
           BINARY_SIGNER_WORKFLOW: lgtm-hq/py-lintro/.github/workflows/build-binaries.yml
         run: scripts/ci/release-gate/verify_artifacts.sh
       - name: Write release manifest
+        id: manifest
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
@@ -802,13 +805,14 @@ jobs:
 
   action-runtime:
     name: Propose public action runtime
-    needs: [classify-tag, pypi-upload, docker-build, docker-promote]
+    needs: [classify-tag, release-gate, pypi-upload, docker-build, docker-promote]
     if: >-
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v') &&
       needs.classify-tag.outputs.is_prerelease == 'false'
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    # Allow the original five minutes plus the bounded wheel resolution.
+    timeout-minutes: 8
     # Leave a red job and annotation without failing CLI publication.
     continue-on-error: true
     concurrency:
@@ -836,6 +840,7 @@ jobs:
           persist-credentials: false
       - name: Generate the runtime manifest
         env:
+          RELEASE_DIST_HASHES: ${{ needs.release-gate.outputs.dist-hashes }}
           FULL_DIGEST: ${{ needs.docker-build.outputs.full-digest }}
           AI_DIGEST: ${{ needs.docker-build.outputs.ai-digest }}
         run: bash scripts/ci/generate-action-runtime.sh

@@ -8,7 +8,7 @@ case ${1:-} in
 	exit 0
 	;;
 --report-failure)
-	echo '::error title=Action runtime PR failed::Check the runtime proposal job and rerun it. CLI publication is tracked separately.'
+	echo '::error title=Action runtime PR failed::For a delayed wheel, rerun only Propose public action runtime on this tag run. For changed scripts or newer pins, regenerate on main. Reuse the rolling PR. Do not republish the CLI.'
 	exit 1
 	;;
 esac

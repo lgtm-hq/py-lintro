@@ -2,7 +2,7 @@
 # Stage the tagged archives and compile the wheel lock before proposing either file.
 set -euo pipefail
 if [[ ${1:-} == --help ]]; then
-	echo 'Usage: GITHUB_REF_NAME=vX.Y.Z FULL_DIGEST=sha256:... AI_DIGEST=sha256:... generate-action-runtime.sh'
+	echo 'Usage: RELEASE_DIST_HASHES=... GITHUB_REF_NAME=vX.Y.Z FULL_DIGEST=sha256:... AI_DIGEST=sha256:... generate-action-runtime.sh'
 	echo 'Run from the repository root on Linux x86-64 to rewrite the public action pins.'
 	exit 0
 fi
@@ -30,8 +30,5 @@ done
 	[[ $(sha256sum "$archive") == "$(cat "$archive.sha256")" ]]
 	tar -xzf "$archive" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
 )
-version=${GITHUB_REF_NAME#v}
-printf 'lintro==%s\n' "${version%%+*}" | "$assets/$uv/uv" --no-config --no-python-downloads pip compile \
-	--no-header --generate-hashes --only-binary :all: --python-version 3.14 \
-	--python-platform x86_64-unknown-linux-gnu - >"$assets/requirements.txt"
+python3 -m scripts.ci.compile_action_lock "$assets/$uv/uv"
 python3 -m scripts.ci.update_action_runtime
