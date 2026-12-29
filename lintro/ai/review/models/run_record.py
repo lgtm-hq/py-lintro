@@ -130,6 +130,8 @@ class RunRecord:
             ("refuted", outcome.refuted),
             ("verified", outcome.verified),
             ("verification_cut", list(outcome.verification_cut)),
+            ("verification_unanswered", outcome.verification_unanswered),
+            ("verification_unselected", outcome.verification_unselected),
             ("dropped_outside_diff", outcome.dropped_outside_diff),
             ("cost_basis", usage.cost_basis),
             ("context", usage.context),
@@ -153,6 +155,8 @@ class RunRecord:
         payload.update({key: value for key, value in optional if value})
         if identity.first_party is not None:
             payload["first_party"] = identity.first_party
+        if outcome.verification_selected is not None:
+            payload["verification_selected"] = outcome.verification_selected
         if outcome.resolved is not None:
             payload["resolved"] = outcome.resolved
         if outcome.open_after is not None:
@@ -438,6 +442,11 @@ def _outcome_from_payload(*, payload: dict[str, Any]) -> RunOutcome:
         refuted=coerce_int(payload.get("refuted")),
         verified=coerce_int(payload.get("verified")),
         verification_cut=_string_tuple(payload.get("verification_cut")),
+        verification_selected=_optional_count(payload.get("verification_selected")),
+        verification_unanswered=_optional_count(payload.get("verification_unanswered"))
+        or 0,
+        verification_unselected=_optional_count(payload.get("verification_unselected"))
+        or 0,
         dropped_outside_diff=coerce_int(payload.get("dropped_outside_diff")),
         resolved=_optional_count(payload.get("resolved")),
         open_after=_optional_count(payload.get("open_after")),

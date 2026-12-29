@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from lintro.ai.review.enums.verification_failure import VerificationFailure
+
 __all__ = ["RefutedFinding", "VerificationSummary"]
 
 
@@ -66,6 +68,9 @@ class VerificationSummary:
         input_tokens: Prompt tokens the call consumed.
         output_tokens: Completion tokens the call produced.
         cost_estimate: Estimated USD cost of the call.
+        failure_reason: Cause of a failed pass, if known.
+        unselected: Built-in findings outside the enabled selection policy.
+            Questions and eligible findings cut by the cap are excluded.
     """
 
     enabled: bool = False
@@ -80,13 +85,14 @@ class VerificationSummary:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_estimate: float = 0.0
+    failure_reason: VerificationFailure | None = None
+    unselected: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for the JSON output.
 
         Returns:
-            JSON-serializable mapping. ``cut`` is written only when the cap
-            left a finding out, so an uncut round serializes as before.
+            JSON-serializable mapping with optional details only when applicable.
         """
         payload: dict[str, Any] = {
             "enabled": self.enabled,
@@ -103,4 +109,8 @@ class VerificationSummary:
         }
         if self.cut:
             payload["cut"] = list(self.cut)
+        if self.failure_reason is not None:
+            payload["failure_reason"] = self.failure_reason.value
+        if self.unselected:
+            payload["unselected"] = self.unselected
         return payload

@@ -27,8 +27,14 @@ from assertpy import assert_that
 from lintro.ai.budget import CostBudget
 from lintro.ai.config import AIConfig
 from lintro.ai.enums import AITransport
-from lintro.ai.exceptions import AIError, AITurnLimitError
+from lintro.ai.exceptions import (
+    AICostBudgetExceededError,
+    AIError,
+    AIProviderTimeoutError,
+    AITurnLimitError,
+)
 from lintro.ai.prompts.review import REVIEW_VERIFICATION_SYSTEM_PROMPT
+from lintro.ai.providers._cli_envelope import CliEnvelopeError, CliEnvelopeErrorKind
 from lintro.ai.providers.capabilities import ProviderCapabilities
 from lintro.ai.providers.response import AIResponse
 from lintro.ai.review.enums.coverage_degradation_reason import (
@@ -46,6 +52,7 @@ from lintro.ai.review.models.merged_duplicate import MergedDuplicate
 from lintro.ai.review.models.review_chunk import ReviewChunk
 from lintro.ai.review.models.review_context import ReviewContext
 from lintro.ai.review.models.review_finding import ReviewFinding, Severity
+from lintro.ai.review.models.run_record import RunRecord
 from lintro.ai.review.models.sticky_request import StickyRequest
 from lintro.ai.review.models.verification_outcome import (
     RefutedFinding,
@@ -713,12 +720,14 @@ async def test_unselected_findings_pass_through_untouched() -> None:
     prompts: list[str] = []
     untouched = _finding(severity=Severity.P3, title="Untouched")
     result, _call = await _pass(
-        findings=[untouched, _finding()],
+        findings=[untouched, _finding(), _finding(kind=FindingKind.QUESTION)],
         content=_answer((1, "unrefuted", "")),
         prompts=prompts,
     )
 
     assert_that(result.findings[0]).is_same_as(untouched)
+    assert_that(result.summary.unselected).is_equal_to(1)
+    assert_that(result.summary.unanswered).is_zero()
     assert_that(prompts[0]).does_not_contain("Untouched")
     assert_that(prompts[0]).contains("Verify the 1 findings")
 
@@ -733,7 +742,9 @@ async def test_nothing_selected_makes_no_call() -> None:
     )
 
     call.assert_not_awaited()
-    assert_that(result.summary).is_equal_to(VerificationSummary(enabled=True))
+    assert_that(result.summary).is_equal_to(
+        VerificationSummary(enabled=True, unselected=1),
+    )
 
 
 async def test_off_mode_makes_no_call_and_reports_disabled() -> None:
@@ -742,6 +753,48 @@ async def test_off_mode_makes_no_call_and_reports_disabled() -> None:
 
     call.assert_not_awaited()
     assert_that(result.summary.enabled).is_false()
+    assert_that(result.summary.to_dict()).does_not_contain_key("unselected")
+
+
+@pytest.mark.parametrize(
+    ("cause", "expected"),
+    [
+        (TimeoutError(), "timeout"),
+        (AIProviderTimeoutError("request failed"), "timeout"),
+        (
+            CliEnvelopeError("bad reply", kind=CliEnvelopeErrorKind.TRUNCATED),
+            "invalid_response",
+        ),
+        (AICostBudgetExceededError("cap"), "budget_exhausted"),
+        (AIError("timeout or budget setting invalid"), "call_failed"),
+    ],
+)
+async def test_wrapped_verifier_failure_uses_typed_cause(
+    cause: Exception,
+    expected: str,
+) -> None:
+    """A provider can wrap a stop or simply mention one in its message.
+
+    Args:
+        cause: Underlying error.
+        expected: Safe label to save.
+    """
+    error = AIError("private provider details")
+    error.__cause__ = cause
+    # Re-raising an exception from itself must still fail soft.
+    cause.__cause__ = cause
+    result, _call = await _pass(
+        findings=[_finding(), _finding(severity=Severity.P3)],
+        error=error,
+    )
+    payload = result.summary.to_dict()
+    assert_that(payload).contains_entry(
+        {"failure_reason": expected},
+        {"unselected": 1},
+        {"unanswered": 0},
+    )
+    (row,) = verification_degradations(summary=result.summary)
+    assert_that(row.detail).is_equal_to(expected)
 
 
 async def test_provider_failure_keeps_findings_unverified() -> None:
@@ -770,6 +823,7 @@ async def test_turn_limit_keeps_the_usage_it_spent() -> None:
     )
 
     assert_that(result.summary.failed).is_true()
+    assert_that(result.summary.failure_reason).is_equal_to("turn_limit")
     assert_that(result.summary.input_tokens).is_equal_to(7)
     assert_that(result.summary.cost_estimate).is_equal_to(0.5)
 
@@ -780,6 +834,7 @@ async def test_off_schema_answer_is_a_failed_pass() -> None:
 
     assert_that(result.summary.failed).is_true()
     assert_that(result.summary.input_tokens).is_equal_to(100)
+    assert_that(result.summary.failure_reason).is_equal_to("invalid_response")
     assert_that(result.findings[0].verified).is_false()
 
 
@@ -789,6 +844,7 @@ async def test_an_answer_with_no_verdict_is_a_failed_pass() -> None:
 
     assert_that(result.summary.failed).is_true()
     assert_that(result.summary.selected).is_equal_to(1)
+    assert_that(result.summary.failure_reason).is_equal_to("no_usable_verdicts")
     assert_that(result.findings[0].verified).is_false()
     assert_that(
         [d.reason for d in verification_degradations(summary=result.summary)],
@@ -809,6 +865,7 @@ async def test_an_interrupt_abandons_the_call() -> None:
     assert_that(
         [d.reason for d in verification_degradations(summary=result.summary)],
     ).is_equal_to([CoverageDegradationReason.VERIFICATION_FAILED])
+    assert_that(result.summary.failure_reason).is_equal_to("interrupted")
     assert_that(verification_degradations(summary=None)).is_empty()
 
 
@@ -1059,7 +1116,25 @@ def test_failed_pass_degrades_the_narrative_not_the_coverage() -> None:
     reasons = [d.reason for d in result.metadata.coverage_degradations]
     assert_that(reasons).contains(CoverageDegradationReason.VERIFICATION_FAILED)
     assert_that(format_verification_note(metadata=result.metadata)).is_equal_to(
+        "Verification did not complete (invalid response); 1 finding kept unverified.",
+    )
+
+
+def test_legacy_verification_has_no_invented_reason_or_counts() -> None:
+    """Older failures keep the generic note and their original wire shape."""
+    metadata = _run(chunk=_chunk_payload()).metadata
+    legacy = VerificationSummary(enabled=True, selected=1, failed=True)
+    assert_that(legacy.to_dict()).does_not_contain_key("failure_reason")
+    note = format_verification_note(metadata=replace(metadata, verification=legacy))
+    assert_that(note).is_equal_to(
         "Verification did not complete; 1 finding kept unverified.",
+    )
+    record = RunRecord.from_dict({"verified": 1})
+    assert_that(record.outcome.verification_selected).is_none()
+    assert_that(record.to_dict()).does_not_contain_key(
+        "verification_selected",
+        "verification_unanswered",
+        "verification_unselected",
     )
 
 

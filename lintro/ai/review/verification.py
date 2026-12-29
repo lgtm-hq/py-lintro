@@ -30,21 +30,28 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from lintro.ai.cli_schemas import cli_schema_for_verification
-from lintro.ai.exceptions import AITurnLimitError
+from lintro.ai.exceptions import (
+    AICostBudgetExceededError,
+    AIProviderTimeoutError,
+    AITurnLimitError,
+)
 from lintro.ai.prompts.review import (
     REVIEW_VERIFICATION_SYSTEM_PROMPT,
     REVIEW_VERIFICATION_USER_PROMPT_TEMPLATE,
 )
+from lintro.ai.providers._cli_envelope import CliEnvelopeError
 from lintro.ai.review import provider_call
 from lintro.ai.review.enums.coverage_degradation_reason import (
     CoverageDegradationReason,
 )
+from lintro.ai.review.enums.verification_failure import VerificationFailure
+from lintro.ai.review.errors_taxonomy import has_cause
 from lintro.ai.review.models.coverage_degradation import (
     SYNTHESIS_CHUNK_INDEX,
     CoverageDegradation,
@@ -176,6 +183,7 @@ def verification_degradations(
             reason=CoverageDegradationReason.VERIFICATION_FAILED,
             chunk_index=SYNTHESIS_CHUNK_INDEX,
             split=False,
+            detail=summary.failure_reason.value if summary.failure_reason else "",
         ),
     )
 
@@ -224,16 +232,16 @@ async def await_call_until_stop(
 def _failed(
     *,
     findings: Sequence[ReviewFinding],
-    selected: int,
-    cut: tuple[str, ...],
+    selection: VerificationSummary,
+    reason: VerificationFailure,
     usage: tuple[int, int, float] = (0, 0, 0.0),
 ) -> VerificationPass:
     """Return the fail-soft result: findings unchanged, pass marked failed.
 
     Args:
         findings: The round's findings, returned as they were.
-        selected: How many findings the pass tried to verify.
-        cut: Labels of the eligible findings the cap left out.
+        selection: Counts and cap exclusions before the call.
+        reason: Why the pass failed.
         usage: Tokens and cost the failed call still consumed.
 
     Returns:
@@ -242,11 +250,10 @@ def _failed(
     input_tokens, output_tokens, cost_estimate = usage
     return VerificationPass(
         findings=tuple(findings),
-        summary=VerificationSummary(
-            enabled=True,
-            selected=selected,
-            cut=cut,
+        summary=replace(
+            selection,
             failed=True,
+            failure_reason=reason,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_estimate=cost_estimate,
@@ -289,13 +296,19 @@ async def run_verification_pass(
             MAX_VERIFICATION_FINDINGS,
             ", ".join(cut),
         )
+    enabled = request.mode is not ReviewVerifyMode.OFF
+    selection = VerificationSummary(
+        enabled=enabled,
+        selected=len(indices),
+        cut=cut,
+        unselected=(
+            sum(not finding.is_question for finding in findings) - len(ranked)
+            if enabled
+            else 0
+        ),
+    )
     if not indices:
-        return VerificationPass(
-            findings=findings,
-            summary=VerificationSummary(
-                enabled=request.mode is not ReviewVerifyMode.OFF,
-            ),
-        )
+        return VerificationPass(findings=findings, summary=selection)
     metadata = request.context.pr_metadata
     boundary = make_boundary_marker()
     user_prompt = REVIEW_VERIFICATION_USER_PROMPT_TEMPLATE.format(
@@ -346,23 +359,36 @@ async def run_verification_pass(
         logger.warning(
             "The verification pass was interrupted; findings kept unverified.",
         )
-        return _failed(findings=findings, selected=len(indices), cut=cut)
+        return _failed(
+            findings=findings,
+            selection=selection,
+            reason=VerificationFailure.INTERRUPTED,
+        )
     except AITurnLimitError as exc:
         logger.warning("The verification pass hit its per-call turn limit.")
         return _failed(
             findings=findings,
-            selected=len(indices),
-            cut=cut,
+            selection=selection,
+            reason=VerificationFailure.TURN_LIMIT,
             usage=(exc.input_tokens, exc.output_tokens, exc.cost_estimate),
         )
-    except Exception:
+    except Exception as exc:
         # Deliberately broad, like the synthesis pass: this call is optional
         # and additive, so nothing it raises — a cost-cap stop included — may
         # turn a completed review into a failed or partial one.
         logger.opt(exception=True).warning(
             "The verification pass failed; findings kept unverified.",
         )
-        return _failed(findings=findings, selected=len(indices), cut=cut)
+        # Classify only typed causes. A message mentioning a timeout setting
+        # or a budget is not evidence that the call hit either limit.
+        reason = VerificationFailure.CALL_FAILED
+        if has_cause(AICostBudgetExceededError, error=exc):
+            reason = VerificationFailure.BUDGET_EXHAUSTED
+        elif has_cause(TimeoutError, AIProviderTimeoutError, error=exc):
+            reason = VerificationFailure.TIMEOUT
+        elif has_cause(CliEnvelopeError, error=exc):
+            reason = VerificationFailure.INVALID_RESPONSE
+        return _failed(findings=findings, selection=selection, reason=reason)
 
     usage = (response.input_tokens, response.output_tokens, response.cost_estimate)
     verdicts = parse_verification_answer(content=response.content, count=len(indices))
@@ -370,11 +396,15 @@ async def run_verification_pass(
         # ``None`` is an off-schema answer; an empty mapping is an answer
         # with no usable verdict for any selected finding. Both leave every
         # selected finding unverified, so both are the failed pass.
-        logger.warning("The verification pass answered outside its schema.")
+        logger.warning("The verification pass returned no usable verdicts.")
         return _failed(
             findings=findings,
-            selected=len(indices),
-            cut=cut,
+            selection=selection,
+            reason=(
+                VerificationFailure.INVALID_RESPONSE
+                if verdicts is None
+                else VerificationFailure.NO_USABLE_VERDICTS
+            ),
             usage=usage,
         )
     kept, confirmed, refuted, downgraded, refutations = apply_verification_verdicts(
@@ -391,10 +421,8 @@ async def run_verification_pass(
         )
     return VerificationPass(
         findings=kept,
-        summary=VerificationSummary(
-            enabled=True,
-            selected=len(indices),
-            cut=cut,
+        summary=replace(
+            selection,
             confirmed=confirmed,
             refuted=refuted,
             downgraded=downgraded,

@@ -26,6 +26,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderError,
+    AIProviderTimeoutError,
     AIRateLimitError,
     AITurnLimitError,
 )
@@ -343,6 +344,9 @@ class AnthropicProvider(ApiStreamingProvider):
                 f"Anthropic rate limit exceeded: {e}",
                 retry_after=retry_after_from_exception(e),
             ) from e
+        except anthropic.APITimeoutError as e:
+            logger.debug(f"Anthropic API error: {e}")
+            raise AIProviderTimeoutError(f"Anthropic API error: {e}") from e
         except anthropic.AnthropicError as e:
             logger.debug(f"Anthropic API error: {e}")
             raise AIProviderError(

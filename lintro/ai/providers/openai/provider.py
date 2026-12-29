@@ -31,6 +31,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.json_response import CliSchemaRequest
@@ -352,6 +353,9 @@ class OpenAIProvider(ApiStreamingProvider):
                 f"OpenAI rate limit exceeded: {e}",
                 retry_after=retry_after_from_exception(e),
             ) from e
+        except openai.APITimeoutError as e:
+            logger.debug(f"OpenAI API error: {e}")
+            raise AIProviderTimeoutError(f"OpenAI API error: {e}") from e
         except openai.OpenAIError as e:
             logger.debug(f"OpenAI API error: {e}")
             raise AIProviderError(

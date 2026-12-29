@@ -8,6 +8,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AIProviderError,
     AIProviderRequiredError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.review.errors_taxonomy import (
@@ -279,6 +280,13 @@ def test_resolve_cause_text_skips_empty_timeout_cause() -> None:
     error = AIProviderError("agent CLI timed out after 1800s")
     error.__cause__ = TimeoutError()
     assert_that(resolve_cause_text(error=error)).contains("timed out after 1800s")
+
+
+def test_sdk_timeout_without_a_text_signature() -> None:
+    """A provider timeout is recognizable without a particular SDK message."""
+    error = AIProviderTimeoutError("request failed")
+    kind = classify_provider_error(provider="anthropic", error=error)
+    assert_that(kind).is_equal_to(ReviewErrorKind.TIMEOUT)
 
 
 def test_classify_timeout_error_cause_as_timeout() -> None:

@@ -29,7 +29,7 @@ NARRATIVE_LIMIT = 200
 class RunOutcome:
     """Findings, verdict and recap produced by one AI review round.
 
-    Three of the fields are deliberately optional rather than zero-defaulted:
+    Some fields are deliberately optional rather than zero-defaulted:
     a record persisted before they existed must render as "unknown", because a
     fabricated zero would claim the round fixed nothing, left nothing open, or
     converged completely.
@@ -76,6 +76,10 @@ class RunOutcome:
             record re-encodes with no new keys and a missing score reads as
             "not measured" rather than as a fabricated ``0.0`` — which would
             claim the round was quiet.
+        verification_selected: Number selected when verification was enabled.
+            Absent on older rounds and when the pass was disabled.
+        verification_unanswered: Selected findings missing from a mixed reply.
+        verification_unselected: Findings outside the enabled selection policy.
     """
 
     verdict: ReviewVerdict = ReviewVerdict.READY
@@ -94,3 +98,6 @@ class RunOutcome:
     open_after: int | None = None
     narrative: str = ""
     convergence_score: float | None = None
+    verification_selected: int | None = None
+    verification_unanswered: int = 0
+    verification_unselected: int = 0

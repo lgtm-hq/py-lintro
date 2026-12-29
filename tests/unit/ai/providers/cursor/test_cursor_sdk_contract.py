@@ -68,7 +68,12 @@ def test_real_client_exposes_the_owned_bridge_process() -> None:
 
 def test_real_error_classes_share_the_mapped_base() -> None:
     """The classes lintro maps all derive from ``CursorAgentError``."""
-    for name in ("AuthenticationError", "RateLimitError", "ConfigurationError"):
+    for name in (
+        "AuthenticationError",
+        "RateLimitError",
+        "ConfigurationError",
+        "APITimeoutError",
+    ):
         assert_that(
             issubclass(getattr(cursor_sdk, name), cursor_sdk.CursorAgentError),
         ).described_as(name).is_true()

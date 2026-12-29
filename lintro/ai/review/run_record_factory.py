@@ -246,6 +246,7 @@ def _outcome(*, result: ReviewResult, totals: RoundTotals) -> RunOutcome:
     Returns:
         The outcome group.
     """
+    verification = result.metadata.verification
     counts = severity_counts(findings=result.findings)
     downgraded_p1, downgraded_p2 = count_gate_firings(findings=result.findings)
     return RunOutcome(
@@ -256,17 +257,14 @@ def _outcome(*, result: ReviewResult, totals: RoundTotals) -> RunOutcome:
         questions=sum(1 for finding in result.findings if finding.is_question),
         downgraded=downgraded_p1,
         downgraded_p2=downgraded_p2,
-        refuted=(
-            result.metadata.verification.refuted
-            if result.metadata.verification is not None
-            else 0
-        ),
+        refuted=verification.refuted if verification else 0,
         verified=sum(1 for finding in result.findings if finding.verified),
-        verification_cut=(
-            result.metadata.verification.cut
-            if result.metadata.verification is not None
-            else ()
+        verification_cut=verification.cut if verification else (),
+        verification_selected=(
+            verification.selected if verification and verification.enabled else None
         ),
+        verification_unanswered=verification.unanswered if verification else 0,
+        verification_unselected=verification.unselected if verification else 0,
         dropped_outside_diff=result.metadata.diff_gate.outside_diff,
         resolved=totals.resolved,
         open_after=totals.open_after,

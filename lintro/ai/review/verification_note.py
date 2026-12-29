@@ -31,17 +31,18 @@ def format_verification_note(*, metadata: ReviewMetadata) -> str:
         metadata: Review run metadata carrying ``verification``.
 
     Returns:
-        A plain-text sentence, or an empty string when the pass did not run
-        or had nothing to check, so a round with no P1 and no low-confidence
-        finding renders exactly as it did before the pass existed.
+        A plain-text note, empty when verification selected nothing.
     """
     summary = metadata.verification
-    if summary is None or not summary.enabled or summary.selected == 0:
+    if summary is None or not summary.enabled or not summary.selected:
         return ""
     checked = plural(count=summary.selected, noun="finding")
     if summary.failed:
+        reason = summary.failure_reason
+        cause = f" ({reason.value.replace('_', ' ')})" if reason else ""
         return (
-            f"{VERIFICATION_NOTE_LABEL} did not complete; {checked} kept " "unverified."
+            f"{VERIFICATION_NOTE_LABEL} did not complete{cause}; "
+            f"{checked} kept unverified."
         )
     parts: list[str] = []
     if summary.confirmed:
