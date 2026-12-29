@@ -465,6 +465,25 @@ def can_finish(*, repo: str, tag: str, sha: str) -> bool:
     return True
 
 
+def tag_commit(env: Mapping[str, str], *, tag: str) -> str:
+    """Validate the tag run's build context before resolving the live tag.
+
+    Args:
+        env: GitHub Actions environment for this run.
+        tag: Expected release tag, including any version prefix.
+
+    Returns:
+        The commit SHA recorded by the build.
+
+    Raises:
+        ValueError: The tag ref differs or the commit SHA is missing or invalid.
+    """
+    sha = env.get("GITHUB_SHA", "")
+    if env.get("GITHUB_REF") != f"refs/tags/{tag}" or not _COMMIT_SHA.fullmatch(sha):
+        raise ValueError("missing or inconsistent tag commit")
+    return sha
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the gate.
 
@@ -482,11 +501,10 @@ def main(argv: list[str] | None = None) -> int:
     if not repo or not tag:
         print("::error title=Release CI gate::RELEASE_TAG or GITHUB_REPOSITORY unset")
         return 1
-    sha = os.environ.get("GITHUB_SHA", "")
-    if os.environ.get("GITHUB_REF") != f"refs/tags/{tag}" or not _COMMIT_SHA.fullmatch(
-        sha,
-    ):
-        print("::error title=Release CI gate::missing or inconsistent tag commit")
+    try:
+        sha = tag_commit(env=os.environ, tag=tag)
+    except ValueError as exc:
+        print(f"::error title=Release CI gate::{exc}")
         return 1
     if os.environ.get("PYPI_UPLOAD", "true") not in {"true", "false"}:
         print("::error title=Release CI gate::missing PyPI preflight verdict")
