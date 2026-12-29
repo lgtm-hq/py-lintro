@@ -35,7 +35,9 @@ import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 from typing import NoReturn
 
 import pytest
@@ -216,16 +218,30 @@ def _run(
 
 # xdist workers each collect the whole suite. Share successful launches across
 # modules within one collection, never with tests or a later pytest session.
-_collection_probes: ContextVar[dict[tuple[object, ...], str] | None] = ContextVar(
+@dataclass
+class _CollectionProbes:
+    """Successful version probes and network policy for one collection."""
+
+    no_npx_fetch_retries: bool
+    outputs: dict[tuple[object, ...], str] = field(default_factory=dict)
+
+
+_collection_probes: ContextVar[_CollectionProbes | None] = ContextVar(
     "collection_probes",
     default=None,
 )
 
 
 @contextmanager
-def reuse_collection_probes() -> Iterator[None]:
-    """Limit version reuse to the current pytest collection (#3808)."""
-    token = _collection_probes.set({})
+def reuse_collection_probes(*, no_npx_fetch_retries: bool = False) -> Iterator[None]:
+    """Limit version reuse to the current pytest collection (#3808).
+
+    Args:
+        no_npx_fetch_retries: Avoid repeated requests to a blocked registry.
+    """
+    token = _collection_probes.set(
+        _CollectionProbes(no_npx_fetch_retries=no_npx_fetch_retries),
+    )
     try:
         yield
     finally:
@@ -302,14 +318,18 @@ def probe_command(
     probes = _collection_probes.get()
     key = None
     if probes is not None:
+        # npm's retry backoff can exhaust every launcher timeout in the
+        # Python matrix (#3933). Keep the first attempt and all tool flags.
+        if probes.no_npx_fetch_retries and Path(command[0]).name == "npx":
+            command = [command[0], "--fetch-retries=0", *command[1:]]
         key = _collection_probe_key(
             command,
             executable=executable,
             timeout=timeout,
             cwd=cwd,
         )
-        if key is not None and key in probes:
-            return probes[key]
+        if key is not None and key in probes.outputs:
+            return probes.outputs[key]
     try:
         result = _run(command, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
@@ -318,7 +338,7 @@ def probe_command(
         return None
     output = f"{result.stdout}{result.stderr}"
     if probes is not None and key is not None:
-        probes[key] = output
+        probes.outputs[key] = output
     return output
 
 

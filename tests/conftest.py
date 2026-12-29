@@ -29,12 +29,39 @@ os.environ.setdefault("DOCKER_BUILDKIT", "0")
 os.environ.setdefault("LINTRO_GLOBAL_CONFIG", "off")
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Expose the Python matrix's registry policy to the integration gate.
+
+    Args:
+        parser: Pytest command-line parser.
+    """
+    parser.addoption(
+        "--no-npx-fetch-retries",
+        action="store_true",
+        help="Do not retry blocked npm requests in collection-time npx probes.",
+    )
+
+
 @pytest.hookimpl(wrapper=True)
-def pytest_collection() -> Generator[None, bool | None, bool | None]:
-    """Reuse successful integration tool checks only while collecting tests."""
+def pytest_collection(
+    session: pytest.Session,
+) -> Generator[None, bool | None, bool | None]:
+    """Scope version reuse and the npx retry policy to collection.
+
+    Args:
+        session: Current pytest session.
+
+    Returns:
+        The collection result from the wrapped hooks.
+    """
     from tests.integration._tools import reuse_collection_probes
 
-    with reuse_collection_probes():
+    with reuse_collection_probes(
+        no_npx_fetch_retries=session.config.getoption(
+            "--no-npx-fetch-retries",
+            default=False,
+        ),
+    ):
         return (yield)
 
 
