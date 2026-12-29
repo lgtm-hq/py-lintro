@@ -1407,6 +1407,13 @@ _PINNED_IMAGE_SITES = {
 _COSIGN_SIGN_SCRIPT = _REPO_ROOT / "scripts" / "ci" / "cosign-sign-images.sh"
 
 
+def _protected_workflows(value: str) -> set[str]:
+    """Parse the comma- or newline-separated list of workflows excluded from retries."""
+    return {
+        entry.strip() for entry in value.replace("\n", ",").split(",") if entry.strip()
+    }
+
+
 def _auto_rerun_step_signatures() -> list[tuple[str, str]]:
     """Return the step-scoped signatures wired into the auto-rerun matcher.
 
