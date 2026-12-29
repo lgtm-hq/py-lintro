@@ -1,8 +1,7 @@
 """Integration test for built package installation.
 
-This module tests that lintro can be installed as a built wheel distribution
-and imported successfully, catching circular import issues that only manifest
-when the package is installed (not in editable mode).
+Install the wheel and source archive in clean environments to catch import
+and tool failures that editable installs can hide.
 """
 
 from __future__ import annotations
@@ -116,19 +115,24 @@ def test_built_wheel_imports(built_distributions: Path) -> None:
 
 @pytest.mark.slow
 @pytest.mark.timeout(600)
-def test_built_wheel_with_full_extra(built_distributions: Path) -> None:
-    """Verify the full wheel imports its Python tools and runs Ruff.
+@pytest.mark.parametrize("pattern", ["*.whl", "*.tar.gz"], ids=["wheel", "sdist"])
+def test_built_distribution_with_full_extra(
+    built_distributions: Path,
+    pattern: str,
+) -> None:
+    """Verify each full installation imports its Python tools and runs Ruff.
 
     Args:
         built_distributions: Directory holding the session's wheel and sdist.
+        pattern: Select the artifact to install with the full extra.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
         venv_path = tmpdir_path / "test_venv"
 
-        wheels = list(built_distributions.glob("*.whl"))
-        assert_that(wheels).is_not_empty()
-        wheel_path = wheels[0]
+        artifacts = list(built_distributions.glob(pattern))
+        assert_that(artifacts).is_length(1)
+        artifact = artifacts[0]
 
         subprocess.run(  # nosec B603 - fixed argv run against a real binary in a controlled test; shell=False, no user shell input
             [sys.executable, "-m", "venv", str(venv_path)],
@@ -144,13 +148,17 @@ def test_built_wheel_with_full_extra(built_distributions: Path) -> None:
             python_exe = venv_path / "bin" / "python"
 
         install_result = subprocess.run(  # nosec B603 - fixed argv run against a real binary in a controlled test; shell=False, no user shell input
-            [str(python_exe), "-m", "pip", "install", f"{wheel_path}[full]"],
-            env=_isolated_env(),
+            [str(python_exe), "-m", "pip", "install", f"{artifact}[full]"],
+            # Parallel source installs must not write the same cached wheel.
+            env={**_isolated_env(), "PIP_CACHE_DIR": str(tmpdir_path / "cache")},
             capture_output=True,
             text=True,
             timeout=120,
         )
-        assert_that(install_result.returncode).is_equal_to(0)
+        assert_that(install_result.returncode).described_as(
+            f"Could not install {artifact.name}[full]:\n"
+            f"{install_result.stdout}\n{install_result.stderr}",
+        ).is_equal_to(0)
 
         _assert_lintro_installed_into(venv_path=venv_path, python_exe=python_exe)
         assert_installed_ruff(
