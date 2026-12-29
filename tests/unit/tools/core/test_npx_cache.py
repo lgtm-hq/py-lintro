@@ -20,6 +20,7 @@ from assertpy import assert_that
 from lintro.tools.core import npx_cache
 from lintro.tools.core.npx_cache import (
     NpxCacheError,
+    NpxCacheLockError,
     check_cache_location,
     entry_runs_pin,
     npx_cache_dir,
@@ -420,24 +421,29 @@ def test_stale_lock_left_by_a_dead_process_is_refused_and_named(cache: Path) -> 
     assert_that((older / "node_modules").is_dir()).is_true()
 
 
-def test_live_lock_refuses_after_waiting(
-    cache: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_live_lock_refuses_after_waiting(cache: Path) -> None:
     """A lock held by a running npx is waited for, then reported.
 
     Args:
         cache: Per-pin cache.
-        monkeypatch: Scoped override of the wait budget.
     """
     entry = _entry(cache, version="1.0.0")
-    (entry / "concurrency.lock").mkdir()
-    monkeypatch.setattr(npx_cache, "_LOCK_WAIT_SECONDS", 0.2)
+    lock = entry / "concurrency.lock"
+    lock.mkdir()
+    before = npx_cache._identity(lock)
 
-    with pytest.raises(NpxCacheError, match="stayed locked"):
-        _repair(cache)
+    with pytest.raises(NpxCacheLockError, match="stayed locked"):
+        repair_npx_cache(
+            cache,
+            package="prettier",
+            pin=_PIN,
+            binary="prettier",
+            pathsep=":",
+            lock_wait=0.2,
+        )
 
-    assert_that(entry.exists()).is_true()
+    assert_that(npx_cache._identity(lock)).is_equal_to(before)
+    assert_that((entry / "node_modules").is_dir()).is_true()
 
 
 def test_repair_waits_for_a_lock_released_by_npx(cache: Path) -> None:
