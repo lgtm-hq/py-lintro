@@ -121,6 +121,7 @@ def run_tools_parallel(
     max_fix_retries: int = 3,
     diff_base: str | None = None,
     formatting_decision: PythonFormattingDecision | None = None,
+    unsupported_files: dict[str, set[str]] | None = None,
 ) -> list[ToolResult]:
     """Run tools through the async executor, batch by batch.
 
@@ -146,6 +147,7 @@ def run_tools_parallel(
         max_fix_retries: Maximum fix→verify convergence cycles.
         diff_base: Resolved git base ref for ``--diff`` scanning, or None.
         formatting_decision: Policy resolved once for this invocation.
+        unsupported_files: Per-tool file type skips for explicit selections.
 
     Returns:
         List of ToolResult objects.
@@ -283,6 +285,8 @@ def run_tools_parallel(
                         progress.update(task, completed=completed_count)
                         continue
 
+                    if unsupported_files is not None:
+                        tool.unsupported_files = unsupported_files[tool_name]
                     tools_with_instances.append((tool_name, tool))
 
                 if not tools_with_instances:

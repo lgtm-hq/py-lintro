@@ -575,11 +575,21 @@ class MypyPlugin(BaseToolPlugin):
         mypy_excludes: list[str] | None = None
         mypy_exclude_regexes: list[str] | None = None
         if use_project_root:
-            # Run mypy from where user invoked lintro, pass original paths
-            # Since we're passing directories, we need to pass excludes to mypy
-            # so it respects lintro's file filtering
+            # Keep directory arguments for module resolution. Mypy treats
+            # every named file as Python and ignores excludes for it, so
+            # forward only explicit files that survived discovery (#3718).
             effective_cwd = str(Path.cwd())
-            mypy_targets = target_paths
+            discovered = set(ctx.files)
+            # A directory without Python sources makes mypy abort before
+            # checking the other targets, even an explicitly named file.
+            mypy_targets = []
+            for path in target_paths:
+                absolute = os.path.abspath(path)
+                if absolute in discovered or (
+                    Path(path).is_dir()
+                    and any(Path(file).is_relative_to(absolute) for file in discovered)
+                ):
+                    mypy_targets.append(path)
             # Pass raw config regexes directly (preserves fidelity)
             # Only pass lintro defaults as globs (not config-derived ones)
             mypy_exclude_regexes = configured_exclude_regexes or None

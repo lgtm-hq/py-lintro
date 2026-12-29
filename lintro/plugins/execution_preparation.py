@@ -293,6 +293,7 @@ def prepare_execution(
     include_venv: bool,
     current_options: dict[str, object],
     no_files_message: str = "No files to check.",
+    unsupported_files: set[str] | None = None,
 ) -> PreparedExecution | ToolResult:
     """Prepare execution context with common boilerplate steps.
 
@@ -312,6 +313,7 @@ def prepare_execution(
         include_venv: Whether to include venv files.
         current_options: Current plugin options.
         no_files_message: Message when no files are found.
+        unsupported_files: Optional collector for named files rejected by type.
 
     Returns:
         Resolved execution inputs, or an early result when no files match or
@@ -344,6 +346,7 @@ def prepare_execution(
         include_venv=include_venv,
         diff_base=diff_base if isinstance(diff_base, str) else None,
         incremental=incremental,
+        unsupported_files=unsupported_files,
     )
 
     if not files:
