@@ -291,6 +291,80 @@ All contributions go through code review:
 3. **Approval required**: At least one approval before merge
 4. **Squash merge**: PRs are squash-merged with the PR title as commit message
 
+### Compare AI reviewer changes
+
+For a change to review logic or prompts, show whether it catches more real defects.
+Changing the definition of "Ready" can change the verdict without finding an extra bug.
+Score findings and verdicts separately. For a refactor with no behaviour change, explain
+how you checked equivalence instead.
+
+Anyone can create a synthetic bug and clean control like the example below. The
+[public review matrix](https://github.com/lgtm-hq/py-lintro/tree/main/evals/review-efficacy)
+compares provider and model settings on PRs. Run it once per checkout to measure
+repeatability and agreement. Accuracy requires labelled examples. If you lack access to
+a model or restricted evaluation, describe your local tests, leave the checkbox unticked
+with the reason and ask a maintainer for paired results. No private access or paid
+account is required to contribute.
+
+1. **Pin the comparison.** Record the one change and success criteria first. Build the
+   candidate on an exact target commit and compare against that commit. To isolate a
+   shipped change, compare its parent with the commit that introduced it. Verify
+   effective settings. For example, `p1+low-confidence` now maps to `p1+inline-p2`, so
+   switching between those names on one revision tests the same behaviour.
+2. **Prepare the same inputs.** Choose labelled development changes and clean controls.
+   Match the base, head and PR text. For time-sensitive cases, use the same test clock
+   so an expiry cannot change the answer. When testing file selection, include a large
+   change and a planned interruption. Score the interrupted case after it resumes to
+   completion. Keep the answers, later fixes and related history outside the reviewer's
+   checkout.
+3. **Isolate each run.** Use fresh checkouts and empty state, or identical seeded state
+   for resume tests. Disable personal instructions, connected services and inherited
+   sessions. Check the
+   [CLI isolation limits](ai-features.md#agent-cli-isolation-on---pr-reviews). Match
+   model, provider, effort, transport, limits, permissions and verdict rules except for
+   the intended variable. Check settings, files read and tool activity.
+4. **Repeat and grade blind.** Run each pair at least twice, or more if the issue
+   requires it. Alternate which version runs first. Shuffle reports and hide version
+   labels from an independent grader. Grade against a fixed rubric before revealing
+   versions. Check unexpected findings against the code.
+5. **Account for missing evidence.** If either run fails, skips work, is incomplete or
+   uses unintended context, exclude both halves from paired quality scores. Report each
+   side's failures, gaps, spend and retry reasons, including excluded attempts. A
+   missing review cannot count as clean. Investigate unequal completion rates before
+   drawing conclusions.
+
+Count each known defect at most once per attempt, regardless of severity. Exact recall
+divides exact matches by known defect opportunities across paired attempts. An exact
+match explains the defect and consequence. Report partial matches and questions
+separately. Blocking precision divides valid blocking findings, including verified
+unexpected defects, by all blocking findings under the same posting rules. Count
+duplicate reports of the same defect once and report duplicates separately. Use
+"unavailable" for an empty denominator. Show variation by repeat. Treat a gap within
+that variation as inconclusive.
+
+**Synthetic example.** Remove the empty-input guard before reading the first item. Keep
+the guard in a clean control. Catching the crash once in two complete paired attempts
+gives 1/2 exact recall. Asking about empty input is a question. If the clean control
+times out on one side, report that gap on the affected side and exclude that pair from
+the clean comparison.
+
+Copy this aggregate summary into the PR details. Keep private evaluation code, inputs,
+credentials, internal identifiers and transcripts out of public reports. Reserve unseen
+examples for a separate evaluation under the restricted policy. Never tune on them or
+add paid evaluation runs to CI.
+
+```text
+Base and candidate commits, change, matched settings and verdict rules:
+Distinct changes (buggy / clean), repeats, completed pairs and exclusions:
+Base vs candidate (totals and range by repeat):
+  Exact matches / opportunities, partial matches, questions, minor comments:
+  Valid / total blocking findings, duplicates:
+  False findings on clean changes, clean runs blocked / clean runs:
+  Unread files, unanswered checks, incomplete, skipped and failed runs:
+  Cost and elapsed time per review, including unsuccessful attempts:
+Conclusion, limitations and any verdict rule changes:
+```
+
 ### What reviewers look for
 
 - Code follows the [style guide](style-guide.md)

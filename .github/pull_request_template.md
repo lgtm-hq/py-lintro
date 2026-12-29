@@ -33,6 +33,10 @@ from the issue, or something a maintainer must decide. Never move these into Det
 
 - [ ] Title follows Conventional Commits
 - [ ] Tests added/updated
+- [ ] If AI review logic or prompts changed, include
+      [paired results](https://github.com/lgtm-hq/py-lintro/blob/main/docs/contributing.md#compare-ai-reviewer-changes)
+      in Details (aggregates only) or explain why no comparison was needed. If results
+      are unavailable, explain why and leave this unchecked.
 - [ ] Docs updated if user-facing
 - [ ] Local CI passed (`./scripts/local/run-tests.sh`)
 
