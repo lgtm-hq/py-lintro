@@ -47,6 +47,7 @@ class RunContext:
         python_formatting: Immutable policy shared by all execution phases.
         exit_code_detail: Whether the run resolves its exit code under the
             detailed contract (3 for no usable verdict, #3611).
+        unsupported_files: Per-tool file type skips for explicit selections.
     """
 
     action: Action
@@ -60,3 +61,4 @@ class RunContext:
     profile: bool = False
     python_formatting: PythonFormattingDecision | None = None
     exit_code_detail: bool = False
+    unsupported_files: dict[str, set[str]] | None = None

@@ -147,6 +147,11 @@ import-linter without configuration) is `NOT RUN` with its own reason. The TOTAL
 counts both under `Tools Not Run`, not `Tools Passed`. A run where every tool is NOT RUN
 inspected no files at all. It still exits 0: checking no file is not a failure.
 
+A file named on the command line follows the same file patterns as a file found in a
+directory. For example, `lintro chk --tools mypy notes.md` reports that mypy skipped the
+unsupported file and exits 0. If you also name a Python file, mypy checks it and its
+findings still count toward the exit code.
+
 **Solution**: Check your exclusions. Exclude patterns from `.lintro-ignore` and the
 built-in defaults are gitignore-style and are interpreted **relative to the project
 root** (the nearest directory containing `.lintro-ignore`, `.lintro-config.yaml`,

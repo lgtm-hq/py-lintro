@@ -397,6 +397,9 @@ def test_check_directory_target_runs_from_project_root(
         monkeypatch: Pytest monkeypatch fixture.
     """
     project_root = _make_project(tmp_path)
+    (project_root / "docs").mkdir()
+    for name in ("notes.md", "omit.py", "keep.py"):
+        (project_root / name).touch()
     monkeypatch.chdir(project_root)
 
     captured: dict[str, object] = {}
@@ -414,7 +417,14 @@ def test_check_directory_target_runs_from_project_root(
     monkeypatch.setattr(mypy_plugin, "_run_subprocess", fake_run_subprocess)
     mypy_plugin.set_options()
 
-    result = mypy_plugin.check(["pkg"], {})
+    mypy_plugin.exclude_patterns.append("omit.py")
+    result = mypy_plugin.check(
+        ["pkg", "docs", "notes.md", "omit.py", "keep.py"],
+        {},
+    )
 
     assert_that(result.success).is_true()
     assert_that(captured["cwd"]).is_equal_to(str(project_root))
+    assert_that(captured["cmd"]).contains("pkg", "keep.py")
+    for rejected in ("docs", "notes.md", "omit.py"):
+        assert_that(captured["cmd"]).does_not_contain(rejected)

@@ -154,6 +154,7 @@ class BaseToolPlugin(ABC):
         options: Current tool options (merged from defaults and runtime).
         exclude_patterns: Patterns to exclude from file discovery.
         include_venv: Whether to include virtual environment files.
+        unsupported_files: Named files rejected by type, when requested.
         command_refusal: First command this instance refused to spawn, or None.
         run_facts: Timeout, version, file count and cache state of this
             instance's prepared run, or None before preparation.
@@ -169,6 +170,13 @@ class BaseToolPlugin(ABC):
     options: dict[str, object] = field(default_factory=dict, init=False)
     exclude_patterns: list[str] = field(default_factory=list, init=False)
     include_venv: bool = field(default=False, init=False)
+    #: Only an explicit tool selection collects unsupported file arguments.
+    unsupported_files: set[str] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
     #: First command this instance refused to spawn (#3486). The tool
     #: executor reads it after the run, so a refusal is reported as an
     #: execution failure however the plugin handled the ``ValueError``.
@@ -305,6 +313,7 @@ class BaseToolPlugin(ABC):
         clone.include_venv = self.include_venv
         clone.command_refusal = None
         clone.incremental_pending = []
+        clone.unsupported_files = None
         clone.run_facts = None
         clone.cache_route = None
         clone.incremental_checked = set()
@@ -471,6 +480,7 @@ class BaseToolPlugin(ABC):
             exclude_patterns=self.exclude_patterns,
             include_venv=self.include_venv,
             show_progress=show_progress,
+            unsupported_files=self.unsupported_files,
         )
 
     def _run_subprocess_result(
@@ -756,6 +766,7 @@ class BaseToolPlugin(ABC):
             exclude_patterns=self.exclude_patterns,
             include_venv=self.include_venv,
             current_options=self.options,
+            unsupported_files=self.unsupported_files,
             no_files_message=no_files_message,
         )
 

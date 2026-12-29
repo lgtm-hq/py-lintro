@@ -299,6 +299,7 @@ def _execute_tools_parallel(
         include_venv=include_venv,
         selected_tools=selected_tools,
         formatting_decision=ctx.python_formatting,
+        unsupported_files=ctx.unsupported_files,
         max_workers=ctx.lintro_config.execution.max_workers,
         incremental=incremental,
         auto_install=effective_auto_install,
@@ -409,6 +410,8 @@ def _execute_tools_sequential(
             )
             attempted = tool
             configured = tool
+            if ctx.unsupported_files is not None:
+                tool.unsupported_files = ctx.unsupported_files[tool_name]
 
             # Execute the tool
             started = time.monotonic()
@@ -799,11 +802,12 @@ def execute_run(
             color="yellow",
         )
 
+    explicit = bool(tools and tools.lower() != "all")
     diagnostics = tool_option_diagnostics(
         ctx.lintro_config,
         tools_to_run,
         tool_option_dict,
-        explicit=bool(tools and tools.lower() != "all"),
+        explicit=explicit,
         defer_plugin_errors=True,
     )
     _warn_retired_keys(diagnostics)
@@ -959,6 +963,8 @@ def execute_run(
             *skipped_tools,
             SkippedTool(name="black", reason=decision.reason),
         ]
+    if explicit and ctx.selection_action == Action.CHECK:
+        ctx = replace(ctx, unsupported_files={name: set() for name in tools_to_run})
     use_parallel = lintro_config.execution.parallel and len(tools_to_run) > 1
 
     # Mutate-then-verify (#1743). Fingerprint every file a mutating capability
@@ -995,6 +1001,14 @@ def execute_run(
         diff_base=resolved_diff_base,
         on_tool_result=on_tool_result,
     )
+
+    if ctx.unsupported_files:
+        # A plugin may also discover paths from configuration. Only explain
+        # files the user named, once per tool, in command-line order.
+        for name, rejected in ctx.unsupported_files.items():
+            for path in dict.fromkeys(paths):
+                if path in rejected:
+                    logger.console_output(f"{name} skipped unsupported file {path!r}")
 
     for index, result in enumerate(all_results):
         result = with_version_lag_note(result)

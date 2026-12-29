@@ -23,7 +23,10 @@ from lintro.utils.execution_paths import (
 )
 from lintro.utils.path_filtering import (
     DEFAULT_EXCLUDE_PATTERNS,
+    matches_file_type,
+    resolve_exclude_anchors,
     setup_exclude_patterns,
+    should_exclude_path,
     walk_files_with_excludes,
 )
 
@@ -50,6 +53,7 @@ def discover_files(
     show_progress: bool = True,
     diff_base: str | None = None,
     incremental: bool = False,
+    unsupported_files: set[str] | None = None,
 ) -> list[str]:
     """Discover files matching the tool's patterns.
 
@@ -64,10 +68,23 @@ def discover_files(
         incremental: When True, restrict discovery to files changed since the
             last run using the per-tool fingerprint cache. The tool name is
             taken from ``definition.name`` for the cache key.
+        unsupported_files: Optional collector for named files rejected by type.
 
     Returns:
         List of matching file paths.
     """
+    # Only a named tool needs an explanation. Use the actual plugin's
+    # patterns and exclusions, before diff and incremental narrowing.
+    if unsupported_files is not None and definition.file_patterns:
+        anchors = resolve_exclude_anchors(paths)
+        unsupported_files.update(
+            path
+            for path in paths
+            if os.path.isfile(path)
+            and not matches_file_type(path, definition.file_patterns)
+            and not should_exclude_path(path, exclude_patterns, anchors)
+        )
+
     # Disable progress when not in a TTY or when show_progress is False
     disable_progress = not show_progress or not sys.stdout.isatty()
 

@@ -355,6 +355,20 @@ def filter_existing_paths(paths: "Sequence[str]") -> list[str]:
     return [path for path in paths if is_readable_target(path)]
 
 
+def matches_file_type(path: str, file_patterns: list[str]) -> bool:
+    """Check a basename against the tool's include globs.
+
+    Args:
+        path: Explicit or discovered file.
+        file_patterns: The configured tool's patterns.
+
+    Returns:
+        Whether any pattern accepts the file.
+    """
+    name = os.path.basename(path)
+    return any(fnmatch.fnmatch(name, pattern) for pattern in file_patterns)
+
+
 def walk_files_with_excludes(
     paths: list[str],
     file_patterns: list[str],
@@ -427,20 +441,18 @@ def walk_files_with_excludes(
             raise error
         on_walk_error(error)
 
+    def consider_file(path: str) -> None:
+        """Apply the same basename and exclusion rules to both input forms."""
+        if matches_file_type(path, file_patterns) and not _should_exclude_with_spec(
+            path,
+            exclude_spec,
+            anchors,
+        ):
+            all_files.append(path)
+
     for path in paths:
         if os.path.isfile(path):
-            # Single file - check if the filename matches any file pattern
-            filename = os.path.basename(path)
-            for pattern in file_patterns:
-                if fnmatch.fnmatch(filename, pattern):
-                    abs_path = os.path.abspath(path)
-                    if not _should_exclude_with_spec(
-                        abs_path,
-                        exclude_spec,
-                        anchors,
-                    ):
-                        all_files.append(abs_path)
-                    break
+            consider_file(os.path.abspath(path))
         elif os.path.isdir(path):
             # Directory - walk through it
             for root, dirs, files in os.walk(path, onerror=handle_walk_error):
@@ -463,19 +475,7 @@ def walk_files_with_excludes(
                     if not is_readable_target(abs_file_path):
                         continue
 
-                    # Check if file matches any file pattern
-                    matches_pattern: bool = False
-                    for pattern in file_patterns:
-                        if fnmatch.fnmatch(file, pattern):
-                            matches_pattern = True
-                            break
-
-                    if matches_pattern and not _should_exclude_with_spec(
-                        abs_file_path,
-                        exclude_spec,
-                        anchors,
-                    ):
-                        all_files.append(abs_file_path)
+                    consider_file(abs_file_path)
 
     # Apply git-diff filtering if a base ref was resolved. Restricts the set to
     # files changed relative to the base so only branch changes are scanned.
