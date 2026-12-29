@@ -31,9 +31,11 @@ comments so Renovate can track digest updates. Policy is enforced by
   cannot answer. A pending or skipped transfer alone does not trigger an issue. If the
   publication run list is unavailable, the reader warns in Actions only. An expired
   manifest or uncertain upload is reported as unverified. A separate job with only issue
-  access checks for an open or closed bot issue before filing one per affected CI
-  attempt. Check the linked runs and PyPI before acting, then close the issue manually.
-  There is no scheduled recheck. Neither job authorizes publication or retries it.
+  access keeps one open tracker for Tests and one for Docker. Each new failure adds a
+  comment with the release, commit, CI attempt and observation links. Replaying the same
+  attempt stays quiet, even after closure. Close the tracker manually after
+  investigating. A different failure after closure opens a fresh tracker. There is no
+  scheduled recheck. Neither job authorizes publication or retries it.
 - **binary-build-pr.yml** — Builds and verifies both Linux standalone binaries on pull
   requests (#3071) through the shared actions in `.github/actions/binary/` that
   `build-binaries.yml` also runs: compile in the manylinux builder, CLI and MCP

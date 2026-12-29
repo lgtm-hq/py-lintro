@@ -82,7 +82,7 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             return {
                 "total_count": data.get("total", len(data["jobs"])),
                 "jobs": [
-                    {"id": index, **job} for index, job in enumerate(data["jobs"])
+                    {"id": index + 1, **job} for index, job in enumerate(data["jobs"])
                 ][start : start + 100],
             }
         if path == f"git/ref/tags/{TAG}":
@@ -96,6 +96,8 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
                 "workflow_run": {"id": 1234},
             }
             artifacts = [current]
+            if data.get("duplicate_manifest"):
+                artifacts.append(current)
             if data["expired"]:
                 artifacts.insert(0, {**current, "expired": True, "id": 55})
             return {
@@ -119,7 +121,8 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         if path == f"actions/runs/{run['id']}":
             return run
         if path.startswith(f"actions/workflows/{Path(run['path']).name}/runs?"):
-            return {"workflow_runs": [data.get("listing", run)]}
+            rows = data.get("ci_runs", [data.get("listing", run)])
+            return {"workflow_runs": rows, "total_count": len(rows)}
         raise AssertionError(endpoint)
 
     def download(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
@@ -351,6 +354,16 @@ def test_alert_is_read_only_and_independent() -> None:
     assert_that(job["steps"][-1]).does_not_contain_key("continue-on-error")
     assert_that(job["if"]).contains("github.event.workflow_run.conclusion != 'success'")
     notify = workflow["jobs"]["notify"]
+    assert_that(notify["concurrency"]).is_equal_to(
+        {
+            "group": "release-ci-alert-${{ github.event.workflow_run.name }}",
+            "queue": "max",
+            "cancel-in-progress": False,
+        },
+    )
+    assert_that(notify["steps"][-1]["env"]["WORKFLOW"]).is_equal_to(
+        "${{ github.event.workflow_run.name }}",
+    )
     assert_that(notify["permissions"]).is_equal_to({"issues": "write"})
     assert_that(notify["steps"][0]["with"]["egress-policy"]).is_equal_to("block")
     assert_that(notify["timeout-minutes"]).is_equal_to(5)
@@ -391,7 +404,7 @@ def test_publish_retry_reads_every_page(replay: dict[str, Any], outcome: str) ->
     """A two-attempt release can have 112 jobs, including two upload jobs."""
     _fail(replay)
     jobs: list[dict[str, Any]] = [
-        {"id": number, "name": "Build"} for number in range(112)
+        {"id": number, "name": "Build"} for number in range(1, 113)
     ]
     for index in (51, 107):
         jobs[index].update(
@@ -474,7 +487,17 @@ def test_running_job_is_not_proof_of_upload(
 
 @pytest.mark.parametrize(
     "missing",
-    ["jobs", "manifest", "publish", "stale", "malformed"],
+    [
+        "jobs",
+        "boolean-id",
+        "manifest",
+        "duplicate-manifest",
+        "publish",
+        "duplicate",
+        "stale",
+        "overlap",
+        "malformed",
+    ],
 )
 def test_incomplete_history_has_a_linked_diagnostic(
     replay: dict[str, Any],
@@ -485,10 +508,20 @@ def test_incomplete_history_has_a_linked_diagnostic(
     _fail(replay)
     if missing == "jobs":
         replay.update(files=None, total=2)
+    elif missing == "boolean-id":
+        replay["files"] = None
+        replay["jobs"][0]["id"] = True
+    elif missing == "overlap":
+        run = replay["latest"]
+        replay["ci_runs"] = [run, {**run, "run_attempt": 3}]
+    elif missing == "duplicate-manifest":
+        replay["duplicate_manifest"] = True
     elif missing == "manifest":
         replay["count"] = 2
     elif missing == "publish":
         replay["runs_count"] = 2
+    elif missing == "duplicate":
+        replay["runs"].append(replay["publish"])
     elif missing == "stale":
         replay["listing"] = {**replay["latest"], "run_attempt": 1}
     else:
@@ -500,11 +533,15 @@ def test_incomplete_history_has_a_linked_diagnostic(
         replay["jobs"][0]["conclusion"] = "success"
         monkeypatch.setattr(MODULE.pypi, "published_files", malformed)
     MODULE.main()
-    if missing == "publish":
-        assert_that(replay["output"].exists()).is_false()
-        assert_that(replay["summary"].read_text()).contains(
+    if missing in {"publish", "duplicate"}:
+        notice = replay["output"].read_text()
+        assert_that(notice).contains(
             "incomplete publish history",
+            f"CI - Tests did not pass for published {TAG}",
+            SHA,
+            "/attempts/2",
         )
+        assert_that(notice.count("/actions/runs/1234")).is_equal_to(1)
         return
     assert_that(replay["output"].read_text()).contains(
         "Could not verify",
@@ -517,59 +554,179 @@ def test_incomplete_history_has_a_linked_diagnostic(
     )
 
 
-@pytest.mark.parametrize("existing", [False, True, None])
-def test_issue_delivery_is_repeatable(tmp_path: Path, existing: bool | None) -> None:
-    """Run the actual delivery step against a fake GitHub API.
+@pytest.mark.parametrize("visible", [True, False])
+def test_incomplete_listing_before_upload_stays_local(
+    replay: dict[str, Any],
+    visible: bool,
+) -> None:
+    """A missing page alone cannot establish publication activity."""
+    _fail(replay)
+    replay.update(files=None, runs_count=2)
+    if not visible:
+        replay["runs"] = []
+    MODULE.main()
+    assert_that(replay["output"].exists()).is_false()
+    assert_that(replay["summary"].read_text()).contains("incomplete publish history")
+
+
+def _deliver(
+    tmp_path: Path,
+    *,
+    workflow: str = "CI - Tests",
+    run: int = 123,
+    attempt: int = 2,
+    issues: str = "[]",
+    comments: str = "[]",
+    error: int = 0,
+) -> list[str]:
+    """Run the workflow step with local paginated reads and capture every write.
 
     Args:
         tmp_path: Isolated receipt directory.
-        existing: Whether the bot already reported this attempt, or lookup failed.
+        workflow: The upstream CI workflow.
+        run: Upstream run ID.
+        attempt: Upstream attempt.
+        issues: Issue pages or an unavailable lookup.
+        comments: Comment pages or an unavailable lookup.
+        error: Expected exit status.
+
+    Returns:
+        Arguments to the write, or an empty list for a quiet replay.
     """
-    workflow = yaml.safe_load(
+    notify = yaml.safe_load(
         (ROOT / ".github/workflows/release-ci-alert.yml").read_text(),
-    )
-    step = workflow["jobs"]["notify"]["steps"][-1]
-    notice = (
-        f"Investigate {SHA}\n\nhttps://github.com/{REPO}/actions/runs/123/attempts/2"
-    )
-    title = "Investigate release CI for run 123 attempt 2"
-    fake = """
+    )["jobs"]["notify"]
+    fake = r"""
     gh() {
+      [[ "$1" == api ]] || return 5
       if [[ "$2" == --paginate ]]; then
-        [[ "$PRIOR" != "unavailable" ]] || return 7
-        query="creator=github-actions%5Bbot%5D&state=all&since=$SINCE&per_page=100"
-        [[ "$3" == "repos/$GITHUB_REPOSITORY/issues?$query" ]] || return 1
-        [[ "$4" == --jq && "$5" == *"select(.pull_request == null)"* ]] || return 1
-        printf '%s\\n' "$PRIOR"
+        case "$3" in
+          "repos/$GITHUB_REPOSITORY/issues?creator=github-actions%5Bbot%5D&state=all&per_page=100")
+            pages=$ISSUES ;;
+          "repos/$GITHUB_REPOSITORY/issues/42/comments?per_page=100")
+            pages=$COMMENTS ;;
+          *) return 6 ;;
+        esac
+        [[ "$pages" != unavailable ]] || return 7
+        printf '%s\n' "$pages"
       else
-        printf '%s\\n' "$@" > receipt
+        printf '%s\0' "$@" >> receipt
       fi
     }
     """
+    receipt = tmp_path / "receipt"
+    receipt.unlink(missing_ok=True)
     result = subprocess.run(  # nosec B603 B607 - static step with a local fake
-        ["bash", "-c", fake + step["run"]],
+        ["bash", "-c", fake + notify["steps"][-1]["run"]],
         cwd=tmp_path,
         env={
             "GITHUB_REPOSITORY": REPO,
-            "NOTICE": notice,
-            "RUN": "123",
-            "ATTEMPT": "2",
+            "NOTICE": f"Investigate {SHA}\n\nhttps://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}",
+            "WORKFLOW": workflow,
+            "RUN": str(run),
+            "ATTEMPT": str(attempt),
             "SINCE": "2026-12-29T07:30:00Z",
-            "PRIOR": {True: title, False: title + "0", None: "unavailable"}[existing],
+            "ISSUES": issues,
+            "COMMENTS": comments,
         },
         check=False,
     )
-    assert_that(result.returncode).is_equal_to(7 if existing is None else 0)
-    receipt = tmp_path / "receipt"
-    if existing is not False:
+    assert_that(result.returncode).is_equal_to(error)
+    if error:
         assert_that(receipt.exists()).is_false()
-    else:
-        assert_that(receipt.read_text()).contains(
-            f"repos/{REPO}/issues",
-            f"title={title}",
-            f"body={notice}",
-            "labels[]=release",
+    return receipt.read_text().split("\0")[:-1] if receipt.exists() else []
+
+
+def _bot_post(args: list[str]) -> dict[str, Any]:
+    """Build the API record from a captured GitHub write."""
+    return {
+        "user": {"login": "github-actions[bot]"},
+        "updated_at": "2026-12-29T09:30:00Z",
+        "body": next(
+            arg.removeprefix("body=") for arg in args if arg.startswith("body=")
+        ),
+    }
+
+
+def test_one_open_tracker_per_workflow(tmp_path: Path) -> None:
+    """Different runs and attempts update the original issue, even if renamed."""
+    path = f"repos/{REPO}/issues"
+    created = _deliver(tmp_path)
+    assert_that(created).contains(
+        path,
+        "labels[]=release",
+        "labels[]=ci",
+        "labels[]=automation",
+    )
+    issue = dict(
+        _bot_post(created),
+        number=42,
+        title="Renamed",
+        state="open",
+        comments=0,
+    )
+    issue["updated_at"] = "2026-12-01T12:00:00Z"
+    pages = "[]\n" + json.dumps([issue])
+    assert_that(_deliver(tmp_path, issues=pages)).is_empty()
+    other = _deliver(tmp_path, issues=pages, workflow="CI - Docker", run=124)
+    assert_that(other).contains(
+        path,
+        "title=Investigate late release CI failure (CI - Docker)",
+    )
+    assert_that(_bot_post(other)["body"]).is_not_equal_to(issue["body"])
+    for run, attempt in [(123, 3), (456, 1)]:
+        update = _deliver(tmp_path, issues=pages, run=run, attempt=attempt)
+        assert_that(update).contains(f"{path}/42/comments").does_not_contain(path)
+        comment = _bot_post(update)
+        assert_that(comment["body"]).contains(SHA, f"/runs/{run}/attempts/{attempt}")
+        commented = json.dumps([{**issue, "comments": 1}])
+        assert_that(
+            _deliver(
+                tmp_path,
+                issues=commented,
+                run=run,
+                attempt=attempt,
+                comments="[]\n" + json.dumps([comment]),
+            ),
+        ).is_empty()
+        closed = json.dumps(
+            [
+                {
+                    **issue,
+                    "state": "closed",
+                    "comments": 1,
+                    "updated_at": comment["updated_at"],
+                },
+            ],
         )
+        assert_that(
+            _deliver(
+                tmp_path,
+                issues=closed,
+                run=run,
+                attempt=attempt,
+                comments=json.dumps([comment]),
+            ),
+        ).is_empty()
+        assert_that(_deliver(tmp_path, issues=closed, run=789)).contains(path)
+
+
+def test_tracker_ignores_unrelated_records_and_fails_closed(tmp_path: Path) -> None:
+    """A failed lookup cannot create a duplicate or silence a new failure."""
+    created = _deliver(tmp_path)
+    issue = dict(_bot_post(created), number=42, state="open", comments=1)
+    human = {"login": "someone"}
+    unrelated = [{**issue, "user": human}, {**issue, "pull_request": {}}]
+    assert_that(_deliver(tmp_path, issues=json.dumps(unrelated))).is_equal_to(created)
+    old = {**issue, "title": "Investigate release CI for run 123 attempt 2", "body": ""}
+    assert_that(_deliver(tmp_path, issues=json.dumps([old]))).is_empty()
+    _deliver(tmp_path, issues="unavailable", error=7)
+    pages = json.dumps([issue])
+    _deliver(tmp_path, issues=pages, comments="unavailable", run=456, error=7)
+    quoted = json.dumps([{**_bot_post(_deliver(tmp_path, run=456)), "user": human}])
+    assert_that(_deliver(tmp_path, issues=pages, run=456, comments=quoted)).contains(
+        f"repos/{REPO}/issues/42/comments",
+    )
 
 
 @pytest.mark.parametrize("outages", [1, 2])

@@ -55,6 +55,11 @@ jobs:
 
   notify:
     needs: check-release
+    # Serialize lookup and delivery without replacing a pending notification.
+    concurrency:
+      group: release-ci-alert-${{ github.event.workflow_run.name }}
+      queue: max
+      cancel-in-progress: false
     if: needs.check-release.outputs.notice != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -67,22 +72,60 @@ jobs:
         with:
           egress-policy: block
           allowed-endpoints: api.github.com:443
-      - name: Report the affected attempt once
+      - name: Open or update the CI workflow tracker
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NOTICE: ${{ fromJSON(needs.check-release.outputs.notice) }}
           RUN: ${{ github.event.workflow_run.id }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
           SINCE: ${{ github.event.workflow_run.created_at }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
-          title="Investigate release CI for run $RUN attempt $ATTEMPT"
           issues="repos/$GITHUB_REPOSITORY/issues"
-          query="creator=github-actions%5Bbot%5D&state=all&since=$SINCE&per_page=100"
-          existing=$(gh api --paginate "$issues?$query" \
-            --jq '.[] | select(.pull_request == null) | .title')
-          if ! grep -Fxq -- "$title" <<< "$existing"; then
-            gh api "$issues" -f title="$title" -f body="$NOTICE" \
+          title="Investigate late release CI failure ($WORKFLOW)"
+          tracker="<!-- release-ci-alert:$WORKFLOW -->"
+          event="<!-- release-ci-attempt:$RUN:$ATTEMPT -->"
+          body=$(printf '%s\n%s\n\n%s' "$tracker" "$event" "$NOTICE")
+
+          # An open tracker may predate this run. Check past issues too so
+          # replaying a delivered attempt after manual closure stays quiet.
+          query="creator=github-actions%5Bbot%5D&state=all&per_page=100"
+          pages=$(gh api --paginate "$issues?$query")
+          matches=$(jq -sr --arg tracker "$tracker" --arg title "$title" \
+            --arg event "$event" --arg since "$SINCE" \
+            --arg old "Investigate release CI for run $RUN attempt $ATTEMPT" '
+            if length == 0 or any(.[]; type != "array") then
+              error("Missing issue list") else . end |
+            .[][] |
+            select(.pull_request == null and .user.login == "github-actions[bot]") |
+            select(.state == "open" or .updated_at >= $since) |
+            (.body // "") as $body |
+            select(.title == $title or .title == $old or ($body | contains($tracker))) |
+            [.number, .state, .comments,
+             (.title == $old or ($body | contains($event)))] |
+            @tsv' <<< "$pages")
+
+          open=""
+          while read -r number state count seen; do
+            [[ -n "$number" ]] || continue
+            [[ "$seen" != true ]] || exit 0
+            if [[ "$count" != 0 ]]; then
+              comments=$(gh api --paginate "$issues/$number/comments?per_page=100")
+              seen=$(jq -sr --arg event "$event" '
+                if length == 0 or any(.[]; type != "array") then
+                  error("Missing comments") else . end |
+                any(.[][]; .user.login == "github-actions[bot]" and
+                  ((.body // "") | contains($event)))' <<< "$comments")
+              [[ "$seen" != true ]] || exit 0
+            fi
+            if [[ "$state" == open ]]; then open=$number; fi
+          done <<< "$matches"
+
+          if [[ -n "$open" ]]; then
+            gh api "$issues/$open/comments" -f body="$body" --silent
+          else
+            gh api "$issues" -f title="$title" -f body="$body" \
               -f "labels[]=ci" -f "labels[]=automation" -f "labels[]=release" --silent
           fi

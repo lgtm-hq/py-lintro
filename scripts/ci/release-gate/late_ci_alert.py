@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import preflight_pypi_upload as pypi
 import require_ci_green as gate
+from github_api import complete_history
 
 PUBLISH_PATH = ".github/workflows/publish-pypi-on-tag.yml"
 MANIFEST_LIMIT = 1024 * 1024
@@ -154,19 +155,20 @@ def has_transfer(
     endpoint = f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100"
     history = fetch(endpoint)
     total = history["total_count"]
-    jobs = list(history["jobs"])
+    pages = [history]
     # Two publish attempts already span more than GitHub's 100-job page.
     # An unstable listing may repeat a job and hide a previous upload.
     for page in range(2, (total + 99) // 100 + 1):
         more = fetch(f"{endpoint}&page={page}")
         if more["total_count"] != total or not more["jobs"]:
             raise ObservationError("incomplete upload history")
-        jobs.extend(more["jobs"])
-    if len(jobs) != total or len({job["id"] for job in jobs}) != total:
+        pages.append(more)
+    if not complete_history(pages, field="jobs"):
         raise ObservationError("incomplete upload history")
     return any(
         possible_transfer(job, absent=absent)
-        for job in jobs
+        for page in pages
+        for job in page["jobs"]
         if job["name"] == "Upload to PyPI"
     )
 
@@ -266,7 +268,7 @@ def verify_release(
     )
     # Release-gate reruns can leave multiple artifacts with the same name.
     # An expired or incomplete attempt must not hide another exact match.
-    if len(listing["artifacts"]) != listing["total_count"]:
+    if not complete_history([listing], field="artifacts"):
         raise ObservationError("incomplete release manifest listing")
     readable = False
     for artifact in listing["artifacts"]:
@@ -294,7 +296,12 @@ def verify_release(
     raise ObservationError("release manifest or distribution checksums differ")
 
 
-def publications(*, repo: str, sha: str, fetch: gate.Fetch) -> list[dict[str, Any]]:
+def publications(
+    *,
+    repo: str,
+    sha: str,
+    fetch: gate.Fetch,
+) -> tuple[list[dict[str, Any]], bool]:
     """Select only this repository's tag publication runs for the CI commit.
 
     Args:
@@ -303,27 +310,32 @@ def publications(*, repo: str, sha: str, fetch: gate.Fetch) -> list[dict[str, An
         fetch: GitHub API reader.
 
     Returns:
-        Push and manual publication candidates with valid version names.
-
-    Raises:
-        ObservationError: If publication history is incomplete.
+        Visible tag candidates and whether the listing is complete.
     """
     history = fetch(
         f"repos/{repo}/actions/workflows/{Path(PUBLISH_PATH).name}/runs"
         f"?head_sha={sha}&per_page=100",
     )
-    if history["total_count"] != len(history["workflow_runs"]):
-        raise ObservationError("incomplete publish history")
-    return [
-        publish
-        for publish in history["workflow_runs"]
-        if publish["event"] in {"push", "workflow_dispatch"}
-        and publish["path"] == PUBLISH_PATH
-        and publish["head_sha"] == sha
-        and publish["repository"]["full_name"] == repo
-        and publish["head_repository"]["full_name"] == repo
-        and pypi._TAG.fullmatch(publish["head_branch"])
+    # Unlike the upload gate, the observer must still investigate a known
+    # candidate when a page is missing. Never infer publication from a row.
+    complete = complete_history([history], field="workflow_runs")
+    candidates = [
+        run
+        for run in history["workflow_runs"]
+        if isinstance(run, dict)
+        and type(run.get("id")) is int
+        and run["id"] > 0
+        and run.get("event") in ("push", "workflow_dispatch")
+        and run.get("path") == PUBLISH_PATH
+        and run.get("head_sha") == sha
+        and isinstance(run.get("repository"), dict)
+        and run["repository"].get("full_name") == repo
+        and isinstance(run.get("head_repository"), dict)
+        and run["head_repository"].get("full_name") == repo
+        and isinstance(run.get("head_branch"), str)
+        and pypi._TAG.fullmatch(run["head_branch"])
     ]
+    return candidates, complete
 
 
 def current_attempt(
@@ -358,7 +370,13 @@ def current_attempt(
             ).state
         except READ_ERRORS:
             state = gate.State.UNKNOWN
-        if latest[path][1:] != (run["id"], run["run_attempt"]):
+        observed = latest[path]
+        # A partial listing can raise the gate's minimum known attempt but
+        # cannot establish that a failed event has been superseded.
+        if state != gate.State.UNKNOWN and (observed.identity, observed.attempt) != (
+            run["id"],
+            run["run_attempt"],
+        ):
             return None
         if state == gate.State.FAILED:
             return state
@@ -377,6 +395,9 @@ def alerts(*, repo: str, run: dict[str, Any], fetch: gate.Fetch) -> list[str]:
 
     Returns:
         Release messages for the current attempt, with publication links.
+
+    Raises:
+        ObservationError: If incomplete history leaves no publication to report.
     """
     sha = run["head_sha"]
     name = run["name"]
@@ -389,9 +410,7 @@ def alerts(*, repo: str, run: dict[str, Any], fetch: gate.Fetch) -> list[str]:
         or not gate.is_trusted_run(run, repo=repo, sha=sha, path=path)
     ):
         return []
-    candidates = publications(repo=repo, sha=sha, fetch=fetch)
-    if not candidates:
-        return []
+    candidates, complete = publications(repo=repo, sha=sha, fetch=fetch)
     verified: dict[str, str] = {}
     uncertain: dict[str, str] = {}
     for publish in candidates:
@@ -416,6 +435,8 @@ def alerts(*, repo: str, run: dict[str, Any], fetch: gate.Fetch) -> list[str]:
                 f"Publication {link}"
             )
     if not verified and not uncertain:
+        if not complete:
+            raise ObservationError("incomplete publish history")
         return []
     # Only check the latest attempt once we have a release to investigate.
     # A stale snapshot while the gate is blocking upload needs no issue.
@@ -430,7 +451,10 @@ def alerts(*, repo: str, run: dict[str, Any], fetch: gate.Fetch) -> list[str]:
     uncertain.update(
         {version: f"{status} {text}" for version, text in verified.items()},
     )
-    return list(uncertain.values())
+    messages = list(uncertain.values())
+    if not complete:
+        messages.append("Could not verify all releases (incomplete publish history).")
+    return messages
 
 
 def reason(exc: Exception) -> str:
