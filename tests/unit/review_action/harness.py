@@ -321,15 +321,21 @@ def serve(state: FakeGitHub) -> Iterator[FakeGitHub]:
     Yields:
         FakeGitHub: The state, with ``url`` set.
     """
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(state))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.url = f"http://127.0.0.1:{server.server_address[1]}"
-    try:
-        yield state
-    finally:
-        server.shutdown()
-        server.server_close()
+    with ThreadingHTTPServer(("127.0.0.1", 0), _handler(state)) as server:
+        # shutdown() waits for the next poll. The default adds up to half
+        # a second to every test, even when the fake API receives no calls.
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        thread.start()
+        state.url = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            yield state
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 FAKE_LINTRO = textwrap.dedent(
