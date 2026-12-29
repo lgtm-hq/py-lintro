@@ -163,6 +163,14 @@ def main() -> int:
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     files = manifest["files"]
     assert isinstance(files, dict)
+    if outputs := os.environ.get("GITHUB_OUTPUT"):
+        hashes = {
+            name: entry["sha256"]
+            for name, entry in files.items()
+            if name.endswith((".whl", ".tar.gz"))
+        }
+        with Path(outputs).open("a", encoding="utf-8") as stream:
+            print(f"dist-hashes={json.dumps(hashes)}", file=stream)
     print(f"Wrote {path} with {len(files)} release file(s) and 3 image digest(s)")
     return 0
 

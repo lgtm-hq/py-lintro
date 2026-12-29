@@ -152,7 +152,22 @@ def test_runtime_publication_order() -> None:
             "!startsWith(github.ref_name, 'actions-v')",
         )
     update = jobs["action-runtime"]
+    gate = jobs["release-gate"]
+    writer = next(step for step in gate["steps"] if step.get("id") == "manifest")
+    assert_that(writer["run"]).contains("write_manifest.py")
+    assert_that(gate["outputs"]["dist-hashes"]).is_equal_to(
+        "${{ steps.manifest.outputs.dist-hashes }}",
+    )
+    generate = next(
+        step
+        for step in update["steps"]
+        if "generate-action-runtime" in step.get("run", "")
+    )
+    assert_that(generate["env"]["RELEASE_DIST_HASHES"]).is_equal_to(
+        "${{ needs.release-gate.outputs.dist-hashes }}",
+    )
     assert_that(update["needs"]).contains(
+        "release-gate",
         "pypi-upload",
         "docker-promote",
         "docker-build",
