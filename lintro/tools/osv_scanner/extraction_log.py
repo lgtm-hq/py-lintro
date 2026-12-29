@@ -534,8 +534,9 @@ def _compile_templates() -> tuple[tuple[str, re.Pattern[str]], ...]:
 #: after the path.
 PARSER_MESSAGE_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = _compile_templates()
 
-#: File names osv-scanner reads, for :func:`_names_another_path`.
-_MANIFEST_NAMES: frozenset[str] = frozenset(
+#: File names osv-scanner reads, for :func:`_names_another_path` and
+#: :mod:`lintro.tools.osv_scanner.package_sources`.
+MANIFEST_NAMES: frozenset[str] = frozenset(
     {
         "package-lock.json",
         "npm-shrinkwrap.json",
@@ -624,7 +625,7 @@ def _names_another_path(own: str, printed_path: str) -> bool:
         if (
             "/" in word
             or os.sep in word
-            or os.path.basename(word) in _MANIFEST_NAMES
+            or os.path.basename(word) in MANIFEST_NAMES
             or word.endswith(_MANIFEST_SUFFIXES)
         ):
             return True

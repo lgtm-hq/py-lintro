@@ -687,6 +687,8 @@ def _parse_execution_config(data: dict[str, Any]) -> ExecutionConfig:
         optional_fields["strict_missing_tools"] = data["strict_missing_tools"]
     if "exit_code_detail" in data:
         optional_fields["exit_code_detail"] = data["exit_code_detail"]
+    if "fail_if_no_tool_could_run" in data:
+        optional_fields["fail_if_no_tool_could_run"] = data["fail_if_no_tool_could_run"]
     if "version_check_timeout" in data:
         optional_fields["version_check_timeout"] = data["version_check_timeout"]
     if "profile" in data:

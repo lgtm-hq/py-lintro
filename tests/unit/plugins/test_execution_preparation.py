@@ -230,7 +230,7 @@ def test_version_rejection_produces_explicit_skip(
 
     assert result is not None  # narrow the successful version-check alternative
     assert_that(result.outcome).is_equal_to(
-        ToolOutcome(Skipped("Ruff is below minimum")),
+        ToolOutcome(Skipped("Ruff is below minimum", could_not_start=True)),
     )
     assert_that(result.success).is_true()
     assert_that(result.inspected_files).is_false()

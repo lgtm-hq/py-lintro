@@ -22,7 +22,12 @@ from lintro.enums.validation_code import ValidationCode
 from lintro.exceptions.errors import ToolOptionError, ToolSelectionError
 from lintro.models.core.option_source import OptionProvenance
 from lintro.models.core.python_formatting_decision import PythonFormattingDecision
-from lintro.models.core.tool_outcome import NoFiles, ToolOutcome
+from lintro.models.core.tool_outcome import (
+    NoFiles,
+    Skipped,
+    ToolOutcome,
+    Unavailable,
+)
 from lintro.models.core.tool_result import ToolResult
 from lintro.tools import tool_manager
 from lintro.utils.config import load_lintro_tool_config
@@ -722,20 +727,33 @@ def _record_run_sources(
         provenance.record_run("format_check", detail)
 
 
-def _blocks_on_strict_black(decision: PythonFormattingDecision | None) -> bool:
-    """Tell whether the decision would fail the run on Black's strict result.
+def _blocked_black_can_fail_run(
+    decision: PythonFormattingDecision | None,
+    *,
+    fail_unchecked: bool,
+) -> bool:
+    """Tell whether Black's blocked result could fail the run.
 
     Args:
         decision: Ruff/Black ownership resolved for the run, if any.
+        fail_unchecked: Whether a run in which no tool could run fails.
 
     Returns:
-        True when Black cannot run and its result is a strict unavailable
-        failure, so whether Black had files decides if that failure counts.
+        True when Black is missing or too old and that is a strict failure, or
+        counts toward the no-tool-could-run rule. Whether Black had files then
+        decides if the result is reported.
     """
-    if decision is None or decision.run_black:
+    if decision is None or decision.run_black or decision.black_result is None:
         return False
     result = decision.black_result
-    return result is not None and result.unavailable and not result.success
+    if result.unavailable and not result.success:
+        return True
+    if not fail_unchecked:
+        return False
+    match result.outcome.execution:
+        case Unavailable() | Skipped(could_not_start=True):
+            return True
+    return False
 
 
 def _ruff_options(
@@ -797,13 +815,14 @@ def resolve_run_formatting(
     tool_option_dict: dict[str, dict[str, object]] | None = None,
     **configure: Any,
 ) -> PythonFormattingDecision | None:
-    """Resolve Ruff/Black ownership for a run and scope Black's strict result.
+    """Resolve Ruff/Black ownership for a run and scope Black's blocked result.
 
     Ownership is resolved before any file discovery, so a blocked Black
     result is built for every run selecting Ruff and Black. Every other tool
-    reports "no files" before its version gate, and strict mode must not fail
-    on a tool that had nothing to check (#3371), so a strict Black failure is
-    kept only when Black had files.
+    reports "no files" before its version gate, and neither strict mode (#3371)
+    nor the no-tool-could-run rule (#3859) may fail on a tool that had nothing
+    to check, so where either applies, a missing or outdated Black is reported
+    only when Black had files.
 
     Args:
         selected_tools: Tools selected for this run.
@@ -831,10 +850,13 @@ def resolve_run_formatting(
         cache_root=Path(get_execution_cwd(list(paths))),
         strict_missing_tools=lintro_config.execution.strict_missing_tools,
     )
-    if decision is None or not _blocks_on_strict_black(decision):
+    if decision is None or not _blocked_black_can_fail_run(
+        decision,
+        fail_unchecked=lintro_config.execution.fail_if_no_tool_could_run is True,
+    ):
         return decision
     # Scoping runs before any tool executes, so nothing it raises may escape:
-    # that would abort the other tools. A failure keeps the strict result,
+    # that would abort the other tools. A failure keeps the blocked result,
     # treating Black as having files ("no files" would be a silent pass), and
     # names the failure on Black's row.
     try:
@@ -857,7 +879,7 @@ def resolve_run_formatting(
         )
     except Exception as exc:
         # Black's own configuration is bad: report it on Black's row, as the
-        # per-tool path would, without dropping the strict failure.
+        # per-tool path would, without dropping the blocked result.
         logger.opt(exception=exc).debug("Could not configure black for scoping")
         return _with_scoping_failure(decision, exc, stage="configuration")
     try:
@@ -866,7 +888,7 @@ def resolve_run_formatting(
         logger.opt(exception=exc).warning(
             f"Could not discover black's files; keeping its result: {exc}",
         )
-        # Black is treated as having files, so the strict failure stands; say
+        # Black is treated as having files, so the blocked result stands; say
         # on Black's own row why the no-files exemption was not applied.
         return _with_scoping_failure(decision, exc, stage="file discovery")
     if has_files:
@@ -889,13 +911,13 @@ def _with_scoping_failure(
 ) -> PythonFormattingDecision:
     """Add a failure from scoping Black to Black's blocked result.
 
-    The strict failure stands (Black is treated as having files), so the
-    result stays unavailable; the failure is added to its output, in the text
-    the per-tool path reports a crash with, and to its reason, which is what
-    the summary row and JSON ``unavailable_reason`` show.
+    The blocked result stands (Black is treated as having files); the failure
+    is added to its output, in the text the per-tool path reports a crash with,
+    and to an unavailable result's reason, which is what the summary row and
+    JSON ``unavailable_reason`` show.
 
     Args:
-        decision: Decision whose Black result is a strict failure.
+        decision: Decision whose Black result is missing or outdated.
         exc: Error raised while configuring Black or discovering its files.
         stage: What failed, as it reads in the reason (for example
             ``"file discovery"``).

@@ -352,7 +352,7 @@ def below_minimum_result(
         )
         output = f"{name} unavailable: {detail}"
     else:
-        outcome = ToolOutcome(execution=Skipped(reason))
+        outcome = ToolOutcome(execution=Skipped(reason, could_not_start=True))
         output = f"Skipping {name}: {detail}"
     return ToolResult.from_outcome(outcome, name=name, output=output)
 

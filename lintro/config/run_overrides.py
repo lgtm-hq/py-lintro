@@ -16,7 +16,11 @@ from typing import Literal
 
 from lintro.config.config_loader import get_config
 
-_ExecutionFlag = Literal["strict_missing_tools", "exit_code_detail"]
+_ExecutionFlag = Literal[
+    "strict_missing_tools",
+    "exit_code_detail",
+    "fail_if_no_tool_could_run",
+]
 
 
 @contextmanager
@@ -74,4 +78,19 @@ def exit_code_detail_override(value: bool | None) -> Iterator[None]:
         None: The run executes inside the override.
     """
     with _execution_flag_override(name="exit_code_detail", value=value):
+        yield
+
+
+@contextmanager
+def fail_if_no_tool_could_run_override(value: bool | None) -> Iterator[None]:
+    """Apply ``--fail-if-no-tool-could-run`` (or its negation) to one run.
+
+    Args:
+        value: The flag value, or None when neither flag was given, in which
+            case ``execution.fail_if_no_tool_could_run`` decides.
+
+    Yields:
+        None: The run executes inside the override.
+    """
+    with _execution_flag_override(name="fail_if_no_tool_could_run", value=value):
         yield

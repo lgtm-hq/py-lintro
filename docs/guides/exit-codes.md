@@ -17,6 +17,9 @@ configuration exits `1`, exactly like a lint finding. The difference is visible 
 the report: JSON carries `execution_failed`, `timed_out` and `status`. The default does
 not change; making the detailed contract the default would be a major release.
 
+With `--fail-if-no-tool-could-run`, a run in which no tool could run exits `1`, or `3`
+under the detailed contract below.
+
 ## Detailed contract
 
 Turn it on for one run with the flag, or for every `lintro check` run in the config:

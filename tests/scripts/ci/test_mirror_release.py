@@ -167,6 +167,23 @@ def test_bump_updates_real_dependency_not_decoy_comment(tmp_path: Path) -> None:
     assert_that(updated).contains('# Example only: "lintro==0.1.0"')
 
 
+def test_bump_keeps_pinned_extras(tmp_path: Path) -> None:
+    """A ``lintro[full]`` pin is bumped without losing its extra (#3859)."""
+    module = _load_bump_pin_module()
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\ndependencies = ["lintro[full]==0.69.0"]\n',
+        encoding="utf-8",
+    )
+
+    changed = module.bump(path=pyproject, version="0.70.0")
+
+    assert_that(changed).is_true()
+    assert_that(pyproject.read_text(encoding="utf-8")).contains(
+        '"lintro[full]==0.70.0"',
+    )
+
+
 def test_bump_check_reports_drift(tmp_path: Path) -> None:
     """--check exits non-zero when the parsed pin does not match."""
     pyproject = tmp_path / "pyproject.toml"

@@ -66,6 +66,9 @@ class ExecutionConfig(BaseModel):
             ``strict_missing_tools``), 1 for findings only and 0 for a pass.
             3 wins over 1. Default False keeps the 0/1 contract. The
             ``--exit-code-detail`` flag overrides it for one run.
+        fail_if_no_tool_could_run: When True, a run in which no tool ran
+            although at least one could not start fails. Default False. The
+            ``--fail-if-no-tool-could-run`` flag overrides it for one run.
         version_check_timeout: Seconds one tool version probe may run
             (default: 30, minimum 1). A probe that times out is retried once
             with double the budget, capped at 120 seconds. The
@@ -90,5 +93,6 @@ class ExecutionConfig(BaseModel):
     tool_snapshot_ttl: int = Field(default=600, ge=1, le=86400)
     strict_missing_tools: bool = False
     exit_code_detail: bool = False
+    fail_if_no_tool_could_run: bool = False
     version_check_timeout: int = Field(default=30, ge=1)
     profile: StrictBool = False

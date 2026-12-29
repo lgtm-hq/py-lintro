@@ -243,6 +243,9 @@ def build_run_context(
             if selection_action == Action.CHECK
             else selection_action == Action.FIX and format_exit_code_detail
         ),
+        fail_if_no_tool_could_run=(
+            lintro_config.execution.fail_if_no_tool_could_run is True
+        ),
     )
 
 

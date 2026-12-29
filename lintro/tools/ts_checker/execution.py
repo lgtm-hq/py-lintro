@@ -551,7 +551,9 @@ def _ensure_node_deps(
     except PermissionError as e:
         logger.warning("[{}] {}", plugin._tool_label, e)
         return ToolResult.from_outcome(
-            ToolOutcome(execution=Skipped("directory not writable")),
+            ToolOutcome(
+                execution=Skipped("directory not writable", could_not_start=True),
+            ),
             name=plugin.definition.name,
             output=f"Skipping {plugin._tool_label}: {e}",
         )
@@ -561,7 +563,9 @@ def _ensure_node_deps(
 
     if not options.get("auto_install", False):
         return ToolResult.from_outcome(
-            ToolOutcome(execution=Skipped("node_modules not found")),
+            ToolOutcome(
+                execution=Skipped("node_modules not found", could_not_start=True),
+            ),
             name=plugin.definition.name,
             output=(
                 "node_modules not found. Use --auto-install to install dependencies."
@@ -580,7 +584,7 @@ def _ensure_node_deps(
             install_output,
         )
         return ToolResult.from_outcome(
-            ToolOutcome(execution=Skipped("auto-install failed")),
+            ToolOutcome(execution=Skipped("auto-install failed", could_not_start=True)),
             name=plugin.definition.name,
             output=(
                 f"Skipping {plugin._tool_label}: auto-install failed.\n"

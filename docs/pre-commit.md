@@ -51,16 +51,51 @@ commit if any issues are found.
 
 ## Available Hooks
 
-| Hook ID                | Runs            | Environment                                   |
-| ---------------------- | --------------- | --------------------------------------------- |
-| `lintro-check`         | `lintro check`  | System lintro (full tool set) — **default**   |
-| `lintro-format`        | `lintro format` | System lintro (full tool set) — **default**   |
-| `lintro-check-python`  | `lintro check`  | Isolated Python env (Python-based tools only) |
-| `lintro-format-python` | `lintro format` | Isolated Python env (Python-based tools only) |
+| Hook ID                | Runs                                  | Environment                                  |
+| ---------------------- | ------------------------------------- | -------------------------------------------- |
+| `lintro-check`         | `lintro check`                        | System lintro (full tool set) — **default**  |
+| `lintro-check-strict`  | `lintro check --strict-missing-tools` | System lintro; every selected tool must run  |
+| `lintro-format`        | `lintro format`                       | System lintro (full tool set) — **default**  |
+| `lintro-check-python`  | `lintro check`                        | Isolated env; native tools only if on `PATH` |
+| `lintro-format-python` | `lintro format`                       | Isolated env; native tools only if on `PATH` |
 
 All hooks pass the staged filenames to lintro, so only the files you are committing are
 inspected. lintro applies each underlying tool only to the file types it supports, so a
 mixed set of staged files is fine.
+
+### When a tool cannot run
+
+A tool cannot run when it is not installed, is older than lintro's minimum version or
+lacks its `node_modules`. The hooks in this repository handle that as follows:
+
+- **No tool could run: the hook fails.** The hooks pass `--fail-if-no-tool-could-run`,
+  and lintro names the tools that could not start. A commit with nothing to check, or
+  where at least one tool ran, is not affected.
+- **Any-file tools alone do not fail a commit.** `gitleaks`, `trufflehog`, `typos`,
+  `commitlint`, `osv_scanner` and `trivy` take any file or scan the whole tree. When the
+  file-type tools find nothing to check, such as for a commit of only `LICENSE` or a
+  `.txt` file, a missing any-file tool does not fail the hook. It is still listed in the
+  output. It does count when a file-type tool could not start either, or when only
+  any-file tools are selected. So a secret scanner that is not installed can be passed
+  over on such a commit; use `lintro-check-strict` to require it.
+- **Some tools could not run: the hook passes and says so.** The hooks set
+  `verbose: true`, so pre-commit prints lintro's summary, where each such tool is marked
+  `UNAVAIL` or `SKIP`. Setting `verbose: false` in your config hides that again.
+- **Every selected tool must be installed:** use `lintro-check-strict` instead of
+  `lintro-check`. It fails on a tool that is missing or too old. A tool that only lacks
+  its `node_modules` is still a skip there, so it fails that hook when no tool ran.
+
+`lintro doctor` lists what is missing and `lintro install` installs it. To stop a tool
+from being selected, set `tools.<name>.enabled: false` in `.lintro-config.yaml`.
+
+The `system` hooks need an installed lintro that knows `--fail-if-no-tool-could-run`. An
+older one stops with `No such option`; upgrade it.
+
+The isolated `-python` hooks only receive the files their Python tools handle:
+`lintro-check-python` takes Python and YAML files, `lintro-format-python` takes Python
+files. pre-commit skips them for other commits, so native tools on `PATH` do not see
+those files either. To lint them too, set `types_or: [file]` on the hook; a commit of
+only shell or Markdown files then fails unless a tool for them is on `PATH`.
 
 ### Keep filenames separate from options
 
@@ -161,10 +196,21 @@ repos:
 Both the mirror and the `-python` variants use `language: python`, so they share one
 important limitation:
 
-> **Native tools do not run in the isolated env.** Only lintro's Python-based tools
-> (ruff, yamllint, ...) are available there. Native binaries such as `hadolint`,
-> `shellcheck`, or `prettier` are not installed into the hook environment, and lintro
-> will skip them. If you rely on those checks, use the default system hooks instead.
+> **The isolated env does not install native tools.** Binaries such as `hadolint`,
+> `shellcheck` or `prettier` run only if they are already on your `PATH`. The `-python`
+> hooks install the Python-based tools (ruff, yamllint, ...). The mirror installs plain
+> `lintro`, without those. If you rely on a full tool set, use the default system hooks
+> instead.
+
+The mirror's hooks do not yet fail when no tool could run, and pre-commit hides their
+output when they pass. Once the pinned release knows the flag, set both yourself:
+
+```yaml
+hooks:
+  - id: lintro-check
+    args: ['--fail-if-no-tool-could-run', '--']
+    verbose: true
+```
 
 The first run of an isolated hook is also slower because pre-commit provisions the
 environment; subsequent runs are cached.

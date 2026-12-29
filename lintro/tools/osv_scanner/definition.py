@@ -48,6 +48,7 @@ from lintro.tools.osv_scanner.extraction_log import (
     read_stderr,
     resolution_note,
 )
+from lintro.tools.osv_scanner.package_sources import has_package_source
 from lintro.tools.osv_scanner.report import ReportCheck, check_report
 from lintro.utils.option_paths import option_safe_path
 from lintro.utils.path_filtering import resolve_exclude_anchors, should_exclude_path
@@ -442,6 +443,19 @@ class OsvScannerPlugin(BaseToolPlugin):
         # Version check
         version_result = verify_tool_version(self.definition)
         if version_result is not None:
+            # A scanner that cannot start has nothing to report on files that
+            # hold no package source (#3859). A result that fails the run on
+            # its own (strict mode, a refused version) is kept.
+            if version_result.success and not has_package_source(
+                paths,
+                exclude_patterns=self.exclude_patterns,
+                include_venv=self.include_venv,
+            ):
+                return ToolResult.from_outcome(
+                    ToolOutcome(execution=NoFiles()),
+                    name=self.definition.name,
+                    output="No lockfile or manifest among the files to check.",
+                )
             return version_result
 
         # Merge options

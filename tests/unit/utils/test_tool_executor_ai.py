@@ -218,6 +218,7 @@ def test_fix_recomputes_totals_after_ai_changes(monkeypatch, fake_logger):
         total_issues,
         total_remaining,
         detail,
+        fail_unchecked,
     ):
         del detail
         captured["total_issues"] = total_issues
@@ -254,6 +255,7 @@ def test_ai_disabled_means_no_ai_and_unchanged_exit_code(monkeypatch, fake_logge
         total_issues,
         total_remaining,
         detail,
+        fail_unchecked,
     ):
         captured["total_remaining"] = total_remaining
         captured["detail"] = detail

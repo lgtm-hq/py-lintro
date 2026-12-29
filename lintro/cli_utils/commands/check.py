@@ -18,9 +18,13 @@ from lintro.cli_utils.cache_dir_option import cache_dir_option
 from lintro.cli_utils.diff_option import validate_diff_base_ref
 from lintro.cli_utils.exit_detail import handle_run_errors, usage_code
 from lintro.cli_utils.order_explain import emit_order_explanation
-from lintro.cli_utils.strict_option import strict_missing_tools_option
+from lintro.cli_utils.strict_option import (
+    fail_if_no_tool_could_run_option,
+    strict_missing_tools_option,
+)
 from lintro.config.run_overrides import (
     exit_code_detail_override,
+    fail_if_no_tool_could_run_override,
     strict_missing_tools_override,
 )
 from lintro.utils.git_diff import DIFF_DEFAULT_SENTINEL
@@ -150,6 +154,7 @@ DEFAULT_ACTION: str = "check"
     help="Auto-install Node.js dependencies if node_modules is missing",
 )
 @strict_missing_tools_option
+@fail_if_no_tool_could_run_option
 @cache_dir_option
 @click.option(
     "--exit-code-detail/--no-exit-code-detail",
@@ -221,6 +226,7 @@ def check_command(
     debug: bool,
     auto_install: bool,
     strict_missing_tools: bool | None,
+    fail_if_no_tool_could_run: bool | None,
     cache_dir: Path | None,
     exit_code_detail: bool | None,
     yes: bool,
@@ -258,6 +264,8 @@ def check_command(
         auto_install: bool: Whether to auto-install Node.js deps if missing.
         strict_missing_tools: bool | None: Override
             ``execution.strict_missing_tools`` for this run; None keeps config.
+        fail_if_no_tool_could_run: bool | None: Override
+            ``execution.fail_if_no_tool_could_run`` for this run.
         cache_dir: Path | None: Validated root for the tools' own caches,
             from ``--cache-dir`` or ``LINTRO_CACHE_DIR``; None routes none.
         exit_code_detail: bool | None: Override ``execution.exit_code_detail``
@@ -301,6 +309,7 @@ def check_command(
     with (
         handle_run_errors(exit_code_detail),
         strict_missing_tools_override(strict_missing_tools),
+        fail_if_no_tool_could_run_override(fail_if_no_tool_could_run),
         exit_code_detail_override(exit_code_detail),
         cache_root_override(cache_dir),
     ):
