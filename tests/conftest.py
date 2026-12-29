@@ -29,6 +29,15 @@ os.environ.setdefault("DOCKER_BUILDKIT", "0")
 os.environ.setdefault("LINTRO_GLOBAL_CONFIG", "off")
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_collection() -> Generator[None, bool | None, bool | None]:
+    """Reuse successful integration tool checks only while collecting tests."""
+    from tests.integration._tools import reuse_collection_probes
+
+    with reuse_collection_probes():
+        return (yield)
+
+
 def run_git(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run a git command in a temp repo, isolated from developer git config.
 
