@@ -196,9 +196,9 @@ Expected: PyPI, the GitHub Release and the Docker promote succeed; `npm-publish`
 at `Inject fault (fail-publish-npm)` in the stage job, so nothing was packed, attested
 or published on npm; the release-failure issue
 `release-failure:publish-pypi-on-tag:v0.160.3rc4` exists (#2688) with the per-channel
-table (npm failed, Homebrew and mirror skipped, everything else success). The injected
-fault matches no infra signature, so `auto-rerun-on-infra-failure.yml` must not have
-re-run the workflow: the run has exactly one attempt.
+table (npm failed, Homebrew and mirror skipped, everything else success). The recorded
+run had one attempt. For new runs, the tag pipeline is protected from automatic retries
+even when the failure matches an infrastructure signature.
 
 ```bash
 VERSION=0.160.3rc4; NPM_VERSION=0.160.3-rc.4; TAG=v0.160.3rc4

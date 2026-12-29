@@ -3,14 +3,12 @@
 ---
 name: Auto Rerun on Infra Failure
 
-# When a listed workflow fails and its failed-job logs match a known
+# When an eligible workflow fails and its failed-job logs match a known
 # GitHub-side outage signature ("Failed to resolve action download info",
 # runner shutdown signals, harden-runner allowed-domain resolution errors),
 # re-run only the failed jobs — up to three times (run-attempt guard upstream).
 # This repo saw a ghcr.io login timeout (run 29325278849) and a runner shutdown during
-# #1370's CI, both manually rerun. Tag publishes also flake on setup-uv
-# manifest timeouts and runner loss (#1487). See #1374 and Rustume's
-# equivalent (#474).
+# #1370's CI, both manually rerun. See #1374 and Rustume's equivalent (#474).
 #
 # workflow_run triggers only run from the definition on the default branch,
 # so changes here take effect after merging to main.
@@ -23,17 +21,15 @@ name: Auto Rerun on Infra Failure
 # Fork abuse is blocked by the same-repo guard on the job below
 # (head_repository.full_name), which is now the only such guard.
 #
-# Homebrew Tap / npm are reusable workflows invoked with `uses:` from the
-# PyPI tag pipeline, so during a release they are jobs inside the
-# "Publish - PyPI Production" run and emit no workflow_run event of their
-# own — rerunning that run's failed jobs covers them. They are listed here
-# for their standalone workflow_dispatch (backfill) runs.
+# Keep watching protected publish runs so a successful manual retry can
+# trigger refresh-gate. Even runner loss (#1487) needs a manual retry here.
+# The PyPI tag run calls Homebrew and npm as jobs, with no separate
+# workflow_run events. npm also has a standalone dry run. Homebrew is call-only.
 
 # Which workflows belong here (#1775): every workflow whose failure marks a
 # commit on main red, because that is the red a human has to chase. A pure
 # infra kill on any of them is noise, and noise on main trains people to stop
-# reading it. Publish workflows are listed for the release-pipeline reasons
-# described above rather than for this criterion.
+# reading it. The publish workflows above are watched for gate refresh only.
 #
 # Deliberately NOT listed:
 #   - Release - Auto Tag / Release - Version PR. Both mutate repository state
@@ -88,12 +84,10 @@ jobs:
       checks: read
       contents: read
     with:
-      # Publish runs are never re-run automatically: their jobs have
-      # irreversible steps (PyPI upload, npm publish, GHCR retag) and a
-      # --failed rerun cannot exclude them. v0.160.3rc1's failed publish run
-      # was re-run past the npm gate this way (#2633). Both files are listed
-      # because publish-npm.yml also runs standalone (backfill dispatch).
-      protected-workflows: 'publish-pypi-on-tag.yml,publish-npm.yml'
+      # A failed-job retry can repeat an irreversible upload or promotion
+      # and once reached the npm gate (#2633). Protect Homebrew by filename
+      # too, so restoring standalone dispatch cannot silently retry a tap update.
+      protected-workflows: 'publish-pypi-on-tag.yml,publish-npm.yml,publish-binaries.yml'
       # run id/attempt are numbers in the event payload; format() passes them
       # as the strings the reusable workflow inputs expect.
       run-id: ${{ format('{0}', github.event.workflow_run.id) }}

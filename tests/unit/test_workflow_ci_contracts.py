@@ -56,6 +56,7 @@ from tests.unit.workflow_wiring_helpers import (
     _js_named_groups_to_python,
     _load_workflow,
     _normalize_github_expr,
+    _protected_workflows,
     _render_concurrency_cancel,
     _render_concurrency_group,
     _resolve_prune_min_age_days,
@@ -619,21 +620,18 @@ def test_auto_rerun_never_reruns_publish_workflows() -> None:
     The rc1 publish run (34967569536) was re-run by the auto-rerun net after
     an egress refusal matched a signature, and the rerun reached the npm
     approval gate. The reusable's ``protected-workflows`` input names the
-    publish workflow files whose runs are never re-run; both the tag
-    pipeline and the standalone npm workflow must be listed. The
-    runner-acquisition signature is read from check-run annotations, so the
-    caller must grant ``checks: read``.
+    publish workflow files whose runs are never re-run. Protect Homebrew
+    too in case standalone dispatch returns. The caller needs ``checks: read``
+    to read the runner-acquisition signature from check-run annotations.
     """
     workflow = _load_workflow(name="auto-rerun-on-infra-failure.yml")
     job = workflow["jobs"]["rerun"]
-    protected = {
-        entry.strip()
-        for entry in str(job["with"]["protected-workflows"])
-        .replace("\n", ",")
-        .split(",")
-        if entry.strip()
-    }
-    assert_that(protected).contains("publish-pypi-on-tag.yml", "publish-npm.yml")
+    protected = _protected_workflows(job["with"]["protected-workflows"])
+    assert_that(protected).contains(
+        "publish-pypi-on-tag.yml",
+        "publish-npm.yml",
+        "publish-binaries.yml",
+    )
     for name in protected:
         assert_that(
             (_REPO_ROOT / ".github" / "workflows" / name).is_file(),

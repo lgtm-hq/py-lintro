@@ -30,6 +30,7 @@ from tests.unit.workflow_wiring_helpers import (
     _load_workflow,
     _module_constant,
     _normalize_github_expr,
+    _protected_workflows,
     _run_classifier,
     _run_fault_step,
     _workflow_paths,
@@ -800,24 +801,30 @@ def test_release_failure_notifier_sees_every_channel_result() -> None:
     assert_that(needs).is_equal_to(every_other_job)
 
 
-def test_release_failure_notifier_matches_the_auto_rerun_budget() -> None:
-    """Suppression is opt-in and must mirror the auto-rerun call exactly.
-
-    The reusable stays quiet on an attempt within ``max-reruns`` whose failed
-    job matches an infra signature, so the budget and the extra signatures
-    must equal what auto-rerun-on-infra-failure.yml applies to this workflow;
-    otherwise one classifier files while the other retries.
-    """
-    publish = _load_workflow(name="publish-pypi-on-tag.yml")
+def test_release_failure_notifier_matches_rerun_eligibility() -> None:
+    """Only callers eligible for automatic retries may suggest one in an issue."""
     rerun = _load_workflow(name="auto-rerun-on-infra-failure.yml")
-    assert_that(set(rerun["on"]["workflow_run"]["workflows"])).contains(publish["name"])
-    rerun_inputs = rerun["jobs"]["rerun"]["with"]
-    notifier = publish["jobs"]["notify-failure"]["with"]
-    assert_that(notifier["max-reruns"]).is_instance_of(int)
-    assert_that(int(rerun_inputs["max-reruns"])).is_equal_to(notifier["max-reruns"])
-    assert_that(str(notifier["signatures"]).splitlines()).is_equal_to(
-        str(rerun_inputs["signatures"]).splitlines(),
-    )
+    watched = rerun["on"]["workflow_run"]["workflows"]
+    inputs = rerun["jobs"]["rerun"]["with"]
+    protected = _protected_workflows(inputs["protected-workflows"])
+    callers: set[str] = set()
+    for path in _workflow_paths():
+        workflow = _load_workflow(name=path.name)
+        for job in workflow["jobs"].values():
+            if f"/{_NOTIFIER_REUSABLE}@" not in str(job.get("uses", "")):
+                continue
+            callers.add(path.name)
+            notifier = job["with"]
+            eligible = workflow["name"] in watched and path.name not in protected
+            budget = int(inputs["max-reruns"]) if eligible else 0
+            assert_that(type(notifier["max-reruns"])).is_equal_to(int)
+            assert_that(notifier["max-reruns"]).described_as(path.name).is_equal_to(
+                budget,
+            )
+            assert_that(notifier["signatures"].splitlines()).is_equal_to(
+                inputs["signatures"].splitlines(),
+            )
+    assert_that(callers).contains("publish-pypi-on-tag.yml")
 
 
 def test_release_gate_owns_the_manifest_and_no_docker_manifest_job_remains() -> None:

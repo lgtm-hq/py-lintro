@@ -141,10 +141,11 @@ hence the `actions: read` + `issues: write` job permissions. The tag pipeline ha
 own report: `notify-failure` in `publish-pypi-on-tag.yml` (`if: !cancelled()`, needs
 every publish job) calls `reusable-release-failure-notifier.yml` with `toJson(needs)` as
 the per-channel table and files or updates one issue keyed
-`release-failure:publish-pypi-on-tag:<tag>`; a green rerun closes it. An attempt within
-the auto-rerun budget (3, the same `max-reruns` and infra signatures as
-`auto-rerun-on-infra-failure.yml`, pinned by a wiring test) whose failed job matches an
-infra signature stays quiet so the automatic rerun gets its chance (#2562).
+`release-failure:publish-pypi-on-tag:<tag>`. Even an infrastructure failure files
+immediately. A successful rerun closes the issue. The tag pipeline is protected from
+automatic retries, so the notifier passes `max-reruns: 0` to avoid suggesting a retry
+will follow. The protection also covers npm and the Homebrew tap workflow. Homebrew
+currently runs only as part of the tag pipeline.
 
 **Checkpoint prereleases.** The build-dist preflight (`reusable-build-python-dist.yml`)
 requires the tag to equal the `pyproject.toml` version and to be reachable from `main`,
