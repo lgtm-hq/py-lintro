@@ -38,7 +38,7 @@ from lintro.ai.review.file_selection import (
     resolve_file_selection,
 )
 from lintro.ai.review.finding_parser import reject_context_findings
-from lintro.ai.review.merge import merge_review_results, truncated_paths
+from lintro.ai.review.merge import count_reviewed, merge_review_results, truncated_paths
 from lintro.ai.review.models.coverage_degradation import (
     CARRIED_CHUNK_INDEX,
     CoverageDegradation,
@@ -83,6 +83,7 @@ class ReviewRunOutcome:
 
     Attributes:
         partials: Completed chunk partials, in chunk order.
+        interrupted_usage: Cost of interrupted attempts without coverage.
         custom_results: Completed custom-agent passes.
         custom_agents_failed: Names of selected agents that produced no pass.
         questions: The once-per-run question pass result (#2720), when run.
@@ -106,6 +107,7 @@ class ReviewRunOutcome:
     """
 
     partials: list[ChunkReviewPartial] = field(default_factory=list)
+    interrupted_usage: list[ChunkReviewPartial] = field(default_factory=list)
     custom_results: list[CustomAgentPassResult] = field(default_factory=list)
     custom_agents_failed: list[str] = field(default_factory=list)
     questions: RunQuestions | None = None
@@ -126,17 +128,10 @@ class ReviewRunOutcome:
 
 
 def _run_usage(*, outcome: ReviewRunOutcome) -> tuple[int, int, float]:
-    """Sum the tokens and cost of every provider call the run made.
-
-    Args:
-        outcome: The run's outcome.
-
-    Returns:
-        Input tokens, output tokens and estimated cost.
-    """
+    """Sum input tokens, output tokens and cost, including interrupted calls."""
     usages: list[tuple[int, int, float]] = [
         (item.input_tokens, item.output_tokens, item.cost_estimate)
-        for item in outcome.partials
+        for item in (*outcome.partials, *outcome.interrupted_usage)
     ]
     usages.extend(
         (result.input_tokens, result.output_tokens, result.cost_estimate)
@@ -193,7 +188,7 @@ def assemble_review_result(
     # questions, verification — joins the run totals (#2269, #2720, #2728);
     # charged from the outcome, so a stopped run still reports their cost.
     total_input, total_output, total_cost = _run_usage(outcome=outcome)
-    chunks_reviewed = sum(1 for item in outcome.partials if item.files)  # #2731
+    chunks_reviewed = count_reviewed(plan.chunks, outcome.partials)  # #2731
     # The round's narrative comes from the synthesis pass (lintro-ops
     # milestone 0, decision A); chunks report findings only. A failed or
     # disabled pass leaves both ``None`` and the surfaces render their
@@ -242,7 +237,10 @@ def assemble_review_result(
             # #2714: prompt tokens spent on the read-only repository context,
             # a subset of ``prompt`` reported on its own so the before/after
             # measurement can see what the section cost.
-            "context": sum(item.context_tokens for item in outcome.partials),
+            "context": sum(
+                item.context_tokens
+                for item in (*outcome.partials, *outcome.interrupted_usage)
+            ),
         },
         cost_estimate_usd=max(total_cost, plan.budget.spent),
         diff_source=context.diff_source,

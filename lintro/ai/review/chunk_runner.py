@@ -8,11 +8,6 @@ The orchestrator decides *what* to review; this module runs it:
 * :func:`~lintro.ai.review.chunk_pass.review_chunk_with_progress` — the
   depth-controlled pass over one chunk, invoked once per chunk from here.
 
-The run-scope inputs travel as one frozen
-:class:`~lintro.ai.review.session.ChunkRunPlan` rather than the ~18 keywords
-each layer used to forward by hand; the one per-chunk difference (the
-progress tracker) is applied with :func:`dataclasses.replace`.
-
 Every provider call below goes through
 :mod:`lintro.ai.review.provider_call`, the single seam tests replace.
 """
@@ -35,11 +30,12 @@ from lintro.ai.exceptions import (
 from lintro.ai.review.chunk_call_detail import call_detail, finished_partial
 from lintro.ai.review.chunk_pass import review_chunk_with_progress
 from lintro.ai.review.exceptions import ReviewExecutionError
+from lintro.ai.review.group_queue import GroupQueue
 from lintro.ai.review.interrupt import (
     SIGTERM_TIMEOUT_MESSAGE,
     sigterm_timeout_error,
 )
-from lintro.ai.review.merge import ChunkReviewPartial
+from lintro.ai.review.merge import ChunkReviewPartial, count_completed
 from lintro.ai.review.progress import StepTrackingProgress
 from lintro.ai.review.session import (
     aborted_before_completion,
@@ -158,7 +154,7 @@ async def _review_one_chunk_until_stop(
 
 
 #: Outcome of one chunk task: its index paired with a partial or the failure.
-_ChunkOutcome = tuple[int, "ChunkReviewPartial | Exception"]
+_ChunkOutcome = tuple[int, "ChunkReviewPartial | Exception | None"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -214,7 +210,11 @@ def _harvest_completed(
                 "Skipping a failed sibling while harvesting completed chunks",
             )
             continue  # nosec B112 - harvest only finished siblings; a failed result() is not this stop's outcome
-        if isinstance(other, Exception) or partials[other_index] is not None:
+        if (
+            other is None
+            or isinstance(other, Exception)
+            or partials[other_index] is not None
+        ):
             continue
         partials[other_index] = other
         sink.record(partial=other)
@@ -227,6 +227,7 @@ async def _run_chunk(
     total_chunks: int,
     plan: ChunkRunPlan,
     semaphore: asyncio.Semaphore,
+    queue: GroupQueue | None,
 ) -> _ChunkOutcome:
     """Review one chunk under the concurrency semaphore.
 
@@ -239,39 +240,51 @@ async def _run_chunk(
         total_chunks: Number of chunks in the run.
         plan: Run-scope inputs shared by every chunk.
         semaphore: Gate enforcing ``plan.max_parallel_calls``.
+        queue: Shared first-review queue, if groups may share requests.
 
     Returns:
         The chunk index paired with its partial or the exception raised.
     """
-    chunk_plan = replace(plan, progress=StepTrackingProgress(plan.progress))
-    # Queued time is measured from task creation to semaphore admission, so a
-    # run bottlenecked by ``max_parallel_calls`` is distinguishable from one
-    # bottlenecked by provider latency (#2148).
+    assigned = queue is None
+    # Queue time includes waiting for a slot and preparing its request (#2148).
     queued_at = time.monotonic()
     admitted_at: float | None = None
     failed = True
     partial: ChunkReviewPartial | None = None
     try:
         async with semaphore:
+            if queue is not None:
+                work = await queue.claim()
+                if work is None:
+                    return chunk_index, None
+                chunk_index, chunk = work
+                assigned = True
             admitted_at = time.monotonic()
-            partial = await review_chunk_with_progress(
-                chunk_index=chunk_index,
-                chunk=chunk,
-                total_chunks=total_chunks,
-                plan=chunk_plan,
-            )
+            if queue is not None:
+                partial = await queue.review(chunk_index, chunk)
+            else:
+                partial = await review_chunk_with_progress(
+                    chunk_index=chunk_index,
+                    chunk=chunk,
+                    total_chunks=total_chunks,
+                    plan=replace(plan, progress=StepTrackingProgress(plan.progress)),
+                )
             outcome = (chunk_index, partial)
     except Exception as exc:
+        if queue is not None:
+            queue.closed.set()
         return chunk_index, exc
     else:
         failed = False
         return outcome
     finally:
-        # Recorded outside the semaphore so a chunk cancelled while still
-        # queued (cost-cap stop, SIGTERM) reports its wait with no in-flight
-        # time rather than vanishing from the breakdown.
-        if plan.timings is not None:
+        # Unassigned slots have no request to time. A shared attempt and
+        # its first recovery group occupy the same slot.
+        if assigned and plan.timings is not None:
             now = time.monotonic()
+            if queue is not None and chunk_index in queue.retried:
+                chunk = queue.retried[chunk_index]
+                partial = partial or queue.pending.get(chunk_index)
             provider_seconds, turns = call_detail(partial=partial)
             plan.timings.add_chunk(
                 chunk_index=chunk_index,
@@ -346,34 +359,32 @@ def _is_graceful_stop(*, outcome: ChunkReviewPartial | Exception) -> bool:
 async def _collect_outcomes(
     *,
     tasks: list[asyncio.Future[_ChunkOutcome]],
-    review_count: int,
+    chunks: list[ReviewChunk],
     plan: ChunkRunPlan,
     sink: _CompletionSink,
 ) -> list[ChunkReviewPartial]:
     """Drain the fan-out, publishing partials and stopping on the first halt.
 
     ``tasks`` is every chunk review plus the optional stop task, of which the
-    first ``review_count`` are chunk reviews; ``plan`` carries the run-scope
+    first ``len(chunks)`` are workers; ``plan`` carries the run-scope
     inputs, and ``sink`` is notified for each partial recorded. Returns the
     completed partials in chunk order.
 
-    A graceful stop (``AIError`` / ``ReviewExecutionError``) is re-raised as it
-    arrived, after the sibling harvest; any other chunk failure is re-raised
-    wrapped by :func:`aborted_before_completion` once the loop has ended. The
-    exception objects are built elsewhere, so the raises here name locals
-    rather than classes and the sections above stay prose.
+    Harvest completed siblings before propagating a stop. Wrap other failures
+    with the failed group and the amount of work already collected.
     """
+    review_count = len(chunks)
     partials: list[ChunkReviewPartial | None] = [None] * review_count
     first_error: ReviewExecutionError | None = None
-    # The chunks recorded by this loop, as opposed to the ones a graceful-stop
-    # harvest wrote into ``partials``: the abort message reports what the run
-    # itself finished.
-    recorded: list[int] = []
     remaining_reviews = review_count
     for finished in asyncio.as_completed(tasks):
         chunk_index, outcome = await finished
         if chunk_index >= 0:
             remaining_reviews -= 1
+        if outcome is None:
+            if not remaining_reviews:
+                break
+            continue
         outcome = _as_stop_outcome(outcome=outcome, stop=plan.stop)
         if _is_graceful_stop(outcome=outcome):
             # A cost-cap / timeout / SIGTERM stop is an expected halt. Harvest
@@ -390,12 +401,11 @@ async def _collect_outcomes(
                     chunk_index=chunk_index,
                     total_chunks=review_count,
                     step="reviewing",
-                    completed_chunks=len(recorded),
+                    completed_chunks=count_completed(chunks, partials),
                 )
             break
         partials[chunk_index] = outcome
         sink.record(partial=outcome)
-        recorded.append(chunk_index)
         if remaining_reviews == 0:
             break
 
@@ -410,31 +420,23 @@ async def review_all_chunks(
     *,
     chunks: list[ReviewChunk],
     plan: ChunkRunPlan,
+    pack_groups: bool = False,
+    interrupted_usage: list[ChunkReviewPartial] | None = None,
     completed_sink: list[ChunkReviewPartial] | None = None,
     on_chunk_complete: Callable[[list[ChunkReviewPartial]], None] | None = None,
 ) -> list[ChunkReviewPartial]:
     """Review all chunks with bounded concurrency.
 
-    When ``completed_sink`` is provided, each successfully reviewed chunk's
-    partial is appended to it as soon as it completes. This lets the caller
-    recover the chunks reviewed so far if the run aborts mid-way (e.g. the cost
-    cap is reached), enabling a graceful partial review instead of discarding
-    all completed work. ``on_chunk_complete`` is invoked with the sink after
-    each append so CI can write an incremental coverage part.
-
-    Chunks are reviewed concurrently under a semaphore capped by
-    ``plan.max_parallel_calls``. Callers that enforce a cost cap pass ``1`` so
-    the resume queue cannot invert (issue #2154). A ``ReviewExecutionError`` or
-    a cost-cap stop cancels the remaining work and propagates to
-    ``run_review_async``. Every chunk shares the run's per-PR questions
-    (#2720); nothing chunk-specific is generated during the fan-out.
-    ``plan.stop`` is set by a SIGTERM/SIGINT handler so an in-flight chunk can
-    be cancelled and completed siblings persisted (#2156). ``plan.timings``
-    records each chunk's semaphore-queued and in-flight split (#2148).
+    Publish finished work immediately so a cost stop, timeout or interrupt
+    can keep completed siblings. Capped runs use one slot to preserve order.
+    A first review may assign several groups to one slot. Timing is per
+    request, identified by its first group. Progress stays per group.
 
     Args:
         chunks: The chunks to review, in plan order.
         plan: Run-scope inputs shared by every chunk.
+        pack_groups: Combine first-review groups without a depth-3 sweep.
+        interrupted_usage: Bills for shared attempts interrupted before recovery.
         completed_sink: Optional list completed partials are appended to.
         on_chunk_complete: Optional callback invoked with the sink after each
             append.
@@ -453,16 +455,13 @@ async def review_all_chunks(
         sink.record(partial=single)
         return [single]
 
-    # Bounded concurrency on the caller's event loop: chunk reviews are
-    # provider I/O, so tasks under a semaphore keep the ``max_parallel_calls``
-    # ceiling without threads. The ceiling arrives already resolved --
-    # ``plan_run`` sets it to 1 for a cost-capped run so the resume queue
-    # cannot invert (#2154) -- and above 1 the accepted overshoot bound is the
-    # n-1 calls documented on ``CostBudget.execute``.
+    # Capped reviews stay serial (#2154). Depth 3 needs separate sweeps.
+    queue = GroupQueue(chunks, plan) if pack_groups and plan.depth < 3 else None
     semaphore = asyncio.Semaphore(min(len(chunks), plan.max_parallel_calls))
     tasks: list[asyncio.Future[_ChunkOutcome]] = [
         asyncio.ensure_future(
             _run_chunk(
+                queue=queue,
                 chunk_index=chunk_index,
                 chunk=chunk,
                 total_chunks=len(chunks),
@@ -472,20 +471,23 @@ async def review_all_chunks(
         )
         for chunk_index, chunk in enumerate(chunks)
     ]
-    review_count = len(tasks)
     if plan.stop is not None:
         tasks.append(asyncio.ensure_future(_stop_as_timeout(stop=plan.stop)))
     try:
         return await _collect_outcomes(
             tasks=tasks,
-            review_count=review_count,
+            chunks=chunks,
             plan=plan,
             sink=sink,
         )
     finally:
+        if queue is not None:
+            queue.closed.set()
         for task in tasks:
             if not task.done():
                 task.cancel()
         # Drain the cancellations so no chunk review (and no CLI child
         # process) outlives this function.
         await asyncio.gather(*tasks, return_exceptions=True)
+        if queue is not None and interrupted_usage is not None:
+            interrupted_usage.extend(queue.pending.values())

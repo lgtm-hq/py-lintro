@@ -131,18 +131,28 @@ The fourth slice moves everything that happens _inside_ one chunk out of the
 orchestrator, leaving it the chunk scheduler it is meant to be.
 
 `lintro/ai/review/response_pipeline.py` owns the main round-trip: `invoke_chunk_review`
-builds the prompt through `PromptInputs` and calls the provider once. When CLI transport
-hits its output-token ceiling mid-JSON, `lintro/ai/review/chunk_split_retry.py` splits
-the chunk by file into two halves and reviews each once (a single-file chunk is retried
-once unchanged); the split is recorded as a `CoverageDegradation` entry, so a
-re-reviewed chunk can never present as an untouched one (#2003). There is no per-call
-findings cap (lintro-ops milestone 0, decision A). Its sixteen inputs travel as one
-frozen `ChunkReviewRequest` rather than a keyword wall.
-`parse_review_payload_with_recovery` runs the parse ladder — parse, then at most one
-schema-reminder retry when the timeout budget allows one, then recovery of the prose as
-unstructured findings — so a paid-for answer is never discarded (#1853); it folds the
-retry's usage in through `merge_response_usage`. `payload_to_partial` turns the parsed
-payload (findings and `flagged_files` only, lintro-ops milestone 0) into the
+builds the prompt through `PromptInputs` and calls the provider once.
+
+On first reviews and full restarts above the diff target, adjacent groups can share a
+request when their diff and context fit. Depth 3, explicit semantic chunking and resumed
+reviews keep groups separate. A shared request gets one attempt. Only a complete JSON
+answer can cover multiple groups. A token count alone cannot show whether the provider
+cut off a response. Some providers include tool turns in the count or state the limit
+only in the prompt. If the answer is malformed or the provider reports a turn or output
+limit, the original groups return to individual review within the remaining budget. A
+timeout stops the round. The next ordinary invocation resumes from the saved coverage.
+
+For individual groups, when CLI transport hits its output-token ceiling mid-JSON,
+`lintro/ai/review/chunk_split_retry.py` splits the chunk by file into two halves and
+reviews each once (a single-file chunk is retried once unchanged); the split is recorded
+as a `CoverageDegradation` entry, so a re-reviewed chunk can never present as an
+untouched one (#2003). There is no per-call findings cap (lintro-ops milestone 0,
+decision A). Its sixteen inputs travel as one frozen `ChunkReviewRequest` rather than a
+keyword wall. `parse_review_payload_with_recovery` runs the parse ladder — parse, then
+at most one schema-reminder retry when the timeout budget allows one, then recovery of
+the prose as unstructured findings — so a paid-for answer is never discarded (#1853); it
+folds the retry's usage in through `merge_response_usage`. `payload_to_partial` turns
+the parsed payload (findings and `flagged_files` only, lintro-ops milestone 0) into the
 `ChunkReviewPartial` the merge layer consumes.
 
 `lintro/ai/review/question_pass.py` owns the per-PR questions (#2720):

@@ -35,3 +35,14 @@ class ReviewChunk:
     truncated: bool = False
     read_diff: str | None = None
     read_since: str = ""
+
+
+@dataclass(kw_only=True)
+class PackedReviewChunk(ReviewChunk):
+    """A shared request whose original groups can each run independently.
+
+    Attributes:
+        groups: Original units of progress, coverage and recovery.
+    """
+
+    groups: tuple[ReviewChunk, ...]

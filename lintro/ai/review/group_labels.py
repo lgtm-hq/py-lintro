@@ -9,9 +9,11 @@ RelationshipLabel: TypeAlias = Literal[
     "source+test",
     "directory-prefix",
     "single-file",
+    "packed",
 ]
 
 REL_WORKFLOW_SCRIPT_TEST: RelationshipLabel = "workflow+script+test"
 REL_SOURCE_TEST: RelationshipLabel = "source+test"
 REL_DIRECTORY_PREFIX: RelationshipLabel = "directory-prefix"
 REL_SINGLE_FILE: RelationshipLabel = "single-file"
+REL_PACKED: RelationshipLabel = "packed"

@@ -460,11 +460,10 @@ class AIConfig(BaseModel):
         default=7_000,
         ge=1_000,
         description=(
-            "Per-chunk diff token budget on every transport (lintro-ops "
-            "milestone 0, decision A). The semantic chunker splits any diff "
-            "above it into file groups that are small enough to review at "
-            "depth and that run in parallel; the context window alone would "
-            "leave most PRs as one slow chunk."
+            "Diff token target per request on every transport. When a diff "
+            "exceeds it, groups on a first review or full restart can share "
+            "a request and its context budget. Use --semantic-chunks to keep "
+            "groups separate."
         ),
     )
     review_synthesis_diff_tokens: int = Field(

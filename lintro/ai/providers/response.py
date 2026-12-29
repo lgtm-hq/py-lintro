@@ -31,6 +31,7 @@ class AIResponse:
             (#2867). Distinct from ``model``, which is what was asked for.
         cost_reported: Whether ``cost_estimate`` is a figure the transport
             reported rather than one lintro priced locally (#2867).
+        json_from_prose: The transport extracted a JSON fragment from a longer answer.
     """
 
     content: str
@@ -42,3 +43,4 @@ class AIResponse:
     turns: int | None = field(default=None)
     reported_models: tuple[ReportedModel, ...] = field(default=())
     cost_reported: bool = field(default=False)
+    json_from_prose: bool = False

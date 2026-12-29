@@ -1767,9 +1767,15 @@ ai:
   max_prompt_tokens: 12000
 
   # ── Review chunking (lintro-ops milestone 0) ──────────────────
-  # Per-chunk diff token budget on every transport. The semantic chunker
-  # splits any diff above it into small file-group chunks that are reviewed
-  # at depth and run in parallel. (int >= 1000, default: 7000)
+  # Diff token target per request on every transport. Above this target,
+  # adjacent groups can share a request on a first review or a full restart
+  # (--full) if their context fits.
+  # An unusable answer or a turn or output limit sends the original groups
+  # through normal review separately, within the remaining budget. A timeout
+  # stops the round. Resume with saved state to review unfinished groups.
+  # Groups stay separate at depth 3, with --semantic-chunks, and when
+  # resuming saved work. This lets a timed-out group make progress alone.
+  # (int >= 1000, default: 7000)
   review_chunk_diff_tokens: 7000
 
   # Input budget of the cross-chunk synthesis pass (changed-file list, finding

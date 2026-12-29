@@ -31,6 +31,8 @@ from lintro.ai.review.exceptions import (
 )
 from lintro.ai.review.incremental_coverage import checkpoint_writer
 from lintro.ai.review.interrupt import install_review_interrupt
+from lintro.ai.review.merge import count_completed, count_reviewed
+from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.pr_budget import cost_stop_reason, round_cap
 from lintro.ai.review.question_pass import RunQuestions, run_question_pass
 from lintro.ai.review.repo_context import repo_context_source_for
@@ -51,6 +53,7 @@ from lintro.ai.review.session import (
     timeout_reason,
 )
 from lintro.ai.review.timings import ReviewPhase
+from lintro.ai.token_budget import estimate_tokens
 from lintro.ai.transport import resolve_transport_settings
 
 if TYPE_CHECKING:
@@ -121,12 +124,14 @@ class RunProgress:
 
     Attributes:
         collected: Chunk partials completed so far, in completion order.
+        interrupted_usage: Cost of interrupted attempts without coverage.
         custom_results: Custom-agent passes that completed.
         custom_agents_failed: Names of selected agents that produced no pass.
         questions: The once-per-run question pass result (#2720), when run.
     """
 
     collected: list[ChunkReviewPartial] = field(default_factory=list)
+    interrupted_usage: list[ChunkReviewPartial] = field(default_factory=list)
     custom_results: list[CustomAgentPassResult] = field(default_factory=list)
     custom_agents_failed: list[str] = field(default_factory=list)
     questions: RunQuestions | None = None
@@ -180,8 +185,17 @@ async def run_passes(
         )
         partials = await review_all_chunks(
             chunks=plan.chunks,
+            # A full restart discards coverage. Keep partial retries and
+            # delta reads separate so a stopped batch can make progress.
+            pack_groups=(
+                len(plan.chunks) > 1
+                and not options.force_semantic_chunking
+                and estimate_tokens(context.unified_diff) > plan.diff_budget
+                and (options.force_full or options.prior_state in (None, ReviewState()))
+            ),
             plan=chunk_plan,
             completed_sink=progress.collected,
+            interrupted_usage=progress.interrupted_usage,
             on_chunk_complete=checkpoint_writer(
                 resume=plan.resume,
                 context=context,
@@ -273,13 +287,14 @@ def finalize_stopped_run(
         "Review stopped early — {reason} after reviewing {n} of {m} chunks. {hint}",
         reason=stopped_reason,
         hint=stop_hint(stopped_reason=stopped_reason, ai_config=plan.ai_config),
-        n=len(partials),
+        n=count_reviewed(plan.chunks, partials),
         m=len(plan.chunks),
         cause=str(exc),
     )
     return replace(
         outcome,
         stopped_reason=stopped_reason,
+        interrupted_usage=progress.interrupted_usage,
         partial=True,
         provider_seconds=provider_seconds,
         parse_merge_seconds=parse_merge_seconds,
@@ -407,7 +422,10 @@ async def _execute_run(
             # a review that had produced something on another lane
             # (ADR-0011 D); a checkpoint part is best-effort and cannot be
             # the only evidence.
-            annotate_completed_chunks(exc, completed=len(progress.collected))
+            annotate_completed_chunks(
+                exc,
+                completed=count_completed(plan.chunks, progress.collected),
+            )
             raise
         outcome = finalize_stopped_run(
             plan=plan,

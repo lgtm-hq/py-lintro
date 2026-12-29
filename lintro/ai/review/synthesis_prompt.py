@@ -451,15 +451,21 @@ def chunk_summaries(
         partials: Completed chunk partials, in completion order.
 
     Returns:
-        One digest per completed chunk. The chunk id is recovered from the
-        plan by file set so the digest names the same chunk the reader sees
-        elsewhere; a partial that matches no planned chunk falls back to its
-        position, which keeps the digest readable rather than blank.
+        Name a shared result after its first complete group. A surviving
+        half or unmatched result still uses its original positional fallback.
     """
-    ids = {tuple(chunk.files): chunk.id for chunk in chunks}
+    first = {chunk.files[0]: chunk for chunk in chunks if chunk.files}
+
+    def group_id(files: tuple[str, ...], position: int) -> int:
+        """Match a whole group at the start of the result."""
+        group = first.get(files[0]) if files else None
+        if group and files[: len(group.files)] == tuple(group.files):
+            return group.id
+        return position
+
     return tuple(
         ChunkSummary(
-            chunk_id=ids.get(tuple(item.files), position),
+            chunk_id=group_id(item.files, position),
             files=tuple(item.files),
             findings=item.findings,
         )

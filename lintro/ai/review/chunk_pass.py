@@ -41,6 +41,7 @@ from lintro.ai.review.paths_registry import generate_interaction_paths
 from lintro.ai.review.progress import StepTrackingProgress
 from lintro.ai.review.response_pipeline import ChunkReviewRequest
 from lintro.ai.review.session import aborted_before_completion, is_cost_cap_stop
+from lintro.ai.review.shared_request import RetryGroupsError
 from lintro.ai.review.timings import ReviewPhase, ReviewTimingRecorder
 
 if TYPE_CHECKING:
@@ -259,6 +260,8 @@ async def review_chunk_with_progress(
             chunk_index=chunk_index,
             plan=plan,
         )
+    except RetryGroupsError:
+        raise
     except Exception as exc:
         # A cost-cap stop is an expected graceful halt, not a chunk failure:
         # re-raise it raw so run_review can finalize a partial cleanly.

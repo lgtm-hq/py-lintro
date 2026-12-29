@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from lintro.ai.review.finding_identity import normalize_file_path
 from lintro.ai.review.lifecycle.state import departed_paths
-from lintro.ai.review.merge import finalize_partials
+from lintro.ai.review.merge import count_reviewed, finalize_partials
 from lintro.ai.review.moved_candidates import select_candidates
 from lintro.ai.review.moved_verification import (
     MovedVerificationRequest,
@@ -150,7 +150,7 @@ async def finalize_completed_run(
         config=options.synthesis,
         # A turn-limited chunk still yields a partial, with no files: count
         # the chunks that reviewed something, not the ones that answered.
-        chunks_reviewed=sum(1 for partial in partials if partial.files),
+        chunks_reviewed=count_reviewed(plan.chunks, partials),
     ):
         return await _verify_and_gate(
             context=context,
