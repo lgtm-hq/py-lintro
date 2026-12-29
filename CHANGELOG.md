@@ -21,6 +21,38 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.2] - 2026-12-29
+
+### Changed
+
+- **review**: compare reviewer changes on paired examples (#3956) (d59d9ea)
+- make the pull request template short on top (#3941) (1e69225)
+- **release**: record the source commit and hashes for every release asset (#3962)
+  (e9d178f)
+- **release**: alert maintainers when CI fails after publication (#3955) (54f3a04)
+- **packaging**: verify pydoclint in full Python installations (#3954) (daa42bc)
+- **review**: keep serious findings open when verification falls short (#3953) (8637575)
+- **deps**: catch up on Renovate updates (#3952) (ebf5ca6)
+- wait for the verified release wheel before proposing action pins (#3943) (0d025a8)
+- **actions**: shorten shutdown waits for the fake GitHub server (#3951) (0362660)
+- **packaging**: exercise installed tools from the full source archive (#3950) (ad6944a)
+- **ci**: stop retrying blocked npm requests during collection (#3949) (5536730)
+- **packaging**: exercise Ruff through the installed full wheel (#3948) (7b4caa7)
+- **release**: stop suggesting automatic retries for protected publishes (#3947)
+  (2c23a1c)
+- **cache**: shorten the live lock timeout without changing production waits (#3945)
+  (a2d1ffc)
+- reuse successful tool probes during integration collection (#3942) (e1d27c2)
+
+### Fixed
+
+- **review**: require citations to match code shown to the verifier (#3961) (1d92175)
+- **release**: block uploads on incomplete CI history (#3959) (7984118)
+- **review**: explain incomplete verification and preserve its counters (#3960)
+  (25b7fea)
+- **review**: share requests across compatible file groups (#3957) (dc93dad)
+- **core**: filter named files before passing mixed targets to mypy (#3944) (283f9b4)
+
 ## [0.195.1] - 2026-12-28
 
 ### Changed
