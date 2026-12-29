@@ -197,6 +197,22 @@ def test_test_ci_matrix_collects_the_integration_suite() -> None:
         )
 
 
+@pytest.mark.parametrize("job_id", ["test-compat", "test-coverage"])
+def test_python_jobs_avoid_retrying_blocked_npm_requests(job_id: str) -> None:
+    """Only opt out of collection retries where npm access is blocked (#3933).
+
+    Args:
+        job_id: Python test job whose registry policy is under test.
+    """
+    options = _load_workflow(name="test-ci.yml")["jobs"][job_id]["with"]
+    assert_that(options["egress-policy"]).is_equal_to("block")
+    assert_that(options["allowed-endpoints-mode"]).is_equal_to("replace")
+    assert_that(options["allowed-endpoints"].split()).does_not_contain(
+        "registry.npmjs.org:443",
+    )
+    assert_that(options["extra-args"].split()).contains("--no-npx-fetch-retries")
+
+
 def test_test_ci_runs_the_bats_suites_and_gates_on_them() -> None:
     """CI must run the shell tests and the gate must count their result.
 

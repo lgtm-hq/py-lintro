@@ -57,9 +57,11 @@ jobs:
       python-versions: '3.11,3.12,3.13,3.14,3.15'
       test-path: tests
       extras: 'full'
-      # No pytest extras: the matrix collects tests/integration too (#465),
-      # and fail-fast stays off so a red run reports every failure (#2319).
-      extra-args: ''
+      # Keep integration tests in the matrix (#465) and report all failures
+      # without stopping at the first one (#2319).
+      # This job blocks the npm registry. Probe every tool during collection,
+      # but do not spend a minute retrying each denied request (#3933).
+      extra-args: '--no-npx-fetch-retries'
       coverage: false
       draft-pr-skip: true
       # Hard-false: see file-header note on #2108 / interpolated job names.
@@ -106,9 +108,11 @@ jobs:
       python-version: '3.15'
       test-path: tests
       extras: 'full'
-      # No pytest extras: the matrix collects tests/integration too (#465),
-      # and fail-fast stays off so a red run reports every failure (#2319).
-      extra-args: ''
+      # Keep integration tests in the matrix (#465) and report all failures
+      # without stopping at the first one (#2319).
+      # This job blocks the npm registry. Probe every tool during collection,
+      # but do not spend a minute retrying each denied request (#3933).
+      extra-args: '--no-npx-fetch-retries'
       coverage: true
       coverage-threshold: 80
       upload-coverage: true

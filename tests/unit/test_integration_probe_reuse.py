@@ -246,6 +246,37 @@ def test_nested_collection_has_its_own_probes(stub: StubTool) -> None:
     assert_that(stub.launches()).is_equal_to(2)
 
 
+def _run_suite(suite: Path, *, restricted: bool = False) -> None:
+    """Collect and execute a disposable suite with the real gate hooks.
+
+    Args:
+        suite: Directory containing the generated tests.
+        restricted: Whether to opt into the CI collection setting.
+    """
+    (suite / "conftest.py").write_text(
+        "from tests.conftest import pytest_addoption, pytest_collection\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env["PYTHONPATH"] = str(_REPO_ROOT)
+    env["PYTEST_CURRENT_TEST"] = "inherited from an outer pytest run"
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    args = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(suite)]
+    if restricted:
+        args.append("--no-npx-fetch-retries")
+    executed = subprocess.run(  # nosec B603 - fixed argv, shell=False
+        args,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=45,
+        cwd=suite,
+        env=env,
+    )
+    assert_that(executed.returncode).described_as(
+        executed.stdout + executed.stderr,
+    ).is_equal_to(0)
+
+
 def test_a_real_collection_shares_the_launch_and_its_tests_do_not(
     stub: StubTool,
     tmp_path: Path,
@@ -258,7 +289,6 @@ def test_a_real_collection_shares_the_launch_and_its_tests_do_not(
     """
     suite = tmp_path / "suite"
     suite.mkdir()
-    (suite / "conftest.py").write_text("from tests.conftest import pytest_collection\n")
     gate = (
         "from tests.integration._tools import probe_command, require_tool\n"
         f'pytestmark = require_tool("{_TOOL}")\n'
@@ -268,21 +298,46 @@ def test_a_real_collection_shares_the_launch_and_its_tests_do_not(
         f"{gate}def test_second():\n"
         f'    assert probe_command(["{_TOOL}", "--version"])\n',
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
-    env["PYTHONPATH"] = str(_REPO_ROOT)
-    env["PYTEST_CURRENT_TEST"] = "inherited from an outer pytest run"
-    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    executed = subprocess.run(  # nosec B603 - fixed argv, shell=False
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(suite)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=45,
-        cwd=suite,
-        env=env,
-    )
-
-    assert_that(executed.returncode).described_as(executed.stdout).is_equal_to(0)
+    _run_suite(suite)
     # One launch during collection plus one during the test. Without reuse
     # there would be three, and reuse leaking into the test would give one.
     assert_that(stub.launches()).is_equal_to(2)
+
+
+@pytest.mark.parametrize("restricted", [False, True], ids=["default", "restricted"])
+def test_npx_retries_are_scoped_to_collection(
+    tmp_path: Path,
+    restricted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the restricted Python matrix avoids retries during npx discovery.
+
+    Args:
+        tmp_path: Disposable test suite and executables.
+        restricted: Whether to opt into the CI collection setting.
+        monkeypatch: Pytest environment fixture.
+    """
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    log = tmp_path / "commands"
+    for name in ("npx", "bunx"):
+        tool = tmp_path / name
+        tool.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\necho 1.0.0\n')
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    (suite / "test_tools.py").write_text(
+        "from tests.integration._tools import probe_command\n"
+        "for runner in ('npx', 'bunx'):\n"
+        "    assert probe_command([runner, '--yes', 'demo', '--version'])\n"
+        "def test_runtime():\n"
+        "    assert probe_command(['npx', '--yes', 'demo', '--version'])\n",
+    )
+    _run_suite(suite, restricted=restricted)
+    assert_that(log.read_text().splitlines()).is_equal_to(
+        [
+            ("npx --fetch-retries=0" if restricted else "npx")
+            + " --yes demo --version",
+            "bunx --yes demo --version",
+            "npx --yes demo --version",
+        ],
+    )
