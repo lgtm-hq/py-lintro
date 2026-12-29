@@ -27,11 +27,14 @@ Modules needing several binaries pass a list::
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess  # nosec B404 - probes the tool under test; every call is shell=False
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import NoReturn
 
@@ -211,6 +214,69 @@ def _run(
     )
 
 
+# xdist workers each collect the whole suite. Share successful launches across
+# modules within one collection, never with tests or a later pytest session.
+_collection_probes: ContextVar[dict[tuple[object, ...], str] | None] = ContextVar(
+    "collection_probes",
+    default=None,
+)
+
+
+@contextmanager
+def reuse_collection_probes() -> Iterator[None]:
+    """Limit version reuse to the current pytest collection (#3808)."""
+    token = _collection_probes.set({})
+    try:
+        yield
+    finally:
+        _collection_probes.reset(token)
+
+
+def _collection_probe_key(
+    command: Sequence[str],
+    *,
+    executable: str,
+    timeout: float,
+    cwd: str | None,
+) -> tuple[object, ...] | None:
+    """Key a probe by its invocation, executable and process environment.
+
+    Packages behind launchers and toolchains behind proxies are assumed
+    to stay installed for the duration of collection.
+
+    Args:
+        command: Full argv of the probe.
+        executable: Path ``command[0]`` resolved to.
+        timeout: Seconds the probe may take.
+        cwd: Directory the probe runs from; None uses the current directory.
+
+    Returns:
+        A key equal only for identical probes, or None when the probe must
+        not be reused.
+    """
+    if not os.path.isabs(executable):
+        return None
+    try:
+        binary = os.stat(executable)
+        directory = os.path.realpath(
+            cwd if cwd is not None else os.getcwd(),
+            strict=True,
+        )
+    except OSError:
+        return None
+    # Digested so that a failure report never prints the environment's values.
+    environment = hashlib.sha256(repr(sorted(os.environ.items())).encode())
+    return (
+        tuple(command),
+        executable,
+        (binary.st_dev, binary.st_ino, binary.st_size),
+        (binary.st_mtime_ns, binary.st_ctime_ns),
+        timeout,
+        directory,
+        environment.hexdigest(),
+    )
+
+
 def probe_command(
     command: Sequence[str],
     *,
@@ -218,6 +284,9 @@ def probe_command(
     cwd: str | None = None,
 ) -> str | None:
     """Run a version command and return its output when it succeeds.
+
+    During collection an identical probe that already succeeded is answered
+    from memory; a missing or failing tool is always probed again.
 
     Args:
         command: Full argv of the version probe (e.g. ``["ruff", "--version"]``).
@@ -227,15 +296,30 @@ def probe_command(
     Returns:
         The probe's combined stdout/stderr when it exits 0, otherwise None.
     """
-    if _which(command[0]) is None:
+    executable = _which(command[0])
+    if executable is None:
         return None
+    probes = _collection_probes.get()
+    key = None
+    if probes is not None:
+        key = _collection_probe_key(
+            command,
+            executable=executable,
+            timeout=timeout,
+            cwd=cwd,
+        )
+        if key is not None and key in probes:
+            return probes[key]
     try:
         result = _run(command, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
-    return f"{result.stdout}{result.stderr}"
+    output = f"{result.stdout}{result.stderr}"
+    if probes is not None and key is not None:
+        probes[key] = output
+    return output
 
 
 def resolve_tool_command(
