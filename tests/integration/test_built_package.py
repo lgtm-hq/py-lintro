@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
+from tests.integration._installed_cli import assert_installed_ruff
+
 
 @pytest.mark.slow
 @pytest.mark.timeout(600)
@@ -115,7 +117,7 @@ def test_built_wheel_imports(built_distributions: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.timeout(600)
 def test_built_wheel_with_full_extra(built_distributions: Path) -> None:
-    """Test that lintro[full] extra installs bundled Python tools.
+    """Verify the full wheel imports its Python tools and runs Ruff.
 
     Args:
         built_distributions: Directory holding the session's wheel and sdist.
@@ -149,6 +151,14 @@ def test_built_wheel_with_full_extra(built_distributions: Path) -> None:
             timeout=120,
         )
         assert_that(install_result.returncode).is_equal_to(0)
+
+        _assert_lintro_installed_into(venv_path=venv_path, python_exe=python_exe)
+        assert_installed_ruff(
+            executable=python_exe.with_name(
+                "lintro.exe" if sys.platform == "win32" else "lintro",
+            ),
+            workdir=tmpdir_path / "smoke",
+        )
 
         for module in ("ruff", "black", "mypy", "bandit", "pydoclint", "yamllint"):
             import_result = subprocess.run(  # nosec B603 - fixed argv run against a real binary in a controlled test; shell=False, no user shell input
