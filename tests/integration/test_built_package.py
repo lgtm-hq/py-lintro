@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
-from tests.integration._installed_cli import assert_installed_ruff
+from tests.integration._installed_cli import assert_installed_python_tools
 
 
 @pytest.mark.slow
@@ -120,7 +120,7 @@ def test_built_distribution_with_full_extra(
     built_distributions: Path,
     pattern: str,
 ) -> None:
-    """Verify each full installation imports its Python tools and runs Ruff.
+    """Verify each full installation imports its Python tools and runs Ruff and pydoclint.
 
     Args:
         built_distributions: Directory holding the session's wheel and sdist.
@@ -161,7 +161,7 @@ def test_built_distribution_with_full_extra(
         ).is_equal_to(0)
 
         _assert_lintro_installed_into(venv_path=venv_path, python_exe=python_exe)
-        assert_installed_ruff(
+        assert_installed_python_tools(
             executable=python_exe.with_name(
                 "lintro.exe" if sys.platform == "win32" else "lintro",
             ),
