@@ -185,15 +185,18 @@ validation channels (see "Validation-only switches" below and
   `lgtm-hq/py-lintro/.github/workflows/build-binaries.yml`), checks the dist
   `SHA256SUMS`, downloads the Sigstore bundles (`<asset>.intoto.jsonl`), assembles the
   `release-assets` artifact with a `SHA256SUMS` over everything and writes
-  `release-manifest.json` (image digests plus per-file sha256/size/bundle; both 90
-  days). Publish stage: `pypi-upload` (`environment: pypi`, `prepare-pypi-upload` with
-  `require-attestation`, then `pypa/gh-action-pypi-publish` as the last step — the first
-  irreversible write of the run) → `reusable-github-release` (attaches `release-assets`
-  with `checksums` and `immutable-assets`) → `docker-promote` (verify and cosign the
-  staging digests, then retag to `<version>`, `<major.minor>`, `<major>`, `latest` as
-  the last steps), `homebrew-tap` (`publish-binaries.yml`: reads the arm64 sha256 from
-  the manifest and pings the tap), `npm-publish` (no longer behind Homebrew) and the
-  mirror lane; `notify-failure` runs last under `!cancelled()` and reports the
+  `release-manifest.json`. The manifest records the tagged commit (`commit_sha`), image
+  digests and primary file metadata. Its `asset_sha256` map covers every release asset,
+  including the attestation bundles and `SHA256SUMS`. Both artifacts are retained for 90
+  days. The CI gate checks the tag against the same commit before either artifact is
+  uploaded. Publish stage: `pypi-upload` (`environment: pypi`, `prepare-pypi-upload`
+  with `require-attestation`, then `pypa/gh-action-pypi-publish` as the last step — the
+  first irreversible write of the run) → `reusable-github-release` (attaches
+  `release-assets` with `checksums` and `immutable-assets`) → `docker-promote` (verify
+  and cosign the staging digests, then retag to `<version>`, `<major.minor>`, `<major>`,
+  `latest` as the last steps), `homebrew-tap` (`publish-binaries.yml`: reads the arm64
+  sha256 from the manifest and pings the tap), `npm-publish` (no longer behind Homebrew)
+  and the mirror lane; `notify-failure` runs last under `!cancelled()` and reports the
   per-channel result (see Release above). Prereleases run the build stage, the gate,
   PyPI and the GitHub Release (marked prerelease, derived from `classify-tag`) and skip
   the Docker promote, Homebrew, npm and the pre-commit mirror bump, unless an `rcN` tag

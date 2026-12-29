@@ -42,11 +42,17 @@ def _write_assets(assets: Path, *, bundles: bool = True) -> dict[str, str]:
     for name in names:
         (assets / name).write_bytes(f"bytes of {name}\n".encode())
     if bundles:
-        for name in names[:2]:
+        for name in (names[0], names[1], names[3]):
             (assets / f"{name}.intoto.jsonl").write_text('{"bundle": true}\n')
+    return _write_checksums(assets)
+
+
+def _write_checksums(assets: Path) -> dict[str, str]:
+    """Record the current payload and bundle hashes, excluding the list itself."""
     digests = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(assets.iterdir())
+        if path.name != "SHA256SUMS"
     }
     (assets / "SHA256SUMS").write_text(
         "".join(f"{digest}  {name}\n" for name, digest in sorted(digests.items())),
@@ -60,6 +66,8 @@ def env(tmp_path: Path) -> dict[str, str]:
     _write_assets(tmp_path / "release-assets")
     return {
         "RELEASE_TAG": "v1.2.3",
+        "GITHUB_REF": "refs/tags/v1.2.3",
+        "GITHUB_SHA": "d" * 40,
         "RUN_ID": "123456",
         "BASE_DIGEST": BASE,
         "FULL_DIGEST": FULL,
@@ -77,6 +85,13 @@ def test_manifest_carries_images_and_files(env: dict[str, str]) -> None:
             "ghcr.io/lgtm-hq/py-lintro-base": BASE,
             "ghcr.io/lgtm-hq/py-lintro": FULL,
             "ghcr.io/lgtm-hq/py-lintro-ai": AI,
+        },
+    )
+    assert_that(manifest["commit_sha"]).is_equal_to(env["GITHUB_SHA"])
+    assert_that(manifest["asset_sha256"]).is_equal_to(
+        {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in Path(env["ASSETS_DIR"]).iterdir()
         },
     )
     files = manifest["files"]
@@ -97,6 +112,110 @@ def test_manifest_carries_images_and_files(env: dict[str, str]) -> None:
     assert_that(files["lintro-macos-arm64"]["size"]).is_equal_to(
         len(b"bytes of lintro-macos-arm64\n"),
     )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param("GITHUB_REF", None, id="missing-ref"),
+        pytest.param("GITHUB_REF", "refs/heads/v1.2.3", id="branch"),
+        pytest.param("GITHUB_REF", "refs/tags/v1.2.3-rc1", id="tag-extension"),
+        pytest.param("GITHUB_SHA", None, id="missing-commit"),
+        pytest.param("GITHUB_REF", "refs/tags/1.2.3", id="different-tag"),
+        pytest.param("GITHUB_SHA", "a" * 39, id="short-commit"),
+        pytest.param("GITHUB_SHA", "A" * 40, id="uppercase-commit"),
+        pytest.param("GITHUB_SHA", "", id="empty-commit"),
+    ],
+)
+def test_manifest_requires_tag_context(
+    env: dict[str, str],
+    key: str,
+    value: str | None,
+) -> None:
+    """Reject the wrong ref or malformed build commit before publication."""
+    if value is None:
+        del env[key]
+    else:
+        env[key] = value
+    with pytest.raises(ValueError, match="tag commit"):
+        _load_module().build_manifest(env)
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        pytest.param("missing", "missing bundle", id="missing-bundle"),
+        pytest.param("empty", "empty bundle", id="empty-bundle"),
+        pytest.param("changed", "SHA256SUMS disagrees", id="changed-bundle"),
+    ],
+)
+def test_manifest_requires_verified_bundles(
+    env: dict[str, str],
+    fault: str,
+    error: str,
+) -> None:
+    """Reject missing or empty bundles even when the checksum list agrees."""
+    assets = Path(env["ASSETS_DIR"])
+    bundle = assets / "lintro-macos-arm64.intoto.jsonl"
+    if fault == "changed":
+        bundle.write_bytes(b"changed")
+    else:
+        if fault == "missing":
+            bundle.unlink()
+        else:
+            bundle.write_bytes(b"")
+        _write_checksums(assets)
+    with pytest.raises(ValueError, match=error):
+        _load_module().build_manifest(env)
+
+
+@pytest.mark.parametrize(
+    ("setting", "name"),
+    [
+        pytest.param("custom.1", "custom.1", id="custom-man-page"),
+        pytest.param("", "lintro.1", id="empty-uses-default"),
+    ],
+)
+def test_manifest_accepts_configured_man_page(
+    env: dict[str, str],
+    setting: str,
+    name: str,
+) -> None:
+    """The configured man page can be shipped without a bundle."""
+    assets = Path(env["ASSETS_DIR"])
+    env["MAN_PAGE"] = setting
+    if setting:
+        (assets / "lintro.1").rename(assets / name)
+    digests = _write_checksums(assets)
+    manifest = _load_module().build_manifest(env)
+    assert_that(manifest["files"][name]["bundle"]).is_none()
+    assert_that(manifest["asset_sha256"][name]).is_equal_to(digests[name])
+
+
+def test_manifest_rejects_orphaned_bundle(env: dict[str, str]) -> None:
+    """Even a correctly hashed bundle must have a matching primary file."""
+    assets = Path(env["ASSETS_DIR"])
+    (assets / "ghost.intoto.jsonl").write_text('{"bundle": true}\n')
+    _write_checksums(assets)
+    with pytest.raises(ValueError, match="orphaned bundle"):
+        _load_module().build_manifest(env)
+
+
+def test_manifest_rejects_self_listing_checksums(env: dict[str, str]) -> None:
+    """The checksum file is hashed separately and cannot list itself."""
+    sums = Path(env["ASSETS_DIR"]) / "SHA256SUMS"
+    sums.write_text(sums.read_text() + "0" * 64 + "  SHA256SUMS\n")
+    with pytest.raises(ValueError, match="SHA256SUMS cannot list itself"):
+        _load_module().build_manifest(env)
+
+
+def test_manifest_rejects_duplicate_checksum_rows(env: dict[str, str]) -> None:
+    """An identical repeated entry still makes the checksum list ambiguous."""
+    sums = Path(env["ASSETS_DIR"]) / "SHA256SUMS"
+    text = sums.read_text()
+    sums.write_text(text + text.splitlines(keepends=True)[0])
+    with pytest.raises(ValueError, match="malformed SHA256SUMS"):
+        _load_module().build_manifest(env)
 
 
 def test_manifest_rejects_a_checksum_mismatch(env: dict[str, str]) -> None:
@@ -155,6 +274,11 @@ def test_main_writes_the_output_file(
         "lintro-1.2.3.tar.gz.intoto.jsonl",
     )
     assert_that(written["tag"]).is_equal_to("v1.2.3")
+    assert_that(written["commit_sha"]).is_equal_to(env["GITHUB_SHA"])
+    checksums = Path(env["ASSETS_DIR"]) / "SHA256SUMS"
+    assert_that(written["asset_sha256"]["SHA256SUMS"]).is_equal_to(
+        hashlib.sha256(checksums.read_bytes()).hexdigest(),
+    )
     key, value = outputs.read_text(encoding="utf-8").strip().split("=", 1)
     assert_that(key).is_equal_to("dist-hashes")
     assert_that(json.loads(value)).is_equal_to(

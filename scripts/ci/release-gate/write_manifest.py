@@ -4,22 +4,28 @@
 """Write the full release manifest from the release gate (#2562).
 
 Extends the image manifest ``scripts/ci/write-release-manifest.py`` builds
-(the three Docker index digests) with a ``files`` section describing every
-asset the gate assembled for the GitHub Release: its SHA-256, size and the
-Sigstore bundle attached next to it. The ``SHA256SUMS`` the gate wrote is
-cross-checked against the computed digests so the manifest and the release
-checksums can never disagree.
+(the three Docker index digests) with a ``files`` section describing each
+primary release file, its SHA-256, size and optional Sigstore bundle.
+The writer checks the computed digests against the gate's ``SHA256SUMS``.
+The checksum list cannot include itself.
+The ``asset_sha256`` map also covers the bundles and the checksum list.
+The next CI step resolves the tag against ``commit_sha`` before upload.
+Older schema-1 manifests lack both of these additional fields.
 
 Usage:
-    RELEASE_TAG=<tag> RUN_ID=<id> BASE_DIGEST=<sha256:...> \
+    GITHUB_REF=refs/tags/<tag> GITHUB_SHA=<commit> \
+        RELEASE_TAG=<tag> RUN_ID=<id> BASE_DIGEST=<sha256:...> \
         FULL_DIGEST=<sha256:...> AI_DIGEST=<sha256:...> \
         ASSETS_DIR=release-assets OUTPUT=release-manifest.json \
         python3 scripts/ci/release-gate/write_manifest.py
 
+Set ``MAN_PAGE`` on both assembly and manifest steps to override ``lintro.1``.
+An unset or empty value uses the default.
+
 Exit codes:
     0 — Manifest written.
-    1 — A required variable is missing, a digest is malformed, the assets
-        directory is empty, or SHA256SUMS disagrees with the files.
+    1 — Invalid tag context or image digest, missing required input,
+        missing, empty or orphaned bundle, or invalid files or checksums.
 """
 
 from __future__ import annotations
@@ -31,6 +37,10 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from require_ci_green import tag_commit
 
 BUNDLE_SUFFIX = ".intoto.jsonl"
 CHECKSUMS_NAME = "SHA256SUMS"
@@ -61,41 +71,48 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _parse_checksums(path: Path) -> dict[str, str]:
+def _parse_checksums(content: bytes) -> dict[str, str]:
     """Parse a ``sha256sum`` manifest into ``{name: hex}``."""
     parsed: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in content.decode("utf-8").splitlines():
         if not line.strip():
             continue
         digest, _, name = line.partition("  ")
         name = name.lstrip("*")
-        if len(digest) != 64 or not name:
+        if len(digest) != 64 or not name or name in parsed:
             raise ValueError(f"malformed {CHECKSUMS_NAME} line: {line!r}")
         parsed[name] = digest
+    if CHECKSUMS_NAME in parsed:
+        raise ValueError(f"{CHECKSUMS_NAME} cannot list itself")
     return parsed
 
 
-def build_files(assets_dir: Path) -> dict[str, dict[str, object]]:
+def build_files(
+    assets_dir: Path,
+    *,
+    man_page: str,
+) -> tuple[dict[str, dict[str, object]], dict[str, str]]:
     """Describe every release asset in ``assets_dir``.
 
     Args:
         assets_dir: The directory the gate assembled.
+        man_page: The only asset assembled without an attestation.
 
     Returns:
-        ``{asset: {"sha256", "size", "bundle"}}`` for every asset that is not
-        a bundle or the checksums file; ``bundle`` names the sidecar when one
-        exists next to the asset, else ``None``.
+        Schema-1 primary file records and SHA-256 digests of all assets.
 
     Raises:
-        ValueError: The directory holds no assets, lacks ``SHA256SUMS``, or
-            the checksums disagree with the files on disk.
+        ValueError: Assets or required bundles are missing, a bundle is
+            empty or orphaned, or checksums are missing or inconsistent.
     """
     if not assets_dir.is_dir():
         raise ValueError(f"ASSETS_DIR {assets_dir} is not a directory")
     checksums_path = assets_dir / CHECKSUMS_NAME
     if not checksums_path.is_file():
         raise ValueError(f"{checksums_path} is missing")
-    expected = _parse_checksums(checksums_path)
+    checksums = checksums_path.read_bytes()
+    expected = _parse_checksums(checksums)
+    hashes: dict[str, str] = {}
     files: dict[str, dict[str, object]] = {}
     for path in sorted(assets_dir.iterdir()):
         if not path.is_file() or path.name == CHECKSUMS_NAME:
@@ -106,22 +123,32 @@ def build_files(assets_dir: Path) -> dict[str, dict[str, object]]:
                 f"{CHECKSUMS_NAME} disagrees with {path.name}: "
                 f"{expected.get(path.name)!r} != {digest!r}",
             )
+        hashes[path.name] = digest
         if path.name.endswith(BUNDLE_SUFFIX):
+            if not path.stat().st_size:
+                raise ValueError(f"empty bundle: {path.name}")
             continue
         bundle = path.with_name(path.name + BUNDLE_SUFFIX)
+        if path.name != man_page and not bundle.is_file():
+            raise ValueError(f"missing bundle: {bundle.name}")
         files[path.name] = {
             "sha256": digest,
             "size": path.stat().st_size,
             "bundle": bundle.name if bundle.is_file() else None,
         }
+    for name in hashes:
+        primary = name.removesuffix(BUNDLE_SUFFIX)
+        if primary != name and primary not in files:
+            raise ValueError(f"orphaned bundle: {name}")
     if not files:
         raise ValueError(f"no release assets found in {assets_dir}")
-    missing = set(expected) - {p.name for p in assets_dir.iterdir() if p.is_file()}
+    missing = set(expected) - hashes.keys()
     if missing:
         raise ValueError(
             f"{CHECKSUMS_NAME} lists files that are absent: {sorted(missing)}",
         )
-    return files
+    hashes[CHECKSUMS_NAME] = hashlib.sha256(checksums).hexdigest()
+    return files, hashes
 
 
 def build_manifest(env: dict[str, str]) -> dict[str, object]:
@@ -140,7 +167,14 @@ def build_manifest(env: dict[str, str]) -> dict[str, object]:
     assets_dir = env.get("ASSETS_DIR", "").strip()
     if not assets_dir:
         raise ValueError("ASSETS_DIR is required")
-    manifest["files"] = build_files(Path(assets_dir))
+    manifest["commit_sha"] = tag_commit(
+        env=env,
+        tag=str(manifest["tag"]),
+    )
+    manifest["files"], manifest["asset_sha256"] = build_files(
+        assets_dir=Path(assets_dir),
+        man_page=env.get("MAN_PAGE") or "lintro.1",
+    )
     return manifest
 
 
