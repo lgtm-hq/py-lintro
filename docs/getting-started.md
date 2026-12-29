@@ -75,6 +75,41 @@ pip install 'lintro[full]'
 # or: brew tap lgtm-hq/tap && brew install lintro-full
 ```
 
+#### Using pydoclint with AI
+
+Installing the `full` and `ai` extras together can leave pydoclint unable to start. Two
+dependencies install files under the same name (`docstring_parser`), so the installation
+order matters. A successful Lintro exit can hide a skipped check. Look for the pydoclint
+result in the report. A skipped or unavailable tool did not check your file.
+
+A plain installation of both extras with pip, uv pip or uv tool install does not apply
+Lintro's project override. The simplest option is to keep `lintro[full]` and
+`lintro[ai]` in separate environments. If you need both in one environment, start a
+**fresh, dedicated uv project**. Add the following override to its `pyproject.toml`
+before the first `uv add`, `uv sync` or `uv run`. Then run `uv add 'lintro[full,ai]'`.
+
+```toml
+[tool.uv]
+override-dependencies = ["docstring-parser ; sys_platform == 'never'"]
+```
+
+This workaround lets pydoclint's fork provide the shared module. The override applies to
+the entire project. It needs the `full` extra and does not repair files already
+overwritten in an existing environment.
+
+Set pydoclint's style to match your docstrings. For example, use the following settings
+for Google-style docstrings with argument types in the function signature.
+
+```toml
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+```
+
+Run `uv run lintro check --tools pydoclint --strict-missing-tools sample.py` on a file
+with a documented function. A pass or a docstring finding shows the tool ran. The strict
+flag makes a missing tool fail the check.
+
 ### Development Installation
 
 ```bash
@@ -792,6 +827,9 @@ AI is optional and off by default, with no default provider. Choose a provider a
 transport explicitly. Anthropic and OpenAI support API and CLI transports; Cursor
 supports CLI and the optional beta SDK/API via `lintro[cursor]`. Credentials and billing
 depend on the selected transport and effective key/session.
+
+If you already installed the `full` extra, read
+[Using pydoclint with AI](#using-pydoclint-with-ai) before adding the AI extra.
 
 ```bash
 # Install SDK dependencies for Anthropic or OpenAI
