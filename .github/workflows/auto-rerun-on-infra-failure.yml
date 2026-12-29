@@ -58,6 +58,7 @@ name: Auto Rerun on Infra Failure
       - Publish - npm
       - Publish - PyPI Production
       - Quality - Documentation Site
+      - Release - Check late CI failures
       - Reporting - Scheduled Lintro Analysis
       - Security - CodeQL Code Scanning
       - Security - SBOM Generation
