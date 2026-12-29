@@ -28,6 +28,7 @@ from assertpy import assert_that
 
 from lintro.ai.config import AIConfig
 from lintro.ai.enums import AITransport
+from lintro.ai.prompts.review import REVIEW_VERIFICATION_SYSTEM_PROMPT
 from lintro.ai.providers.response import AIResponse
 from lintro.ai.review.context.diff_parse import parse_changed_files
 from lintro.ai.review.enums.delta_reason import DeltaReason
@@ -47,6 +48,7 @@ from lintro.ai.review.models.review_result import ReviewResult
 from lintro.ai.review.models.review_state import ReviewState
 from lintro.ai.review.models.sticky_request import StickyRequest
 from lintro.ai.review.orchestrator import run_review
+from lintro.ai.review.posting_policy import PostingPolicy, apply_posting_policy
 from lintro.ai.review.session import ReviewSessionOptions
 from lintro.ai.review.sticky.assembly import (
     advance_review_state,
@@ -56,6 +58,7 @@ from lintro.ai.review.sticky.state import (
     matcher_relocations,
     matcher_reviewed_paths,
     matcher_reviewed_ranges,
+    stamp_finding_ids,
 )
 from lintro.config.review_config import ReviewVerifyMode
 from tests.unit.ai.review.scratch_repo_fixtures import (
@@ -84,6 +87,7 @@ class _Round:
         state: The state persisted after the round.
         sticky: The rendered sticky comment.
         resolved_threads: Thread node ids the lifecycle resolved.
+        verification_calls: Provider calls for the verification pass.
     """
 
     result: ReviewResult
@@ -91,6 +95,7 @@ class _Round:
     state: ReviewState
     sticky: str
     resolved_threads: tuple[str, ...]
+    verification_calls: int
 
     @property
     def counts(self) -> tuple[int, int, int]:
@@ -191,6 +196,8 @@ def _round(
     reported: list[dict[str, Any]],
     force_full: bool,
     moved: AIResponse | Exception | None = None,
+    verification: AIResponse | Exception | None = None,
+    exhaust_budget: bool = False,
 ) -> _Round:
     """Run one real review round, its thread lifecycle and its sticky.
 
@@ -202,33 +209,56 @@ def _round(
         force_full: ``--full``.
         moved: The moved-finding check's answer (#3466); ``None`` answers it
             off-schema, which holds every moved finding.
+        verification: Scripted reply. By default verification is off.
+        exhaust_budget: Charge the review call the full round budget.
 
     Returns:
         The round.
     """
     context = _git_context(repo=repo, base=base)
     head = context.head_ref
-    with patch(
-        "lintro.ai.review.provider_call.call_ai",
-        side_effect=routed_calls(review=_canned(reported), moved=moved),
-    ):
+    review = _canned(reported)
+    answer = routed_calls(review=review, moved=moved)
+    verify = verification is not None or exhaust_budget
+    config = AIConfig(
+        enabled=True,
+        review=True,
+        review_generated_questions=False,
+        transport=AITransport.API,
+        max_cost_usd=review.cost_estimate if exhaust_budget else None,
+    )
+    verification_calls = 0
+
+    def respond(**kwargs: Any) -> AIResponse:
+        """Route only the verification pass to its scripted response."""
+        nonlocal verification_calls
+        if kwargs.get("system_prompt") == REVIEW_VERIFICATION_SYSTEM_PROMPT:
+            verification_calls += 1
+            if isinstance(verification, Exception):
+                raise verification
+            if verification is not None:
+                return verification
+        elif exhaust_budget:
+            kwargs["budget"].record(review.cost_estimate)
+        return answer(**kwargs)
+
+    with patch("lintro.ai.review.provider_call.call_ai", side_effect=respond):
         result = run_review(
             context,
             options=ReviewSessionOptions(
                 provider=fake_provider(),
-                ai_config=AIConfig(
-                    enabled=True,
-                    review=True,
-                    review_generated_questions=False,
-                    transport=AITransport.API,
-                ),
+                ai_config=config,
                 depth=1,
                 checklist_items=[],
                 checklist_text="",
                 classifications=[],
                 prior_state=prior,
-                enforce_cost_cap=False,
-                verify=ReviewVerifyMode.OFF,
+                enforce_cost_cap=exhaust_budget,
+                verify=(
+                    ReviewVerifyMode.P1_AND_INLINE_P2
+                    if verify
+                    else ReviewVerifyMode.OFF
+                ),
                 force_full=force_full,
             ),
         )
@@ -238,6 +268,20 @@ def _round(
         metadata=replace(result.metadata, model_verification="verified"),
     )
     departed = departed_paths(context=context)
+    if verify:
+        # Match the CLI's ordering before rendering or updating open threads.
+        result = stamp_finding_ids(
+            result=replace(
+                result,
+                findings=apply_posting_policy(
+                    findings=result.findings,
+                    policy=PostingPolicy.from_ai_config(config),
+                ),
+            ),
+            prior_state=prior,
+            head_sha=head,
+            departed_paths=departed,
+        )
     round_number = (prior or ReviewState()).next_round
     match = match_findings(
         previous=prior,
@@ -277,6 +321,7 @@ def _round(
         state=advance_review_state(request=request),
         sticky=build_sticky_comment(request=request),
         resolved_threads=tuple(host.resolved),
+        verification_calls=verification_calls,
     )
 
 
@@ -293,11 +338,16 @@ def _with_thread(state: ReviewState) -> ReviewState:
     return replace(state, findings=(replace(x, inline_comment_id=_THREAD_ID),))
 
 
-def _first_round(tmp_path: Path) -> tuple[Path, str, ReviewState]:
+def _first_round(
+    tmp_path: Path,
+    *,
+    finding: dict[str, Any] | None = None,
+) -> tuple[Path, str, ReviewState]:
     """X is reported at ``a.py:81`` and gets an inline thread.
 
     Args:
         tmp_path: Pytest temp dir.
+        finding: Optional override for the initial finding at a.py:81.
 
     Returns:
         The repository, the base commit and the state after round one.
@@ -313,7 +363,7 @@ def _first_round(tmp_path: Path) -> tuple[Path, str, ReviewState]:
         repo=repo,
         base=base,
         prior=None,
-        reported=[_x(file="a.py")],
+        reported=[finding or _x(file="a.py")],
         force_full=False,
     )
     return repo, base, _with_thread(first.state)
