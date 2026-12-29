@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from lintro.ai.review.context_windows import fit_content
+from lintro.ai.review.context_windows import fit_content_with_spans
 from lintro.ai.review.finding_identity import normalize_file_path
 from lintro.ai.review.prompt_redaction import redact_prompt_text
 
@@ -30,7 +30,7 @@ def _cited_code(
     path: str,
     finding: ReviewFinding,
     source: RepoContextSource | None,
-) -> str:
+) -> tuple[str, frozenset[int]]:
     """Return the post-change code around the finding's cited line.
 
     Args:
@@ -40,22 +40,43 @@ def _cited_code(
         source: Head-side reader, or ``None``.
 
     Returns:
-        A definition-aware window around the line (``fit_content`` over a
-        one-line hunk), or an empty string when the file cannot be read.
+        The fenced block's code section and its citable head lines.
     """
     if source is None or not path:
-        return ""
+        return "", frozenset()
     content = source.read(path)
     if not content:
-        return ""
+        return "", frozenset()
+    # Git counts LF-delimited lines. Python's splitlines() additionally
+    # splits on form feeds and Unicode separators, which can invent lines.
+    line_count = content.count("\n") + int(not content.endswith("\n"))
     line = max(finding.line, 1)
-    text, _cut = fit_content(
+    text, cut, spans = fit_content_with_spans(
         path=path,
         content=content,
         hunks=((line, line),),
         allowance=_CITED_CODE_TOKENS,
     )
-    return text
+    if not spans:
+        return "", frozenset()
+    # A single hunk produces at most one window. Never recover line numbers
+    # from the text itself: source can contain a forged "# lines" header.
+    ((start, end),) = spans
+    header = f"\n{finding.file} (post-change, around line {finding.line}):\n"
+    code = header + text
+    shown = redact_prompt_text(text=code, source="cited code", path=path)
+    before = code.splitlines()
+    after = shown.splitlines()
+    # A multiline redaction may remove line breaks. Without a reliable
+    # mapping, none of this block can justify dropping a finding.
+    if len(before) != len(after) or len(content.splitlines()) != line_count:
+        return shown, frozenset()
+    offset = len(header.splitlines()) + int(cut)
+    return shown, frozenset(
+        number
+        for index, number in enumerate(range(start, end + 1), start=offset)
+        if before[index] == after[index]
+    )
 
 
 def render_verification_findings(
@@ -65,7 +86,7 @@ def render_verification_findings(
     source: RepoContextSource | None,
     boundary: str,
     allowed_paths: frozenset[str],
-) -> str:
+) -> tuple[str, dict[int, frozenset[int]]]:
     """Render the selected findings, each fenced, for the user prompt.
 
     Args:
@@ -80,10 +101,11 @@ def render_verification_findings(
             content in front of the provider (#2734 review).
 
     Returns:
-        The rendered block; every untrusted byte sits inside the fence.
+        The fenced text and visible head lines keyed by original finding index.
     """
     allowed = {normalize_file_path(item) for item in allowed_paths}
     blocks: list[str] = []
+    visible: dict[int, frozenset[int]] = {}
     for position, index in enumerate(indices, start=1):
         finding = findings[index]
         body = "\n".join(
@@ -101,20 +123,15 @@ def render_verification_findings(
         # The model may spell a path ``./pkg/api.py`` or with backslashes;
         # compare and read in the same normalized form the path gates use.
         path = normalize_file_path(finding.file)
-        cited = (
+        code, visible[index] = (
             _cited_code(path=path, finding=finding, source=source)
             if path in allowed
-            else ""
-        )
-        code = (
-            f"\n{finding.file} (post-change, around line {finding.line}):\n{cited}"
-            if cited
-            else ""
+            else ("", frozenset())
         )
         blocks.append(
             f"Finding {position}:\n<{boundary}>\n"
             f"{redact_prompt_text(text=body, source='finding')}"
-            f"{redact_prompt_text(text=code, source='cited code')}\n"
+            f"{code}\n"
             f"</{boundary}>",
         )
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), visible

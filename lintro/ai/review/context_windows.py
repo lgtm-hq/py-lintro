@@ -14,7 +14,7 @@ import re
 from lintro.ai.review.context.diff_parse import split_unified_diff_by_file
 from lintro.ai.token_budget import estimate_tokens
 
-__all__ = ["fit_content", "hunk_ranges"]
+__all__ = ["fit_content", "fit_content_with_spans", "hunk_ranges"]
 
 #: Lines of surrounding content kept around each hunk in a non-Python file.
 _LINE_WINDOW = 30
@@ -45,11 +45,28 @@ def fit_content(
     allowance: int,
 ) -> tuple[str, bool]:
     """Return the whole file when it fits, else windows around the hunks."""
+    text, cut, _spans = fit_content_with_spans(
+        path=path,
+        content=content,
+        hunks=hunks,
+        allowance=allowance,
+    )
+    return text, cut
+
+
+def fit_content_with_spans(
+    *,
+    path: str,
+    content: str,
+    hunks: tuple[tuple[int, int], ...],
+    allowance: int,
+) -> tuple[str, bool, list[tuple[int, int]]]:
+    """Fit the file and retain the inclusive source spans used to render it."""
     if estimate_tokens(content) <= allowance:
-        return content, False
+        return content, False, [(1, len(content.splitlines()))] if content else []
     lines = content.splitlines()
     if not hunks:
-        return "", True
+        return "", True, []
     spans = (
         _python_definition_spans(content=content, hunks=hunks, total=len(lines))
         if path.endswith((".py", ".pyi"))
@@ -58,17 +75,18 @@ def fit_content(
         (max(1, start - _LINE_WINDOW), min(len(lines), end + _LINE_WINDOW))
         for start, end in hunks
     ]
-    text = _render_spans(lines=lines, spans=_merge_spans(spans))
+    spans = _merge_spans(spans)
+    text = _render_spans(lines=lines, spans=spans)
     # A window set that still does not fit shrinks to the hunks themselves.
     if estimate_tokens(text) > allowance:
-        tight = _merge_spans(
+        spans = _merge_spans(
             [
                 (max(1, s - _DEF_PADDING), min(len(lines), e + _DEF_PADDING))
                 for s, e in hunks
             ],
         )
-        text = _render_spans(lines=lines, spans=tight)
-    return text, True
+        text = _render_spans(lines=lines, spans=spans)
+    return text, True, [(start, end) for start, end in spans if start <= end]
 
 
 def _python_definition_spans(

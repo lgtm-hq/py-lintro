@@ -37,6 +37,7 @@ from lintro.ai.review.posting_policy import (
     apply_posting_policy,
     inline_findings,
 )
+from lintro.ai.review.repo_context import RepoContextSource
 from lintro.ai.review.verdict import derive_readiness_verdict
 from lintro.ai.review.verification import (
     MAX_VERIFICATION_FINDINGS,
@@ -129,6 +130,9 @@ async def _verify(
                     pr_metadata=None,
                 ),
                 findings=findings,
+                repo_source=RepoContextSource(
+                    reader=lambda _path: "def send(payload, *, retries):\n    return retries\n",
+                ),
                 mode=mode,
                 provider=MagicMock(),
                 ai_config=AIConfig(enabled=True, transport=AITransport.API),

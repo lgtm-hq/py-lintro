@@ -104,23 +104,32 @@ def _tokens(evidence: str) -> tuple[tuple[str, ...], bool]:
     return tuple(tokens), False
 
 
-def _citation_path(token: str) -> str:
-    """Return the normalized path a ``path:line`` token cites, or ``""``.
+def _citation(token: str) -> tuple[str, int, int] | None:
+    """Parse a normalized path and a positive, ascending line range.
 
     Args:
-        token: One token from :func:`_tokens`.
+        token: One candidate from the citation grammar.
 
     Returns:
-        The path when the token splits at its last ``:`` into a non-empty
-        path and a line or ``start-end`` range; otherwise an empty string.
+        The inclusive citation, or None for malformed or unbounded numbers.
     """
     path, sep, line = token.rpartition(":")
-    if not sep:
-        return ""
+    if not sep or not path:
+        return None
     first, dash, last = line.partition("-")
-    if not first.isdigit() or (dash and not last.isdigit()):
-        return ""
-    return normalize_file_path(path)
+    if not dash:
+        last = first
+    # The reader caps files far below nine digits. Bound conversion even
+    # when Python's integer string length limit is disabled.
+    if not all(
+        len(part) <= 9 and part.isascii() and part.isdecimal() for part in (first, last)
+    ):
+        return None
+    start, end = int(first), int(last)
+    target = normalize_file_path(path)
+    if not target or not 1 <= start <= end:
+        return None
+    return target, start, end
 
 
 def cited_paths(*, evidence: str) -> tuple[str, ...]:
@@ -135,7 +144,7 @@ def cited_paths(*, evidence: str) -> tuple[str, ...]:
         :func:`citation_unparsed`.
     """
     tokens, _unterminated = _tokens(evidence.replace("\\", "/"))
-    return tuple(path for path in map(_citation_path, tokens) if path)
+    return tuple(item[0] for item in map(_citation, tokens) if item)
 
 
 def citation_unparsed(*, evidence: str) -> bool:
@@ -150,7 +159,12 @@ def citation_unparsed(*, evidence: str) -> bool:
     return _tokens(evidence.replace("\\", "/"))[1]
 
 
-def cites_finding(*, evidence: str, file: str) -> bool:
+def cites_finding(
+    *,
+    evidence: str,
+    file: str,
+    visible: frozenset[int],
+) -> bool:
     """Return whether the evidence cites a ``file:line`` in the finding's file.
 
     The verifier was shown one finding's cited code; a citation into any
@@ -160,16 +174,27 @@ def cites_finding(*, evidence: str, file: str) -> bool:
     Args:
         evidence: The verifier's evidence text.
         file: The finding's repository-relative path.
+        visible: The citable lines supplied for this finding.
 
     Returns:
-        True when a cited path equals ``file`` exactly, both normalized
+        True when every line in a citation was shown and its path
+        equals ``file`` exactly, both normalized
         (separators, a leading ``./``, stray whitespace). The prompt shows
         the verifier the full path, so a bare file name, a trailing
         fragment or a longer path (``foo:pkg/api.py``, ``../pkg/api.py``)
         never counts. An empty ``file`` never matches.
     """
     target = normalize_file_path(file)
-    return bool(target) and target in cited_paths(evidence=evidence)
+    tokens, _unterminated = _tokens(evidence.replace("\\", "/"))
+    for citation in map(_citation, tokens):
+        if citation is None or citation[0] != target:
+            continue
+        _, start, end = citation
+        if end - start + 1 > len(visible):
+            continue
+        if visible.issuperset(range(start, end + 1)):
+            return True
+    return False
 
 
 def parse_verification_answer(
@@ -243,6 +268,7 @@ def apply_verification_verdicts(
     findings: Sequence[ReviewFinding],
     indices: Sequence[int],
     verdicts: dict[int, tuple[VerificationOutcome, str]],
+    visible: dict[int, frozenset[int]],
 ) -> tuple[tuple[ReviewFinding, ...], int, int, int, tuple[RefutedFinding, ...]]:
     """Rewrite the round's findings with the verifier's verdicts.
 
@@ -254,6 +280,7 @@ def apply_verification_verdicts(
         findings: The round's findings.
         indices: Which of them were verified, in prompt order.
         verdicts: The parsed verdicts by 1-based position.
+        visible: Citable head lines by original finding index.
 
     Returns:
         The rewritten findings, the confirmed / refuted / downgraded counts,
@@ -269,19 +296,18 @@ def apply_verification_verdicts(
             continue
         outcome, evidence = verdict
         finding = findings[index]
-        if outcome is VerificationOutcome.REFUTED and not cites_finding(
+        if outcome is not VerificationOutcome.CONFIRMED and not cites_finding(
             evidence=evidence,
             file=finding.file,
+            visible=visible[index],
         ):
-            # A citation into some other file is not evidence from the
-            # material the verifier was shown; the finding stands.
             logger.info(
-                "Verification refuted {title!r} without citing {file}; kept.",
+                "Verification of {title!r} cited no visible lines in {file}; kept.",
                 title=finding.title,
                 file=finding.file,
             )
-            evidence = ""
-        if outcome is VerificationOutcome.REFUTED and evidence:
+            outcome = VerificationOutcome.CONFIRMED
+        if outcome is VerificationOutcome.REFUTED:
             drop.add(index)
             refuted += 1
             refutations.append(
@@ -301,17 +327,6 @@ def apply_verification_verdicts(
                 evidence=evidence,
             )
             continue
-        if outcome is VerificationOutcome.DOWNGRADED and not cites_finding(
-            evidence=evidence,
-            file=finding.file,
-        ):
-            # Lowering a blocker takes the same evidence as dropping one.
-            logger.info(
-                "Verification weakened {title!r} without citing {file}; kept.",
-                title=finding.title,
-                file=finding.file,
-            )
-            outcome = VerificationOutcome.CONFIRMED
         if outcome is VerificationOutcome.DOWNGRADED:
             if finding.severity is Severity.P1:
                 logger.info(

@@ -311,6 +311,17 @@ async def run_verification_pass(
         return VerificationPass(findings=findings, summary=selection)
     metadata = request.context.pr_metadata
     boundary = make_boundary_marker()
+    rendered, visible = render_verification_findings(
+        findings=findings,
+        indices=indices,
+        source=request.repo_source,
+        boundary=boundary,
+        allowed_paths=(
+            request.allowed_paths
+            if request.allowed_paths is not None
+            else frozenset(f.path for f in request.context.changed_files)
+        ),
+    )
     user_prompt = REVIEW_VERIFICATION_USER_PROMPT_TEMPLATE.format(
         finding_count=len(indices),
         boundary=boundary,
@@ -318,17 +329,7 @@ async def run_verification_pass(
             text=metadata.title if metadata else "Local changes",
             source="PR title",
         ),
-        findings=render_verification_findings(
-            findings=findings,
-            indices=indices,
-            source=request.repo_source,
-            boundary=boundary,
-            allowed_paths=(
-                request.allowed_paths
-                if request.allowed_paths is not None
-                else frozenset(f.path for f in request.context.changed_files)
-            ),
-        ),
+        findings=rendered,
     )
     logger.info(
         "Verification pass: {} of {} findings selected ({} prompt tokens)",
@@ -411,6 +412,7 @@ async def run_verification_pass(
         findings=findings,
         indices=indices,
         verdicts=verdicts,
+        visible=visible,
     )
     unanswered = len(indices) - confirmed - refuted - downgraded
     if unanswered:

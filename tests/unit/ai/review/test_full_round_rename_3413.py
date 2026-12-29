@@ -31,6 +31,7 @@ from lintro.ai.enums import AITransport
 from lintro.ai.prompts.review import REVIEW_VERIFICATION_SYSTEM_PROMPT
 from lintro.ai.providers.response import AIResponse
 from lintro.ai.review.context.diff_parse import parse_changed_files
+from lintro.ai.review.enums.changed_file_status import ChangedFileStatus
 from lintro.ai.review.enums.delta_reason import DeltaReason
 from lintro.ai.review.enums.finding_status import FindingStatus
 from lintro.ai.review.enums.review_checkout import ReviewCheckout
@@ -242,7 +243,20 @@ def _round(
             kwargs["budget"].record(review.cost_estimate)
         return answer(**kwargs)
 
-    with patch("lintro.ai.review.provider_call.call_ai", side_effect=respond):
+    def read_head(*, path: str, head_ref: str, **_kwargs: Any) -> str | None:
+        """Serve the synthetic PR from its commit without a network fallback."""
+        if head_ref != head or path not in {
+            item.path
+            for item in context.changed_files
+            if item.status != ChangedFileStatus.DELETED
+        }:
+            return None
+        return git(repo, "show", f"{head}:{path}") + "\n"
+
+    with (
+        patch("lintro.ai.review.provider_call.call_ai", side_effect=respond),
+        patch("lintro.ai.review.context.collection.read_file_at_head", read_head),
+    ):
         result = run_review(
             context,
             options=ReviewSessionOptions(
