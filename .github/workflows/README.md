@@ -25,6 +25,15 @@ comments so Renovate can track digest updates. Policy is enforced by
   GHCR sweep. PRs without global-lint-impact changes lint only their changed files
   (`dogfooding-lint-changed`, same image/tool set); merge queue, pushes, and
   global-impact PRs keep the full-repo run (#1361)
+- **release-ci-alert.yml** — Checks unsuccessful main test and Docker attempts,
+  including cancellations, against the release manifest and PyPI. The default-branch
+  reader checks for a transfer or a prior successful upload when PyPI has no record or
+  cannot answer. A pending or skipped transfer alone does not trigger an issue. If the
+  publication run list is unavailable, the reader warns in Actions only. An expired
+  manifest or uncertain upload is reported as unverified. A separate job with only issue
+  access checks for an open or closed bot issue before filing one per affected CI
+  attempt. Check the linked runs and PyPI before acting, then close the issue manually.
+  There is no scheduled recheck. Neither job authorizes publication or retries it.
 - **binary-build-pr.yml** — Builds and verifies both Linux standalone binaries on pull
   requests (#3071) through the shared actions in `.github/actions/binary/` that
   `build-binaries.yml` also runs: compile in the manylinux builder, CLI and MCP

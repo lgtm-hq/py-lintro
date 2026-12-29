@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: Release - Check late CI failures
+run-name: >-
+  Release check for ${{ github.event.workflow_run.name }}
+  on ${{ github.event.workflow_run.head_sha }}
+
+'on':
+  workflow_run:
+    workflows: [CI - Tests, CI - Docker]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  check-release:
+    # Observe main pushes only. Never check out the triggering revision.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Default-branch scripts and release tag identity
+      actions: read # CI attempts and the publish run's release manifest
+    outputs:
+      notice: ${{ steps.observe.outputs.notice }}
+    steps:
+      - name: Harden runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            pypi.org:443
+      - name: Checkout default branch scripts
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Check published distributions for the failed commit
+        id: observe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/release-gate/late_ci_alert.py
+
+  notify:
+    needs: check-release
+    if: needs.check-release.outputs.notice != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write # File a diagnostic, never change the published release
+    steps:
+      - name: Harden runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: api.github.com:443
+      - name: Report the affected attempt once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTICE: ${{ fromJSON(needs.check-release.outputs.notice) }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SINCE: ${{ github.event.workflow_run.created_at }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          title="Investigate release CI for run $RUN attempt $ATTEMPT"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          query="creator=github-actions%5Bbot%5D&state=all&since=$SINCE&per_page=100"
+          existing=$(gh api --paginate "$issues?$query" \
+            --jq '.[] | select(.pull_request == null) | .title')
+          if ! grep -Fxq -- "$title" <<< "$existing"; then
+            gh api "$issues" -f title="$title" -f body="$NOTICE" \
+              -f "labels[]=ci" -f "labels[]=automation" -f "labels[]=release" --silent
+          fi
