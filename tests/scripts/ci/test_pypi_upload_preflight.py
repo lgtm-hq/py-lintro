@@ -361,6 +361,7 @@ def test_rerun_checks_upload_history_when_both_pages_are_stale(
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
     job = {
+        "id": 101,
         "name": "Upload to PyPI",
         "run_attempt": 1,
         "conclusion": "failure",
@@ -419,6 +420,7 @@ def test_another_run_already_confirmed_the_release(
     def history(endpoint: str, *args: str, **kwargs: Any) -> Any:
         if "/runs/41/jobs" in endpoint:
             job = {
+                "id": 101,
                 "name": "Upload to PyPI",
                 "run_attempt": 1,
                 "conclusion": "success",
@@ -488,6 +490,7 @@ def test_retry_when_an_upload_never_started_or_failed_before_writing(
     elif step:
         steps.append({"name": "Upload to PyPI", "conclusion": step})
     job = {
+        "id": 101,
         "name": "Upload to PyPI",
         "run_attempt": 1,
         "conclusion": conclusion,
@@ -591,6 +594,7 @@ def test_only_an_unassigned_job_skips_the_cache_wait(
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
     original = MODULE.gh_json
     job = {
+        "id": 101,
         "name": "Upload to PyPI",
         "run_attempt": 2,
         "conclusion": "cancelled",
@@ -599,7 +603,9 @@ def test_only_an_unassigned_job_skips_the_cache_wait(
     }
     jobs = [{**job, **change}]
     if earlier:
-        jobs.append({**job, "run_attempt": 1, "conclusion": earlier, "runner_id": 7})
+        jobs.append(
+            {**job, "id": 102, "run_attempt": 1, "conclusion": earlier, "runner_id": 7},
+        )
 
     def history(endpoint: str, *_args: str, **kwargs: Any) -> Any:
         if "/jobs?" in endpoint:
@@ -688,9 +694,11 @@ def test_rerun_after_a_jobless_attempt(
             return original(endpoint, **kwargs)
         assert_that(endpoint).contains("filter=all")
         assert_that(args).contains("--paginate", "--slurp")
-        jobs = [{"name": "Upload to PyPI", "run_attempt": 3}]
+        jobs = [{"id": 101, "name": "Upload to PyPI", "run_attempt": 3}]
         if prior:
-            jobs.append({"name": prior, "run_attempt": 1, "conclusion": "success"})
+            jobs.append(
+                {"id": 102, "name": prior, "run_attempt": 1, "conclusion": "success"},
+            )
         return [{"jobs": jobs, "total_count": count}]
 
     monkeypatch.setattr(MODULE, "gh_json", history)
@@ -698,3 +706,74 @@ def test_rerun_after_a_jobless_attempt(
     assert_that(run(pypi)).contains(expected)
     if expected == "true":
         assert_that(pypi.reads).is_equal_to(MODULE.ABSENT_READS)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("complete", "true"),
+        ("success", "a prior upload may have run"),
+        ("overlap", "incomplete PyPI job history"),
+        ("changed-total", "incomplete PyPI job history"),
+        ("empty-page", "incomplete PyPI job history"),
+        ("missing-id", "incomplete PyPI job history"),
+        ("boolean-id", "incomplete PyPI job history"),
+    ],
+)
+def test_rerun_checks_every_job_page_before_trusting_absence(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    expected: str,
+) -> None:
+    """Two attempts can span 112 jobs, with the prior upload on page two."""
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    original = MODULE.gh_json
+    jobs: list[dict[str, Any]] = [
+        {"id": index + 10, "name": "Build", "run_attempt": 2 if index < 56 else 1}
+        for index in range(112)
+    ]
+    jobs[51].update(name="Upload to PyPI", conclusion=None)
+    jobs[107].update(name="Upload to PyPI", conclusion="skipped")
+    pages = [
+        {"total_count": 112, "jobs": jobs[:100]},
+        {"total_count": 112, "jobs": jobs[100:]},
+    ]
+    if change == "success":
+        jobs[107]["conclusion"] = "success"
+    elif change == "overlap":
+        jobs[100]["id"] = jobs[99]["id"]
+    elif change == "changed-total":
+        pages[1]["total_count"] = 113
+    elif change == "empty-page":
+        pages.append({"total_count": 112, "jobs": []})
+    elif change == "missing-id":
+        del jobs[100]["id"]
+    elif change == "boolean-id":
+        jobs[100]["id"] = True
+
+    def history(endpoint: str, *_args: str, **kwargs: Any) -> Any:
+        if "/runs/42/jobs" in endpoint:
+            return pages
+        return original(endpoint, **kwargs)
+
+    monkeypatch.setattr(MODULE, "gh_json", history)
+    assert_that(run(PyPI(ABSENT))).contains(expected)
+
+
+def test_duplicate_publication_runs_cannot_hide_an_upload(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The current run twice cannot establish that no other run exists."""
+    original = MODULE.gh_json
+
+    def history(endpoint: str, **kwargs: Any) -> Any:
+        result = original(endpoint, **kwargs)
+        if "branch=v1.2.3&" in endpoint:
+            result["workflow_runs"] *= 2
+            result["total_count"] = 2
+        return result
+
+    monkeypatch.setattr(MODULE, "gh_json", history)
+    assert_that(run(PyPI(ABSENT))).contains("incomplete PyPI run history")

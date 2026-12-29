@@ -10,8 +10,8 @@ counts: a pull request run, a fork, another commit or another workflow with
 the same display name cannot satisfy the gate.
 
 A run that has not finished is polled until ``--wait-minutes`` is used up. A
-finished run that is not ``success`` blocks at once. A missing run or an API
-failure is retried for at most ``UNKNOWN_GRACE_SECONDS`` (or the wait, if
+finished run that is not ``success`` blocks at once. A missing run, incomplete listing
+or API failure is retried for at most ``UNKNOWN_GRACE_SECONDS`` (or the wait, if
 shorter) and then blocks: the gate never passes on evidence it could not read.
 
 Every caller reads the API again, so an earlier pass is never reused. Only the
@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from github_api import gh_json
+from github_api import complete_history, gh_json
 from preflight_pypi_upload import already_published
 
 REQUIRED_WORKFLOWS = {
@@ -106,7 +106,22 @@ class Evidence:
     detail: str
 
 
-Latest = dict[str, tuple[int, int, int]]
+@dataclass(frozen=True)
+class ObservedRun:
+    """Newest trusted run seen, even when a later API read fails."""
+
+    number: int
+    identity: int
+    attempt: int
+    url: str
+
+    @property
+    def location(self) -> str:
+        """Identify the attempt in a release verdict."""
+        return f"attempt {self.attempt}, {self.url}"
+
+
+Latest = dict[str, ObservedRun]
 
 
 def observe(run: Mapping[str, Any], latest: Latest) -> None:
@@ -123,15 +138,26 @@ def observe(run: Mapping[str, Any], latest: Latest) -> None:
     if any(type(n) is not int or n < 1 for n in (number, identity, attempt)):
         raise ValueError(f"run {identity} has invalid number, ID or attempt {attempt}")
     previous = latest.get(run["path"])
-    if previous:
-        older, known_id, known_attempt = previous
-        if number < older or (
-            number == older and (identity != known_id or attempt < known_attempt)
-        ):
-            raise ValueError(
-                f"run {identity} attempt {attempt} conflicts with {previous}",
-            )
-    latest[run["path"]] = number, identity, attempt
+    if previous and (
+        number < previous.number
+        or (
+            number == previous.number
+            and (identity != previous.identity or attempt < previous.attempt)
+        )
+    ):
+        raise ValueError(
+            f"run {identity} attempt {attempt} conflicts with the last observation",
+        )
+    # Missing diagnostics must not erase a newer attempt from the next poll.
+    url = run.get("html_url")
+    if not url and previous and previous.identity == identity:
+        url = previous.url
+    latest[run["path"]] = ObservedRun(
+        number,
+        identity,
+        attempt,
+        url or f"run {identity}",
+    )
 
 
 def api_reader(*, deadline: float | None) -> Fetch:
@@ -246,15 +272,25 @@ def read_evidence(
         if is_trusted_run(run, repo=repo, sha=sha, path=path)
     ]
     if not trusted:
-        return Evidence(
-            workflow,
-            State.UNKNOWN,
-            f"no push run on {TRUSTED_BRANCH} found for {sha}",
-        )
+        detail = f"no push run on {TRUSTED_BRANCH} found for {sha}"
+        if known := latest.get(path):
+            detail += f" (last seen {known.location})"
+        return Evidence(workflow, State.UNKNOWN, detail)
     # Run numbers follow push order. Re-running an older push changes
     # run_started_at without making it the latest push.
-    newest = max(trusted, key=lambda run: run["run_number"])
+    newest = max(
+        trusted,
+        key=lambda run: (run["run_number"], run["run_attempt"]),
+    )
     observe(newest, latest)
+    # Even a partial listing can reveal a later attempt. Remember it before
+    # rejecting the snapshot so a stale poll cannot authorize publication.
+    numbers = {run["run_number"] for run in trusted}
+    if len(numbers) != len(trusted) or not complete_history(
+        [listing],
+        field="workflow_runs",
+    ):
+        raise ValueError("incomplete or inconsistent CI run history")
     run = fetch(f"repos/{repo}/actions/runs/{newest['id']}")
     if (
         not is_trusted_run(run, repo=repo, sha=sha, path=path)
@@ -264,6 +300,8 @@ def read_evidence(
         raise ValueError(f"run {newest['id']} does not match its listing")
 
     observe(run, latest)
+    if not run.get("html_url"):
+        raise ValueError(f"run {run['id']} detail lacks a link")
     if (
         run["run_attempt"] == newest["run_attempt"]
         and run["conclusion"] == "success"
@@ -271,7 +309,7 @@ def read_evidence(
     ):
         raise ValueError(f"run {run['id']} has inconsistent results")
     status, conclusion = run["status"], run["conclusion"]
-    where = f"attempt {run['run_attempt']}, {run['html_url']}"
+    where = latest[path].location
     if status == "completed":
         state = State.GREEN if conclusion == "success" else State.FAILED
         return Evidence(workflow, state, f"{conclusion or 'no conclusion'} ({where})")
@@ -303,7 +341,10 @@ def collect(*, repo: str, sha: str, fetch: Fetch, latest: Latest) -> list[Eviden
                 latest=latest,
             )
         except (RuntimeError, ValueError, TypeError, LookupError) as exc:
-            entry = Evidence(workflow, State.UNKNOWN, f"unreadable: {exc!r}")
+            detail = f"unreadable: {exc!r}"
+            if known := latest.get(path):
+                detail += f" ({known.location})"
+            entry = Evidence(workflow, State.UNKNOWN, detail)
         evidence.append(entry)
     return evidence
 
@@ -357,6 +398,11 @@ def require_green(
                 return evidence
         except (RuntimeError, ValueError, TypeError, LookupError) as exc:
             evidence = [Evidence(f"tag {tag}", State.UNKNOWN, f"unreadable: {exc!r}")]
+            evidence.extend(
+                Evidence(name, State.UNKNOWN, f"last seen {latest[path].location}")
+                for name, path in REQUIRED_WORKFLOWS.items()
+                if path in latest
+            )
 
         states = {entry.state for entry in evidence}
         blockers = "; ".join(

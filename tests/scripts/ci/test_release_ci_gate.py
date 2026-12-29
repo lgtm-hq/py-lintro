@@ -90,7 +90,7 @@ class History:
         views = [self._view(run) for run in self.release["runs"]]
         if path.startswith("actions/workflows/"):
             # Unfiltered on purpose: the gate must not trust the query alone.
-            return {"workflow_runs": views}
+            return {"workflow_runs": views, "total_count": len(views)}
         return next(run for run in views if path == f"actions/runs/{run['id']}")
 
 
@@ -222,6 +222,65 @@ def test_newest_of_two_runs_on_one_commit_decides() -> None:
     history.release["runs"].append(second)
 
     assert_that(_gate(history)).starts_with("CI - Tests: failure (attempt 1, ")
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["truncated", "duplicate", "same-number", "missing-count", "boolean-count"],
+)
+def test_incomplete_listing_cannot_confirm_green(change: str) -> None:
+    """A missing or ambiguous push can hide newer failed CI."""
+    history = History(GREEN_TAG, at=AFTER_CI)
+
+    def fetch(endpoint: str) -> Any:
+        payload = history.fetch(endpoint)
+        if "/test-ci.yml/runs?" not in endpoint:
+            return payload
+        run = next(r for r in payload["workflow_runs"] if r["name"] == "CI - Tests")
+        payload["workflow_runs"] = [run]
+        if change == "duplicate":
+            payload["workflow_runs"].append(run)
+        elif change == "same-number":
+            payload["workflow_runs"].append({**run, "id": run["id"] + 1})
+        elif change == "missing-count":
+            del payload["total_count"]
+        elif change == "boolean-count":
+            payload["total_count"] = True
+        return payload
+
+    verdict = _gate(history, wait_minutes=120, fetch=fetch)
+
+    assert_that(verdict).contains("no verdict", "CI - Tests")
+    assert_that(history.waited).is_equal_to(MODULE.UNKNOWN_GRACE_SECONDS)
+
+
+@pytest.mark.parametrize("outage", ["detail", "listing", "empty", "all"])
+def test_failed_detail_keeps_the_listed_attempt_and_link(outage: str) -> None:
+    """An outage after seeing a run must leave a pointer to the last attempt."""
+    history = History(GREEN_TAG, at=AFTER_CI)
+    run = history.run("CI - Tests")
+
+    def fetch(endpoint: str) -> Any:
+        if history.waited:
+            if outage == "all":
+                raise RuntimeError("HTTP 503")
+            if "/test-ci.yml/runs?" in endpoint:
+                if outage == "empty":
+                    return {"workflow_runs": [], "total_count": 0}
+                if outage == "listing":
+                    raise RuntimeError("HTTP 503")
+        if endpoint.endswith(f"/actions/runs/{run['id']}"):
+            raise RuntimeError("HTTP 503")
+        return history.fetch(endpoint)
+
+    verdict = _gate(history, fetch=fetch)
+
+    assert_that(verdict).contains(
+        "CI - Tests",
+        "no push run" if outage == "empty" else "HTTP 503",
+        "attempt 1",
+        run["html_url"],
+    )
 
 
 def test_a_stale_listing_cannot_hide_the_newest_attempt() -> None:
@@ -476,7 +535,10 @@ def test_a_tag_move_during_the_final_api_reads_blocks_publication() -> None:
     assert_that(_gate(history, fetch=fetch)).contains(original, "0000000")
 
 
-@pytest.mark.parametrize("source", ["listing", "detail", "both", "new-push"])
+@pytest.mark.parametrize(
+    "source",
+    ["listing", "detail", "both", "new-push", "truncated", "no-url", "overlap"],
+)
 def test_a_stale_poll_cannot_erase_a_newer_run_or_attempt(source: str) -> None:
     """A later green snapshot must cover every attempt already observed."""
     history = History(GREEN_TAG, at=AFTER_CI)
@@ -487,8 +549,19 @@ def test_a_stale_poll_cannot_erase_a_newer_run_or_attempt(source: str) -> None:
         if history.waited:
             return payload
         detail = endpoint.endswith(f"/actions/runs/{tests_run}")
-        if (detail and source == "listing") or (not detail and source == "detail"):
+        if source == "truncated" and "workflow_runs" in payload:
+            payload["total_count"] += 1
+        if source == "overlap" and "workflow_runs" in payload:
+            run = next(r for r in payload["workflow_runs"] if r["id"] == tests_run)
+            payload["workflow_runs"].append({**run, "run_attempt": 2})
+            payload["total_count"] += 1
             return payload
+        if (detail and source in {"listing", "truncated"}) or (
+            not detail and source in {"detail", "no-url"}
+        ):
+            return payload
+        if source == "no-url":
+            del payload["html_url"]
         for run in [payload] if detail else payload.get("workflow_runs", []):
             if run["id"] == tests_run:
                 run.update(status="queued", conclusion=None)

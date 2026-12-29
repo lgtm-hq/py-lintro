@@ -50,7 +50,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from github_api import gh_json
+from github_api import complete_history, gh_json
 
 PACKAGE = "lintro"
 PYPI = "https://pypi.org"
@@ -318,9 +318,9 @@ def possible_write(
     )
     if not isinstance(pages, list) or not pages:
         raise BlockedError("missing PyPI job history")
-    jobs = [job for page in pages for job in page["jobs"]]
-    if len(jobs) != pages[0]["total_count"]:
+    if not complete_history(pages, field="jobs"):
         raise BlockedError("incomplete PyPI job history")
+    jobs = [job for page in pages for job in page["jobs"]]
     # filter=all retains jobs from older attempts even when a later attempt
     # never started. Only a complete listing can establish that none ran.
     if (
@@ -372,8 +372,9 @@ def required_absence_reads() -> int | None:
                 f"?branch={ref}&per_page=100",
                 timeout=TIMEOUT_SECONDS,
             )
-            if not isinstance(result, dict) or (
-                len(result["workflow_runs"]) != result["total_count"]
+            if not isinstance(result, dict) or not complete_history(
+                [result],
+                field="workflow_runs",
             ):
                 raise BlockedError("incomplete PyPI run history")
             for run in result["workflow_runs"]:

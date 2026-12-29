@@ -82,7 +82,7 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             return {
                 "total_count": data.get("total", len(data["jobs"])),
                 "jobs": [
-                    {"id": index, **job} for index, job in enumerate(data["jobs"])
+                    {"id": index + 1, **job} for index, job in enumerate(data["jobs"])
                 ][start : start + 100],
             }
         if path == f"git/ref/tags/{TAG}":
@@ -96,6 +96,8 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
                 "workflow_run": {"id": 1234},
             }
             artifacts = [current]
+            if data.get("duplicate_manifest"):
+                artifacts.append(current)
             if data["expired"]:
                 artifacts.insert(0, {**current, "expired": True, "id": 55})
             return {
@@ -119,7 +121,8 @@ def replay(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         if path == f"actions/runs/{run['id']}":
             return run
         if path.startswith(f"actions/workflows/{Path(run['path']).name}/runs?"):
-            return {"workflow_runs": [data.get("listing", run)]}
+            rows = data.get("ci_runs", [data.get("listing", run)])
+            return {"workflow_runs": rows, "total_count": len(rows)}
         raise AssertionError(endpoint)
 
     def download(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
@@ -391,7 +394,7 @@ def test_publish_retry_reads_every_page(replay: dict[str, Any], outcome: str) ->
     """A two-attempt release can have 112 jobs, including two upload jobs."""
     _fail(replay)
     jobs: list[dict[str, Any]] = [
-        {"id": number, "name": "Build"} for number in range(112)
+        {"id": number, "name": "Build"} for number in range(1, 113)
     ]
     for index in (51, 107):
         jobs[index].update(
@@ -474,7 +477,17 @@ def test_running_job_is_not_proof_of_upload(
 
 @pytest.mark.parametrize(
     "missing",
-    ["jobs", "manifest", "publish", "stale", "malformed"],
+    [
+        "jobs",
+        "boolean-id",
+        "manifest",
+        "duplicate-manifest",
+        "publish",
+        "duplicate",
+        "stale",
+        "overlap",
+        "malformed",
+    ],
 )
 def test_incomplete_history_has_a_linked_diagnostic(
     replay: dict[str, Any],
@@ -485,10 +498,20 @@ def test_incomplete_history_has_a_linked_diagnostic(
     _fail(replay)
     if missing == "jobs":
         replay.update(files=None, total=2)
+    elif missing == "boolean-id":
+        replay["files"] = None
+        replay["jobs"][0]["id"] = True
+    elif missing == "overlap":
+        run = replay["latest"]
+        replay["ci_runs"] = [run, {**run, "run_attempt": 3}]
+    elif missing == "duplicate-manifest":
+        replay["duplicate_manifest"] = True
     elif missing == "manifest":
         replay["count"] = 2
     elif missing == "publish":
         replay["runs_count"] = 2
+    elif missing == "duplicate":
+        replay["runs"].append(replay["publish"])
     elif missing == "stale":
         replay["listing"] = {**replay["latest"], "run_attempt": 1}
     else:
@@ -500,11 +523,15 @@ def test_incomplete_history_has_a_linked_diagnostic(
         replay["jobs"][0]["conclusion"] = "success"
         monkeypatch.setattr(MODULE.pypi, "published_files", malformed)
     MODULE.main()
-    if missing == "publish":
-        assert_that(replay["output"].exists()).is_false()
-        assert_that(replay["summary"].read_text()).contains(
+    if missing in {"publish", "duplicate"}:
+        notice = replay["output"].read_text()
+        assert_that(notice).contains(
             "incomplete publish history",
+            f"CI - Tests did not pass for published {TAG}",
+            SHA,
+            "/attempts/2",
         )
+        assert_that(notice.count("/actions/runs/1234")).is_equal_to(1)
         return
     assert_that(replay["output"].read_text()).contains(
         "Could not verify",
@@ -515,6 +542,21 @@ def test_incomplete_history_has_a_linked_diagnostic(
     ).does_not_contain("did not pass for published").does_not_contain(
         "untrusted response",
     )
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_incomplete_listing_before_upload_stays_local(
+    replay: dict[str, Any],
+    visible: bool,
+) -> None:
+    """A missing page alone cannot establish publication activity."""
+    _fail(replay)
+    replay.update(files=None, runs_count=2)
+    if not visible:
+        replay["runs"] = []
+    MODULE.main()
+    assert_that(replay["output"].exists()).is_false()
+    assert_that(replay["summary"].read_text()).contains("incomplete publish history")
 
 
 @pytest.mark.parametrize("existing", [False, True, None])

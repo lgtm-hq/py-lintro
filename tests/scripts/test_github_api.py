@@ -129,3 +129,28 @@ def test_gh_json_reports_a_timeout_as_a_failed_call(
 
     with pytest.raises(RuntimeError, match="timed out after 5"):
         github_api_module.gh_json("repos/lgtm-hq/py-lintro", timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("pages", "complete"),
+    [
+        ([], False),
+        ([None], False),
+        ([{"total_count": 0, "jobs": []}], True),
+        ([{"total_count": 1, "jobs": None}], False),
+        ([{"total_count": 1, "jobs": [None]}], False),
+        ([{"total_count": 1, "jobs": [{}]}], False),
+        ([{"total_count": 1, "jobs": [{"id": 0}]}], False),
+        ([{"total_count": True, "jobs": [{"id": 1}]}], False),
+        ([{"total_count": 2, "jobs": [{"id": 1}, {"id": 1}]}], False),
+        ([{"total_count": 2, "jobs": [{"id": 1}, {"id": 2}]}], True),
+    ],
+)
+def test_complete_history_requires_distinct_positive_ids(
+    github_api_module: ModuleType,
+    pages: object,
+    complete: bool,
+) -> None:
+    """A matching row count alone cannot establish complete history."""
+    result = github_api_module.complete_history(pages, field="jobs")
+    assert_that(result).is_equal_to(complete)
