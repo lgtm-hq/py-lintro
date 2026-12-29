@@ -226,16 +226,25 @@ def _assert_persisted(
     assert_that(errors).is_equal_to([failure] if failure else [])
 
 
-@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize(
+    ("citation", "supported"),
+    [
+        ("a.py:81 sets a limit", True),
+        ("other.py:1 guards it", False),
+        ("a.py:9999 sets a limit", False),
+    ],
+)
 def test_only_a_supported_refutation_closes_the_edited_thread(
     tmp_path: Path,
+    citation: str,
     supported: bool,
 ) -> None:
     """A refutation must cite the file the finding belongs to.
 
     Args:
         tmp_path: Scratch repository parent.
-        supported: Whether the citation is in the reviewed file.
+        citation: The evidence returned for the tracked issue.
+        supported: Whether it cites code shown for that finding.
     """
     repo, base, prior = harness._first_round(tmp_path)
     (repo / "other.py").write_text("guard = True\n")
@@ -246,10 +255,7 @@ def test_only_a_supported_refutation_closes_the_edited_thread(
         prior=prior,
         force_full=True,
         reported=[harness._x(file="a.py")],
-        verification=_refute(
-            1,
-            "a.py:81 sets a limit" if supported else "other.py:1 guards it",
-        ),
+        verification=_refute(1, citation),
     )
     assert_that(review.verification_calls).is_equal_to(1)
     assert_that(review.resolved_threads).is_equal_to(

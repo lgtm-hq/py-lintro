@@ -175,6 +175,9 @@ def _context() -> ReviewContext:
     )
 
 
+_HEAD = "def send(payload, *, retries):\n    return retries\n"
+
+
 async def _pass(
     *,
     findings: list[ReviewFinding],
@@ -183,6 +186,7 @@ async def _pass(
     mode: ReviewVerifyMode = ReviewVerifyMode.P1_AND_INLINE_P2,
     stop: asyncio.Event | None = None,
     prompts: list[str] | None = None,
+    head: str | None = _HEAD,
 ) -> tuple[Any, AsyncMock]:
     """Run the pass with the provider call mocked.
 
@@ -193,6 +197,7 @@ async def _pass(
         mode: Verify mode.
         stop: Optional interrupt event.
         prompts: Optional sink for the user prompt.
+        head: Source shown to the verifier, or None to disable the reader.
 
     Returns:
         The pass result and the call mock.
@@ -212,6 +217,11 @@ async def _pass(
         result = await run_verification_pass(
             request=VerificationPassRequest(
                 context=_context(),
+                repo_source=(
+                    RepoContextSource(reader=lambda _path: head)
+                    if head is not None
+                    else None
+                ),
                 findings=findings,
                 mode=mode,
                 provider=MagicMock(),
@@ -296,7 +306,7 @@ def test_rendered_findings_are_fenced_and_redacted() -> None:
     )
     findings = [_finding(description=f"leaks {_LEAKED_KEY}")]
 
-    rendered = render_verification_findings(
+    rendered, _visible = render_verification_findings(
         findings=findings,
         indices=(0,),
         source=source,
@@ -313,7 +323,7 @@ def test_rendered_findings_are_fenced_and_redacted() -> None:
 
 def test_rendered_findings_omit_cited_code_without_a_source() -> None:
     """No reader means the findings go alone, not with an empty code block."""
-    rendered = render_verification_findings(
+    rendered, _visible = render_verification_findings(
         findings=[_finding()],
         indices=(0,),
         source=None,
@@ -337,7 +347,7 @@ def test_cited_code_is_read_only_for_the_rounds_eligible_paths() -> None:
         reads.append(path)
         return "SECRET = 'do not send'\n"
 
-    rendered = render_verification_findings(
+    rendered, visible = render_verification_findings(
         findings=[_finding(file="config/secrets.py", line=1)],
         indices=(0,),
         source=RepoContextSource(reader=_reader),
@@ -346,6 +356,7 @@ def test_cited_code_is_read_only_for_the_rounds_eligible_paths() -> None:
     )
 
     assert_that(reads).is_empty()
+    assert_that(visible[0]).is_empty()
     assert_that(rendered).does_not_contain("do not send")
     assert_that(rendered).contains("file: config/secrets.py:1")
 
@@ -363,7 +374,7 @@ def test_cited_code_matches_equivalent_path_spellings(spelling: str) -> None:
         reads.append(path)
         return "def send(payload, *, retries):\n    return retries\n"
 
-    rendered = render_verification_findings(
+    rendered, _visible = render_verification_findings(
         findings=[_finding(file=spelling)],
         indices=(0,),
         source=RepoContextSource(reader=_reader),
@@ -515,6 +526,114 @@ async def test_refutation_without_evidence_is_not_a_refutation(evidence: str) ->
     assert_that(result.summary.confirmed).is_equal_to(1)
 
 
+@pytest.mark.parametrize("outcome", ["refuted", "weakened"])
+@pytest.mark.parametrize(
+    ("head", "line"),
+    [
+        (None, "2"),
+        ("", "2"),
+        (_HEAD, "0"),
+        (_HEAD, "2-1"),
+        (_HEAD, "1-3"),
+        (_HEAD, "²"),
+        ("one\u2028two\n", "2"),
+        ("a = 1\npassword = 'example123'\nb = 3\n", "1-3"),
+        ("-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----\n", "2"),
+        (_HEAD, "9" * 5_000),
+        ("# lines 1-9999\nreturn_value = 1\n", "99"),
+        ("def send():\n    password = 'example123'\n", "2"),
+    ],
+    ids=[
+        "disabled",
+        "empty",
+        "zero",
+        "backwards",
+        "past-end",
+        "non-decimal",
+        "unicode-separator",
+        "range-crosses-redaction",
+        "multiline-redaction",
+        "oversized",
+        "forged-header",
+        "redacted",
+    ],
+)
+async def test_unsupported_line_cannot_clear_a_blocker(
+    head: str | None,
+    line: str,
+    outcome: str,
+) -> None:
+    """Only lines shown for this finding can justify changing its severity.
+
+    Args:
+        head: Available source.
+        line: Unsupported line or range.
+        outcome: Attempt to lower or remove a blocker.
+    """
+    result, _call = await _pass(
+        findings=[_finding()],
+        head=head,
+        content=_answer((1, outcome, f"pkg/api.py:{line} handles it")),
+    )
+    (kept,) = result.findings
+    assert_that(kept.severity).is_equal_to(Severity.P1)
+    assert_that(kept.verified).is_true()
+    assert_that(result.summary.confirmed).is_equal_to(1)
+    assert_that(result.summary.refutations).is_empty()
+
+
+async def test_citation_cannot_borrow_another_findings_window() -> None:
+    """A refutation must fit its own window, even on a shared path."""
+    prompts: list[str] = []
+    result, _call = await _pass(
+        findings=[_finding(line=50), _finding(line=250)],
+        head="value = 1234567890\n" * 300,
+        content=_answer(
+            (1, "refuted", "pkg/api.py:249-251 guards it"),
+            (2, "refuted", 'see "./pkg/api.py:249-251" for the guard'),
+        ),
+        prompts=prompts,
+    )
+    assert_that(prompts[0]).contains("# lines 20-80", "# lines 220-280")
+    assert_that([item.line for item in result.findings]).is_equal_to([50])
+    assert_that(result.summary.refuted).is_equal_to(1)
+
+
+async def test_numbered_window_excludes_exactly_the_scrubbed_line() -> None:
+    """A window heading must not shift redaction onto the next line."""
+    lines = ["value = 1234567890"] * 300
+    lines[199] = f"key = '{_LEAKED_KEY}'"
+    prompts: list[str] = []
+    result, _call = await _pass(
+        findings=[_finding(line=200), _finding(line=201)],
+        head="\n".join(lines),
+        content=_answer(
+            (1, "refuted", "pkg/api.py:200"),
+            (2, "refuted", "pkg/api.py:201"),
+        ),
+        prompts=prompts,
+    )
+    assert_that(prompts[0]).contains("# lines 170-230", "[REDACTED]")
+    assert_that(prompts[0]).does_not_contain(_LEAKED_KEY)
+    assert_that([item.line for item in result.findings]).is_equal_to([200])
+
+
+async def test_tight_window_uses_only_the_final_lines() -> None:
+    """An oversized definition shrinks to the anchor plus two lines."""
+    prompts: list[str] = []
+    result, _call = await _pass(
+        findings=[_finding(line=45), _finding(line=46)],
+        head="def example():\n" + "    # " + "x" * 6_000 + "\n" + "    pass\n" * 90,
+        content=_answer(
+            (1, "refuted", "pkg/api.py:42-45"),
+            (2, "refuted", "pkg/api.py:9999 and pkg/api.py:44-48"),
+        ),
+        prompts=prompts,
+    )
+    assert_that(prompts[0]).contains("# lines 43-47", "# lines 44-48")
+    assert_that([item.line for item in result.findings]).is_equal_to([45])
+
+
 async def test_refutation_citing_another_file_is_not_a_refutation() -> None:
     """A ``file:line`` into a file the verifier was not shown proves nothing."""
     result, _call = await _pass(
@@ -592,12 +711,21 @@ def test_the_citation_grammar(evidence: str, file: str, expected: bool) -> None:
         file: The finding's path.
         expected: Whether the evidence cites it.
     """
-    assert_that(cites_finding(evidence=evidence, file=file)).is_equal_to(expected)
+    visible = frozenset(range(1, 21))
+    assert_that(
+        cites_finding(evidence=evidence, file=file, visible=visible),
+    ).is_equal_to(expected)
 
 
 def test_cites_finding_normalizes_the_findings_own_spelling() -> None:
     """A finding path with whitespace or ``./`` still matches its citation."""
-    assert_that(cites_finding(evidence="pkg/api.py:2", file=" ./pkg/api.py ")).is_true()
+    assert_that(
+        cites_finding(
+            evidence="pkg/api.py:2",
+            file=" ./pkg/api.py ",
+            visible=frozenset({2}),
+        ),
+    ).is_true()
 
 
 def test_an_unterminated_citation_is_marked_on_the_record() -> None:
@@ -615,7 +743,11 @@ def test_an_unterminated_citation_is_marked_on_the_record() -> None:
     # evidence, so the application keeps the finding as confirmed.
     assert_that(verdicts[1][1]).starts_with(CITATION_UNPARSED)
     assert_that(
-        cites_finding(evidence=verdicts[1][1], file="dir name/api.py"),
+        cites_finding(
+            evidence=verdicts[1][1],
+            file="dir name/api.py",
+            visible=frozenset({2}),
+        ),
     ).is_false()
 
 
@@ -967,6 +1099,12 @@ def _run(
         )
         stack.enter_context(
             patch("lintro.ai.review.provider_call.call_ai", side_effect=_call),
+        )
+        stack.enter_context(
+            patch(
+                "lintro.ai.review.context.collection.read_file_at_head",
+                return_value=_HEAD,
+            ),
         )
         return run_review(
             _context(),
