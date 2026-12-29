@@ -26,6 +26,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.liveness import LivenessState
@@ -67,6 +68,10 @@ class _RateLimitError(_CursorAgentError):
 
 class _ConfigurationError(_CursorAgentError):
     """Stand-in for ``cursor_sdk.ConfigurationError``."""
+
+
+class _APITimeoutError(_CursorAgentError):
+    """Stand-in for ``cursor_sdk.APITimeoutError``."""
 
 
 class _BadRequestError(_CursorAgentError):
@@ -147,6 +152,7 @@ class _FakeSdk:
         module.AsyncAgent = AsyncAgent  # type: ignore[attr-defined]
         module.AgentOptions = _Options  # type: ignore[attr-defined]
         module.LocalAgentOptions = _Options  # type: ignore[attr-defined]
+        vars(module)["APITimeoutError"] = _APITimeoutError
         module.CursorAgentError = _CursorAgentError  # type: ignore[attr-defined]
         module.AuthenticationError = _AuthenticationError  # type: ignore[attr-defined]
         module.RateLimitError = _RateLimitError  # type: ignore[attr-defined]
@@ -527,6 +533,7 @@ def test_an_unfinished_run_carries_the_sdk_error_message(fake_sdk: _FakeSdk) -> 
     [
         (_AuthenticationError("bad key"), AIAuthenticationError),
         (_ConfigurationError("no model"), AINotAvailableError),
+        (_APITimeoutError("request failed"), AIProviderTimeoutError),
         (_BadRequestError("bad"), AIProviderError),
         (_CursorAgentError("boom"), AIProviderError),
     ],

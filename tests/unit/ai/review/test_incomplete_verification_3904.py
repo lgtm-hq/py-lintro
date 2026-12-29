@@ -139,6 +139,12 @@ def test_incomplete_verification_keeps_the_thread_open(
     assert_that(result.has_p1_findings).is_equal_to(blocked)
     saved = json.loads(review_result_to_json(result=result))
     partial = case == "partial"
+    failure = {
+        "timeout": "timeout",
+        "invalid": "invalid_response",
+        "budget": "budget_exhausted",
+    }.get(case)
+    assert_that(saved["verification"].get("failure_reason")).is_equal_to(failure)
     assert_that(saved["verification"]).contains_entry(
         {"selected": 2 if partial else 1},
         {"refuted": int(partial)},
@@ -149,8 +155,12 @@ def test_incomplete_verification_keeps_the_thread_open(
         case in ("invalid", "partial"),
     )
     assert_that(saved["findings_coverage_complete"]).is_true()
-    reasons = [item["reason"] for item in saved["coverage_degradations"]]
-    assert_that("verification_failed" in reasons).is_equal_to(not partial)
+    failures = [
+        item["detail"]
+        for item in saved["coverage_degradations"]
+        if item["reason"] == "verification_failed"
+    ]
+    assert_that(failures).is_equal_to([failure] if failure else [])
     assert_that(saved["readiness_verdict"]).is_equal_to(verdict.value)
     (serialized,) = saved["findings"]
     assert_that(serialized).contains_entry(
@@ -168,9 +178,13 @@ def test_incomplete_verification_keeps_the_thread_open(
     body = build_review_body(result=result, prior_state=prior, match=second.match)
     for surface in (output.getvalue(), body, second.sticky):
         assert_that(surface).contains(
-            "1 unanswered" if partial else "Verification did not complete",
+            (
+                f"Verification did not complete ({failure.replace('_', ' ')})"
+                if failure
+                else "1 unanswered"
+            ),
         )
-    _assert_persisted(second=second, prior=prior, verdict=verdict, partial=partial)
+    _assert_persisted(second=second, prior=prior, verdict=verdict, failure=failure)
 
 
 def _assert_persisted(
@@ -178,7 +192,7 @@ def _assert_persisted(
     second: harness._Round,
     prior: ReviewState,
     verdict: ReviewVerdict,
-    partial: bool,
+    failure: str | None,
 ) -> None:
     """Check what the next round restores from the saved review.
 
@@ -186,7 +200,7 @@ def _assert_persisted(
         second: Completed review round.
         prior: Original open thread.
         verdict: Expected readiness after verification.
-        partial: Whether the verifier returned a subset of answers.
+        failure: Reason for the failed pass, absent on a mixed reply.
     """
     (original,) = prior.findings
     restored = ReviewState.from_artifact_dict(
@@ -199,10 +213,17 @@ def _assert_persisted(
     assert_that(record.severity).is_equal_to(original.severity)
     run = restored.runs[-1]
     assert_that(run.outcome.verdict).is_equal_to(verdict)
+    partial = failure is None
+    assert_that(run.outcome.verification_selected).is_equal_to(2 if partial else 1)
+    assert_that(run.outcome.verification_unanswered).is_equal_to(int(partial))
     assert_that(run.outcome.refuted).is_equal_to(int(partial))
     assert_that(run.outcome.verified).is_zero()
-    errors = [d.degradation.reason.value for d in run.coverage.degradations]
-    assert_that("verification_failed" in errors).is_equal_to(not partial)
+    errors = [
+        row.degradation.detail
+        for row in run.coverage.degradations
+        if row.reason.value == "verification_failed"
+    ]
+    assert_that(errors).is_equal_to([failure] if failure else [])
 
 
 @pytest.mark.parametrize("supported", [True, False])
@@ -261,9 +282,15 @@ def test_minor_finding_alone_needs_no_verification(tmp_path: Path) -> None:
     assert_that(saved["verification"]).contains_entry(
         {"enabled": True},
         {"selected": 0},
+        {"unselected": 1},
         {"failed": False},
         {"unanswered": 0},
     )
+    assert_that(review.sticky).does_not_contain("outside the verification policy")
+    restored = ReviewState.from_artifact_dict(review.state.to_artifact_dict())
+    outcome = restored.runs[-1].outcome
+    assert_that(outcome.verification_selected).is_zero()
+    assert_that(outcome.verification_unselected).is_equal_to(1)
 
 
 def test_failed_verifier_does_not_bypass_other_gates(tmp_path: Path) -> None:
@@ -293,8 +320,10 @@ def test_failed_verifier_does_not_bypass_other_gates(tmp_path: Path) -> None:
     (finding,) = review.result.findings
     assert_that(finding.severity).is_equal_to(Severity.P2)
     assert_that(review.verdict).is_equal_to(ReviewVerdict.CHANGES_REQUESTED)
+    clean = replace(review.result, findings=(), open_record_severities=())
+    assert_that(clean.readiness_verdict).is_equal_to(ReviewVerdict.READY)
     incomplete = replace(
-        review.result,
+        clean,
         coverage=CoverageCounts(reviewed=1, awaiting=1, eligible=2),
     )
     assert_that(incomplete.readiness_verdict).is_equal_to(ReviewVerdict.INCOMPLETE)

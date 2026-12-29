@@ -920,8 +920,8 @@ What it adds to the surfaces:
 
 ### The verification pass (refute before you block)
 
-Every round makes **one more provider call after the synthesis pass and before the
-severity gates** (#2728, lintro-ops milestone 0 step 0.11) that asks the model to
+A round with selected findings makes **one more provider call after synthesis and before
+the severity gates** (#2728, lintro-ops milestone 0 step 0.11) that asks the model to
 _refute_ the findings that decide the verdict. The reviewer prompt asks "what is
 wrong?"; this pass asks "is this finding real?", with each finding's cited hunk and the
 post-change code around it in front of the model, and only counts a refutation that
@@ -973,22 +973,34 @@ review:
 - **A failure is never fatal.** A provider error, a budget stop, an interrupt, a turn
   limit or an off-schema answer keeps the selected findings unverified and records a
   `verification_failed` degradation — narrative, like the synthesis reasons, so
-  `findings_coverage_complete` is unaffected. With nothing selected the pass makes no
-  call.
+  `findings_coverage_complete` is unaffected. Unread files still limit coverage. The
+  JSON `verification.failure_reason` and the degradation's `detail` in the saved round
+  identify the cause. A typed timeout records `timeout`, a cost stop records
+  `budget_exhausted`, and a malformed reply records `invalid_response`. A valid list
+  with no usable answers records `no_usable_verdicts`. After a fallback, the last error
+  and its explicit causes determine the reason. An unrecognized error records
+  `call_failed` even if an earlier attempt timed out.
+- **Partial replies and selection.** If the verifier answers only some findings, the
+  others count as `unanswered` and stay unverified. Built-in findings on the paths
+  reviewed this round that fall outside the enabled policy count as `unselected`. This
+  excludes questions, custom agents, carried findings and findings cut by the cap.
+  Neither count marks the pass as failed. With nothing selected there is no call.
 
 What you see:
 
 - `Verification re-checked 3 findings: 2 confirmed, 1 refuted and dropped.` under the
-  run stats on every surface (terminal, review body, sticky fine print);
-  `… did not complete; N findings kept unverified.` on a failed pass; nothing when the
-  pass had nothing to check, so a clean round reads exactly as before.
+  run stats on every surface (terminal, review body, sticky fine print); a failed pass
+  names the cause and how many findings stayed unverified. Rounds with nothing selected
+  stay quiet.
 - A `verification` block at the root of `--output json`, with `selected`, `confirmed`,
   `refuted`, `downgraded`, `unanswered` (selected findings the answer skipped; kept
-  unverified), `failed`, the `refutations` (each with `file`, `line`, `severity`,
-  `title`, `evidence`) and the call's tokens and cost, and `"verified": true` on each
-  finding the pass accepted (confirmed at its severity, or a P1 moved to P2). The run
-  record carries `refuted` and `verified` counts when non-zero, and the timings block a
-  `verification` phase span.
+  unverified), `failed`, optional `failure_reason` and `unselected` fields, the
+  `refutations` (each with `file`, `line`, `severity`, `title`, `evidence`) and the
+  call's tokens and cost, and `"verified": true` on each finding the pass accepted
+  (confirmed at its severity, or a P1 moved to P2). The run record stores
+  `verification_selected` when enabled, plus `verification_unanswered`,
+  `verification_unselected`, `refuted` and `verified` when non-zero. The timings block
+  includes a `verification` phase span.
 - With `ai.transcript_logging` on, the pass's prompt and answer are logged like every
   other call, so a refutation can be read back in full.
 

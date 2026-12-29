@@ -23,6 +23,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderRequiredError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.review.exceptions import ReviewContextError, ReviewExecutionError
@@ -405,13 +406,12 @@ def resolve_cause_text(*, error: Exception) -> str:
 
 def _iter_cause_chain(*, error: BaseException) -> tuple[BaseException, ...]:
     """Return the exception and each chained ``__cause__``."""
-    chain: list[BaseException] = []
-    current: BaseException | None = error
-    while current is not None:
-        chain.append(current)
-        cause = current.__cause__
-        current = cause if isinstance(cause, BaseException) else None
-    return tuple(chain)
+    # A provider may re-raise an exception from itself.
+    chain = {id(error): error}
+    while (cause := error.__cause__) is not None and id(cause) not in chain:
+        chain[id(cause)] = cause
+        error = cause
+    return tuple(chain.values())
 
 
 def _typed_kind(*, error: Exception) -> ReviewErrorKind | None:
@@ -426,9 +426,9 @@ def _typed_kind(*, error: Exception) -> ReviewErrorKind | None:
     return None
 
 
-def _chain_has(*, error: Exception, typ: type[BaseException]) -> bool:
-    """Return whether *typ* appears anywhere in the exception chain."""
-    return any(isinstance(current, typ) for current in _iter_cause_chain(error=error))
+def has_cause(*types: type[BaseException], error: Exception) -> bool:
+    """Check the exception and its explicit causes for the given types."""
+    return any(isinstance(current, types) for current in _iter_cause_chain(error=error))
 
 
 def classify_provider_error(*, provider: str, error: Exception) -> ReviewErrorKind:
@@ -446,10 +446,10 @@ def classify_provider_error(*, provider: str, error: Exception) -> ReviewErrorKi
     Returns:
         The resolved canonical error kind.
     """
-    if _chain_has(error=error, typ=ReviewContextError):
+    if has_cause(ReviewContextError, error=error):
         return ReviewErrorKind.CONTEXT_UNAVAILABLE
     # Before cause unwrapping: a refused shim chains a ValueError (#3494).
-    if _chain_has(error=error, typ=AINotAvailableError):
+    if has_cause(AINotAvailableError, error=error):
         return ReviewErrorKind.PROVIDER_UNAVAILABLE
     if isinstance(error, ReviewExecutionError) and error.error_kind is not None:
         return error.error_kind
@@ -473,10 +473,8 @@ def classify_provider_error(*, provider: str, error: Exception) -> ReviewErrorKi
     if typed is not None:
         return typed
 
-    # A chained TimeoutError is a timeout even when the wrapper text looks
-    # like an HTTP 504 / server error. Specific credit/auth/quota signatures
-    # and typed exceptions above still win (#2156).
-    if _chain_has(error=error, typ=TimeoutError):
+    # Typed timeouts outrank server errors, including 504 wrappers (#2156).
+    if has_cause(TimeoutError, AIProviderTimeoutError, error=error):
         return ReviewErrorKind.TIMEOUT
 
     matcher = signatures.get(ReviewErrorKind.SERVER_ERROR)

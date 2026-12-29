@@ -476,6 +476,7 @@ async def test_failed_pass_still_names_the_cut_and_verifies_nothing() -> None:
 
     assert_that(result.summary.failed).is_true()
     assert_that(result.summary.cut).is_equal_to(("P2 pkg/api.py:13",))
+    assert_that(result.summary.unselected).is_zero()
     assert_that([f.verified for f in result.findings]).does_not_contain(True)
 
 

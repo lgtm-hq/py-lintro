@@ -81,7 +81,9 @@
       "refutations": [],
       "input_tokens": 0,
       "output_tokens": 0,
-      "cost_estimate": 0.0
+      "cost_estimate": 0.0,
+      "failure_reason": null,
+      "unselected": 0
     },
     "endpoint": "",
     "first_party": true,

@@ -15,6 +15,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.providers.openai import provider as mod
@@ -157,10 +158,12 @@ def test_map_errors_rate_limit_without_retry_after(
 
 
 def test_map_errors_timeout(fake_openai_sdk: SimpleNamespace) -> None:
-    """SDK APITimeoutError maps to the generic AIProviderError."""
-    with pytest.raises(AIProviderError):
+    """Preserve SDK timeout identity even if the message gives no clue."""
+    with pytest.raises(AIProviderTimeoutError) as caught:
         with OpenAIProvider._map_errors():
-            raise _FakeTimeoutError("timed out")
+            raise _FakeTimeoutError("request failed")
+
+    assert_that(caught.value.__cause__).is_instance_of(_FakeTimeoutError)
 
 
 def test_map_errors_generic_api_error(fake_openai_sdk: SimpleNamespace) -> None:

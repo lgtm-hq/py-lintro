@@ -39,6 +39,7 @@ from lintro.ai.exceptions import (
     AIAuthenticationError,
     AINotAvailableError,
     AIProviderError,
+    AIProviderTimeoutError,
     AIRateLimitError,
 )
 from lintro.ai.providers.cursor.metadata import CURSOR_METADATA
@@ -253,6 +254,7 @@ def map_cursor_sdk_errors(sdk: Any) -> Iterator[None]:
         AIAuthenticationError: On ``AuthenticationError``.
         AIRateLimitError: On ``RateLimitError``, carrying ``retry_after``.
         AINotAvailableError: On ``ConfigurationError``.
+        AIProviderTimeoutError: On ``APITimeoutError``.
         AIProviderError: On any other ``CursorAgentError``.
     """
     try:
@@ -270,6 +272,9 @@ def map_cursor_sdk_errors(sdk: Any) -> Iterator[None]:
         raise AINotAvailableError(
             f"Cursor SDK configuration error: {exc}",
         ) from exc
+    except sdk.APITimeoutError as exc:
+        logger.debug(f"Cursor SDK error: {exc}")
+        raise AIProviderTimeoutError(f"Cursor SDK error: {exc}") from exc
     except sdk.CursorAgentError as exc:
         logger.debug(f"Cursor SDK error: {exc}")
         raise AIProviderError(f"Cursor SDK error: {exc}") from exc

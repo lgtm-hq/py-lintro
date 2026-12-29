@@ -89,6 +89,10 @@ class AIProviderError(AIError):
     """
 
 
+class AIProviderTimeoutError(AIProviderError):
+    """The provider SDK timed out waiting for an API response."""
+
+
 class AIAuthenticationError(AIProviderError):
     """API key is invalid or missing.
 
