@@ -71,3 +71,14 @@ def test_renovate_keeps_the_node_lts_major_and_variant() -> None:
     assert_that(allowed.fullmatch("26.16.0-trixie-slim")).is_not_none()
     for tag in ("27.0.0-trixie-slim", "26.16.0-alpine", "26.16.0-trixie"):
         assert_that(allowed.fullmatch(tag)).is_none()
+
+
+def test_no_install_step_asks_markdownlint_for_its_version() -> None:
+    """``markdownlint-cli2 --version`` lints ``--version`` as a glob (#3974)."""
+    root = Path(__file__).resolve().parents[2]
+    installer = (root / "scripts/utils/install-tools.sh").read_text(encoding="utf-8")
+    image = (root / "docker/tools.Dockerfile").read_text(encoding="utf-8")
+
+    assert_that(image).contains("command -v markdownlint-cli2")
+    assert_that(image + installer).does_not_contain("markdownlint-cli2 --version")
+    assert_that(installer).contains('"$tool" == "markdownlint-cli2" ]] && command -v')

@@ -286,7 +286,8 @@
       },
       "tier": "tools",
       "category": "npm",
-      "version_command": ["markdownlint-cli2", "--version"],
+      "version_command": ["markdownlint-cli2"],
+      "version_source": "npm-package-json",
       "languages": ["markdown"],
       "tags": ["linter"]
     },

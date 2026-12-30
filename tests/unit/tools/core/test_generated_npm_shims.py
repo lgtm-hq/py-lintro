@@ -10,6 +10,7 @@ also sits in ``node_modules/vue-tsc``, where a layout guess would find it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -165,3 +166,50 @@ def test_templates_do_not_depend_on_the_fixture_project_root(
 
     assert_that(moved).is_not_equal_to(text)
     assert_that(version).is_equal_to(layouts.VUE_TSC_VERSION)
+
+
+#: SHA-256 of the vue-tsc launcher each pnpm release wrote for a project in
+#: ``_PNPM_ROOT``. It has over 100 lines, so it is rebuilt from its template.
+_PNPM_DIGESTS = {
+    "11.29.1": "5f166b06e8bda43a0f6f5d60e79c9615e4a5687070b2651b720ef5ea5f2df91d",
+    "12.31.0": "ceb4f3231a1154021c0fc74782e01bd4a4f37aea80ab2c1aa11b477ffb4222e7",
+}
+_PNPM_ROOT = "/private/tmp/lintro3974/remote-exec/v11/local/node_modules/"
+
+
+@pytest.mark.parametrize("release", _PNPM_DIGESTS)
+def test_pnpm_11_and_12_launchers_match_only_as_generated(
+    tmp_path: Path,
+    release: str,
+) -> None:
+    """The project path may hold any word (``exec``); no other line may change."""
+    is_relative = release.startswith("12")
+    modules = "../" if is_relative else _PNPM_ROOT
+    package = _STORE.removeprefix("node_modules/")
+    folders = (f"{package}/node_modules", package[: -len("/vue-tsc")])
+    paths = [modules + folder for folder in (*folders, ".pnpm/node_modules")]
+    quoted = [f"\"$basedir_abs\"/'{path}'" for path in paths]
+    templates = json.loads(TEMPLATES_PATH.read_text(encoding="utf-8"))["templates"]
+    (text,) = (e["text"] for e in templates["sh"] if e.get("pnpm_release") == release)
+    for placeholder, value in {
+        "QUOTED_SCRIPT": f"../{package}/bin/vue-tsc.js",
+        "QUOTED_PATHS": ":".join(quoted) if is_relative else f"'{':'.join(paths)}'",
+        "TARGET": f"{modules}{package}/bin/vue-tsc.js",
+    }.items():
+        text = text.replace("{{" + placeholder + "}}", value)
+    layouts.write_package(tmp_path / _STORE)
+    shim = tmp_path / "node_modules/.bin/vue-tsc"
+    shim.parent.mkdir()
+
+    versions = []
+    for launcher in (
+        text,
+        text.replace("\nif [ -n", '\nbasedir_abs="/other"\nif [ -n', 1),
+        '#!/bin/sh\nexec node  "$basedir_abs"/' + text.split('"$basedir_abs"/')[-1],
+    ):
+        shim.write_text(launcher, encoding="utf-8")
+        versions.append(resolve_npm_package_version(shim, "vue-tsc"))
+
+    digest = hashlib.sha256(text.encode())
+    assert_that(digest.hexdigest()).is_equal_to(_PNPM_DIGESTS[release])
+    assert_that(versions).is_equal_to([layouts.VUE_TSC_VERSION, None, None])

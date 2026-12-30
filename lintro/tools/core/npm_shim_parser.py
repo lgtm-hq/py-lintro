@@ -8,7 +8,8 @@ npm_shim_templates.json``, derived from the verbatim generator output in
 ``test_samples/fixtures/npm_shims``. Their only placeholders are the launched
 script's path relative to the shim's directory, ``NODE_PATH`` path lists
 (which pnpm writes with the project's absolute paths) and pnpm's
-generation-time target note. Line endings are the only thing
+generation-time target note. The shell scripts of pnpm 11 and
+12 have templates too. Line endings are the only thing
 normalised (CRLF to LF). Any other file, including a generated shim with a
 line added, removed or changed, gives None, so an unrecognised shim never
 reads as some other installation.
@@ -51,11 +52,17 @@ _BINARY_MAGIC = (
 #: The generated-shim templates, beside the tool manifest.
 TEMPLATES_PATH = Path(__file__).resolve().parent.parent / "npm_shim_templates.json"
 
+#: One path of a pnpm 11 or 12 ``NODE_PATH`` list.
+_QUOTED_PATH = r"""(?:"\$basedir_abs"/)?'[^'\n]+'"""
+
 #: Regex for each template placeholder. The script path is captured once and
 #: must repeat verbatim; the others match any text of their line.
 _PLACEHOLDERS = {
     "{{SCRIPT}}": '(?P<script>[^"\\n]+)',
     "{{NODE_PATH}}": '[^"\\n$%`]+',
+    # pnpm 11 and 12 quote in single quotes, where the shell expands nothing.
+    "{{QUOTED_SCRIPT}}": "(?P<script>[^'\\n]+)",
+    "{{QUOTED_PATHS}}": f"{_QUOTED_PATH}(?::{_QUOTED_PATH})*",
     # cmd-shim 4.3.0's unquoted ``@SET NODE_PATH=...``: path text only, so no
     # command separator, pipe, redirection or expansion can follow.
     "{{BATCH_PATH}}": '[^"\\n%&|<>^`]+',
@@ -212,7 +219,7 @@ def _compile(text: str) -> re.Pattern[str]:
     pattern = re.escape(text)
     for placeholder, regex in _PLACEHOLDERS.items():
         escaped = re.escape(placeholder)
-        if placeholder == "{{SCRIPT}}":
+        if "(?P<script>" in regex:
             pattern = pattern.replace(escaped, regex, 1)
             regex = "(?P=script)"
         pattern = pattern.replace(escaped, regex)

@@ -2577,7 +2577,9 @@ Rationale:
    then `npx`. `bunx` keeps the short form when the executable name matches the package
    name (`bunx prettier@<pinned>`); it uses `--package` when they differ
    (`bunx --package typescript@<pinned> tsc`). `npx` always uses `--yes --package` so it
-   cannot hang waiting for a TTY prompt.
+   cannot hang waiting for a TTY prompt. For `markdownlint-cli2` the runner starts
+   `node` with the package it provides, because the binary would obey a project's
+   `fix: true`.
 
    **Not inside the lintro Docker image.** The image sets `LINTRO_TOOLS_IMAGE=1` and
    ships every Node tool, so this step is refused there: a Node tool that is neither

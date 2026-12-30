@@ -17,6 +17,12 @@ compares Lintro's wrapper with the upstream `markdownlint-cli2` behavior.
 
 ## Lintro Implementation Analysis
 
+A check never rewrites a file. Lintro calls the package's `main` function through
+`node`, with fixing off, only the requested files selected and only the default output
+formatter. Project rules and exclusions apply. JavaScript configuration and custom rules
+run with your permissions. Without `node` the tool is unavailable. A custom wrapper
+script whose package cannot be found is refused.
+
 ### ✅ Preserved Features
 
 - Standard linting via `markdownlint-cli2`

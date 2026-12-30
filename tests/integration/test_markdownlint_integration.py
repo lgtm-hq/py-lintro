@@ -1,5 +1,7 @@
 """Integration tests for markdownlint tool."""
 
+import json
+import os
 import shutil
 import subprocess  # nosec B404 - subprocess is used to drive the tool/CLI under test; invocations use shell=False
 from pathlib import Path
@@ -7,8 +9,10 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
+from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.markdownlint.markdownlint_issue import MarkdownlintIssue
 from lintro.plugins import ToolRegistry
+from lintro.tools.markdownlint.definition import MarkdownlintPlugin
 from tests.integration._tools import require_command
 
 SAMPLE_FILE = "test_samples/tools/config/markdown/markdownlint_violations.md"
@@ -20,8 +24,6 @@ def find_markdownlint_cmd() -> list[str] | None:
     Returns:
         Command list if found, None otherwise
     """
-    if shutil.which("npx"):
-        return ["npx", "--yes", "markdownlint-cli2"]
     if shutil.which("markdownlint-cli2"):
         return ["markdownlint-cli2"]
     return None
@@ -144,3 +146,152 @@ def test_markdownlint_integration_basic() -> None:
         assert_that(issue.line).is_greater_than(0)
         assert_that(issue.code).matches(r"^MD\d+$")
         assert_that(issue.message).is_not_empty()
+
+
+#: One fixable finding, MD009 on line 1.
+_DIRTY = "# Sample   \n"
+_CONFIG = ".markdownlint-cli2.jsonc"
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    """Write files below *root*, creating their directories."""
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+
+
+def _check(root: Path, names: list[str]) -> tuple[ToolResult, list[str]]:
+    """Check files; return the result and the file of every finding, sorted."""
+    result = MarkdownlintPlugin().check([str(root / name) for name in names], {})
+    return result, sorted(issue.file for issue in result.issues or [])
+
+
+@pytest.mark.markdownlint
+@pytest.mark.parametrize("fix", [True, False], ids=["fix=enabled", "fix=disabled"])
+def test_check_never_rewrites_a_file(tmp_path: Path, fix: bool) -> None:
+    """No project or nested option rewrites or adds a file (#3974).
+
+    One selected name is a pattern that would match an unselected file.
+    """
+    files = {
+        "package.json": "{}",
+        _CONFIG: json.dumps(
+            {
+                "fix": fix,
+                "globs": ["unselected.md"],
+                "outputFormatters": [["./reporter.cjs"]],
+            },
+        ),
+        "docs/" + _CONFIG: json.dumps({"fix": fix, "config": {"MD009": False}}),
+        "reporter.cjs": (
+            "module.exports = ({ directory, fsPromises }) =>"
+            " fsPromises.writeFile(`${directory}/report.json`, 'x', 'utf8');"
+        ),
+        "docs/guide.md": "# Guide   \n\n#NoSpace\n",
+        **dict.fromkeys(["a b.md", "{x,y}.md", "x.md", "unselected.md"], _DIRTY),
+    }
+    _write(tmp_path, files)
+
+    result, found = _check(tmp_path, ["a b.md", "{x,y}.md", "docs/guide.md"])
+
+    after = {name: (tmp_path / name).read_text(encoding="utf-8") for name in files}
+    assert_that(after).is_equal_to(files)
+    assert_that((tmp_path / "report.json").exists()).is_false()
+    assert_that(found).is_equal_to(["a b.md", "docs/guide.md", "{x,y}.md"])
+    assert_that(result.success).is_false()
+
+
+_EXCLUSIONS: dict[str, dict[str, str]] = {
+    "none": {_CONFIG: '{"globs": ["docs.md"]}'},
+    "directory": {_CONFIG: '{"ignores": ["docs"]}'},
+    "rooted-file": {_CONFIG: '{"ignores": ["/top.md"]}'},
+    "negated-directory": {_CONFIG: '{"globs": ["!docs/"]}'},
+    "negated-rooted": {_CONFIG: '{"globs": ["!/docs/**"]}'},
+    "escaped-space": {_CONFIG: r'{"globs": ["!docs/two\\ words.md"]}'},
+    "escaped-letter": {_CONFIG: r'{"globs": ["!docs\\guide.md", "!top.md"]}'},
+    "yaml": {".markdownlint-cli2.yaml": 'globs: ["!docs/**"]'},
+    "cjs": {".markdownlint-cli2.cjs": 'module.exports = {globs: ["!docs/**"]};'},
+    "nested": {"docs/" + _CONFIG: '{"ignores": ["guide.md"]}'},
+    "ignore-file": {_CONFIG: '{"gitignore": ".skip"}', ".skip": "docs/\n"},
+    "repository-gitignore": {
+        _CONFIG: '{"gitignore": true}',
+        "../.gitignore": "project/docs/guide.md\n",
+    },
+}
+
+
+@pytest.mark.markdownlint
+@pytest.mark.parametrize("case", _EXCLUSIONS)
+def test_exclusions_select_what_plain_cli2_selects(tmp_path: Path, case: str) -> None:
+    """Lintro lints exactly the requested files the binary lints (#3974)."""
+    (tmp_path / ".git").mkdir()
+    root = tmp_path / "project"
+    names = ["top.md", "docs.md", "docs/guide.md", "docs/two words.md"]
+    names.append("docs/sub/deep.md")
+    _write(root, {"package.json": "{}", **dict.fromkeys(names, _DIRTY)})
+    # CLI2 would rebase a root exclusion to a nested configuration's folder.
+    _write(root, {"docs/sub/.markdownlint.json": "{}", **_EXCLUSIONS[case]})
+
+    direct = subprocess.run(  # nosec B603 - fixed argv run against a real binary in a controlled test; shell=False, no user shell input
+        [*(find_markdownlint_cmd() or []), *names],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=root,
+    )
+    _, found = _check(root, names)
+
+    expected = sorted(line.split(":")[0] for line in direct.stderr.splitlines())
+    assert_that(found).is_equal_to(expected)
+    assert_that(len(names) - len(found)).is_between(case != "none", 3)
+
+
+@pytest.mark.markdownlint
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_check_that_stops_early_is_not_clean(tmp_path: Path, code: int) -> None:
+    """Project code that ends the process gives a short failure (#3974)."""
+    config = {".markdownlint-cli2.cjs": f"process.exit({code});"}
+    _write(tmp_path, {"package.json": "{}", "a.md": _DIRTY, **config})
+
+    result, _ = _check(tmp_path, ["a.md"])
+
+    assert_that(result.success).is_false()
+    assert_that((result.output or "").strip()).is_equal_to(
+        "markdownlint-cli2 stopped before it finished",
+    )
+
+
+@pytest.mark.markdownlint
+@pytest.mark.parametrize("starts_binary", [False, True])
+def test_the_registry_fallback_is_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    starts_binary: bool,
+) -> None:
+    """The pinned runner lints with the package it provides (#3974).
+
+    The stand-in ``bunx`` acts on ``--package <spec> <command>`` as the real
+    one does. A runner that started the binary instead would print its help.
+    """
+    binary = Path(shutil.which("markdownlint-cli2") or "").resolve()
+    provided = tmp_path / "provided"
+    provided.mkdir()
+    (provided / "markdownlint-cli2").symlink_to(binary.parent)
+    start = f'shift 3; exec "{binary}" "$@"' if starts_binary else 'shift 2; exec "$@"'
+    runner = tmp_path / "bunx"
+    runner.write_text(f'#!/bin/sh\nPATH="{provided}/.bin:$PATH"\n{start}\n')
+    runner.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(
+        MarkdownlintPlugin,
+        "_get_markdownlint_command",
+        lambda *_args, **_kwargs: ["bunx", "markdownlint-cli2@1.2.3"],
+    )
+    config = '{"fix": true, "globs": ["*.md"]}'
+    _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
+
+    result, found = _check(tmp_path, ["a.md"])
+
+    assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
+    assert_that(found).is_equal_to([] if starts_binary else ["a.md"])
+    assert_that(result.success).is_false()
