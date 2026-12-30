@@ -21,6 +21,27 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.3] - 2026-12-30
+
+### Changed
+
+- **release**: guard npm platform downloads before launcher publication (#3969)
+  (73b1c82)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to dd12433
+  (#3967) (32a0f33)
+- **deps**: update ghcr.io/lgtm-hq/lintro-tools:latest docker digest to 2576502 (#3963)
+  (32cd49c)
+- **deps**: catch up on Renovate updates (#3964) (5d9b456)
+- **deps**: update ghcr.io/lgtm-hq/lintro-ai-tools:latest docker digest to 9ae6d09
+  (#3938) (78fae5a)
+- **deps**: update dependency checkov to 3.4.20 (patch) (#3874) (f3b311f)
+
+### Fixed
+
+- **ci**: reject stale tools candidates before building and pinning (#3973) (a61ae7b)
+- **core**: keep partial findings when a verification check times out (#3972) (8ce1aee)
+- **pytest**: preserve custom coverage XML paths (#3968) (9f42063)
+
 ## [0.195.2] - 2026-12-29
 
 ### Changed
