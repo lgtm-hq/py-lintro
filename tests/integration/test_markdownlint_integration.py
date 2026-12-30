@@ -321,9 +321,11 @@ def test_user_node_options_apply_and_ours_go_no_further(
 
 @pytest.mark.markdownlint
 @pytest.mark.skipif(shutil.which("bun") is None, reason="needs Bun")
+@pytest.mark.parametrize("rejects", [False, True])
 def test_a_machine_with_only_bun_is_checked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    rejects: bool,
 ) -> None:
     """``bun run lintro`` provides Bun as ``node`` (#3974)."""
     launcher = shutil.which("markdownlint-cli2") or ""
@@ -339,13 +341,18 @@ def test_a_machine_with_only_bun_is_checked(
         "lintro.plugins.execution_preparation.verify_tool_version",
         lambda *_args, **_kwargs: None,
     )
-    config = '{"fix": true, "globs": ["*.md"]}'
-    _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
+    config = 'module.exports = {fix: true, globs: ["*.md"]};'
+    config += "Promise.reject(new Error('late'));" if rejects else ""
+    source = "# T\n" if rejects else _DIRTY
+    files = {"package.json": "{}", ".markdownlint-cli2.cjs": config, "a.md": source}
+    _write(tmp_path, files)
 
     result, found = _check(tmp_path, ["a.md"])
 
-    assert_that(found).described_as(str(result)).is_equal_to(["a.md"])
-    assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
+    expected = [] if rejects else ["a.md"]
+    assert_that(found).described_as(str(result)).is_equal_to(expected)
+    assert_that(result.success).is_false()
+    assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(source)
 
 
 @pytest.mark.markdownlint

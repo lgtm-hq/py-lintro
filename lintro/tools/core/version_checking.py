@@ -186,7 +186,7 @@ def version_probe_answered(
         True for status 0, and for status 2 of markdownlint-cli2's own help.
     """
     # A preload of the user may print something first.
-    is_help = command[-1] == "--help" and "markdownlint-cli2 v" in output
+    is_help = command[-1] == "--help" and "\nmarkdownlint-cli2 v" in f"\n{output}"
     return returncode == 0 or (returncode == 2 and is_help)
 
 

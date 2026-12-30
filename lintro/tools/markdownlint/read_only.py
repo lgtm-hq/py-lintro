@@ -76,6 +76,10 @@ if (manifest) {
     if (ours > 0) process.env[name] = inherited.slice(0, ours);
     else if (ours === 0) delete process.env[name];
   }
+  if (process.versions.bun) process.on("unhandledRejection", (error) => {
+    logError(format("%O", error));
+    process.exitCode = 1;
+  });
   let code = 2;
   let isFinished = false;
   process.on("exit", () => {
@@ -112,7 +116,9 @@ if (manifest) {
   } catch (error) {
     logError(format("%O", error));
   }
-  if (!process.versions.bun) {
+  if (process.versions.bun) {
+    await new Promise((done) => setTimeout(done, 0));
+  } else {
     await new Promise((done) => process.once("beforeExit", done));
   }
   logError("@FINISHED@");
