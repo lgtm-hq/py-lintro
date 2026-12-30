@@ -380,6 +380,9 @@ def test_run_verify_pass_runs_check_once_per_verifying_tool(
     )
 
     assert_that([o.tool for o in outcomes]).is_equal_to(["ruff"])
+    # A count without parsed findings cannot locate the remaining issues.
+    assert_that(outcomes[0].status).is_equal_to(VerifyStatus.UNKNOWN)
+    assert_that(outcomes[0].unknown_reason).contains("without parsed findings")
     verified = outcomes[0].result
     assert_that(verified).is_not_none()
     assert_that(verified.capability if verified else None).is_equal_to(Cap.CHECK)
@@ -1728,17 +1731,35 @@ def test_run_verify_pass_reports_a_timed_out_check_as_unverified(
 
     assert_that(outcomes[0].status).is_equal_to(VerifyStatus.UNKNOWN)
     assert_that(outcomes[0].unknown_reason).is_equal_to(TIMED_OUT_REASON)
-    assert_that(outcomes[0].result).is_none()
+    results = [
+        ToolResult(
+            name="golangci-lint",
+            success=True,
+            initial_issues=[_issue("/repo/b.go")],
+            initial_issues_count=1,
+            fixed_issues_count=1,
+            remaining_issues_count=0,
+            capability=Cap.FIX,
+        ),
+    ]
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=outcomes,
+        scope=VerifyScope(files=("/repo/a.go",), narrowed=True),
+    )
+    folded = results[0]
+    assert_that([issue.file for issue in folded.issues or []]).contains_only(
+        "/repo/a.go",
+        "/repo/b.go",
+    )
+    assert_that(folded.residual_unknown).is_true()
+    assert_that(folded.fixed_issues_count).is_none()
+    assert_that(folded.remaining_issues_count).is_none()
+    assert_that(folded.output).is_not_none().contains("golangci-lint timed out")
 
 
 def test_fold_never_reads_a_timed_out_check_as_a_verdict() -> None:
-    """A hand-built timed-out outcome cannot re-open the fail-open either.
-
-    ``run_verify_pass`` already converts a timed-out CHECK to ``result=None``,
-    so this pins the guard in ``_fold_one``: a partial result that still
-    carries parsed findings must leave every pre-fix finding standing, keep
-    the new finding it reported, and report no count at all (#3498).
-    """
+    """Even a hand-built verified outcome must retain partial findings."""
     mutation = ToolResult(
         name="golangci-lint",
         success=True,
@@ -1926,6 +1947,30 @@ def _unknown_mutation() -> ToolResult:
             ),
             None,
             TIMED_OUT_REASON,
+        ),
+        (
+            "timeout_and_failure",
+            ToolResult(
+                name="ruff",
+                success=False,
+                output="a.py: first finding",
+                timed_out=True,
+                execution_failed=True,
+                failure_besides_timeout="second batch failed",
+            ),
+            None,
+            f"{TIMED_OUT_REASON}; second batch failed",
+        ),
+        (
+            "failed_empty",
+            ToolResult(
+                name="ruff",
+                success=False,
+                output="Could not read the file",
+                issues_count=0,
+            ),
+            None,
+            verify_pass.INCOMPLETE_REASON.format(detail="Could not read the file"),
         ),
         (
             "skipped",
@@ -2209,7 +2254,15 @@ def test_non_oxlint_parse_failures_keep_accounting_unknown_and_retain_reasons(
     [
         (Checked(True, True), False, VerifyStatus.VERIFIED, "", True),
         (Checked(False, True), True, VerifyStatus.VERIFIED, "", True),
-        (Checked(False), False, VerifyStatus.VERIFIED, "", False),
+        (
+            Checked(False),
+            False,
+            VerifyStatus.UNKNOWN,
+            verify_pass.INCOMPLETE_REASON.format(
+                detail="check failed without parsed findings",
+            ),
+            False,
+        ),
         (Skipped("version gate"), False, VerifyStatus.UNKNOWN, SKIPPED_REASON, False),
         (
             Unavailable("tool disappeared", strict=False),
@@ -2276,7 +2329,7 @@ def test_verify_consumes_execution_variants_without_promoting_inactive_results(
     assert_that(check_answered(result)).is_equal_to(answered)
     assert_that(outcomes[0].status).is_equal_to(status)
     assert_that(outcomes[0].unknown_reason).is_equal_to(reason)
-    if status is VerifyStatus.VERIFIED:
+    if isinstance(execution, (Checked, TimedOut)):
         verified = outcomes[0].result
         assert verified is not None
         assert_that(verified).is_not_same_as(result)
