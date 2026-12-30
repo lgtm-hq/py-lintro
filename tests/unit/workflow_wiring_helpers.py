@@ -552,6 +552,14 @@ _HARDEN_RUNNER_GITHUB_META_FLOOR = (2, 21, 1)
 #: First lgtm-ci release whose reusable lint workflow pins that harden-runner.
 _LGTM_CI_GITHUB_META_FLOOR = (0, 70, 0)
 
+#: First lgtm-ci release that publishes the npm launcher only once every
+#: platform package can be downloaded (#2800, lgtm-ci#2072).
+_LGTM_CI_NPM_DOWNLOAD_GATE_FLOOR = (0, 131, 1)
+
+#: Job minutes that release reserves for the 20-minute gate, the publish and
+#: the post-publish checks.
+_LGTM_CI_NPM_DOWNLOAD_GATE_TIMEOUT = 55
+
 
 _DELIBERATELY_UNWATCHED = frozenset(
     {

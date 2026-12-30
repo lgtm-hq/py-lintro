@@ -711,6 +711,8 @@ def test_release_recovery_entry_calls_the_reusable_with_the_tag_path_values() ->
         publish_npm["artifact-name"],
     )
     assert_that(with_block["npm-order"]).is_equal_to(publish_npm["order"])
+    # Only public sets check platform downloads before the launcher (#2800).
+    assert_that(with_block["npm-access"]).is_equal_to(publish_npm["access"])
     assert_that(with_block["npm-packages-dir"]).is_equal_to(".")
     assert_that(with_block["npm-checksums-file"]).is_equal_to("SHA256SUMS")
     assert_that(with_block["signer-workflow"]).is_equal_to(
