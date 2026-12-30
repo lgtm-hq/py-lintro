@@ -85,7 +85,7 @@ jobs:
         # Append mode never moves the ref and fails cleanly if Renovate pushed
         # again after this run started; that newer push starts its own run.
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/create-signed-commit@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/create-signed-commit@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
         with:
           token: ${{ steps.digest-app.outputs.token }}
           branch: ${{ github.ref_name }}

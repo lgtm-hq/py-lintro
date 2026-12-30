@@ -22,7 +22,7 @@
     "@astrojs/sitemap": "^3.7.7",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",
     "@fontsource-variable/sora": "^6.0.0",
-    "@lgtm-hq/turbo-themes": "0.44.124",
+    "@lgtm-hq/turbo-themes": "0.44.125",
     "astro": "7.5.3",
     "rehype-parse": "^9.0.1",
     "sanitize-html": "^2.18.2",
@@ -42,7 +42,7 @@
     "prettier-plugin-astro": "1.1.2",
     "rehype": "13.0.2",
     "rehype-stringify": "10.0.1",
-    "sax": "2.0.0",
+    "sax": "2.0.1",
     "typescript": "6.0.3",
     "vitest": "5.1.2",
     "yaml": "2.9.1"
