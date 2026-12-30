@@ -3,26 +3,30 @@
 After AI fixes are applied, re-runs the relevant linting tools on the
 affected files to confirm that the issues were actually resolved.
 
-The unified ``verify_fixes`` function combines tool re-execution (previously
-in ``rerun.py``) with per-fix verification so that each tool is invoked only
-once rather than twice.
+The unified ``verify_fixes`` function shares the recheck results between
+reporting and per-fix verification.
 """
 
 from __future__ import annotations
 
-import subprocess  # nosec B404 - subprocess is the core mechanism for invoking external tools; all invocations use shell=False
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
+from lintro.ai.paths import resolve_workspace_file
+from lintro.ai.rerun import COVERAGE_TOOLS, recheck_paths, run_tool_check
 from lintro.models.core.result_completeness import is_incomplete_result
 from lintro.utils.check_answered import check_answered
+from lintro.utils.issue_paths import (
+    file_identity,
+    remembering_real_paths,
+    selected_path,
+    unmeasured_pairs,
+)
 from lintro.utils.quoting import quote_first_line
-from lintro.utils.refused_command import mark_refused_command
 
 if TYPE_CHECKING:
     from lintro.ai.models import AIFixSuggestion
@@ -61,10 +65,11 @@ def verify_fixes(
     *,
     applied_suggestions: Sequence[AIFixSuggestion],
     by_tool: dict[str, tuple[ToolResult, list[BaseIssue]]],
+    workspace_root: Path | None = None,
 ) -> ValidationResult | None:
     """Unified post-fix verification: re-run tools and validate fixes.
 
-    Runs each tool once and uses the results for two purposes:
+    Uses each recheck for two purposes:
     1. Replace entries in ``by_tool`` with fresh remaining-issue counts
        through ``rerun.apply_rerun_results``.
     2. Check each applied suggestion against the fresh results to determine
@@ -78,6 +83,8 @@ def verify_fixes(
         applied_suggestions: Suggestions that were successfully applied.
         by_tool: Dict mapping tool name to (ToolResult, issues) pairs,
             used for cwd-aware tool re-execution and ToolResult updates.
+        workspace_root: Root the fixes were applied under, which a relative
+            suggestion file is relative to. The process directory when None.
 
     Returns:
         ValidationResult summarizing what was verified, or None if
@@ -89,32 +96,28 @@ def verify_fixes(
     from lintro.ai.rerun import apply_rerun_results, rerun_tools
 
     # Step 1: Re-run tools (cwd-aware) to get fresh ToolResults.
-    fresh_results = rerun_tools(by_tool)
+    fresh_results = rerun_tools(by_tool, workspace_root=workspace_root)
     if fresh_results is None:
         return None
 
-    apply_rerun_results(by_tool=by_tool, rerun_results=fresh_results)
+    apply_rerun_results(
+        by_tool=by_tool,
+        rerun_results=fresh_results,
+        workspace_root=workspace_root,
+    )
 
-    # Build a lookup from tool name -> fresh remaining issues for validation.
-    fresh_issues_by_tool: dict[str, list[object] | None] = {}
-    unmeasured_reasons: dict[str, str] = {}
-    for result in fresh_results:
-        answered = check_answered(result)
-        fresh_issues_by_tool[result.name] = list(result.issues) if answered else None
-        reason = None if answered else _incomplete_reason(result)
-        if reason:
-            unmeasured_reasons[result.name] = reason
-
-    # Step 2: Validate each applied suggestion using the fresh results.
     return _validate_suggestions(
         applied_suggestions,
-        fresh_issues_by_tool,
-        unmeasured_reasons=unmeasured_reasons,
+        {result.name: result for result in fresh_results},
+        workspace_root=workspace_root,
+        originals=by_tool,
     )
 
 
 def validate_applied_fixes(
     applied_suggestions: Sequence[AIFixSuggestion],
+    *,
+    workspace_root: Path | None = None,
 ) -> ValidationResult | None:
     """Re-run tools on files modified by AI fixes to verify correctness.
 
@@ -128,6 +131,8 @@ def validate_applied_fixes(
 
     Args:
         applied_suggestions: Suggestions that were successfully applied.
+        workspace_root: Root the fixes were applied under, which a relative
+            suggestion file is relative to. The process directory when None.
 
     Returns:
         ValidationResult summarizing what was verified, or None if
@@ -143,32 +148,56 @@ def validate_applied_fixes(
         by_tool_suggestions[tool].append(s)
 
     # Run each tool and collect fresh issues
-    fresh_issues_by_tool: dict[str, list[object] | None] = {}
-    unmeasured_reasons: dict[str, str] = {}
+    checks: dict[str, ToolResult | None] = {}
     for tool_name, suggestions in by_tool_suggestions.items():
-        if tool_name == "unknown":
-            continue
+        if tool_name != "unknown":
+            paths = set(_recheck_inputs(suggestions, workspace_root)) - {""}
+            checks[tool_name] = (
+                run_tool_check(tool_name, sorted(paths)) if paths else None
+            )
 
-        file_paths = list({s.file for s in suggestions})
-        remaining_issues = _run_tool_check(
-            tool_name,
-            file_paths,
-            unmeasured_reasons=unmeasured_reasons,
-        )
-
-        if remaining_issues is None:
-            logger.debug(f"Validation unmeasured for {tool_name}: tool check failed")
-
-        fresh_issues_by_tool[tool_name] = remaining_issues
-
-    if not fresh_issues_by_tool:
+    if not checks:
         return None
 
     return _validate_suggestions(
         applied_suggestions,
-        fresh_issues_by_tool,
-        unmeasured_reasons=unmeasured_reasons,
+        checks,
+        workspace_root=workspace_root,
     )
+
+
+def _coverage_gap(
+    check: ToolResult,
+    path: str,
+    code: str,
+    requested: Counter[str],
+    inspected: set[str] | frozenset[str] | None,
+    skipped: set[tuple[str, str]],
+) -> str | None:
+    """Withhold confirmation unless the answer covers this file and rule."""
+    if check.name == "ruff" and code == "FORMAT":
+        inspected = check.format_inspected_paths
+    # Black records skipped E501 groups separately from formatter coverage.
+    supplement = (
+        check.name == "black" and code == "E501" and code in check.uninspected_codes
+    )
+    if (
+        not path
+        or not requested[path]
+        or (requested[path] > 1 and check.name not in COVERAGE_TOOLS)
+        or (path, code) in skipped
+        or (check.checked_units is not None and not check.checked_units.covers(path))
+        or (
+            not supplement
+            and (
+                code in check.uninspected_codes
+                or (inspected is None and check.name in COVERAGE_TOOLS)
+                or (inspected is not None and path not in inspected)
+            )
+        )
+    ):
+        return "the check did not cover this file and rule"
+    return None
 
 
 def _incomplete_reason(result: ToolResult) -> str | None:
@@ -192,20 +221,21 @@ def _incomplete_reason(result: ToolResult) -> str | None:
     )
 
 
+@remembering_real_paths()
 def _validate_suggestions(
     applied_suggestions: Sequence[AIFixSuggestion],
-    fresh_issues_by_tool: dict[str, list[object] | None],
+    checks: Mapping[str, ToolResult | None],
     *,
-    unmeasured_reasons: Mapping[str, str] | None = None,
+    workspace_root: Path | None = None,
+    originals: Mapping[str, tuple[ToolResult, list[BaseIssue]]] | None = None,
 ) -> ValidationResult:
-    """Core validation logic: compare applied suggestions against fresh issues.
+    """Match fixes to findings and coverage from the same check.
 
     Args:
         applied_suggestions: Suggestions that were applied.
-        fresh_issues_by_tool: Mapping of tool name to remaining issues
-            from a fresh tool run, or None for an unmeasured check.
-        unmeasured_reasons: Why a tool's check could not measure its fixes,
-            by tool name, quoted beside each unmeasured fix when known.
+        checks: Fresh result per tool, or None if unavailable.
+        workspace_root: Root the fixes were applied under.
+        originals: Reports and input issues for a combined rerun.
 
     Returns:
         ValidationResult with per-fix verification status.
@@ -222,52 +252,78 @@ def _validate_suggestions(
         if tool_name == "unknown":
             continue
 
-        remaining_issues = fresh_issues_by_tool.get(tool_name)
-        if remaining_issues is None:
+        check = checks.get(tool_name)
+        if check is None or not check_answered(check):
+            reason = _incomplete_reason(check) if check is not None else None
             result.unverified += len(suggestions)
             result.unverified_by_tool[tool_name] = len(suggestions)
-            reason = (unmeasured_reasons or {}).get(tool_name)
             status = (
                 f"tool check unmeasured ({reason})"
                 if reason
                 else "tool check unmeasured"
             )
             result.details.extend(
-                f"[{s.code}] {Path(s.file).name}:{s.line} — {status}"
+                f"[{s.code}] {Path(s.input_file).name}:{s.line} — {status}"
                 for s in suggestions
             )
             continue
 
         # Build a multiset for accurate one-to-one matching.
         remaining_counts: Counter[IssueMatchKey] = Counter()
-        for issue in remaining_issues:
+        original = originals.get(tool_name) if originals else None
+        cwd = check.cwd or (original[0].cwd if original else None) or workspace_root
+        selections = _recheck_inputs(suggestions, workspace_root)
+        inputs = (
+            recheck_paths(*original, workspace_root) if original else set(selections)
+        )
+        requested = Counter(file_identity(name) for name in inputs)
+        inspected = (
+            {file_identity(name, cwd) for name in check.inspected_paths}
+            if check.inspected_paths is not None
+            else None
+        )
+        skipped = unmeasured_pairs(check.unmeasured_findings, cwd)
+        for issue in check.issues:
             code = getattr(issue, "code", "") or ""
-            remaining_path = _normalize_file_path(getattr(issue, "file", ""))
+            remaining_path = file_identity(issue.file, cwd)
+            # Consuming one survivor must not certify a second name for it.
+            if requested[remaining_path] > 1:
+                skipped.add((remaining_path, code))
             line = _normalize_line(getattr(issue, "line", None))
             remaining_counts[(remaining_path, code, line)] += 1
 
         # Check each applied suggestion against remaining issues
-        for s in suggestions:
-            suggestion_path = _normalize_file_path(s.file)
+        for s, selection in zip(suggestions, selections, strict=True):
+            selected = file_identity(selection)
             suggestion_line = _normalize_line(s.line)
-            if _consume_matching_remaining_issue(
+            if selected and _consume_matching_remaining_issue(
                 remaining_counts=remaining_counts,
-                file_path=suggestion_path,
+                file_path=selected,
                 code=s.code,
                 line=suggestion_line,
             ):
-                result.unverified += 1
-                result.unverified_by_tool[tool_name] = (
-                    result.unverified_by_tool.get(tool_name, 0) + 1
-                )
-                result.details.append(
-                    f"[{s.code}] {Path(s.file).name}:{s.line} — issue still present",
-                )
+                status = "issue still present"
+            elif reason := _coverage_gap(
+                check,
+                selected,
+                s.code,
+                requested,
+                inspected,
+                skipped,
+            ):
+                status = f"tool check unmeasured ({reason})"
             else:
                 result.verified += 1
                 result.verified_by_tool[tool_name] = (
                     result.verified_by_tool.get(tool_name, 0) + 1
                 )
+                continue
+            result.unverified += 1
+            result.unverified_by_tool[tool_name] = (
+                result.unverified_by_tool.get(tool_name, 0) + 1
+            )
+            name = Path(s.input_file).name
+            result.details.append(f"[{s.code}] {name}:{s.line} — {status}")
 
         # Count new issues: remaining issues not consumed by any suggestion
         new_count = sum(v for v in remaining_counts.values() if v > 0)
@@ -331,61 +387,21 @@ def _consume_matching_remaining_issue(
     return False
 
 
-def _normalize_file_path(file_path: str) -> str:
-    """Normalize file paths for reliable issue matching."""
-    if not file_path:
-        return ""
-    try:
-        return str(Path(file_path).resolve())
-    except OSError:
-        return str(Path(file_path).absolute())
+def _recheck_inputs(
+    suggestions: Sequence[AIFixSuggestion],
+    root: Path | None,
+) -> list[str]:
+    """Resolve each distinct input once, never reusing answers across a tool call."""
+    resolve = cache(resolve_workspace_file)
 
+    @cache
+    def select(input_file: str, file: str) -> str:
+        """Reject unsafe or stale links that no longer name the fixed file."""
+        selected = selected_path(input_file, root)
+        if root is not None:
+            destination = resolve(file, root)
+            if destination is None or resolve(selected, root) != destination:
+                return ""
+        return selected
 
-def _run_tool_check(
-    tool_name: str,
-    file_paths: list[str],
-    *,
-    unmeasured_reasons: dict[str, str] | None = None,
-) -> list[object] | None:
-    """Run a tool's check on specific files.
-
-    Args:
-        tool_name: Name of the tool to run (e.g. "ruff").
-        file_paths: Absolute paths to files to check.
-        unmeasured_reasons: When given, receives why an incomplete check
-            could not measure its scope, keyed by ``tool_name``.
-
-    Returns:
-        List of issues found, or None if the tool is not available
-        or the check did not measure its scope, including an incomplete
-        check such as one that refused a command.
-    """
-    try:
-        from lintro.tools import tool_manager
-
-        # A per-run copy keeps a refusal recorded by this check off the
-        # shared registry singleton (#3498).
-        tool = tool_manager.get_tool(tool_name).copy_for_execution()
-    except (KeyError, ImportError):
-        logger.debug(f"Validation: tool {tool_name!r} not available")
-        return None
-
-    try:
-        tool_result = mark_refused_command(
-            tool,
-            tool.check(file_paths, {}),
-            fix=False,
-        )
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
-        logger.debug(
-            f"Validation: {tool_name} check failed",
-            exc_info=True,
-        )
-        return None
-    else:
-        if not check_answered(tool_result):
-            reason = _incomplete_reason(tool_result)
-            if reason and unmeasured_reasons is not None:
-                unmeasured_reasons[tool_name] = reason
-            return None
-        return list(tool_result.issues)
+    return [select(s.input_file, s.file) for s in suggestions]

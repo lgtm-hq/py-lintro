@@ -89,7 +89,7 @@ def render_fixes_terminal(
             parts.append(f"[cyan]{escape(explanation)}[/cyan]")
 
         for fix in fixes:
-            loc = relative_path(fix.file)
+            loc = relative_path(fix.input_file)
             if fix.line:
                 loc += f":{fix.line}"
             parts.append(
@@ -148,7 +148,7 @@ def render_fixes_github(
 
     for fix in suggestions:
         total_cost += fix.cost_estimate
-        loc = relative_path(fix.file)
+        loc = relative_path(fix.input_file)
         if fix.line:
             loc += f":{fix.line}"
 
@@ -206,7 +206,7 @@ def render_fixes_markdown(
 
     for fix in suggestions:
         total_cost += fix.cost_estimate
-        rel = html.escape(relative_path(fix.file))
+        rel = html.escape(relative_path(fix.input_file))
         loc = f"`{rel}"
         if fix.line:
             loc += f":{fix.line}"

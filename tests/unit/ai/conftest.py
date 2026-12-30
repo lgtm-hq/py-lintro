@@ -33,6 +33,7 @@ from lintro.ai.providers.base import AIResponse, BaseAIProvider
 from lintro.ai.providers.claude_auth import BARE_MODE_ENV
 from lintro.ai.providers.cli_transport import CliTransport
 from lintro.ai.registry import AIProvider
+from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 from lintro.utils.console.logger import ThreadSafeConsoleLogger
 
@@ -449,6 +450,24 @@ class MockIssue(BaseIssue):
     code: str = ""
     severity: str = ""
     fixable: bool = False
+
+
+def recheck_result(*issues: BaseIssue) -> ToolResult:
+    """Build a completed lint check for validation tests.
+
+    Args:
+        *issues: Findings observed on the recheck.
+
+    Returns:
+        A clean check or a check with the supplied findings.
+    """
+    return ToolResult(
+        name="ruff",
+        success=not issues,
+        inspected_paths=frozenset({"src/main.py"}),
+        issues_count=len(issues),
+        issues=issues,
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -21,7 +21,7 @@ from lintro.ai.validation import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 
-from .conftest import MockIssue
+from .conftest import MockIssue, recheck_result
 
 
 def _make_suggestion(
@@ -84,7 +84,7 @@ def test_render_validation_terminal_preserves_detail_evidence(
     remaining = MockIssue(file=str(file_path), line=10, code="B101")
     result = _validate_suggestions(
         [suggestion],
-        {"ruff": [remaining] if measured else None},
+        {"ruff": recheck_result(remaining) if measured else None},
     )
 
     status = "issue still present" if measured else "tool check unmeasured"
@@ -110,7 +110,10 @@ def test_render_validation_terminal_empty_result_returns_empty():
 def test_validate_suggestions_verified_when_no_remaining_issues():
     """Core validation marks fix as verified when no issues remain for the tool."""
     suggestion = _make_suggestion(tool_name="ruff", code="B101")
-    result = _validate_suggestions([suggestion], {"ruff": []})
+    result = _validate_suggestions(
+        [suggestion],
+        {"ruff": recheck_result()},
+    )
 
     assert_that(result.verified).is_equal_to(1)
     assert_that(result.unverified).is_equal_to(0)
@@ -124,7 +127,12 @@ def test_validate_suggestions_unverified_when_issue_remains():
     remaining.line = 10
 
     suggestion = _make_suggestion(tool_name="ruff", code="B101", line=10)
-    result = _validate_suggestions([suggestion], {"ruff": [remaining]})
+    result = _validate_suggestions(
+        [suggestion],
+        {
+            "ruff": recheck_result(remaining),
+        },
+    )
 
     assert_that(result.verified).is_equal_to(0)
     assert_that(result.unverified).is_equal_to(1)
@@ -157,12 +165,7 @@ def test_verify_fixes_runs_tools_once_and_validates(
 ):
     """verify_fixes calls rerun_tools once and produces a ValidationResult."""
     # Set up a fresh rerun result with no remaining issues
-    fresh_result = ToolResult(
-        name="ruff",
-        success=True,
-        issues_count=0,
-        issues=[],
-    )
+    fresh_result = recheck_result()
     mock_rerun_tools.return_value = [fresh_result]
 
     suggestion = _make_suggestion(tool_name="ruff")
@@ -187,7 +190,7 @@ def test_verify_fixes_runs_tools_once_and_validates(
     assert_that(result.verified).is_equal_to(1)  # type: ignore[union-attr]  # assertpy is_not_none narrows this
     assert_that(result.unverified).is_equal_to(0)  # type: ignore[union-attr]  # assertpy is_not_none narrows this
     # rerun_tools should be called exactly once (not twice as before)
-    mock_rerun_tools.assert_called_once_with(by_tool)
+    mock_rerun_tools.assert_called_once_with(by_tool, workspace_root=None)
     mock_apply_rerun.assert_called_once()
 
 

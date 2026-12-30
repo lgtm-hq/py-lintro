@@ -227,6 +227,10 @@ class ToolResult:
         kw_only=True,
     )
 
+    # AI rechecks need Ruff's native formatter evidence independently of
+    # lint discovery. Paths are absolute and canonical, as for inspected_paths.
+    format_inspected_paths: frozenset[str] | None = field(default=None, kw_only=True)
+
     # Issue classes a fix result's fix pass did not attempt because that stage
     # was disabled, such as Ruff lint findings under ``lint_fix=False``. The
     # verify fold leaves their ``fixable`` flag as the parser set it (#3366).

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -24,6 +24,7 @@ from lintro.ai.sanitize import (
 )
 from lintro.ai.secrets import is_config_path, redact_secrets
 from lintro.ai.token_budget import estimate_tokens
+from lintro.utils.issue_paths import selected_path
 
 if TYPE_CHECKING:
     from lintro.ai.models import AIFixSuggestion
@@ -90,16 +91,24 @@ def extract_context(
     return context, start + 1, end
 
 
+class ValidatedFile(NamedTuple):
+    """The selected tool input and the contents of its validated destination."""
+
+    selected: str
+    content: str
+    destination: str
+
+
 def validate_and_read_file(
     issue: BaseIssue,
     file_cache: dict[str, str | None],
     cache_lock: threading.Lock,
     workspace_root: Path,
     cache_max_entries: int = _MAX_CACHE_ENTRIES,
-) -> tuple[str, str] | None:
+) -> ValidatedFile | None:
     """Validate the issue and read its file content.
 
-    Returns (issue_file, file_content) or None if validation fails.
+    Returns both names or None if validation fails.
     Thread-safe — uses a lock for the shared file cache.
     """
     if not issue.file or not issue.line:
@@ -129,12 +138,58 @@ def validate_and_read_file(
         logger.debug(f"Cannot read file: {issue_file!r}")
         return None
 
-    return issue_file, file_content
+    return ValidatedFile(
+        selected_path(issue.file, workspace_root),
+        file_content,
+        issue_file,
+    )
+
+
+def match_batch_selections(
+    suggestions: list[AIFixSuggestion],
+    issues: list[BaseIssue],
+    root: Path,
+) -> list[AIFixSuggestion] | None:
+    """Give each reply the input name of the finding it answers.
+
+    Replies match by line and rule first. One without a known rule, as every
+    CLI reply is, then takes the next finding on its line and that rule.
+
+    Args:
+        suggestions: Replies, one for each finding.
+        issues: Findings in prompt order.
+        root: Workspace root.
+
+    Returns:
+        The replies, or None when one could belong to several inputs, so that
+        the caller falls back to single-issue mode.
+    """
+    open_issues = list(issues)
+    unmatched = suggestions
+    for by_rule in (True, False):
+        waiting, unmatched = unmatched, []
+        for fix in waiting:
+            for issue in open_issues:
+                code = getattr(issue, "code", "") or ""
+                if issue.line == fix.line and (code == fix.code or not by_rule):
+                    fix.selected_file, fix.code = selected_path(issue.file, root), code
+                    open_issues.remove(issue)
+                    break
+            else:
+                unmatched.append(fix)
+
+    names = {selected_path(issue.file, root) for issue in open_issues}
+    if len(names) > 1:
+        logger.debug("Batch reply fits several inputs, using single-issue mode")
+        return None
+    for fix in unmatched:
+        fix.selected_file = next(iter(names), None)
+    return suggestions
 
 
 def check_cache(
     workspace_root: Path,
-    file_content: str,
+    validated: ValidatedFile,
     code: str,
     issue: BaseIssue,
     tool_name: str,
@@ -143,7 +198,7 @@ def check_cache(
     """Check the suggestion dedup cache and return a hit if found."""
     cached = get_cached_suggestion(
         workspace_root,
-        file_content,
+        validated.content,
         code,
         issue.line,
         issue.message,
@@ -153,6 +208,9 @@ def check_cache(
         logger.debug(
             f"Cache hit for {issue.file}:{issue.line} ({code})",
         )
+        # Cache keys identify content, so bind both names to the current input.
+        cached.file = validated.destination
+        cached.selected_file = validated.selected
         cached.tool_name = tool_name
         cached.input_tokens = 0
         cached.output_tokens = 0

@@ -27,6 +27,7 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.black.black_issue import BlackIssue
 from lintro.parsers.black.black_parser import (
     black_inspected_paths,
+    black_recheck_report,
     black_report_parse_failures,
     parse_black_output,
 )
@@ -414,6 +415,8 @@ class BlackPlugin(BaseToolPlugin):
             return self._handle_timeout_error(timeout, cwd=cwd)
 
         output = report_output(process)
+        if self.options.get("_ai_coverage"):
+            output = black_recheck_report(output)
         issues = parse_black_output(output=output)
         return GroupCheck(
             success=process.success,

@@ -64,6 +64,47 @@ def _normalize_black_output(output: str) -> str:
     return strip_ansi_codes(output).replace("\r\n", "\n").replace("\r", "\n")
 
 
+def black_recheck_report(output: str) -> str:
+    """Discard verbose settings before parsing one native AI check.
+
+    Black prints all settings before discovering any files, and discovers
+    all inputs before reporting verdicts. A multiline value can itself
+    contain apparent discovery or verdict lines, so use the last discovery.
+    """
+    lines = _normalize_black_output(output).split("\n")
+    for start, line in enumerate(lines):
+        if line.startswith("Using configuration ") and _VERBOSE_METADATA.fullmatch(
+            line,
+        ):
+            for end in range(len(lines) - 1, start, -1):
+                if lines[end].startswith(
+                    "No Python files are present to be formatted.",
+                ):
+                    return ""
+                if re.fullmatch(r'Found input source: ".+"', lines[end]):
+                    return "\n".join(lines[:start] + lines[end:])
+            # Without discovery there is no trustworthy per-file report, only
+            # the reason that Black gives last, such as the wrong version.
+            _, stopped, reason = output.strip().rpartition("\nOh no! 💥 💔 💥 ")
+            is_reason = stopped and "\n" not in reason
+            return reason if is_reason else "Black reported no input sources."
+    return output
+
+
+def black_verdict_output(output: str) -> str:
+    """Remove verbose discovery and unchanged records from an AI recheck."""
+    lines = _normalize_black_output(output).split("\n")
+    # Verbose syntax failures include a traceback before the native error.
+    errors = [line for line in lines if line.startswith("error:")]
+    if errors:
+        return "\n".join(errors)
+    return "\n".join(
+        line
+        for line in lines
+        if not (_VERBOSE_METADATA.fullmatch(line) or _UNCHANGED.fullmatch(line))
+    ).strip()
+
+
 def _path_identities(path: Path) -> set[str]:
     """Return the lexical and resolved spellings Black may report for a path."""
     identities = {os.path.normpath(path)}

@@ -107,6 +107,11 @@ classifications default to `behavioral-risk` for safety.
 
 For safe-style groups, pressing `Enter` defaults to accepting the group.
 
+When Lintro rechecks a fix, it reads each finding relative to the directory where the
+tool ran. In a nested project, a finding in `pkg/src/notes.md` therefore stays with that
+file even if the tool reports `src/notes.md` from inside `pkg`. If the tool skips the
+file or rule, the fix stays unverified.
+
 After the review session, a post-fix AI summary contextualizes what was fixed and what
 remains.
 

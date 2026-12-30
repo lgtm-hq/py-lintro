@@ -309,7 +309,13 @@ def test_run_ai_enhancement_json_publishes_fresh_rerun_results(
     mock_get_provider.return_value = MockAIProvider()
     mock_generate_fixes.return_value = [suggestion]
     mock_apply_fixes.return_value = [suggestion]
-    mock_rerun_tools.return_value = [ToolResult(name="ruff", success=True)]
+    mock_rerun_tools.return_value = [
+        ToolResult(
+            name="ruff",
+            success=True,
+            inspected_paths=frozenset({suggestion.file}),
+        ),
+    ]
     peer = ToolResult(name="ruff", success=False, output="preserve peer failure")
     all_results = [result, peer]
 

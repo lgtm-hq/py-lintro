@@ -185,7 +185,7 @@ async def test_refinement_session_charge_survives_later_read_exit(
     monkeypatch.setattr("lintro.ai.pipeline.verify_fixes", lambda **kw: validation)
     monkeypatch.setattr(
         "lintro.ai.pipeline.validate_applied_fixes",
-        lambda fixes: ValidationResult(verified=len(fixes)),
+        lambda fixes, *, workspace_root: ValidationResult(verified=len(fixes)),
     )
     error = None if exit_type is None else exit_type("later refinement read stopped")
 
@@ -635,7 +635,7 @@ async def test_pipeline_retains_refinement_cost_even_without_applied_refinements
     monkeypatch.setattr("lintro.ai.pipeline.verify_fixes", lambda **kwargs: validation)
     monkeypatch.setattr(
         "lintro.ai.pipeline.validate_applied_fixes",
-        lambda fixes: ValidationResult(
+        lambda fixes, *, workspace_root: ValidationResult(
             verified=len(fixes),
             verified_by_tool={"ruff": len(fixes)},
         ),

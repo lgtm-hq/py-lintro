@@ -378,7 +378,7 @@ async def test_refinement_observes_unapplied_responses_and_retains_usage_on_exit
     monkeypatch.setattr("lintro.ai.pipeline.verify_fixes", lambda **kw: validation)
     monkeypatch.setattr(
         "lintro.ai.pipeline.validate_applied_fixes",
-        lambda fixes: ValidationResult(verified=len(fixes)),
+        lambda fixes, *, workspace_root: ValidationResult(verified=len(fixes)),
     )
     error = RuntimeError("later refinement read exit")
 
