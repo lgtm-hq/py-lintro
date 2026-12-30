@@ -85,7 +85,9 @@ def _run(cmd: list[str]) -> tuple[int, str, bool]:
             output = "Command timed out"
         return _TIMEOUT_EXIT, output.strip(), True
     output = (result.stdout or "") + (result.stderr or "")
-    return result.returncode, output.strip(), False
+    # A help text that prints the version exits with status 2 (#3974).
+    is_help = cmd[-1] == "--help" and result.returncode == 2
+    return 0 if is_help else result.returncode, output.strip(), False
 
 
 def _parse_version(output: str, tool_name: str) -> str | None:

@@ -387,7 +387,6 @@ def test_no_option_like_path_reaches_a_tool(
 
     commands = _stub_processes(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("lintro.tools.markdownlint.definition.read_only_command", list)
     run = plugin.fix if action == "fix" else plugin.check
     run(["."] if scope == "tree" else planted, {})
 

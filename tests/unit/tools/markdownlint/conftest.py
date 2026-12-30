@@ -21,6 +21,4 @@ def markdownlint_plugin() -> Generator[MarkdownlintPlugin, None, None]:
         "lintro.plugins.execution_preparation.verify_tool_version",
         return_value=None,
     ):
-        # Run the resolved command as it is.
-        with patch("lintro.tools.markdownlint.definition.read_only_command", list):
-            yield MarkdownlintPlugin()
+        yield MarkdownlintPlugin()

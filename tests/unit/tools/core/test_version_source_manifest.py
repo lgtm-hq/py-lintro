@@ -62,7 +62,7 @@ def test_shipped_manifest_source_is_valid() -> None:
     validate_version_sources(data)
 
     declared = [tool["name"] for tool in data["tools"] if "version_source" in tool]
-    assert_that(declared).is_equal_to(["markdownlint", "vue_tsc"])
+    assert_that(declared).is_equal_to(["vue_tsc"])
 
 
 @pytest.mark.parametrize(

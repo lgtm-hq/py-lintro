@@ -114,8 +114,8 @@ def test_check_falls_back_to_pinned_bunx(
         result = markdownlint_plugin.check([str(md_file)], {})
 
     assert_that(commands).is_length(1)
-    assert_that(commands[0][:2]).is_equal_to(
-        ["bunx", pinned_npm_spec("markdownlint-cli2")],
+    assert_that(commands[0][:4]).is_equal_to(
+        ["bunx", "--package", pinned_npm_spec("markdownlint-cli2"), "node"],
     )
     assert_that(result.success).is_true()
 

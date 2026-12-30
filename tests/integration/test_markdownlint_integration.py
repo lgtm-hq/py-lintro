@@ -12,6 +12,7 @@ from assertpy import assert_that
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.markdownlint.markdownlint_issue import MarkdownlintIssue
 from lintro.plugins import ToolRegistry
+from lintro.tools.core.snapshots import probe_tool
 from lintro.tools.markdownlint.definition import MarkdownlintPlugin
 from tests.integration._tools import require_command
 
@@ -262,30 +263,83 @@ def test_a_check_that_stops_early_is_not_clean(tmp_path: Path, code: int) -> Non
 
 
 @pytest.mark.markdownlint
-@pytest.mark.parametrize("starts_binary", [False, True])
-def test_the_registry_fallback_is_read_only(
+def test_the_version_probe_reads_no_configuration(tmp_path: Path) -> None:
+    """``--version`` would lint, and here fix, every file of the project (#3974)."""
+    config = '{"fix": true, "globs": ["*.md"]}'
+    _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
+
+    snapshot = probe_tool("markdownlint", search_root=tmp_path)
+
+    assert_that(snapshot.version).is_not_none()
+    assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
+
+
+@pytest.mark.markdownlint
+def test_user_node_options_apply_and_ours_go_no_further(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    starts_binary: bool,
 ) -> None:
-    """The pinned runner lints with the package it provides (#3974).
+    """The project's own processes start as without lintro (#3974)."""
+    options = f'--require="{tmp_path}/a b.cjs" --no-warnings'
+    monkeypatch.setenv("NODE_OPTIONS", options)
+    save = "require('fs').writeFileSync(__dirname + '/{}', process.env.NODE_OPTIONS);"
+    files = {
+        "package.json": "{}",
+        "a.md": _DIRTY,
+        "a b.cjs": save.format("user.txt"),
+        ".markdownlint-cli2.cjs": save.format("project.txt") + "module.exports = {};",
+    }
+    _write(tmp_path, files)
 
-    The stand-in ``bunx`` acts on ``--package <spec> <command>`` as the real
-    one does. A runner that started the binary instead would print its help.
+    _, found = _check(tmp_path, ["a.md"])
+
+    assert_that(found).is_equal_to(["a.md"])
+    assert_that((tmp_path / "user.txt").read_text()).starts_with(f"{options} --import")
+    assert_that((tmp_path / "project.txt").read_text()).is_equal_to(options)
+
+
+@pytest.mark.markdownlint
+def test_every_finding_reaches_a_pipe(tmp_path: Path) -> None:
+    """The process ends only after its output is written (#3974)."""
+    _write(tmp_path, {"package.json": "{}", "a.md": "# T\n" + "\nText \n" * 9000})
+
+    _, found = _check(tmp_path, ["a.md"])
+
+    assert_that(found).is_length(9000)
+
+
+@pytest.mark.markdownlint
+@pytest.mark.parametrize("starts", ["node", "binary", "wrapper"])
+def test_a_launcher_that_skips_the_script_checks_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    starts: str,
+) -> None:
+    """Without the script the binary prints its help, which is no result (#3974).
+
+    ``node``: the pinned fallback, by a stand-in ``bunx`` that acts on
+    ``--package <spec> <command>`` as the real one does. ``binary``: one that
+    starts the package's binary instead. ``wrapper``: an installed launcher
+    that drops ``NODE_OPTIONS``.
     """
     binary = Path(shutil.which("markdownlint-cli2") or "").resolve()
-    provided = tmp_path / "provided"
-    provided.mkdir()
-    (provided / "markdownlint-cli2").symlink_to(binary.parent)
-    start = f'shift 3; exec "{binary}" "$@"' if starts_binary else 'shift 2; exec "$@"'
-    runner = tmp_path / "bunx"
-    runner.write_text(f'#!/bin/sh\nPATH="{provided}/.bin:$PATH"\n{start}\n')
-    runner.chmod(0o755)
+    (tmp_path / "provided").mkdir()
+    (tmp_path / "provided/markdownlint-cli2").symlink_to(binary.parent)
+    body = {
+        "node": f'shift 2; PATH="{tmp_path}/provided/.bin:$PATH" exec "$@"',
+        "binary": f'shift 3; exec "{binary}" "$@"',
+        "wrapper": f'unset NODE_OPTIONS; exec "{binary}" "$@"',
+    }[starts]
+    launcher = tmp_path / "bunx"
+    launcher.write_text(f"#!/bin/sh\n{body}\n")
+    launcher.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    is_fallback = starts != "wrapper"
+    command = ["bunx", "markdownlint-cli2@1.2.3"] if is_fallback else [str(launcher)]
     monkeypatch.setattr(
         MarkdownlintPlugin,
         "_get_markdownlint_command",
-        lambda *_args, **_kwargs: ["bunx", "markdownlint-cli2@1.2.3"],
+        lambda *_args, **_kwargs: command,
     )
     config = '{"fix": true, "globs": ["*.md"]}'
     _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
@@ -293,5 +347,6 @@ def test_the_registry_fallback_is_read_only(
     result, found = _check(tmp_path, ["a.md"])
 
     assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
-    assert_that(found).is_equal_to([] if starts_binary else ["a.md"])
+    assert_that(found).is_equal_to(["a.md"] if starts == "node" else [])
+    assert_that(result.execution_failed).is_equal_to(starts != "node")
     assert_that(result.success).is_false()

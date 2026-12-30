@@ -25,7 +25,6 @@ from lintro.enums.tool_type import ToolType
 from lintro.models.core.claim import Claim
 from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.models.core.tool_snapshot import ToolSnapshot
 from lintro.parsers.markdownlint.markdownlint_parser import parse_markdownlint_output
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
@@ -33,9 +32,12 @@ from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.tools.core.option_validators import validate_positive_int
-from lintro.tools.markdownlint.read_only import read_only_command, target
+from lintro.tools.markdownlint.read_only import (
+    printed_help,
+    read_only_command,
+    target,
+)
 from lintro.utils.config import get_central_line_length
-from lintro.utils.tool_snapshots import snapshot_to_unavailable_result
 
 # Constants for Markdownlint configuration
 MARKDOWNLINT_DEFAULT_TIMEOUT: int = 30
@@ -229,24 +231,7 @@ class MarkdownlintPlugin(BaseToolPlugin):
 
         # Build command
         resolved = self._get_markdownlint_command(cwd=Path(ctx.cwd))
-        cmd = read_only_command(resolved)
-        if cmd is None or cmd[0] == "node":
-            name = self.definition.name
-            return (
-                snapshot_to_unavailable_result(
-                    ToolSnapshot(name=name, probe_error="node not found"),
-                )
-                if cmd
-                else incomplete_run_result(
-                    name=name,
-                    reason=(
-                        f"markdownlint was not run, because {resolved[0]} cannot be "
-                        "run read-only: its markdownlint-cli2 package or node was not "
-                        "found."
-                    ),
-                    cwd=ctx.cwd,
-                )
-            )
+        cmd, env = read_only_command(resolved)
 
         # Track temp config for cleanup
         temp_config_path: str | None = None
@@ -282,6 +267,7 @@ class MarkdownlintPlugin(BaseToolPlugin):
                 cmd=cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
+                env=env,
             )
         except subprocess.TimeoutExpired:
             return batch_timeout_result(
@@ -303,6 +289,17 @@ class MarkdownlintPlugin(BaseToolPlugin):
                     logger.debug(
                         f"[MarkdownlintPlugin] Failed to clean up temp config: {e}",
                     )
+
+        if printed_help(output):
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=(
+                    f"markdownlint checked nothing: {resolved[0]} did not load "
+                    "lintro's read-only script, which needs Node.js to start the "
+                    "tool and NODE_OPTIONS to reach it."
+                ),
+                cwd=ctx.cwd,
+            )
 
         # Parse output
         issues = parse_markdownlint_output(output=output)

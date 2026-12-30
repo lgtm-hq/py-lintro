@@ -31,6 +31,7 @@ from lintro.tools.core.update_channels import (
 from lintro.tools.core.version_checking import (
     build_outdated_version_advisory,
     get_version_check_timeout,
+    version_probe_answered,
     version_probe_retry_timeout,
 )
 from lintro.tools.core.version_checking import (
@@ -610,7 +611,8 @@ def _probe_current_version(
         True when a readable version was recorded.
     """
     tool_name = info.name
-    version_cmd = command if not append_version else [*command, "--version"]
+    flag = "--help" if parser_tool_name == ToolName.MARKDOWNLINT else "--version"
+    version_cmd = command if not append_version else [*command, flag]
 
     # The npx fallback probe gets the same preload-free environment as the
     # real run, so a NODE_OPTIONS preload cannot fake the version (#3460).
@@ -623,7 +625,7 @@ def _probe_current_version(
         cwd=cwd,
     )
 
-    if result.returncode != 0:
+    if not version_probe_answered(version_cmd, result.returncode):
         info.probe_failed = True
         info.error_message = f"Command failed: {' '.join(version_cmd)}"
         logger.debug(

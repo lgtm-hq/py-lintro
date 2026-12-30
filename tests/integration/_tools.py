@@ -51,8 +51,7 @@ from packaging.version import Version
 # docker-compose.yml, which cannot import it; tests/unit/test_workflow_wiring.py
 # pins all three together.
 from lintro.tools.core.node_fallback import TOOLS_IMAGE_ENV as TOOLS_IMAGE_ENV
-from lintro.tools.core.npm_package_version import package_json_version
-from lintro.tools.core.tool_registry import ManifestRegistry
+from lintro.tools.core.version_checking import version_probe_answered
 
 #: Default timeout, in seconds, for a tool's version probe.
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -315,9 +314,8 @@ def probe_command(
         The probe's combined stdout/stderr when it exits 0, otherwise None.
     """
     if any(Path(part).name.startswith("markdownlint-cli2") for part in command):
-        # Never started: it would lint ``--version`` as a glob (#3974).
-        tool = ManifestRegistry.load().get("markdownlint")
-        return package_json_version(tool, command, which=_which)
+        # It would lint ``--version`` as a glob (#3974).
+        command = [*command[:-1], "--help"]
     executable = _which(command[0])
     if executable is None:
         return None
@@ -340,7 +338,7 @@ def probe_command(
         result = _run(command, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode != 0:
+    if not version_probe_answered(command, result.returncode):
         return None
     output = f"{result.stdout}{result.stderr}"
     if probes is not None and key is not None:

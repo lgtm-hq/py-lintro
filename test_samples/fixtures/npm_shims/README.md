@@ -39,6 +39,3 @@ pnpm 9.0.8's `# cmd-shim-target=` note (`{{TARGET}}`). Environment references an
 separators around a path list (`$NODE_PATH:`, `%NODE_PATH%;`) stay literal. Identical results are kept once, listing every
 source in `generated_by`. Every version writes the script operand quoted whole
 (`"$basedir/../x.js"`); none writes `"$basedir"/../x.js`.
-
-The pnpm 11.29.1 and 12.31.0 shell scripts are not stored here. Their test rebuilds each
-from its template (`pnpm_release`) and compares the SHA-256 of the real file.

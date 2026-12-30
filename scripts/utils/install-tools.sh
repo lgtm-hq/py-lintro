@@ -2602,10 +2602,13 @@ main() {
 			else
 				echo -e "${RED}✗ rustfmt: not found (requires rustup component add rustfmt)${NC}"
 			fi
-		elif [[ "$tool" == "vue-tsc" || "$tool" == "markdownlint-cli2" ]] && command -v "$tool" &>/dev/null; then
-			# --version reports TypeScript's version for vue-tsc and starts
-			# a scan for markdownlint-cli2. Both use package.json below.
-			echo -e "${GREEN}✓ $tool: installed${NC}"
+		elif [ "$tool" = "vue-tsc" ] && command -v vue-tsc &>/dev/null; then
+			# vue-tsc --version prints TypeScript's version, not vue-tsc's
+			# (#3758); its own version is checked from package.json below.
+			echo -e "${GREEN}✓ vue-tsc: installed${NC}"
+		elif [ "$tool" = "markdownlint-cli2" ] && command -v "$tool" &>/dev/null; then
+			# It lints --version as a glob; its help starts with the version (#3974).
+			echo -e "${GREEN}✓ $tool: $("$tool" --help | head -n 1)${NC}"
 		elif command -v "$tool" &>/dev/null; then
 			version=$("$tool" --version 2>/dev/null || echo "installed")
 			echo -e "${GREEN}✓ $tool: $version${NC}"

@@ -726,9 +726,11 @@ def test_require_command_pin_applies_the_floor_to_a_renamed_executable(
     monkeypatch.setattr(_WHICH_TARGET, _fake_which(present=("markdownlint-cli2",)))
     monkeypatch.setattr(
         _RUN_TARGET,
-        _fake_run(returncode=0, exc=AssertionError("the tool was started (#3974)")),
+        _fake_run(
+            returncode=0,
+            stdout="markdownlint-cli2 v0.0.1 (markdownlint v0.0.1)",
+        ),
     )
-    monkeypatch.setattr(_tools, "package_json_version", lambda *_, **__: "0.0.1")
 
     assert_that(
         parse_version("markdownlint-cli2 v0.0.1", tool="markdownlint-cli2"),

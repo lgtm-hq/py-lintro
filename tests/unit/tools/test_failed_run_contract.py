@@ -298,7 +298,6 @@ def _run_tool(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("lintro.tools.markdownlint.definition.read_only_command", list)
     commands: list[list[str]] = []
 
     def record(args: list[str]) -> None:
