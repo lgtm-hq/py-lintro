@@ -8,7 +8,6 @@ constructing fix prompts with appropriate context sizing.
 from __future__ import annotations
 
 import threading
-from collections import defaultdict, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -150,22 +149,42 @@ def match_batch_selections(
     suggestions: list[AIFixSuggestion],
     issues: list[BaseIssue],
     root: Path,
-) -> list[AIFixSuggestion]:
-    """Match replies to the line and rule in the prompt, in order for ties."""
-    names: dict[tuple[int, str], deque[str]] = defaultdict(deque)
-    for issue in issues:
-        key = (issue.line, getattr(issue, "code", "") or "")
-        names[key].append(selected_path(issue.file, root))
+) -> list[AIFixSuggestion] | None:
+    """Give each reply the input name of the finding it answers.
 
-    # Older providers can omit a line or rule. Only infer an unmatched
-    # selection if every issue in the batch has the same input name.
-    inputs = {path for queue in names.values() for path in queue}
-    single = next(iter(inputs)) if len(inputs) == 1 else None
-    for fix in suggestions:
-        matches = names[(fix.line, fix.code)]
-        fix.selected_file = matches.popleft() if matches else single
-    # An ambiguous reply must not silently fall back to the write destination.
-    return [fix for fix in suggestions if fix.selected_file]
+    Replies match by line and rule first. One without a known rule, as every
+    CLI reply is, then takes the next finding on its line and that rule.
+
+    Args:
+        suggestions: Replies, one for each finding.
+        issues: Findings in prompt order.
+        root: Workspace root.
+
+    Returns:
+        The replies, or None when one could belong to several inputs, so that
+        the caller falls back to single-issue mode.
+    """
+    open_issues = list(issues)
+    unmatched = suggestions
+    for by_rule in (True, False):
+        waiting, unmatched = unmatched, []
+        for fix in waiting:
+            for issue in open_issues:
+                code = getattr(issue, "code", "") or ""
+                if issue.line == fix.line and (code == fix.code or not by_rule):
+                    fix.selected_file, fix.code = selected_path(issue.file, root), code
+                    open_issues.remove(issue)
+                    break
+            else:
+                unmatched.append(fix)
+
+    names = {selected_path(issue.file, root) for issue in open_issues}
+    if len(names) > 1:
+        logger.debug("Batch reply fits several inputs, using single-issue mode")
+        return None
+    for fix in unmatched:
+        fix.selected_file = next(iter(names), None)
+    return suggestions
 
 
 def check_cache(

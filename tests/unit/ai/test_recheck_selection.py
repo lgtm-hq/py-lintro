@@ -149,17 +149,18 @@ def test_workspace_escape_is_refused_before_reading(tmp_path: Path) -> None:
     assert_that(cache).is_empty()
 
 
-@pytest.mark.parametrize("reordered", [False, True])
+@pytest.mark.parametrize("style", ["rules", "reordered", "no-rule", "brackets"])
 async def test_batch_keeps_each_directory_selection(
     tmp_path: Path,
-    reordered: bool,
+    style: str,
 ) -> None:
     """Generate once for a destination and retain each selected name.
 
     Args:
         tmp_path: Workspace root.
-        reordered: Return distinct codes in reverse order.
+        style: How the replies name the rule. The CLI schema has no field for it.
     """
+    reordered = style == "reordered"
     folder = tmp_path / "pkg"
     folder.mkdir()
     (tmp_path / "alias").symlink_to(folder, target_is_directory=True)
@@ -176,6 +177,7 @@ async def test_batch_keeps_each_directory_selection(
         for line in (1, 2)
     ]
     replies = issues[::-1] if reordered else issues
+    rules = {"no-rule": "", "brackets": "[{}]"}
     reply = AIResponse(
         model="mock",
         content=json.dumps(
@@ -184,7 +186,7 @@ async def test_batch_keeps_each_directory_selection(
                     "original_code": "x = 1",
                     "suggested_code": "x = 2",
                     "line": issue.line,
-                    "code": issue.code,
+                    "code": rules.get(style, "{}").format(issue.code),
                 }
                 for issue in replies
             ],
@@ -206,6 +208,36 @@ async def test_batch_keeps_each_directory_selection(
         ],
     )
     assert_that({fix.file for fix in fixes}).is_equal_to({str(target)})
+
+
+async def test_batch_reply_for_no_single_input_is_asked_again(tmp_path: Path) -> None:
+    """A reply on another line could belong to either name, so none is lost.
+
+    Args:
+        tmp_path: Workspace root.
+    """
+    target = tmp_path / "a.py"
+    target.write_text("x = 1\n")
+    (tmp_path / "link.py").symlink_to(target)
+    names = [str(tmp_path / "link.py"), str(target)]
+    issues = [MockIssue(file=name, line=1, code="E501") for name in names]
+    fix = {"original_code": "x = 1", "suggested_code": "x = 2"}
+    batch = json.dumps([fix | {"line": 7}] * 2)
+    replies = [batch, json.dumps(fix), json.dumps(fix)]
+    provider = MockAIProvider(
+        responses=[AIResponse(model="mock", content=reply) for reply in replies],
+    )
+
+    fixes = await generate_fixes(
+        issues,
+        provider,
+        tool_name="black",
+        max_workers=1,
+        workspace_root=tmp_path,
+    )
+
+    assert_that(provider.calls).is_length(3)
+    assert_that([fix.selected_file for fix in fixes]).is_equal_to(names)
 
 
 def test_annotations_target_diff_path(

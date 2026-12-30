@@ -83,8 +83,11 @@ def black_recheck_report(output: str) -> str:
                     return ""
                 if re.fullmatch(r'Found input source: ".+"', lines[end]):
                     return "\n".join(lines[:start] + lines[end:])
-            # Without discovery there is no trustworthy per-file report.
-            return "Black reported no input sources."
+            # Without discovery there is no trustworthy per-file report, only
+            # the reason that Black gives last, such as the wrong version.
+            reason = output.strip().rpartition("\n")[2]
+            is_reason = reason.startswith("Oh no!")
+            return reason if is_reason else "Black reported no input sources."
     return output
 
 

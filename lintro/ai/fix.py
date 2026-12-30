@@ -637,7 +637,9 @@ async def generate_fixes(
             telemetry=telemetry,
         )
         if batch_result is not None:
-            suggestions.extend(match_batch_selections(batch_result, group, root))
+            batch_result = match_batch_selections(batch_result, group, root)
+        if batch_result is not None:
+            suggestions.extend(batch_result)
             completed_count += len(group)
             progress_callback(completed_count, total_count)
         else:
