@@ -159,6 +159,50 @@ def test_gitleaks_closure_requires_a_candidate_for_renovate(
     assert promotion_module._has_build_path({path})
 
 
+def test_candidate_checks_fetched_main_after_resolution_and_before_pinning() -> None:
+    """Each checkout checks its own main snapshot before allowing writes."""
+    jobs = _load_workflow("docker-tools-candidate.yml")["jobs"]
+    resolve = jobs["resolve-pr"]["steps"]
+    digest = jobs["push-digest"]["steps"]
+    assert_that(jobs["push-digest"]["permissions"]).is_equal_to({"contents": "read"})
+
+    checks = []
+    for steps in (resolve, digest):
+        checkout = next(
+            step
+            for step in steps
+            if step.get("uses", "").startswith("actions/checkout@")
+        )
+        assert_that(checkout["with"]).is_equal_to(
+            {
+                "fetch-depth": 0,
+                "persist-credentials": False,
+                "ref": "${{ github.sha }}",
+            },
+        )
+        check = next(step for step in steps if "--candidate" in step.get("run", ""))
+        assert_that(steps.index(checkout)).is_less_than(steps.index(check))
+        assert_that(check).does_not_contain_key("continue-on-error", "env")
+        checks.append(check)
+
+    before_build, before_pin = checks
+    assert_that(resolve[resolve.index(before_build) - 1]["id"]).is_equal_to("resolve")
+    assert_that(before_build["if"]).is_equal_to(
+        "steps.resolve.outputs.consumer-only != 'true'",
+    )
+    assert_that(before_pin).does_not_contain_key("if")
+    assert_that(before_pin["run"]).is_equal_to(before_build["run"])
+    assert_that(before_pin["run"]).contains(
+        "git show-ref --verify --hash refs/remotes/origin/main",
+        "script=check-tools-manifest-staleness.sh",
+        'git show "$main:scripts/ci/$script" > "$guard"',
+        'CANDIDATE_SHA="$GITHUB_SHA" bash "$guard" --candidate "$main"',
+    )
+    ids = [step.get("id") for step in digest]
+    assert_that(digest.index(before_pin)).is_less_than(ids.index("update"))
+    assert_that(ids.index("update")).is_less_than(ids.index("digest-app"))
+
+
 def test_candidate_workflow_preserves_digest_push_security_contract() -> None:
     """Candidate writes stay limited to Renovate and the digest app token."""
     workflow = _load_workflow("docker-tools-candidate.yml")

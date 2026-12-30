@@ -12,6 +12,11 @@ name: Build - Lintro Tools Candidate
 # files with the classifier promotion uses (scripts/ci/tools_image_paths.py),
 # and candidate-gate skips the build for a consumer-only digest PR (#3814).
 #
+# Check main at resolution and again on a fresh checkout before pinning.
+# A later main push alone never reruns this workflow. If inputs drift after
+# pinning, rebase and rebuild before merging. Promotion still checks the
+# merged inputs and pinned digest independently (#2877).
+#
 # Fork branches cannot match renovate/**. The actor gate below is therefore a
 # second, explicit guard around the write-capable candidate build.
 
@@ -66,7 +71,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Resolve open Renovate PR and candidate tag
         id: resolve
         env:
@@ -75,6 +82,20 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_SHA: ${{ github.sha }}
         run: python3 scripts/ci/resolve-renovate-pr.py
+      - name: Check main for independent tool changes before building
+        if: steps.resolve.outputs.consumer-only != 'true'
+        # Use the guard and input list from main, even on an old branch.
+        # An older promotion-only guard fails closed without MAIN_SHA.
+        run: &check-freshness |
+          script=check-tools-manifest-staleness.sh
+          guard="$RUNNER_TEMP/$script"
+          if ! main=$(git show-ref --verify --hash refs/remotes/origin/main) ||
+             ! git show "$main:scripts/ci/$script" > "$guard" ||
+             ! test -s "$guard"; then
+            echo "::error::Cannot load the guard from main. Rebase and rebuild."
+            exit 1
+          fi
+          CANDIDATE_SHA="$GITHUB_SHA" bash "$guard" --candidate "$main"
 
   candidate-gate:
     name: Require a tools-input change
@@ -192,6 +213,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
+      - name: Recheck main before updating pins or minting a token
+        run: *check-freshness
       - name: Update both Dockerfile pins
         id: update
         env:
