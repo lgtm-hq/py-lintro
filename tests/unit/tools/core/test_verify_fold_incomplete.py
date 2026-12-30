@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 from assertpy import assert_that
 
+from lintro.enums.action import Action
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 from lintro.tools.core.verify_pass import (
@@ -23,6 +24,8 @@ from lintro.tools.core.verify_pass import (
     fold_verify_results,
 )
 from lintro.utils.execution.fix_retry import run_fix_with_retry
+from lintro.utils.json_output import serialize_tool_result
+from lintro.utils.result_reason import incomplete_reason
 
 FINDING_A = ("/repo/a.py", 1, "finding A")
 FINDING_B = ("/repo/b.py", 2, "finding B")
@@ -188,4 +191,132 @@ def test_unknown_verification_keeps_findings_its_partial_check_reported() -> Non
     assert_that(folded.remaining_issues_count).is_none()
     assert_that(folded.output).is_not_none().contains(
         "Usable findings from the reports",
+    )
+
+
+def test_failed_empty_recheck_cannot_confirm_a_claimed_fix() -> None:
+    """A failed check without findings leaves the fix unmeasured."""
+    results = [
+        ToolResult(
+            name="ruff",
+            success=True,
+            initial_issues_count=1,
+            fixed_issues_count=1,
+            remaining_issues_count=0,
+        ),
+    ]
+    failed = ToolResult(
+        name="ruff",
+        success=False,
+        output="File could not be read",
+        issues_count=0,
+    )
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=[VerifyOutcome(tool="ruff", result=failed)],
+        scope=VerifyScope(files=("/repo/a.py",), narrowed=True),
+    )
+
+    folded = results[0]
+    assert_that(folded.success).is_false()
+    assert_that(folded.residual_unknown).is_true()
+    assert_that(folded.fixed_issues_count).is_none()
+    assert_that(folded.remaining_issues_count).is_none()
+    assert_that(folded.output).is_not_none().contains("File could not be read")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "verify_cwd"),
+    [
+        pytest.param("a.py", "/repo/a.py", None, id="relative-first"),
+        pytest.param("/repo/a.py", "./a.py", None, id="absolute-first"),
+        pytest.param("a.py", "../a.py", "/repo/sub", id="nested-check"),
+    ],
+)
+def test_timeout_preserves_unique_warnings_and_reason(
+    before: str,
+    after: str,
+    verify_cwd: str | None,
+) -> None:
+    """The same warning has one identity in the folded result and JSON.
+
+    Args:
+        before: File name in the original diagnostic.
+        after: File name in the repeated diagnostic.
+        verify_cwd: Working directory of the recheck.
+    """
+    detected = _issue((before, 1, "original"))
+    duplicate = _issue((after, 1, "original"))
+    results = [
+        ToolResult(
+            name="ruff",
+            success=True,
+            cwd="/repo",
+            output="Fixed 1 issue",
+            duration_seconds=1.5,
+            initial_issues=[detected],
+            initial_issues_count=1,
+            fixed_issues_count=1,
+            remaining_issues_count=0,
+        ),
+    ]
+    partial = ToolResult(
+        name="ruff",
+        success=False,
+        output="First warning from a completed file",
+        issues_count=2,
+        issues=[duplicate, _issue((after, 2, "another"))],
+        cwd=verify_cwd,
+        timed_out=True,
+        execution_failed=True,
+        duration_seconds=2.0,
+    )
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=[VerifyOutcome(tool="ruff", result=partial)],
+        scope=VerifyScope(files=("/repo/a.py",), narrowed=True),
+    )
+    folded = results[0]
+    report = serialize_tool_result(folded, action=Action.FIX)
+    assert_that(incomplete_reason(folded)).contains("verify check timed out")
+    assert_that(report["incomplete_reason"]).contains("verify check timed out")
+    assert_that(report["remaining"]).is_none()
+    assert_that(report["fixed"]).is_none()
+    assert_that(report["issues_count"]).is_equal_to(2)
+    assert_that(folded.issues_count).is_equal_to(2)
+    assert_that(folded.duration_seconds).is_equal_to(3.5)
+    assert_that([issue.file for issue in folded.issues]).is_equal_to([before, before])
+    assert_that(duplicate.file).is_equal_to(after)
+
+
+def test_same_relative_file_in_different_directories_stays_distinct() -> None:
+    """Two directories can contain identical diagnostics in namesake files."""
+    original = _issue(("a.py", 1, "warning"))
+    results = [
+        ToolResult(
+            name="ruff",
+            success=False,
+            cwd="/repo",
+            initial_issues=[original],
+            initial_issues_count=1,
+            issues=[original],
+            issues_count=1,
+        ),
+    ]
+    check = ToolResult(
+        name="ruff",
+        success=False,
+        cwd="/repo/sub",
+        timed_out=True,
+        issues=[_issue(("a.py", 1, "warning"))],
+        issues_count=1,
+    )
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=[VerifyOutcome(tool="ruff", result=check)],
+        scope=VerifyScope(files=("/repo/sub/a.py",), narrowed=True),
+    )
+    assert_that([issue.file for issue in results[0].issues]).contains_only(
+        "a.py",
+        "/repo/sub/a.py",
     )

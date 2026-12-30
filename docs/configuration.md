@@ -2385,19 +2385,19 @@ Verify pass: re-checking 340 file(s) (some files could not be fingerprinted)
 verify pass. So does `lintro format --dry-run`, which is a check-mode preview.
 
 **When the verify `CHECK` cannot answer** — it was skipped by a version gate, it raised,
-or it timed out — the residual is **unknown**, a third state beside "clean" and "N
-remaining". A timeout counts here even when the tool returned findings: a multi-root
-checker such as golangci-lint aggregates one result across module roots, so missing the
-deadline on one root leaves the others unchecked. An unknown residual fails the run, and
-it is never rendered as a measured after-count: the summary prints `unknown` in the net
-resolved and remaining columns with the reason beside it, and the JSON report carries
-`"remaining": null`, `"net_resolved": null` (and `"fixed": null`) plus
-`"residual_unknown": true` and `"residual_unknown_reason"`. The run summary names every
-such tool in `summary.residual_unknown_tools`, because `summary.total_net_resolved` and
-`summary.total_remaining` cover only the tools that were measured — a zero there is
-never a claim about a tool in this state. The TOTALS table says the same thing with a
-`Residual Unknown (tools)` row. The tool's pre-fix findings are still listed, because
-those _were_ measured.
+timed out, or failed without reporting any findings — the residual is **unknown**.
+Lintro keeps findings from a timed-out check alongside the earlier findings. A
+multi-root checker such as golangci-lint aggregates one result across module roots, so
+missing the deadline on one root leaves the others unchecked. An unknown residual fails
+the run, and it is never rendered as a measured after-count: the summary prints
+`unknown` in the net resolved and remaining columns with the reason beside it, and the
+JSON report carries `"remaining": null`, `"net_resolved": null` (and `"fixed": null`)
+plus `"residual_unknown": true` and `"residual_unknown_reason"`. The run summary names
+every such tool in `summary.residual_unknown_tools`, because
+`summary.total_net_resolved` and `summary.total_remaining` cover only the tools that
+were measured — a zero there is never a claim about a tool in this state. The TOTALS
+table says the same thing with a `Residual Unknown (tools)` row. The tool's pre-fix
+findings are still listed, because those _were_ measured.
 
 **Mutation runs in parallel, in safe batches.** Two mutating capabilities in flight over
 the same file would race on its bytes, so the scheduler keeps them out of the same batch
