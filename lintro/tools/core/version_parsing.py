@@ -625,7 +625,8 @@ def _probe_current_version(
         cwd=cwd,
     )
 
-    if not version_probe_answered(version_cmd, result.returncode, result.stdout):
+    output = result.stdout + result.stderr
+    if not version_probe_answered(version_cmd, result.returncode, output):
         info.probe_failed = True
         info.error_message = f"Command failed: {' '.join(version_cmd)}"
         logger.debug(
@@ -634,7 +635,6 @@ def _probe_current_version(
         )
         return False
 
-    output = result.stdout + result.stderr
     info.current_version = _readable_version(
         extract_version_from_output(output, parser_tool_name),
     )

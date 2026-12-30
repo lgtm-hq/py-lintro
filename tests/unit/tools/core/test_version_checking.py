@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from lintro.config import config_loader
 from lintro.config.config_loader import clear_config_cache
 from lintro.exceptions.errors import ConfigurationError
-from lintro.tools.core import version_checking
+from lintro.tools.core import version_checking, version_parsing
 from lintro.tools.core.version_checking import (
     VERSION_PROBE_RETRY_CAP,
     _get_version_timeout,
@@ -888,3 +888,25 @@ def test_only_the_help_of_markdownlint_may_exit_2(
         is_answer: Whether that is a usable answer.
     """
     assert_that(version_probe_answered(command, status, output)).is_equal_to(is_answer)
+
+
+def test_a_launcher_may_print_the_help_to_stderr(tmp_path: Path) -> None:
+    """The probe reads both streams, as it does for the version (#3974).
+
+    Args:
+        tmp_path: Directory for the launcher.
+    """
+    launcher = tmp_path / "markdownlint-cli2"
+    launcher.write_text("#!/bin/sh\necho 'markdownlint-cli2 v0.25.0 (x)' >&2\nexit 2\n")
+    launcher.chmod(0o755)
+    info = version_parsing.ToolVersionInfo(name="markdownlint")
+
+    is_read = version_parsing._probe_current_version(
+        info,
+        [str(launcher)],
+        parser_tool_name="markdownlint",
+        append_version=True,
+        cwd=tmp_path,
+    )
+
+    assert_that((is_read, info.current_version)).is_equal_to((True, "0.25.0"))

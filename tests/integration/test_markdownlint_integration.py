@@ -366,7 +366,10 @@ def test_every_finding_reaches_a_pipe(tmp_path: Path) -> None:
 
 
 @pytest.mark.markdownlint
-@pytest.mark.parametrize("starts", ["node", "binary", "nothing", "wrapper"])
+@pytest.mark.parametrize(
+    "starts",
+    ["node", "binary", "nothing", "wrapper", "drops-help", "drops-all"],
+)
 def test_a_launcher_that_skips_the_script_checks_nothing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -378,6 +381,7 @@ def test_a_launcher_that_skips_the_script_checks_nothing(
     ``--package <spec> <command>`` as the real one does. ``binary``: one that
     starts the package's binary instead. ``nothing``: one that provides no
     package. ``wrapper``: an installed launcher that drops ``NODE_OPTIONS``.
+    ``drops-help`` and ``drops-all``: installed ones that drop arguments.
     """
     binary = Path(shutil.which("markdownlint-cli2") or "").resolve()
     (tmp_path / "provided").mkdir()
@@ -387,12 +391,14 @@ def test_a_launcher_that_skips_the_script_checks_nothing(
         "binary": f'shift 3; exec "{binary}" "$@"',
         "nothing": 'shift 2; PATH=/usr/bin:/bin exec "$@"',
         "wrapper": f'unset NODE_OPTIONS; exec "{binary}" "$@"',
+        "drops-help": f'shift; exec "{binary}" "$@"',
+        "drops-all": f'exec "{binary}"',
     }[starts]
     launcher = tmp_path / "bunx"
     launcher.write_text(f"#!/bin/sh\n{body}\n")
     launcher.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    is_fallback = starts != "wrapper"
+    is_fallback = starts in ("node", "binary", "nothing")
     command = ["bunx", "markdownlint-cli2@1.2.3"] if is_fallback else [str(launcher)]
     monkeypatch.setattr(
         MarkdownlintPlugin,

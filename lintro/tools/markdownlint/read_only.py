@@ -32,7 +32,8 @@ STOPPED: str = "markdownlint-cli2 stopped before it finished"
 #: own, or, given to a registry runner's ``node``, on the package that runner
 #: put first on ``PATH``. In order:
 #:
-#: - The targets are read before any project code can change them.
+#: - The targets are read before any project code can change them. A launcher
+#:   that drops ``--help`` may drop them too, and the binary would then scan.
 #: - The project's code starts its processes with the user's ``NODE_OPTIONS``.
 #: - Project code that ends the process early must not look like a clean run.
 #: - ``noGlobs`` drops a project's negated globs too, so they are passed on. As
@@ -68,6 +69,7 @@ const findManifest = () => {
 };
 let manifest;
 try { manifest = findManifest(); } catch { manifest = undefined; }
+if (manifest && !process.argv.includes("--help")) process.exit(2);
 if (manifest) {
   const added = { NODE_OPTIONS: " --import=data:", BUN_OPTIONS: " --preload=data:" };
   for (const [name, option] of Object.entries(isPreload ? added : {})) {
