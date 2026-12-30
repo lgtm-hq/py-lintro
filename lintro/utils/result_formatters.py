@@ -13,6 +13,7 @@ from loguru import logger
 
 from lintro.enums.action import Action, normalize_action
 from lintro.enums.tool_name import ToolName
+from lintro.utils.quoting import QUOTE_PREFIX
 from lintro.utils.result_reason import NO_FILES_REASON, not_run_reason, verdict_gap
 from lintro.utils.tool_metadata import tool_notes
 
@@ -181,6 +182,11 @@ def print_tool_result(
 
             for line in lines:
                 stripped = line.strip()
+
+                # pytest's own output is shown as it is (#3975)
+                if line.startswith(QUOTE_PREFIX):
+                    display_lines.append(line)
+                    continue
 
                 # Skip verbose coverage table lines
                 # Detect coverage section start

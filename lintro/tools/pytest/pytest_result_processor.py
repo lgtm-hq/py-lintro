@@ -10,6 +10,7 @@ from typing import Any
 from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.pytest.pytest_issue import PytestIssue
+from lintro.tools.pytest.exit_status import describe_exit_status
 from lintro.tools.pytest.pytest_config import PytestConfiguration
 from lintro.tools.pytest.pytest_output_processor import (
     build_output_with_failures,
@@ -18,6 +19,7 @@ from lintro.tools.pytest.pytest_output_processor import (
     detect_and_log_slow_tests,
     process_test_summary,
 )
+from lintro.utils.tool_metadata import ToolNote, with_tool_notes
 
 
 @dataclass
@@ -90,15 +92,18 @@ class PytestResultProcessor:
 
     def build_result(
         self,
-        success: bool,
+        return_code: int,
         summary_data: dict[str, Any],
         all_issues: list[PytestIssue],
         raw_output: str | None = None,
     ) -> ToolResult:
         """Build final ToolResult from processed data.
 
+        pytest's own exit status is the verdict: a coverage gate or a rejected
+        option fails the run without any failed test (#3975).
+
         Args:
-            success: Whether tests passed.
+            return_code: Exit status of the pytest process.
             summary_data: Summary data dictionary.
             all_issues: List of all test issues (failures, errors, skips).
             raw_output: Optional raw pytest output for coverage report extraction.
@@ -111,17 +116,30 @@ class PytestResultProcessor:
             issue for issue in all_issues if issue.test_status in ("FAILED", "ERROR")
         ]
 
-        output_text = build_output_with_failures(summary_data, all_issues, raw_output)
+        reason = describe_exit_status(return_code, bool(failed_issues))
+        notes = [reason] if reason else []
+        if no_outcome := summary_data.get("no_outcome"):
+            notes.append(f"{no_outcome} collected test(s) have no reported outcome")
+        output_text = build_output_with_failures(
+            summary_data,
+            all_issues,
+            raw_output,
+            failure_reason=reason,
+        )
 
         result = ToolResult.from_outcome(
             ToolOutcome(
-                execution=Checked(success=success, inspected_files=True),
+                execution=Checked(success=return_code == 0, inspected_files=True),
                 issues_count=len(failed_issues),
             ),
             name=self.tool_name,
             issues=failed_issues,
             output=output_text,
             pytest_summary=summary_data,
+            metadata=with_tool_notes(
+                {},
+                [ToolNote(summary=note, message=note) for note in notes],
+            ),
         )
 
         return result

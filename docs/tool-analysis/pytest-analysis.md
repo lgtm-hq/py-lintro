@@ -57,6 +57,13 @@ lintro test --tool-options junitxml=report.xml
 configured. Without one, pytest continues through the suite. The report options above
 configure pytest's reports; they are separate from Lintro's own output format.
 
+pytest's exit status decides the result: any status other than 0 is a **FAIL**, even
+when every test passed, for example after a missed coverage threshold. The row names the
+status in words, and the end of pytest's own output follows as quoted lines. Collected
+tests that were deselected or never ran are noted as having no reported outcome (JSON:
+`no_outcome`), not counted as skipped. When a project hook or `pytest.exit` makes pytest
+return 0, Lintro follows it.
+
 **Configuration Options:**
 
 - ✅ **Verbosity**: `verbose` parameter

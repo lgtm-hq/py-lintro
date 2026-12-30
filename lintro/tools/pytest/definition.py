@@ -506,7 +506,7 @@ class PytestPlugin(BaseToolPlugin):
                     initial_count=0,
                 )
             with killing_process_tree(deadline=run_deadline):
-                success, output, return_code = self.executor.execute_tests(
+                _, output, return_code = self.executor.execute_tests(
                     cmd,
                     timeout=remaining,
                 )
@@ -531,7 +531,7 @@ class PytestPlugin(BaseToolPlugin):
 
             # Build result using result processor
             return self.result_processor.build_result(
-                success,
+                return_code,
                 summary_data,
                 all_issues,
                 raw_output=output,

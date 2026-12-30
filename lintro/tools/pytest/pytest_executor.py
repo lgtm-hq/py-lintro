@@ -76,11 +76,8 @@ class PytestExecutor:
         Returns:
             Tuple[bool, str, int]: Tuple of (success, output, return_code).
         """
-        success, output = self.tool._run_subprocess(cmd, timeout)
-        # Parse output with actual success status
-        # (pytest returns non-zero on failures)
-        return_code = 0 if success else 1
-        return (success, output, return_code)
+        result = self.tool._run_subprocess_result(cmd, timeout)
+        return (result.success, result.output, result.returncode)
 
     def display_run_config(
         self,

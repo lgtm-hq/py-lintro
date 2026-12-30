@@ -18,6 +18,7 @@ from assertpy import assert_that
 from lintro.enums.action import Action
 from lintro.models.core.tool_outcome import matched_no_files
 from lintro.models.core.tool_result import ToolResult
+from lintro.tools.pytest.pytest_error_handler import PytestErrorHandler
 from lintro.utils.summary_tables import (
     DEFAULT_REMAINING_COUNT,
     NO_FILES_NOTE,
@@ -322,6 +323,22 @@ def test_pytest_with_summary(
     assert_that(combined).contains("Failed")
     assert_that(combined).contains("Skipped")
     assert_that(combined).contains("Duration")
+
+
+def test_timed_out_pytest_run_says_why(
+    console_capture: tuple[Callable[[str], None], list[str]],
+) -> None:
+    """A pytest run without counts names the timeout beside FAIL (#3975).
+
+    Args:
+        console_capture: Mock console output capture.
+    """
+    capture, output = console_capture
+    result = PytestErrorHandler().handle_timeout_error(300, ["pytest"])
+
+    print_summary_table(capture, Action.TEST, [result])
+
+    assert_that("".join(output)).contains("FAIL", "incomplete: timed out")
 
 
 def test_non_pytest_test_tool(

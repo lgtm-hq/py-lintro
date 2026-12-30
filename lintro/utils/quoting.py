@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["clean_line", "quote_first_line"]
+__all__ = ["QUOTE_PREFIX", "clean_line", "quote_first_line"]
 
 #: Any terminal escape sequence, for text that is quoted back to the user
 #: rather than parsed. In order: control strings (OSC window titles and
@@ -22,6 +22,9 @@ _ANSI_CONTROL_PATTERN: re.Pattern[str] = re.compile(
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[ -/]*[0-~]",
 )
+
+#: Marks a line of a tool's own output, shown as it is and never interpreted.
+QUOTE_PREFIX: str = "> "
 
 
 def clean_line(text: str) -> str:

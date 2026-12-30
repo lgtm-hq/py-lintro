@@ -33,7 +33,7 @@ def test_build_result_success(
         "total": 10,
     }
     result = result_processor.build_result(
-        success=True,
+        return_code=0,
         summary_data=summary_data,
         all_issues=[],
     )
@@ -61,7 +61,7 @@ def test_build_result_failure(
         "total": 10,
     }
     result = result_processor.build_result(
-        success=False,
+        return_code=1,
         summary_data=summary_data,
         all_issues=sample_pytest_issues,
     )
@@ -89,7 +89,7 @@ def test_build_result_filters_skipped(
         "total": 10,
     }
     result = result_processor.build_result(
-        success=False,
+        return_code=1,
         summary_data=summary_data,
         all_issues=sample_pytest_issues,
     )
@@ -117,7 +117,7 @@ def test_build_result_has_pytest_summary(
         "total": 10,
     }
     result = result_processor.build_result(
-        success=True,
+        return_code=0,
         summary_data=summary_data,
         all_issues=[],
     )
