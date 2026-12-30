@@ -71,8 +71,6 @@ layering baseline already records for it.
 
 from __future__ import annotations
 
-import copy
-import os
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
@@ -85,6 +83,7 @@ from lintro.enums.verify_status import VerifyStatus
 from lintro.models.core.issue_identity import union_issues
 from lintro.models.core.result_completeness import is_incomplete_result
 from lintro.models.core.tool_outcome import (
+    Checked,
     FixUnmeasured,
     NoFiles,
     Skipped,
@@ -100,6 +99,12 @@ from lintro.tools.core.verify_survivors import (
 )
 from lintro.utils.check_answered import check_answered
 from lintro.utils.file_cache import FingerprintSnapshot, snapshot_fingerprints
+from lintro.utils.issue_paths import (
+    file_identity,
+    remembering_real_paths,
+    respell_findings,
+    unmeasured_pairs,
+)
 from lintro.utils.path_filtering import (
     setup_exclude_patterns,
     walk_files_with_excludes,
@@ -109,6 +114,7 @@ from lintro.utils.refused_command import (
     mark_refused_command,
     refused_command_failure,
 )
+from lintro.utils.result_reason import not_run_reason
 from lintro.utils.url_redaction import redact_text
 
 if TYPE_CHECKING:
@@ -636,24 +642,6 @@ def resolve_verify_scope(baseline: VerifyBaseline) -> VerifyScope:
     )
 
 
-def _issue_path(issue: BaseIssue, *, cwd: str | None) -> str:
-    """Resolve an issue's file to an absolute path for scope comparison.
-
-    Args:
-        issue: The issue to locate.
-        cwd: Working directory the tool ran in, used to anchor relative paths.
-
-    Returns:
-        The absolute path, or an empty string when the issue names no file.
-    """
-    raw = getattr(issue, "file", "") or ""
-    if not raw:
-        return ""
-    if os.path.isabs(raw):
-        return os.path.normpath(raw)
-    return os.path.normpath(os.path.join(cwd or os.getcwd(), raw))
-
-
 def _pre_fix_issues(result: ToolResult) -> list[BaseIssue]:
     """Return the issues a tool saw before it started rewriting files.
 
@@ -855,6 +843,7 @@ def run_verify_pass(
             result.execution_failed
             or result.residual_unknown
             or _failed_without_findings(result)
+            or _declined_reason(result)
         ):
             # A failed check without parsed findings, a refused command or
             # a crash cannot answer. Any findings are real but partial,
@@ -911,6 +900,20 @@ def run_verify_pass(
     return outcomes
 
 
+def _declined_reason(result: ToolResult) -> str | None:
+    """Distinguish a declined check from routine empty file discovery.
+
+    Args:
+        result: The tool's check response.
+
+    Returns:
+        The reason a matched scope was left unchecked, or None.
+    """
+    if isinstance(result.outcome.execution, Checked):
+        return not_run_reason(result)
+    return None
+
+
 def _failed_without_findings(result: ToolResult) -> bool:
     """Identify a failed check that supplied no verdict.
 
@@ -942,6 +945,8 @@ def _incomplete_reason(result: ToolResult) -> str:
             limit=_INCOMPLETE_DETAIL_LIMIT,
         )
         return _join_reasons(TIMED_OUT_REASON, extra)
+    if declined := _declined_reason(result):
+        return declined
     detail = quote_first_line(result.output, limit=_INCOMPLETE_DETAIL_LIMIT)
     fallback = "execution failed"
     if _failed_without_findings(result) and not result.execution_failed:
@@ -963,7 +968,7 @@ def _join_reasons(*reasons: str) -> str:
 
 def _verified_paths(
     *,
-    scope: VerifyScope,
+    selected: set[str],
     verify: ToolResult | None,
     fallback_cwd: str | None,
 ) -> set[str]:
@@ -983,7 +988,7 @@ def _verified_paths(
     whatever the scope asked for, so its verdict replaces the pre-fix one.
 
     Args:
-        scope: The file set the verify pass was asked to cover.
+        selected: Canonical files the verify pass was asked to cover.
         verify: The tool's ``CHECK`` result, or ``None`` when it produced no
             verdict — in which case nothing was verified at all.
         fallback_cwd: Directory to resolve the verify result's relative paths
@@ -1000,23 +1005,26 @@ def _verified_paths(
     """
     if verify is None:
         return set()
-    covered = set(scope.files)
+    covered = selected.copy()
     for issue in verify.issues:
-        path = _issue_path(issue, cwd=verify.cwd or fallback_cwd)
+        path = file_identity(issue.file, verify.cwd or fallback_cwd)
         if path:
             covered.add(path)
     return covered
 
 
-def _partial_findings(
+def _verify_findings(
     mutation: ToolResult,
     verify: ToolResult | None,
+    selected: set[str] | None = None,
 ) -> list[BaseIssue]:
-    """Express partial check findings in the mutation report's path space.
+    """Express check findings in the mutation report's path space.
 
     Args:
         mutation: The original report that anchors relative file names.
         verify: Recheck that may have run from a different directory.
+        selected: Selected files. A whole-project check can report other
+            files in its own spelling. A partial report merges all names.
 
     Returns:
         Findings using the existing spelling for known paths, so the shared
@@ -1024,22 +1032,17 @@ def _partial_findings(
     """
     if verify is None or not verify.issues:
         return []
-    names = {
-        _issue_path(issue, cwd=mutation.cwd): issue.file
-        for issue in (*mutation.issues, *mutation.initial_issues)
-    }
-    findings: list[BaseIssue] = []
-    for issue in verify.issues:
-        path = _issue_path(issue, cwd=verify.cwd or mutation.cwd)
-        # Relative paths from a different directory would name another file
-        # under mutation.cwd. Use the resolved path for those new findings.
-        default = path if verify.cwd and verify.cwd != mutation.cwd else issue.file
-        name = names.setdefault(path, default)
-        if name != issue.file:
-            issue = copy.copy(issue)
-            issue.file = name
-        findings.append(issue)
-    return findings
+    known = (*mutation.issues, *mutation.initial_issues)
+    if selected is not None:
+        known = tuple(
+            i for i in known if file_identity(i.file, mutation.cwd) in selected
+        )
+    return respell_findings(
+        verify.issues,
+        cwd=verify.cwd,
+        known=known,
+        known_cwd=mutation.cwd,
+    )
 
 
 def _fold_unknown(
@@ -1072,7 +1075,7 @@ def _fold_unknown(
     # The verification is itself incomplete here, so findings a later stage
     # really reported (a failed fix retry, a check that timed out part-way)
     # are kept beside the detected ones rather than cut back to them (#3352).
-    verified = _partial_findings(mutation, outcome.result)
+    verified = _verify_findings(mutation, outcome.result)
     retained = union_issues(verified, mutation.issues, detected)
     keeps_later = bool(mutation.parse_failures_count) or len(retained) > len(
         union_issues(detected),
@@ -1208,7 +1211,9 @@ def _fold_one(
             ),
         )
     if verify is not None and (
-        is_incomplete_result(verify) or _failed_without_findings(verify)
+        is_incomplete_result(verify)
+        or _failed_without_findings(verify)
+        or _declined_reason(verify)
     ):
         # An incomplete check (a timeout, a refused command, a crash on part
         # of the scope) reported only the findings of the invocations that
@@ -1240,32 +1245,32 @@ def _fold_one(
     if isinstance(accounting, FixUnmeasured) and not answered:
         # No check answered, so an execution failure still has no residual.
         return mutation
+    selected = {file_identity(file) for file in scope.files} if answered else set()
     verified_paths = _verified_paths(
-        scope=scope,
+        selected=selected,
         verify=verify if answered else None,
         fallback_cwd=mutation.cwd,
     )
-    survivors: list[BaseIssue] = [
-        issue
-        for issue in carried
-        # A file and code the check did not measure is not re-examined (#3079).
-        if left_unmeasured(
-            _issue_path(issue, cwd=mutation.cwd),
-            issue,
-            verify=verify if answered else None,
-        )
-        or not superseded_by_verify(
-            _issue_path(issue, cwd=mutation.cwd),
+    skipped = (
+        unmeasured_pairs(verify.unmeasured_findings, verify.cwd or mutation.cwd)
+        if answered and verify is not None
+        else set()
+    )
+    survivors: list[BaseIssue] = []
+    for issue in carried:
+        path = file_identity(issue.file, mutation.cwd)
+        if left_unmeasured(path, issue, skipped=skipped) or not superseded_by_verify(
+            path,
             verified_paths=verified_paths,
             project_verify=verify if answered and project_check else None,
-        )
-    ]
+        ):
+            survivors.append(issue)
     if answered and verify is not None and verify.issues:
         # Only an answered CHECK contributes findings. A partial one — a
         # multi-root aggregator that timed out on one root — carries real
         # findings from the roots that finished, but every pre-fix finding is
         # already being carried above, so appending them would double-count.
-        survivors.extend(list(verify.issues))
+        survivors.extend(_verify_findings(mutation, verify, selected))
     # A survivor outlived this run's fix pass, so it is not auto-fixable,
     # unless its fix stage was disabled and nothing tried to fix it.
     survivors = [not_auto_fixable(issue, mutation=mutation) for issue in survivors]
@@ -1315,6 +1320,7 @@ def _fold_one(
     )
 
 
+@remembering_real_paths()
 def fold_verify_results(
     *,
     mutation_results: list[ToolResult],

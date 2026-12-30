@@ -1420,7 +1420,7 @@ def test_a_result_without_a_cwd_resolves_relative_paths_against_the_process_dir(
 ) -> None:
     """The documented last resort, pinned so it cannot change unnoticed.
 
-    Every tool that reaches the fold stamps ``cwd`` today, but ``_issue_path``
+    Every tool that reaches the fold stamps ``cwd`` today, but ``file_identity``
     still has to answer for one that does not. Falling back to the process
     directory is the only thing it can do, and it is only correct when the
     tool happened to run there — which is exactly why this is a footgun worth
@@ -2482,3 +2482,93 @@ def test_non_tool_result_cannot_crash_or_verify_a_run(
     assert_that(outcomes[0].status).is_equal_to(VerifyStatus.UNKNOWN)
     assert_that(outcomes[0].result).is_none()
     assert_that(outcomes[0].unknown_reason).contains("must return ToolResult")
+
+
+def test_declined_verify_cannot_measure_a_residual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery found files, but the tool explicitly declined to inspect them.
+
+    Args:
+        monkeypatch: Registers the test tool.
+    """
+    tool = _FakeTool(
+        definition=_FakeDefinition(
+            claims=[Claim(patterns=["*.py"], capabilities={Cap.FIX, Cap.CHECK})],
+        ),
+        result=ToolResult(name="ruff", success=True, inspected_files=False),
+    )
+    _register(monkeypatch, {"ruff": tool})
+    scope = VerifyScope(files=("/repo/a.py",), narrowed=True)
+    outcomes = run_verify_pass(
+        tools_to_run=["ruff"],
+        scope=scope,
+        configure=lambda *, tool_name: cast("VerifiableTool", tool),
+    )
+    results = [
+        ToolResult(
+            name="ruff",
+            success=True,
+            initial_issues=[_issue("/repo/a.py")],
+            initial_issues_count=1,
+            fixed_issues_count=1,
+            remaining_issues_count=0,
+            capability=Cap.FIX,
+        ),
+    ]
+
+    fold_verify_results(mutation_results=results, verify_results=outcomes, scope=scope)
+
+    assert_that(outcomes[0].status).is_equal_to(VerifyStatus.UNKNOWN)
+    assert_that(results[0].residual_unknown).is_true()
+    assert_that(results[0].remaining_issues_count).is_none()
+    assert_that(results[0].residual_unknown_reason).contains("nothing was checked")
+    assert_that(results[0].issues).is_length(1)
+
+
+@pytest.mark.parametrize("case", ["clean", "skipped", "surviving"])
+def test_verify_scope_and_skipped_pairs_follow_symlinks(
+    tmp_path: Path,
+    case: str,
+) -> None:
+    """The narrowed scope, earlier finding and skipped rule share one identity."""
+    from lintro.parsers.black.black_issue import BlackIssue
+
+    alias = tmp_path / "alias"
+    project = tmp_path / "project"
+    project.mkdir()
+    alias.symlink_to(project, target_is_directory=True)
+    name = str(alias / "a.py")
+    results = [
+        ToolResult(
+            name="black",
+            success=True,
+            cwd=str(alias),
+            initial_issues=[BlackIssue(file="a.py", line=1, code="E501")],
+            initial_issues_count=1,
+            remaining_issues_count=0,
+            fixed_issues_count=1,
+            capability=Cap.FORMAT,
+        ),
+    ]
+    skipped = case == "skipped"
+    surviving = case == "surviving"
+    issue = BlackIssue(file=str(project / "a.py"), line=1, code="E501")
+    checked = ToolResult(
+        name="black",
+        success=not surviving,
+        issues=[issue] if surviving else [],
+        issues_count=int(surviving),
+        unmeasured_findings=frozenset({(name, "E501")} if skipped else ()),
+    )
+    fold_verify_results(
+        mutation_results=results,
+        verify_results=[VerifyOutcome(tool="black", result=checked)],
+        scope=VerifyScope(
+            files=(str(project / "a.py") if skipped else name,),
+            narrowed=True,
+        ),
+    )
+    expected = ["a.py"] if skipped or surviving else []
+    assert_that([i.file for i in results[0].issues]).is_equal_to(expected)
+    assert_that(results[0].remaining_issues_count).is_equal_to(len(expected))
