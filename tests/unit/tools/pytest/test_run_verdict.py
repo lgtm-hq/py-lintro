@@ -77,7 +77,7 @@ _CASES = {
         _UNTESTED + _MANY,
         (35, 0, 0, 35),
         options="workers=0,pytest:coverage_threshold=95",
-        addopts="-rA",
+        addopts="-rA --color=yes",
         reason="pytest exited 1 (no test was reported as failed)",
         quote="> FAIL Required test coverage of 95% not reached.",
     ),

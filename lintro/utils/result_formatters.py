@@ -185,6 +185,10 @@ def print_tool_result(
 
                 # pytest's own output is shown as it is (#3975)
                 if line.startswith(QUOTE_PREFIX):
+                    # An open brace in a traceback was not JSON after all
+                    display_lines += json_buffer
+                    json_buffer = []
+                    in_json = False
                     display_lines.append(line)
                     continue
 

@@ -15,7 +15,7 @@ from lintro.parsers.pytest.pytest_parser import extract_pytest_summary
 from lintro.tools.pytest.coverage_processor import (
     parse_coverage_summary,
 )
-from lintro.utils.quoting import QUOTE_PREFIX
+from lintro.utils.quoting import QUOTE_PREFIX, clean_line
 
 
 def process_test_summary(
@@ -356,7 +356,8 @@ def quote_output_end(raw_output: str, shown: str = "") -> str:
         led by :data:`QUOTE_PREFIX`.
     """
     rest = raw_output.split(shown)[-1] if shown else raw_output
-    lines = rest.strip().splitlines()
+    # Colours would hide the coverage reason, and a test can print any escape.
+    lines = [clean_line(line) for line in rest.strip().splitlines()]
     earlier = lines[:-_QUOTED_LINES]
     reasons = [line for line in earlier if line.startswith(_COVERAGE_REASONS)]
     quoted = [*reasons, *lines[-_QUOTED_LINES:]]
