@@ -47,7 +47,10 @@ from lintro.tools.core.update_channels import (
     VersionAdvisory,
     resolve_channel_binary_path,
 )
-from lintro.tools.core.version_checking import build_outdated_version_advisory
+from lintro.tools.core.version_checking import (
+    build_outdated_version_advisory,
+    version_probe_answered,
+)
 from lintro.tools.core.version_parsing import (
     compare_versions,
     extract_version_from_output,
@@ -488,7 +491,7 @@ def _probe_version(
         check=False,
     )
     output = result.stdout + result.stderr
-    if result.returncode != 0:
+    if not version_probe_answered(command, result.returncode, output):
         return _ProbeFailure(
             status=ToolStatus.MISSING,
             error="command_failed",

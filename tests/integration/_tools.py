@@ -338,9 +338,9 @@ def probe_command(
         result = _run(command, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
         return None
-    if not version_probe_answered(command, result.returncode):
-        return None
     output = f"{result.stdout}{result.stderr}"
+    if not version_probe_answered(command, result.returncode, output):
+        return None
     if probes is not None and key is not None:
         probes.outputs[key] = output
     return output

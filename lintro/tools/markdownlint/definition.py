@@ -33,7 +33,8 @@ from lintro.tools.core.batch_runner import batch_timeout_result
 from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.tools.core.option_validators import validate_positive_int
 from lintro.tools.markdownlint.read_only import (
-    printed_help,
+    FINISHED,
+    STOPPED,
     read_only_command,
     target,
 )
@@ -290,16 +291,18 @@ class MarkdownlintPlugin(BaseToolPlugin):
                         f"[MarkdownlintPlugin] Failed to clean up temp config: {e}",
                     )
 
-        if printed_help(output):
+        if FINISHED not in output:
+            not_loaded = (
+                f"markdownlint checked nothing: {resolved[0]} did not load "
+                "lintro's read-only script, which needs Node.js to start the "
+                "tool and NODE_OPTIONS to reach it."
+            )
             return incomplete_run_result(
                 name=self.definition.name,
-                reason=(
-                    f"markdownlint checked nothing: {resolved[0]} did not load "
-                    "lintro's read-only script, which needs Node.js to start the "
-                    "tool and NODE_OPTIONS to reach it."
-                ),
+                reason=STOPPED if STOPPED in output else not_loaded,
                 cwd=ctx.cwd,
             )
+        output = output.replace(FINISHED, "").strip()
 
         # Parse output
         issues = parse_markdownlint_output(output=output)

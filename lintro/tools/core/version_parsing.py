@@ -625,7 +625,7 @@ def _probe_current_version(
         cwd=cwd,
     )
 
-    if not version_probe_answered(version_cmd, result.returncode):
+    if not version_probe_answered(version_cmd, result.returncode, result.stdout):
         info.probe_failed = True
         info.error_message = f"Command failed: {' '.join(version_cmd)}"
         logger.debug(

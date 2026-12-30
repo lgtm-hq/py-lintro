@@ -21,6 +21,7 @@ from lintro.tools.core.version_checking import (
     get_install_hints,
     get_minimum_versions,
     get_version_check_timeout,
+    version_probe_answered,
     version_probe_retry_timeout,
 )
 from tests.module_helpers import load_fresh_module
@@ -859,3 +860,31 @@ def test_get_install_hints_semgrep_is_isolated() -> None:
     assert_that(hint).contains("install-semgrep.sh")
     assert_that(hint).does_not_contain("pip install")
     assert_that(hint).does_not_contain("lintro[tools]")
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "output", "is_answer"),
+    [
+        (["tool", "--version"], 0, "tool 1.0", True),
+        (["tool", "--version"], 2, "markdownlint-cli2 v0.25.0", False),
+        (["markdownlint-cli2", "--help"], 2, "markdownlint-cli2 v0.25.0 (x)", True),
+        (["markdownlint-cli2", "--help"], 1, "markdownlint-cli2 v0.25.0 (x)", False),
+        (["markdownlint-cli2", "--help"], 2, "broken wrapper 5.7.9", False),
+    ],
+    ids=["version", "other-tool", "help", "crash", "other-help"],
+)
+def test_only_the_help_of_markdownlint_may_exit_2(
+    command: list[str],
+    status: int,
+    output: str,
+    is_answer: bool,
+) -> None:
+    """A broken launcher never reads as an installed tool (#3974).
+
+    Args:
+        command: Version command that ran.
+        status: Its exit status.
+        output: What it printed.
+        is_answer: Whether that is a usable answer.
+    """
+    assert_that(version_probe_answered(command, status, output)).is_equal_to(is_answer)

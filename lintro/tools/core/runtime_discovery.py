@@ -253,8 +253,9 @@ def discover_tool(
                 text=True,
                 timeout=VERSION_CHECK_TIMEOUT,
             )
-            if version_probe_answered(version_cmd, proc_result.returncode):
-                version = _extract_version(proc_result.stdout or proc_result.stderr)
+            answer = proc_result.stdout or proc_result.stderr
+            if version_probe_answered(version_cmd, proc_result.returncode, answer):
+                version = _extract_version(answer)
                 probe_ok = True
         except subprocess.TimeoutExpired:
             logger.debug(f"Version check for {tool_name} timed out")

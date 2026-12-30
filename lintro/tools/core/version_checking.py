@@ -167,7 +167,11 @@ def _get_version_timeout(*, warn: bool = True) -> int:
 VERSION_CHECK_TIMEOUT: int = _get_version_timeout(warn=False)
 
 
-def version_probe_answered(command: Sequence[str], returncode: int) -> bool:
+def version_probe_answered(
+    command: Sequence[str],
+    returncode: int,
+    output: str,
+) -> bool:
     """Tell whether a version command ended as it does when it works.
 
     ``markdownlint-cli2`` has no version flag: it lints ``--version`` as a glob
@@ -176,11 +180,13 @@ def version_probe_answered(command: Sequence[str], returncode: int) -> bool:
     Args:
         command: Version command that ran.
         returncode: Its exit status.
+        output: What it printed.
 
     Returns:
-        True for status 0, and for status 2 of a ``--help`` command.
+        True for status 0, and for status 2 of markdownlint-cli2's own help.
     """
-    return returncode == 0 or (returncode == 2 and command[-1] == "--help")
+    is_help = command[-1] == "--help" and output.startswith("markdownlint-cli2 v")
+    return returncode == 0 or (returncode == 2 and is_help)
 
 
 def get_version_check_timeout() -> int:

@@ -248,11 +248,20 @@ def test_exclusions_select_what_plain_cli2_selects(tmp_path: Path, case: str) ->
 
 
 @pytest.mark.markdownlint
-@pytest.mark.parametrize("code", [0, 1])
-def test_a_check_that_stops_early_is_not_clean(tmp_path: Path, code: int) -> None:
+@pytest.mark.parametrize(
+    "code",
+    [
+        "process.exit(0);",
+        "process.exit(1);",
+        "process.on('exit', () => { process.exitCode = 0; }); process.exit(0);",
+        "setTimeout(() => Promise.reject(new Error('late')), 20);",
+    ],
+    ids=["exit=0", "exit=1", "exit=reset", "rejects=later"],
+)
+def test_a_check_that_stops_early_is_not_clean(tmp_path: Path, code: str) -> None:
     """Project code that ends the process gives a short failure (#3974)."""
-    config = {".markdownlint-cli2.cjs": f"process.exit({code});"}
-    _write(tmp_path, {"package.json": "{}", "a.md": _DIRTY, **config})
+    config = {".markdownlint-cli2.cjs": code}
+    _write(tmp_path, {"package.json": "{}", "a.md": "# T\n", **config})
 
     result, _ = _check(tmp_path, ["a.md"])
 
@@ -260,6 +269,18 @@ def test_a_check_that_stops_early_is_not_clean(tmp_path: Path, code: int) -> Non
     assert_that((result.output or "").strip()).is_equal_to(
         "markdownlint-cli2 stopped before it finished",
     )
+
+
+@pytest.mark.markdownlint
+def test_project_code_cannot_drop_a_requested_file(tmp_path: Path) -> None:
+    """The files are fixed before a configuration runs (#3974)."""
+    config = {".markdownlint-cli2.cjs": "process.argv.pop();"}
+    _write(tmp_path, {"package.json": "{}", **config})
+    _write(tmp_path, {"a.md": "# T\n", "b.md": _DIRTY})
+
+    _, found = _check(tmp_path, ["a.md", "b.md"])
+
+    assert_that(found).is_equal_to(["b.md"])
 
 
 @pytest.mark.markdownlint
@@ -309,7 +330,7 @@ def test_every_finding_reaches_a_pipe(tmp_path: Path) -> None:
 
 
 @pytest.mark.markdownlint
-@pytest.mark.parametrize("starts", ["node", "binary", "wrapper"])
+@pytest.mark.parametrize("starts", ["node", "binary", "nothing", "wrapper"])
 def test_a_launcher_that_skips_the_script_checks_nothing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -319,8 +340,8 @@ def test_a_launcher_that_skips_the_script_checks_nothing(
 
     ``node``: the pinned fallback, by a stand-in ``bunx`` that acts on
     ``--package <spec> <command>`` as the real one does. ``binary``: one that
-    starts the package's binary instead. ``wrapper``: an installed launcher
-    that drops ``NODE_OPTIONS``.
+    starts the package's binary instead. ``nothing``: one that provides no
+    package. ``wrapper``: an installed launcher that drops ``NODE_OPTIONS``.
     """
     binary = Path(shutil.which("markdownlint-cli2") or "").resolve()
     (tmp_path / "provided").mkdir()
@@ -328,6 +349,7 @@ def test_a_launcher_that_skips_the_script_checks_nothing(
     body = {
         "node": f'shift 2; PATH="{tmp_path}/provided/.bin:$PATH" exec "$@"',
         "binary": f'shift 3; exec "{binary}" "$@"',
+        "nothing": 'shift 2; PATH=/usr/bin:/bin exec "$@"',
         "wrapper": f'unset NODE_OPTIONS; exec "{binary}" "$@"',
     }[starts]
     launcher = tmp_path / "bunx"
@@ -341,12 +363,18 @@ def test_a_launcher_that_skips_the_script_checks_nothing(
         "_get_markdownlint_command",
         lambda *_args, **_kwargs: command,
     )
-    config = '{"fix": true, "globs": ["*.md"]}'
-    _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
+    options = "--no-warnings --import=data:text/javascript,0"
+    monkeypatch.setenv("NODE_OPTIONS", options)
+    save = "require('fs').writeFileSync('options', process.env.NODE_OPTIONS);"
+    config = save + 'module.exports = {fix: true, globs: ["*.md"]};'
+    files = {"package.json": "{}", "a.md": _DIRTY, ".markdownlint-cli2.cjs": config}
+    _write(tmp_path, files)
 
     result, found = _check(tmp_path, ["a.md"])
 
     assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
     assert_that(found).is_equal_to(["a.md"] if starts == "node" else [])
     assert_that(result.execution_failed).is_equal_to(starts != "node")
+    if starts == "node":
+        assert_that((tmp_path / "options").read_text()).is_equal_to(options)
     assert_that(result.success).is_false()

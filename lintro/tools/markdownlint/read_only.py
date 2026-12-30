@@ -8,8 +8,8 @@ binary does, but with the two controls the binary does not offer, and then
 ends the process. Output and exit codes are the same.
 
 The targets follow ``--help``. If the script is not loaded, the binary prints
-its help before it reads any configuration or file, which
-:func:`printed_help` recognises.
+its help before it reads any configuration or file. A result counts only when
+the script says that it finished (:data:`FINISHED`).
 """
 
 from __future__ import annotations
@@ -22,10 +22,16 @@ from collections.abc import Sequence
 
 from lintro.tools.core.node_fallback import registry_fallback_spec
 
+#: Printed last by a check that ran to its end, whatever it found.
+FINISHED: str = "lintro: markdownlint-cli2 finished"
+#: Printed when project code ended the process before that.
+STOPPED: str = "markdownlint-cli2 stopped before it finished"
+
 #: Runs in every Node process the launcher starts and acts only in the tool's
 #: own, or, given to a registry runner's ``node``, on the package that runner
 #: put first on ``PATH``. In order:
 #:
+#: - The targets are read before any project code can change them.
 #: - The project's code starts its processes with the user's ``NODE_OPTIONS``.
 #: - Project code that ends the process early must not look like a clean run.
 #: - ``noGlobs`` drops a project's negated globs too, so they are passed on. As
@@ -33,7 +39,8 @@ from lintro.tools.core.node_fallback import registry_fallback_spec
 #:   ``replace``, which here returns the glob as the configuration wrote it.
 #: - ``optionsOverride`` is merged last into every directory's options. Project
 #:   formatters may write a report, so only the package's default one runs.
-#: - Everything is written before the process ends and the binary cannot run.
+#: - Work the project's code left behind ends first, as with the binary. Then
+#:   everything is written and the process ends, so the binary cannot run.
 _SOURCE: str = r"""
 import fs from "node:fs";
 import path from "node:path";
@@ -43,8 +50,10 @@ import { format, stripVTControlCharacters } from "node:util";
 const load = (file) => import(pathToFileURL(file).href);
 const logMessage = (text) => console.log(stripVTControlCharacters(text));
 const logError = (text) => console.error(stripVTControlCharacters(text));
+const isPreload = import.meta.url.startsWith("data:");
+const targets = process.argv.slice(process.argv.indexOf("--help") + 1);
 const findManifest = () => {
-  const folders = import.meta.url.startsWith("data:")
+  const folders = isPreload
     ? [path.dirname(fs.realpathSync(process.argv[1]))]
     : process.env.PATH.split(path.delimiter)
       .map((bin) => path.join(bin, "../markdownlint-cli2"));
@@ -57,14 +66,14 @@ let manifest;
 try { manifest = findManifest(); } catch { manifest = undefined; }
 if (manifest) {
   const inherited = process.env.NODE_OPTIONS ?? "";
-  const ours = inherited.lastIndexOf(" --import=data:");
+  const ours = isPreload ? inherited.lastIndexOf(" --import=data:") : -1;
   if (ours > 0) process.env.NODE_OPTIONS = inherited.slice(0, ours);
   else if (ours === 0) delete process.env.NODE_OPTIONS;
   let code = 2;
   let isFinished = false;
   process.on("exit", () => {
     if (isFinished) return;
-    logError("markdownlint-cli2 stopped before it finished");
+    logError("@STOPPED@");
     process.exitCode = 2;
   });
   try {
@@ -83,7 +92,7 @@ if (manifest) {
       .map((glob) => Object.assign(new String(glob), { replace: () => glob }));
     const writeFile = () => { throw new Error("lintro refused a write in a check"); };
     code = await main({
-      argv: [...process.argv.slice(process.argv.indexOf("--help") + 1), ...negated],
+      argv: [...targets, ...negated],
       noGlobs: true,
       optionsOverride: {
         fix: false,
@@ -96,12 +105,14 @@ if (manifest) {
   } catch (error) {
     logError(format("%O", error));
   }
+  await new Promise((done) => process.once("beforeExit", done));
+  logError("@FINISHED@");
   await new Promise((done) => process.stdout.write("", done));
   await new Promise((done) => process.stderr.write("", done));
   isFinished = true;
   process.exit(code);
 }
-"""
+""".replace("@STOPPED@", STOPPED).replace("@FINISHED@", FINISHED)
 
 
 def read_only_command(command: Sequence[str]) -> tuple[list[str], dict[str, str]]:
@@ -128,18 +139,6 @@ def read_only_command(command: Sequence[str]) -> tuple[list[str], dict[str, str]
     script = " ".join(_SOURCE.split())
     arguments = ["--input-type=module", "--eval", script, "lintro", "--help"]
     return [*runner, shutil.which("node") or "node", *arguments], {}
-
-
-def printed_help(output: str) -> bool:
-    """Tell that the binary itself ran and stopped at ``--help``.
-
-    Args:
-        output: What the command printed.
-
-    Returns:
-        Whether nothing was checked, because the script was not loaded.
-    """
-    return re.search(r"^Syntax: markdownlint-cli2 ", output, re.MULTILINE) is not None
 
 
 def target(path: str) -> str:

@@ -10,6 +10,7 @@ import pytest
 from assertpy import assert_that
 
 from lintro.tools.markdownlint.definition import MarkdownlintPlugin
+from lintro.tools.markdownlint.read_only import FINISHED
 
 # Tests for MarkdownlintPlugin.check method
 
@@ -30,7 +31,7 @@ def test_check_clean_file(
     with patch.object(
         markdownlint_plugin,
         "_run_subprocess",
-        return_value=(True, ""),
+        return_value=(True, FINISHED),
     ):
         result = markdownlint_plugin.check([str(md_file)], {})
 
@@ -59,7 +60,7 @@ def test_check_with_issues(
     with patch.object(
         markdownlint_plugin,
         "_run_subprocess",
-        return_value=(False, output),
+        return_value=(False, f"{output}\n{FINISHED}"),
     ):
         result = markdownlint_plugin.check([str(md_file)], {})
 

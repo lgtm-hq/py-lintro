@@ -13,6 +13,7 @@ from lintro.tools.markdownlint.definition import (
     MARKDOWNLINT_DEFAULT_TIMEOUT,
     MarkdownlintPlugin,
 )
+from lintro.tools.markdownlint.read_only import FINISHED
 from tests.unit.tools.conftest import record_subprocess_argv
 
 
@@ -77,7 +78,7 @@ def test_check_uses_path_binary(
         patch.object(
             markdownlint_plugin,
             "_run_subprocess",
-            side_effect=record_subprocess_argv(commands),
+            side_effect=record_subprocess_argv(commands, default=(True, FINISHED)),
         ),
     ):
         result = markdownlint_plugin.check([str(md_file)], {})
@@ -108,7 +109,7 @@ def test_check_falls_back_to_pinned_bunx(
         patch.object(
             markdownlint_plugin,
             "_run_subprocess",
-            side_effect=record_subprocess_argv(commands),
+            side_effect=record_subprocess_argv(commands, default=(True, FINISHED)),
         ),
     ):
         result = markdownlint_plugin.check([str(md_file)], {})
