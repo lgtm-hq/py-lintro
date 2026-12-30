@@ -21,6 +21,7 @@ from assertpy import assert_that
 
 from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.registry import ToolRegistry
+from lintro.tools.markdownlint.read_only import FINISHED
 
 # Explicit coverage makes a new registration require a harness decision.
 CASE1_TOOLS = frozenset(
@@ -152,6 +153,8 @@ CLEAN_OUTPUTS = {name: reports[1] for name, reports in JSON_REPORTS.items()} | {
     # Every completed astro check prints its result summary; a zero exit
     # without one checked nothing, a failed run (#3630).
     "astro-check": "Result (1 file): \n- 0 errors\n- 0 warnings\n- 0 hints\n",
+    # A check that ran to its end says so (#3974).
+    "markdownlint": FINISHED,
 }
 CLEAN_SUCCESS_EXCLUSIONS: dict[str, str] = {}
 

@@ -30,7 +30,14 @@ from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RULE, RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.batch_runner import batch_timeout_result
+from lintro.tools.core.incomplete_run import incomplete_run_result
 from lintro.tools.core.option_validators import validate_positive_int
+from lintro.tools.markdownlint.read_only import (
+    FINISHED,
+    STOPPED,
+    read_only_command,
+    target,
+)
 from lintro.utils.config import get_central_line_length
 
 # Constants for Markdownlint configuration
@@ -224,9 +231,8 @@ class MarkdownlintPlugin(BaseToolPlugin):
         logger.debug(f"[MarkdownlintPlugin] Working directory: {ctx.cwd}")
 
         # Build command
-        cmd: list[str] = self._get_markdownlint_command(
-            cwd=Path(ctx.cwd),
-        )
+        resolved = self._get_markdownlint_command(cwd=Path(ctx.cwd))
+        cmd, env = read_only_command(resolved)
 
         # Track temp config for cleanup
         temp_config_path: str | None = None
@@ -251,8 +257,7 @@ class MarkdownlintPlugin(BaseToolPlugin):
                 if temp_config_path:
                     cmd.extend(["--config", temp_config_path])
 
-        # The CLI's literal marker disables brace and wildcard expansion.
-        cmd.extend(f":{path}" for path in ctx.rel_files)
+        cmd.extend(target(path) for path in ctx.rel_files)
 
         logger.debug(
             f"[MarkdownlintPlugin] Running: {' '.join(cmd)} (cwd={ctx.cwd})",
@@ -263,6 +268,7 @@ class MarkdownlintPlugin(BaseToolPlugin):
                 cmd=cmd,
                 timeout=ctx.timeout,
                 cwd=ctx.cwd,
+                env=env,
             )
         except subprocess.TimeoutExpired:
             return batch_timeout_result(
@@ -284,6 +290,19 @@ class MarkdownlintPlugin(BaseToolPlugin):
                     logger.debug(
                         f"[MarkdownlintPlugin] Failed to clean up temp config: {e}",
                     )
+
+        if FINISHED not in output:
+            not_loaded = (
+                f"markdownlint checked nothing: {resolved[0]} did not load "
+                "lintro's read-only script. Install Node.js, or make the launcher "
+                "pass NODE_OPTIONS and its arguments on."
+            )
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=STOPPED if STOPPED in output else not_loaded,
+                cwd=ctx.cwd,
+            )
+        output = output.replace(FINISHED, "").strip()
 
         # Parse output
         issues = parse_markdownlint_output(output=output)

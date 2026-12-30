@@ -71,6 +71,7 @@ from lintro.tools.core.npm_package_version import (
 )
 from lintro.tools.core.tool_registry import ManifestRegistry, ManifestTool
 from lintro.tools.core.update_channels import WRAPPER_PROBE_NAMES
+from lintro.tools.core.version_checking import version_probe_answered
 from lintro.tools.core.version_parsing import (
     compare_versions,
     extract_version_from_output,
@@ -991,9 +992,9 @@ class ToolInstaller:
                 timeout=10,
                 check=False,
             )
-            if result.returncode != 0:
-                return None
             output = result.stdout + result.stderr
+            if not version_probe_answered(command, result.returncode, output):
+                return None
             return extract_version_from_output(output, tool.name)
         except (subprocess.TimeoutExpired, OSError):
             return None

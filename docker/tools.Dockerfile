@@ -226,7 +226,7 @@ RUN echo "=== Verifying all tools ===" && \
     cppcheck --version && checkov --version && gitleaks version && \
     golangci-lint version && \
     hadolint --version && \
-    markdownlint-cli2 --version && mypy --version && osv-scanner --version && \
+    { markdownlint-cli2 --help || [ $? -eq 2 ]; } && mypy --version && osv-scanner --version && \
     oxfmt --version && oxlint --version && prettier --version && \
     pydoclint --version && pylint --version && ruff --version && \
     semgrep --version && \

@@ -39,6 +39,7 @@ from lintro.tools.core.npm_package_version import (
     package_json_source,
     resolve_npm_package_version,
 )
+from lintro.tools.core.version_checking import version_probe_answered
 
 # Default timeout for version checks (seconds)
 VERSION_CHECK_TIMEOUT: int = 5
@@ -252,8 +253,9 @@ def discover_tool(
                 text=True,
                 timeout=VERSION_CHECK_TIMEOUT,
             )
-            if proc_result.returncode == 0:
-                version = _extract_version(proc_result.stdout or proc_result.stderr)
+            answer = proc_result.stdout or proc_result.stderr
+            if version_probe_answered(version_cmd, proc_result.returncode, answer):
+                version = _extract_version(answer)
                 probe_ok = True
         except subprocess.TimeoutExpired:
             logger.debug(f"Version check for {tool_name} timed out")

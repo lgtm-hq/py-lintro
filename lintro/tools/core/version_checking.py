@@ -50,6 +50,7 @@ TOOL_VERSIONS for binary/cargo/rustup). PRs will fail if they drift.
 
 import os
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -164,6 +165,29 @@ def _get_version_timeout(*, warn: bool = True) -> int:
 #: sinks (``debug.log``) do not exist at import time, and warning here would
 #: use up the warn-once key, so the first run-time read reports a bad value.
 VERSION_CHECK_TIMEOUT: int = _get_version_timeout(warn=False)
+
+
+def version_probe_answered(
+    command: Sequence[str],
+    returncode: int,
+    output: str,
+) -> bool:
+    """Tell whether a version command ended as it does when it works.
+
+    ``markdownlint-cli2`` has no version flag: it lints ``--version`` as a glob
+    (#3974). Its help starts with the version and exits with status 2.
+
+    Args:
+        command: Version command that ran.
+        returncode: Its exit status.
+        output: What it printed.
+
+    Returns:
+        True for status 0, and for status 2 of markdownlint-cli2's own help.
+    """
+    # A preload of the user may print something first.
+    is_help = command[-1] == "--help" and "\nmarkdownlint-cli2 v" in f"\n{output}"
+    return returncode == 0 or (returncode == 2 and is_help)
 
 
 def get_version_check_timeout() -> int:

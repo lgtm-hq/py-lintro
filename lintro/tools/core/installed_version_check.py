@@ -42,6 +42,7 @@ from lintro.tools.core.tool_installer import (
 )
 from lintro.tools.core.tool_registry import ManifestRegistry
 from lintro.tools.core.update_channels import WRAPPER_PROBE_NAMES
+from lintro.tools.core.version_checking import version_probe_answered
 from lintro.tools.core.version_parsing import (
     extract_version_from_output,
     version_refusal,
@@ -105,10 +106,11 @@ def probe_on_path(tool: ManifestTool) -> ProbedVersion | None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return ProbedVersion(path=found, version=None)
-    if result.returncode != 0:
+    output = result.stdout + result.stderr
+    if not version_probe_answered(command, result.returncode, output):
         return ProbedVersion(path=found, version=None)
     try:
-        version = extract_version_from_output(result.stdout + result.stderr, tool.name)
+        version = extract_version_from_output(output, tool.name)
     except ValueError:
         version = None
     return ProbedVersion(path=found, version=version)
