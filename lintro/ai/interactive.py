@@ -110,7 +110,7 @@ def _print_group_header(
         parts.append(f"[cyan]{escape(explanation)}[/cyan]")
 
     for fix in fixes:
-        rel = relative_path(fix.file)
+        rel = relative_path(fix.input_file)
         loc = f"{rel}:{fix.line}" if fix.line else rel
         parts.append(
             Panel(
@@ -152,7 +152,7 @@ def _show_group_diffs(
         if not fix.diff or not fix.diff.strip():
             continue
 
-        rel = relative_path(fix.file)
+        rel = relative_path(fix.input_file)
         loc = f"{rel}:{fix.line}" if fix.line else rel
         console.print(f"\n  [dim]{loc}[/dim]")
 
@@ -203,9 +203,13 @@ def _apply_group(
 def _validate_group(
     console: Console,
     applied_suggestions: Sequence[AIFixSuggestion],
+    workspace_root: Path | None = None,
 ) -> None:
     """Run validation immediately for a single accepted group."""
-    validation = validate_applied_fixes(applied_suggestions)
+    validation = validate_applied_fixes(
+        applied_suggestions,
+        workspace_root=workspace_root,
+    )
     if not validation:
         return
     if (
@@ -317,7 +321,11 @@ def review_fixes_interactive(
             all_applied.extend(group_applied)
             if validate_mode:
                 if group_applied:
-                    _validate_group(console, group_applied)
+                    _validate_group(
+                        console=console,
+                        applied_suggestions=group_applied,
+                        workspace_root=workspace_root,
+                    )
                 else:
                     console.print(
                         "  [dim]Validation skipped "
@@ -384,7 +392,11 @@ def review_fixes_interactive(
             all_applied.extend(group_applied)
             if validate_mode:
                 if group_applied:
-                    _validate_group(console, group_applied)
+                    _validate_group(
+                        console=console,
+                        applied_suggestions=group_applied,
+                        workspace_root=workspace_root,
+                    )
                 else:
                     console.print(
                         "  [dim]Validation skipped "

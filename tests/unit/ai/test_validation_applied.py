@@ -1,6 +1,6 @@
-"""Tests for validate_applied_fixes and _run_tool_check.
+"""Tests for validate_applied_fixes and run_tool_check.
 
-Covers the validate_applied_fixes function and its helper _run_tool_check,
+Covers the validate_applied_fixes function and its helper run_tool_check,
 including matching logic, tool grouping, path resolution, and new issues tracking.
 """
 
@@ -17,6 +17,8 @@ from lintro.ai.validation import (
     validate_applied_fixes,
 )
 from lintro.models.core.tool_result import ToolResult
+
+from .conftest import recheck_result
 
 
 def _make_suggestion(
@@ -47,10 +49,10 @@ def test_validate_applied_fixes_returns_none_for_empty():
     assert_that(result).is_none()
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_verified_when_issue_gone(mock_check):
     """Verify a fix is marked as verified when the tool reports no remaining issues."""
-    mock_check.return_value = []  # No issues remain
+    mock_check.return_value = recheck_result()  # No issues remain
     suggestion = _make_suggestion()
 
     result = validate_applied_fixes([suggestion])
@@ -61,14 +63,14 @@ def test_validate_applied_fixes_verified_when_issue_gone(mock_check):
     assert_that(result.unverified).is_equal_to(0)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_unverified_when_issue_remains(mock_check):
     """Fix is marked unverified when issue still appears in output."""
     remaining = MagicMock()
     remaining.file = "src/main.py"
     remaining.code = "B101"
     remaining.line = 10
-    mock_check.return_value = [remaining]
+    mock_check.return_value = recheck_result(remaining)
 
     suggestion = _make_suggestion()
     result = validate_applied_fixes([suggestion])
@@ -80,14 +82,14 @@ def test_validate_applied_fixes_unverified_when_issue_remains(mock_check):
     assert_that(result.details).is_length(1)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_mixed_verified_and_unverified(mock_check):
     """Verify correct counts when some fixes are verified and others are not."""
     remaining = MagicMock()
     remaining.file = "src/main.py"
     remaining.code = "B101"
     remaining.line = 10
-    mock_check.return_value = [remaining]
+    mock_check.return_value = recheck_result(remaining)
 
     s1 = _make_suggestion(code="B101")
     s2 = _make_suggestion(code="E501")  # This one is resolved
@@ -102,14 +104,14 @@ def test_validate_applied_fixes_mixed_verified_and_unverified(mock_check):
     assert_that(result.unverified_by_tool.get("ruff")).is_equal_to(1)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_matches_by_line_before_file_code(mock_check):
     """Validation matches remaining issues by line, not just file."""
     remaining = MagicMock()
     remaining.file = "src/main.py"
     remaining.code = "E501"
     remaining.line = 20
-    mock_check.return_value = [remaining]
+    mock_check.return_value = recheck_result(remaining)
 
     resolved = _make_suggestion(code="E501", line=10)
     unresolved = _make_suggestion(code="E501", line=20)
@@ -124,7 +126,7 @@ def test_validate_applied_fixes_matches_by_line_before_file_code(mock_check):
     assert_that(result.details[0]).contains("main.py:20")
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_unknown_remaining_line_marks_issue_unverified(
     mock_check,
 ):
@@ -133,7 +135,7 @@ def test_validate_applied_fixes_unknown_remaining_line_marks_issue_unverified(
     remaining.file = "src/main.py"
     remaining.code = "E501"
     remaining.line = None
-    mock_check.return_value = [remaining]
+    mock_check.return_value = recheck_result(remaining)
 
     suggestion = _make_suggestion(code="E501", line=30)
     result = validate_applied_fixes([suggestion])
@@ -144,7 +146,7 @@ def test_validate_applied_fixes_unknown_remaining_line_marks_issue_unverified(
     assert_that(result.unverified).is_equal_to(1)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_skips_unknown_tool(mock_check):
     """Suggestions with unknown tool names are skipped silently."""
     suggestion = _make_suggestion(tool_name="unknown")
@@ -155,7 +157,7 @@ def test_validate_applied_fixes_skips_unknown_tool(mock_check):
     mock_check.assert_not_called()
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_unverified_when_check_returns_none(mock_check):
     """An unavailable tool leaves its suggestion unverified."""
     mock_check.return_value = None  # Tool not available
@@ -169,10 +171,10 @@ def test_validate_applied_fixes_unverified_when_check_returns_none(mock_check):
     assert_that(result.unverified).is_equal_to(1)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_groups_by_tool(mock_check):
     """Verify validation groups suggestions by tool and checks each tool separately."""
-    mock_check.return_value = []
+    mock_check.return_value = recheck_result()
 
     s1 = _make_suggestion(tool_name="ruff")
     s2 = _make_suggestion(tool_name="mypy", code="error")
@@ -185,7 +187,7 @@ def test_validate_applied_fixes_groups_by_tool(mock_check):
     assert_that(mock_check.call_count).is_equal_to(2)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_matches_relative_remaining_paths_against_absolute_fixes(
     mock_check,
     tmp_path,
@@ -201,7 +203,7 @@ def test_validate_applied_fixes_matches_relative_remaining_paths_against_absolut
     remaining = MagicMock()
     remaining.file = os.path.join("src", "main.py")
     remaining.code = "B101"
-    mock_check.return_value = [remaining]
+    mock_check.return_value = recheck_result(remaining)
 
     suggestion = _make_suggestion(file=str(project_file.resolve()), code="B101")
     result = validate_applied_fixes([suggestion])
@@ -212,7 +214,7 @@ def test_validate_applied_fixes_matches_relative_remaining_paths_against_absolut
     assert_that(result.verified).is_equal_to(0)
 
 
-@patch("lintro.ai.validation._run_tool_check")
+@patch("lintro.ai.validation.run_tool_check")
 def test_validate_applied_fixes_tracks_new_issues(mock_check):
     """Leftover remaining_counts after matching become new_issues."""
     remaining_a = MagicMock()
@@ -223,7 +225,7 @@ def test_validate_applied_fixes_tracks_new_issues(mock_check):
     remaining_b.file = "src/main.py"
     remaining_b.code = "B101"
     remaining_b.line = 10
-    mock_check.return_value = [remaining_a, remaining_b]
+    mock_check.return_value = recheck_result(remaining_a, remaining_b)
 
     # Only one suggestion matches B101 -- W123 is new/unrelated
     suggestion = _make_suggestion(code="B101", line=10)
@@ -235,13 +237,13 @@ def test_validate_applied_fixes_tracks_new_issues(mock_check):
     assert_that(result.new_issues).is_equal_to(1)
 
 
-# -- _run_tool_check ----------------------------------------------------------
+# -- run_tool_check ----------------------------------------------------------
 
 
 @patch("lintro.tools.tool_manager.get_tool")
-def test_run_tool_check_returns_issues(mock_get_tool):
-    """Verify _run_tool_check returns the list of issues from a successful tool run."""
-    from lintro.ai.validation import _run_tool_check
+def test_run_tool_check_returns_result(mock_get_tool):
+    """Verify run_tool_check preserves the full result for coverage checks."""
+    from lintro.ai.rerun import run_tool_check
 
     mock_issue = MagicMock()
     mock_result = ToolResult(
@@ -255,30 +257,30 @@ def test_run_tool_check_returns_issues(mock_get_tool):
     mock_tool.check.return_value = mock_result
     mock_get_tool.return_value = mock_tool
 
-    issues = _run_tool_check("ruff", ["src/main.py"])
-    assert_that(issues).is_length(1)
+    check = run_tool_check("ruff", ["src/main.py"])
+    assert_that(check).is_same_as(mock_result)
 
 
 @patch("lintro.tools.tool_manager.get_tool")
 def test_run_tool_check_returns_none_on_error(mock_get_tool):
-    """Verify _run_tool_check returns None when the tool raises an exception."""
-    from lintro.ai.validation import _run_tool_check
+    """Verify run_tool_check returns None when the tool raises an exception."""
+    from lintro.ai.rerun import run_tool_check
 
     mock_tool = MagicMock()
     mock_tool.copy_for_execution.return_value = mock_tool
     mock_tool.check.side_effect = RuntimeError("fail")
     mock_get_tool.return_value = mock_tool
 
-    issues = _run_tool_check("ruff", ["src/main.py"])
-    assert_that(issues).is_none()
+    check = run_tool_check("ruff", ["src/main.py"])
+    assert_that(check).is_none()
 
 
 @patch("lintro.tools.tool_manager.get_tool")
 def test_run_tool_check_returns_none_for_missing_tool(mock_get_tool):
-    """Verify _run_tool_check returns None when the requested tool does not exist."""
-    from lintro.ai.validation import _run_tool_check
+    """Verify run_tool_check returns None when the requested tool does not exist."""
+    from lintro.ai.rerun import run_tool_check
 
     mock_get_tool.side_effect = KeyError("no such tool")
 
-    issues = _run_tool_check("nonexistent", ["src/main.py"])
-    assert_that(issues).is_none()
+    check = run_tool_check("nonexistent", ["src/main.py"])
+    assert_that(check).is_none()

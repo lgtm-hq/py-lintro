@@ -64,6 +64,20 @@ def _normalize_black_output(output: str) -> str:
     return strip_ansi_codes(output).replace("\r\n", "\n").replace("\r", "\n")
 
 
+def black_verdict_output(output: str) -> str:
+    """Remove verbose discovery and unchanged records from an AI recheck."""
+    lines = _normalize_black_output(output).split("\n")
+    # Verbose syntax failures include a traceback before the native error.
+    errors = [line for line in lines if line.startswith("error:")]
+    if errors:
+        return "\n".join(errors)
+    return "\n".join(
+        line
+        for line in lines
+        if not (_VERBOSE_METADATA.fullmatch(line) or _UNCHANGED.fullmatch(line))
+    ).strip()
+
+
 def _path_identities(path: Path) -> set[str]:
     """Return the lexical and resolved spellings Black may report for a path."""
     identities = {os.path.normpath(path)}

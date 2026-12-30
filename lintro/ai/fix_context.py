@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -24,6 +24,7 @@ from lintro.ai.sanitize import (
 )
 from lintro.ai.secrets import is_config_path, redact_secrets
 from lintro.ai.token_budget import estimate_tokens
+from lintro.utils.issue_paths import selected_path
 
 if TYPE_CHECKING:
     from lintro.ai.models import AIFixSuggestion
@@ -90,16 +91,24 @@ def extract_context(
     return context, start + 1, end
 
 
+class ValidatedFile(NamedTuple):
+    """The selected tool input and the contents of its validated destination."""
+
+    selected: str
+    content: str
+    destination: str
+
+
 def validate_and_read_file(
     issue: BaseIssue,
     file_cache: dict[str, str | None],
     cache_lock: threading.Lock,
     workspace_root: Path,
     cache_max_entries: int = _MAX_CACHE_ENTRIES,
-) -> tuple[str, str] | None:
+) -> ValidatedFile | None:
     """Validate the issue and read its file content.
 
-    Returns (issue_file, file_content) or None if validation fails.
+    Returns both names or None if validation fails.
     Thread-safe — uses a lock for the shared file cache.
     """
     if not issue.file or not issue.line:
@@ -129,12 +138,16 @@ def validate_and_read_file(
         logger.debug(f"Cannot read file: {issue_file!r}")
         return None
 
-    return issue_file, file_content
+    return ValidatedFile(
+        selected_path(issue.file, workspace_root),
+        file_content,
+        issue_file,
+    )
 
 
 def check_cache(
     workspace_root: Path,
-    file_content: str,
+    validated: ValidatedFile,
     code: str,
     issue: BaseIssue,
     tool_name: str,
@@ -143,7 +156,7 @@ def check_cache(
     """Check the suggestion dedup cache and return a hit if found."""
     cached = get_cached_suggestion(
         workspace_root,
-        file_content,
+        validated.content,
         code,
         issue.line,
         issue.message,
@@ -153,6 +166,9 @@ def check_cache(
         logger.debug(
             f"Cache hit for {issue.file}:{issue.line} ({code})",
         )
+        # Cache keys identify content, so bind both names to the current input.
+        cached.file = validated.destination
+        cached.selected_file = validated.selected
         cached.tool_name = tool_name
         cached.input_tokens = 0
         cached.output_tokens = 0

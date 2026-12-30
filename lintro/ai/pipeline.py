@@ -338,6 +338,7 @@ async def _verify_and_refine(
     validation = verify_fixes(
         applied_suggestions=applied_suggestions,
         by_tool=by_tool,
+        workspace_root=workspace_root,
     )
     if not is_json and validation and (validation.verified or validation.unverified):
         val_output = render_validation(validation)

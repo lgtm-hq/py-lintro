@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +27,7 @@ from lintro.ai.secrets import redact_secrets
 from lintro.ai.summary import generate_summary
 from lintro.enums.action import Action
 from lintro.enums.output_format import OutputFormat
+from lintro.utils.issue_paths import selected_path
 
 if TYPE_CHECKING:
     from lintro.ai.config import AIConfig
@@ -486,12 +486,10 @@ def _resolve_issue_path(
 ) -> Path | None:
     """Resolve an issue file path to an absolute workspace-local path.
 
-    Returns the resolved path if valid, or ``None`` if the path is
+    Keeps the selected name if valid, or ``None`` if the path is
     outside the workspace root or does not exist on disk.
     """
-    candidate = file
-    if cwd and not os.path.isabs(candidate):
-        candidate = os.path.join(cwd, candidate)
+    candidate = selected_path(file, cwd or workspace_root)
 
     resolved = resolve_workspace_file(candidate, workspace_root)
     if resolved is None:
@@ -507,7 +505,7 @@ def _resolve_issue_path(
         )
         return None
 
-    return resolved
+    return Path(candidate)
 
 
 def _post_pr_comments(

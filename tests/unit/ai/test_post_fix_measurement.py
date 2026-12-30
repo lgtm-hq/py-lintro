@@ -239,6 +239,7 @@ def test_post_fix_measurement_handles_real_findings(
     rerun = legacy_result(
         name="ruff",
         success=status in {"clean", "skipped", "no_files"},
+        inspected_paths=frozenset(i.file for i in sample_issues),
         issues=[] if status == "clean" else remaining,
         issues_count=0 if status == "clean" else len(remaining),
         timed_out=status == "timed_out",

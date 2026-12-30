@@ -29,6 +29,7 @@ from lintro.ai.fallback import ensure_chain_not_retired
 from lintro.ai.fix_context import (
     CONTEXT_LINES,
     FULL_FILE_THRESHOLD,
+    ValidatedFile,
     build_fix_context,
     check_cache,
     read_file_safely,
@@ -55,6 +56,7 @@ from lintro.ai.sanitize import (
 )
 from lintro.ai.secrets import redact_secrets
 from lintro.ai.token_budget import estimate_tokens
+from lintro.utils.issue_paths import selected_path
 
 if TYPE_CHECKING:
     from lintro.ai.providers.base import AIResponse, BaseAIProvider
@@ -146,7 +148,7 @@ DEFAULT_MAX_WORKERS = 5
 
 async def _call_and_cache_fix(
     prompt: str,
-    issue_file: str,
+    validated: ValidatedFile,
     issue: BaseIssue,
     code: str,
     tool_name: str,
@@ -154,7 +156,6 @@ async def _call_and_cache_fix(
     ai_config: AIConfig,
     max_tokens: int,
     workspace_root: Path,
-    file_content: str,
     enable_cache: bool,
     cost_callback: Callable[[float], None] | None = None,
     telemetry: AITelemetry | None = None,
@@ -174,12 +175,13 @@ async def _call_and_cache_fix(
 
         suggestion = parse_fix_response(
             response.content,
-            issue_file,
+            validated.destination,
             issue.line,
             code,
         )
 
         if suggestion:
+            suggestion.selected_file = validated.selected
             suggestion.tool_name = tool_name
             suggestion.input_tokens = response.input_tokens
             suggestion.output_tokens = response.output_tokens
@@ -188,7 +190,7 @@ async def _call_and_cache_fix(
             if enable_cache:
                 cache_suggestion(
                     workspace_root,
-                    file_content,
+                    validated.content,
                     code,
                     issue.line,
                     issue.message,
@@ -281,14 +283,13 @@ async def _generate_single_fix(
     )
     if validated is None:
         return None
-    issue_file, file_content = validated
 
     code = getattr(issue, "code", "") or ""
 
     if enable_cache:
         cached = check_cache(
             workspace_root,
-            file_content,
+            validated,
             code,
             issue,
             tool_name,
@@ -299,8 +300,8 @@ async def _generate_single_fix(
 
     prompt = build_fix_context(
         issue,
-        issue_file,
-        file_content,
+        validated.destination,
+        validated.content,
         tool_name,
         code,
         workspace_root,
@@ -314,7 +315,7 @@ async def _generate_single_fix(
 
     return await _call_and_cache_fix(
         prompt,
-        issue_file,
+        validated,
         issue,
         code,
         tool_name,
@@ -322,7 +323,6 @@ async def _generate_single_fix(
         ai_config,
         max_tokens,
         workspace_root,
-        file_content,
         enable_cache,
         cost_callback,
         telemetry,
@@ -590,9 +590,7 @@ async def generate_fixes(
     completed_count = 0
     total_count = len(target_issues)
 
-    # --- Multi-issue batching per file ---
-    # Group issues by resolved file path; files with 2+ issues are
-    # candidates for a single batch prompt.
+    # Generation shares the validated destination. Rechecks use the input names.
     file_groups: dict[str, list[BaseIssue]] = defaultdict(list)
     for issue in target_issues:
         if not issue.file or not issue.line:
@@ -639,6 +637,8 @@ async def generate_fixes(
             telemetry=telemetry,
         )
         if batch_result is not None:
+            for suggestion, issue in zip(batch_result, group, strict=True):
+                suggestion.selected_file = selected_path(issue.file, root)
             suggestions.extend(batch_result)
             completed_count += len(group)
             progress_callback(completed_count, total_count)

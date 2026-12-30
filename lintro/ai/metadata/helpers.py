@@ -38,7 +38,7 @@ def suggestion_to_payload(
 ) -> AIFixSuggestionPayload:
     """Convert AIFixSuggestion model to JSON-serializable payload."""
     return AIFixSuggestionPayload(
-        file=suggestion.file,
+        file=suggestion.input_file,
         line=suggestion.line,
         code=suggestion.code,
         tool_name=suggestion.tool_name,
