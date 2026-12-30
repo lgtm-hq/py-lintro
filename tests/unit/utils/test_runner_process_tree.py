@@ -35,7 +35,7 @@ _RUNNERS: dict[str, Callable[[list[str]], object]] = {
 #: Runs one tool the way a real caller of the shared runner does.
 _LINTRO = textwrap.dedent(
     """
-    import sys, threading, time
+    import signal, sys, threading, time
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
 
@@ -54,7 +54,9 @@ _LINTRO = textwrap.dedent(
             (folder / "a.py").write_text(str(time.monotonic()))
             time.sleep(0.2)
 
-    if mode == "sequential":
+    if mode == "pid-1":  # A container's first process ignores a default signal.
+        signal.raise_signal = lambda _signum: None
+    if mode in ("sequential", "pid-1"):
         with killing_trees_on_termination():
             tool()
     elif mode == "pool":  # Parallel tools, or one tool with its own pool.
@@ -70,6 +72,20 @@ _LINTRO = textwrap.dedent(
 )
 
 
+def _expire_once(happened: Callable[[], bool], patch: pytest.MonkeyPatch) -> None:
+    """Let every deadline pass once *happened* holds, however long that takes.
+
+    Args:
+        happened: The condition.
+        patch: Replaces the runner's clock.
+    """
+    clock = SimpleNamespace(
+        monotonic=lambda: time.monotonic() + (1000 if happened() else 0),
+        sleep=time.sleep,
+    )
+    patch.setattr(process_tree, "time", clock)
+
+
 @pytest.mark.parametrize("runner", list(_RUNNERS))
 def test_timeout_ends_everything_a_tool_started(
     tree: _Tree,
@@ -78,19 +94,12 @@ def test_timeout_ends_everything_a_tool_started(
 ) -> None:
     """A timed-out tool leaves nothing running, whichever way it is called.
 
-    The deadline passes once the grandchild runs, however long that takes.
-
     Args:
         tree: Process tree under test.
         runner: Which shared runner makes the call.
         monkeypatch: Replaces the runner's clock.
     """
-
-    def now() -> float:
-        return time.monotonic() + (1000 if tree.ready.exists() else 0)
-
-    clock = SimpleNamespace(monotonic=now, sleep=time.sleep)
-    monkeypatch.setattr(process_tree, "time", clock)
+    _expire_once(tree.ready.exists, monkeypatch)
 
     with pytest.raises(subprocess.TimeoutExpired) as raised:
         _RUNNERS[runner](tree.command("quiet"))
@@ -102,8 +111,12 @@ def test_timeout_ends_everything_a_tool_started(
 @pytest.mark.parametrize(
     ("mode", "signum"),
     [
-        *product(["sequential", "pool", "watch"], [signal.SIGINT, signal.SIGTERM]),
+        *product(
+            ["sequential", "pool", "watch"],
+            [signal.SIGINT, signal.SIGTERM, signal.SIGQUIT],
+        ),
         ("library-thread", signal.SIGINT),
+        ("pid-1", signal.SIGTERM),
     ],
 )
 def test_a_signal_ends_lintro_and_the_tool(
@@ -112,7 +125,7 @@ def test_a_signal_ends_lintro_and_the_tool(
     mode: str,
     signum: signal.Signals,
 ) -> None:
-    """Ctrl-C goes to the terminal's foreground group, SIGTERM to lintro alone.
+    """The keys reach the terminal's foreground group, SIGTERM lintro alone.
 
     Args:
         tree: Process tree the tool spawns.
@@ -134,42 +147,61 @@ def test_a_signal_ends_lintro_and_the_tool(
         while not tree.ready.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert_that(tree.ready.exists()).is_true()
-        if signum == signal.SIGINT:
-            os.killpg(lintro.pid, signum)
-        else:
+        if signum == signal.SIGTERM:
             lintro.send_signal(signum)
+        else:
+            os.killpg(lintro.pid, signum)
         lintro.wait(timeout=20)  # The tool sleeps for 60.
     finally:
         lintro.kill()
         lintro.wait()
 
     assert_that(tree.grandchild_alive()).is_false()
+    if signum != signal.SIGINT:
+        expected = 128 + signum if mode == "pid-1" else -signum
+        assert_that(lintro.returncode).is_equal_to(expected)
 
 
-def test_streaming_hands_over_lines_as_they_come(tmp_path: Path) -> None:
-    """The tool prints its second line only after lintro handled the first.
+def test_piped_stdin_without_input_is_empty() -> None:
+    """A tool that reads stdin sees its end, as ``subprocess.run`` arranges."""
+    result = run_subprocess(["/bin/cat"], timeout=60, stdin=subprocess.PIPE)
+
+    assert_that((result.returncode, result.stdout)).is_equal_to((0, ""))
+
+
+def test_streaming_timeout_keeps_the_lines_so_far(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lines arrive while the tool runs, and the last newline is left out.
 
     Args:
-        tmp_path: Directory for the file that says so.
+        monkeypatch: Replaces the runner's clock.
     """
     seen: list[str] = []
-    handled = tmp_path / "handled"
+    _expire_once(lambda: bool(seen), monkeypatch)
 
-    def handle(line: str) -> None:
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        run_subprocess_streaming(
+            ["/bin/sh", "-c", "echo partial; exec sleep 60"],
+            timeout=60,
+            line_handler=seen.append,
+        )
+
+    assert_that(raised.value.output).is_equal_to("partial")
+
+
+def test_failing_line_handler_loses_no_output() -> None:
+    """It is called no more, and the rest is still collected."""
+    seen: list[str] = []
+
+    def fail(line: str) -> None:
         seen.append(line)
-        handled.touch()
-
-    script = (
-        "import pathlib, sys, time; print('one', flush=True)\n"
-        "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
-        "sys.stderr.write('two')"
-    )
+        raise ValueError(line)
 
     result = run_subprocess_streaming(
-        [sys.executable, "-c", script, str(handled)],
+        ["/bin/sh", "-c", "echo one; echo two >&2"],
         timeout=60,
-        line_handler=handle,
+        line_handler=fail,
     )
 
-    assert_that(result.stdout).is_equal_to("one\ntwo")
-    assert_that(seen).is_equal_to(["one", "two"])
+    assert_that((result.stdout, seen)).is_equal_to(("one\ntwo", ["one"]))

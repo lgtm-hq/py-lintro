@@ -211,16 +211,21 @@ lintro check
 
 ### A tool cannot ask for a password, or ignores Ctrl-Z
 
-On macOS and Linux, lintro runs each tool in a session of its own, so that a timeout,
-Ctrl-C or SIGTERM ends everything the tool started. Two things follow:
+On macOS and Linux, lintro runs most tools in a session of their own, so that a timeout,
+Ctrl-C or SIGTERM ends everything the tool started. Three things follow:
 
 - A tool cannot open the terminal (`/dev/tty`). A password or passphrase prompt, for a
   private dependency for example, fails instead of asking. Load the key into an agent,
   or set up a credential helper, before running lintro.
 - Ctrl-Z pauses lintro but not the tool it is running.
+- SIGKILL sent to lintro's whole process group (`kill -9 -<pgid>`) no longer reaches the
+  tool. Use SIGTERM, which lets lintro end it.
 
-A process that moves to another session or process group can still outlive its tool.
-Windows is unchanged: there a timeout ends only the process lintro started.
+Not everything is covered. A process that moves to another session or process group can
+outlive its tool. In `lintro watch`, a tool that ignores Ctrl-C can keep running.
+Bandit's scan, one of Ruff's calls and html-validate's single-process mode are started
+another way: a timeout ends only the process lintro started. On Windows that holds for
+every tool except pytest.
 
 ### Tool version conflicts
 

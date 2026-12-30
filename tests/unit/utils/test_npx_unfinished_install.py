@@ -816,16 +816,16 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
     writer: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lintro stops npx only; the next run waits out what npx started (#3548).
+    """The next run waits out a process that left npx's group (#3548).
 
-    The process keeps writing into the entry for a few seconds after the
-    timeout and after lintro removed it; by absolute path it recreates the
-    entry each time. A run started while it still writes goes through the
-    cache repair first, as a tool run does, then waits under the exclusive
-    install lock until the entry stops changing, removes it and installs
-    afresh. It succeeds, and no write lands while its tool runs. The fake npx
-    runs the package's entry point, so each call records whether a write
-    landed while it ran.
+    The process has a session of its own, so it keeps writing into the entry
+    for a few seconds after the timeout and after lintro removed it; by
+    absolute path it recreates the entry each time. A run started while it
+    still writes goes through the cache repair first, as a tool run does, then
+    waits under the exclusive install lock until the entry stops changing,
+    removes it and installs afresh. It succeeds, and no write lands while its
+    tool runs. The fake npx runs the package's entry point, so each call
+    records whether a write landed while it ran.
 
     Args:
         cache: Per-pin npm cache.
@@ -843,13 +843,15 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
     claimed, pid_file = tmp_path / "first", tmp_path / "writer.pid"
     done = tmp_path / "writer.done"
     script = _WRITERS[writer].format(entry=entry, writes=writes)
+    body = tmp_path / "writer.sh"
+    body.write_text(f"end=$(( $(date +%s) + 3 ))\n{script}\ntouch '{done}'\n")
+    escape = 'import os, sys; os.setsid(); os.execlp("sh", "sh", sys.argv[1])'
     count = f"$(grep -c . '{writes}')"
     npx = _fake_npx(
         tmp_path / "bin",
         f"if mkdir '{claimed}' 2>/dev/null; then\n"
         f"{_half_install(cache, bins=True)}"
-        "end=$(( $(date +%s) + 3 ))\n"
-        f"( {script}; touch '{done}' ) </dev/null >/dev/null 2>&1 &\n"
+        f"'{sys.executable}' -ISc '{escape}' '{body}' </dev/null >&- 2>&- &\n"
         f"echo $! > '{pid_file}'\nexec sleep 30\n"
         "fi\n"
         # Later calls install only what has no lockfile, as npx does, then
@@ -872,6 +874,7 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
         again = _next_run(_command(npx, cache))
 
         assert_that(still_writing).is_true()
+        _wait_for(done)  # Nothing stopped it before its end.
         for result, calls_made in ((outcome, recorded), (again, _lines(calls))):
             assert_that(result).is_instance_of(SubprocessResult)
             assert_that(cast(SubprocessResult, result).returncode).is_zero()

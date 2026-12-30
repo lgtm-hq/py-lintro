@@ -87,11 +87,11 @@ def test_gate_fails_when_the_scanner_outlives_the_timeout(
     no_real_trivy: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A scanner behind another process survives the timeout: the gate fails.
+    """A scanner in a session of its own survives the timeout: the gate fails.
 
-    The stand-in trivy runs the hanging scanner as its child and waits, as a
-    onefile bootstrapper in front of the launcher would. lintro's timeout
-    stops the process it holds; the scanner keeps running.
+    The stand-in trivy starts the hanging scanner and waits for it. lintro's
+    timeout stops everything in the process group it holds, so only a scanner
+    that left that group, as this one does, keeps running.
 
     Args:
         tmp_path: Temporary directory.
@@ -102,12 +102,13 @@ def test_gate_fails_when_the_scanner_outlives_the_timeout(
     fake = tmp_path / "fake-trivy"
     fake.mkdir()
     real_fake = driver.FAKE_DIR / "trivy"
+    escape = 'import os; os.setsid(); os.execlp("sleep", "sleep", "30")'
     (fake / "trivy").write_text(
         "#!/bin/sh\n"
         'if [ -z "$LINTRO_FAKE_TRIVY_HANG" ]; then exec "'
         + str(real_fake)
         + '" "$@"; fi\n'
-        "sleep 30 &\n"
+        f"'{sys.executable}' -ISc '{escape}' &\n"
         'echo "$! $(pwd)" > "$LINTRO_FAKE_TRIVY_RECORD"\n'
         "wait\n",
     )
@@ -115,6 +116,7 @@ def test_gate_fails_when_the_scanner_outlives_the_timeout(
     monkeypatch.setattr(driver, "FAKE_DIR", fake)
     binary = _wrapper(tmp_path, f'exec "{sys.executable}" -m lintro "$@"')
 
+    # The gate itself then ends the scanner.
     with pytest.raises(driver.GateError, match="outlived lintro's timeout"):
         driver.run_gate(str(binary))
 

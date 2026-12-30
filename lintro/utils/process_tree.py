@@ -204,11 +204,17 @@ class _PipeReader(threading.Thread):
         """Read until every writer has closed the pipe."""
         with contextlib.suppress(OSError), self._pipe:
             if self._on_line is not None:
+                on_line: Callable[[str], None] | None = self._on_line
                 for line in io.TextIOWrapper(self._pipe, errors="replace"):
                     if self._abandoned:
                         break
                     self._chunks.append(line.encode(_ENCODING, "replace"))
-                    self._on_line(line.removesuffix("\n"))
+                    try:
+                        if on_line is not None:
+                            on_line(line.removesuffix("\n"))
+                    except Exception:
+                        logger.exception("Line handler failed; it gets no more lines")
+                        on_line = None
                 return
             while chunk := self._pipe.read(_READ_BYTES):
                 if self._abandoned:
@@ -226,10 +232,12 @@ class _PipeReader(threading.Thread):
             errors: The ``errors`` handler, or None for strict decoding.
 
         Returns:
-            The text, with universal newlines.
+            The text, with universal newlines. Line by line, the last newline
+            is left out.
         """
         data = io.BytesIO(b"".join(self._chunks))
-        return io.TextIOWrapper(data, errors=errors).read()
+        text = io.TextIOWrapper(data, errors=errors).read()
+        return text if self._on_line is None else text.removesuffix("\n")
 
 
 class _ProcessTree:
@@ -495,7 +503,7 @@ class _SignalGate:
         """
         if threading.current_thread() is threading.main_thread():
             # Ctrl-C comes first and goes last: it is the one that raises.
-            for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
                 signum = getattr(signal, name, None)
                 previous = None if signum is None else signal.getsignal(signum)
                 if signum is not None and callable(previous):
@@ -607,7 +615,7 @@ def can_own_process_tree() -> bool:
 
 @contextlib.contextmanager
 def killing_trees_on_termination() -> Iterator[None]:
-    """Kill running trees if ``SIGTERM`` or ``SIGHUP`` would end lintro.
+    """Kill running trees if a signal such as ``SIGTERM`` would end lintro.
 
     Only a default disposition is replaced, and only from the main thread,
     which is the one place Python allows a handler to be installed, so a
@@ -636,10 +644,11 @@ def killing_trees_on_termination() -> Iterator[None]:
                 tree.kill()
             signal.signal(signum, signal.SIG_DFL)
             signal.raise_signal(signum)
+            os._exit(128 + signum)  # Pid 1, as in a container, survives that.
 
     replaced: list[tuple[signal.Signals, Any]] = []
     try:
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             if signal.getsignal(signum) is signal.SIG_DFL:
                 # Noted first: a Ctrl-C in between must not leak the handler.
                 replaced.append((signum, signal.SIG_DFL))
@@ -733,10 +742,10 @@ def run_in_process_tree(
             # has closed the gate itself, and still meets the outer handlers.
             try:
                 tree.read_output(request.on_line)
-                if input_bytes is not None and tree.process.stdin is not None:
+                if tree.process.stdin is not None:
                     threading.Thread(
                         target=_feed,
-                        args=(tree.process.stdin, input_bytes),
+                        args=(tree.process.stdin, input_bytes or b""),
                         daemon=True,
                     ).start()
                 gate.open()

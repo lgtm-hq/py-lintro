@@ -12,7 +12,6 @@ import subprocess  # nosec B404 - subprocess used safely with shell=False
 import sys
 import threading
 import time
-from dataclasses import replace
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
@@ -573,7 +572,7 @@ def run_subprocess_streaming(
     """
     if can_own_process_tree():
         with killing_process_tree(on_line=line_handler or (lambda _line: None)):
-            done = run_subprocess(
+            return run_subprocess(
                 cmd,
                 timeout,
                 cwd,
@@ -581,11 +580,6 @@ def run_subprocess_streaming(
                 decode_errors="replace",
                 redact_urls=redact_urls,
             )
-        return replace(
-            done,
-            stdout=done.stdout.removesuffix("\n"),
-            output=done.output.removesuffix("\n"),
-        )
     validate_subprocess_command(cmd)
 
     cmd_str = " ".join(redact_argv(cmd[:5])) + ("..." if len(cmd) > 5 else "")
