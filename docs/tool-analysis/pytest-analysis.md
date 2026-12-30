@@ -330,6 +330,15 @@ lintro test --tool-options pytest:coverage_report=True
 lintro test --tool-options pytest:coverage_html=custom/htmlcov,pytest:coverage_xml=custom/coverage.xml
 ```
 
+Lintro passes custom `coverage_xml` paths to pytest-cov unchanged. For example,
+`custom/coverage.xml`, `custom/coverage` and even `.xml` are literal filenames. The
+default value `coverage.xml` lets coverage.py choose the output path, so a project
+setting such as `[tool.coverage.xml]` with `output = "reports/unit.xml"` still applies.
+
+Earlier versions could shorten a custom path ending in `.xml`. For example,
+`custom/coverage.xml` became `custom/coverage`. If a script collects the shortened file,
+change it to read the path you set in `coverage_xml`.
+
 ### Test Discovery
 
 ```bash
