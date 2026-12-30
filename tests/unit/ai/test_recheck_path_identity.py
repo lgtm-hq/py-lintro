@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -302,3 +303,72 @@ def test_alias_batches(tree: Path, mode: str, tool: str, case: str) -> None:
         assert_that(sorted(i["file"] for i in report["issues"])).is_equal_to(
             sorted(broken),
         )
+
+
+def test_repeated_findings_resolve_each_file_once_per_phase(
+    tree: Path,
+    mode: str,
+) -> None:
+    """Extra issues on one file do not add filesystem lookups."""
+    counts = []
+    for size in (1, 25):
+        names = ("pkg/../source.py",) * size
+        with patch("os.path.realpath", wraps=os.path.realpath) as realpath:
+            result, _, _ = _run(mode, tree, _report(tree, *names), *names)
+        assert_that(result.unverified).is_equal_to(size)
+        counts.append(realpath.call_count)
+    assert_that(counts[1]).is_equal_to(counts[0])
+
+
+def test_selection_is_resolved_again_after_check(tree: Path) -> None:
+    """Changing a link during the tool call invalidates the original selection."""
+    alias = tree / "source.py"
+    fix = AIFixSuggestion(
+        file=str(tree / "pkg/a.py"),
+        selected_file=str(alias),
+        tool_name="typos",
+        line=3,
+    )
+
+    def retarget(files: list[str], options: dict[str, object]) -> ToolResult:
+        """Simulate a link that no longer names the file that was fixed."""
+        alias.unlink()
+        alias.symlink_to("a.py")
+        return _report(tree)
+
+    with patch("lintro.tools.tool_manager.get_tool") as get_tool:
+        get_tool.return_value.copy_for_execution.return_value.check.side_effect = (
+            retarget
+        )
+        result = validate_applied_fixes([fix], workspace_root=tree)
+    if result is None:
+        pytest.fail("No recheck")
+    assert_that(alias.resolve()).is_equal_to(tree / "a.py")
+    assert_that(result.verified).is_zero()
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_formatter_coverage_across_aliases(tree: Path, mode: str, both: bool) -> None:
+    """Each alias needs its own format verdict, independent of lint coverage."""
+    target = str(tree / "pkg/a.py")
+
+    def check(files: list[str], options: dict[str, object]) -> ToolResult:
+        """Only the formatter, not the linter, inspected the destination."""
+        inspected = both or target in files
+        return replace(
+            _report(tree),
+            name="ruff",
+            inspected_paths=frozenset(),
+            format_inspected_paths=frozenset({target}) if inspected else frozenset(),
+        )
+
+    result, _, _ = _run(
+        mode,
+        tree,
+        replace(_report(tree), name="ruff"),
+        "pkg/a.py",
+        "source.py",
+        code="FORMAT",
+        check=check,
+    )
+    assert_that(result.verified).is_equal_to(2 if both else 0)

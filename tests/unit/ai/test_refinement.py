@@ -123,7 +123,9 @@ async def test_refinement_json_integer_response_controls(
     limit = sys.get_int_max_str_digits()
 
     refined, cost = await refine_unverified_fixes(
-        applied_suggestions=[_make_suggestion(file="integer.py", line=2)],
+        applied_suggestions=[
+            _make_suggestion(file="integer.py", line=2, selected_file=str(source)),
+        ],
         validation=ValidationResult(
             unverified=1,
             details=["[E001] integer.py:2 — issue still present"],
@@ -150,6 +152,7 @@ async def test_refinement_json_integer_response_controls(
         assert_that(failures).is_empty()
         assert_that(refined).is_length(1)
         assert_that(refined[0].line).is_equal_to(2)
+        assert_that(refined[0].selected_file).is_equal_to(str(source))
         assert_that(refined[0].suggested_code).is_equal_to("x = 3")
         assert_that(refined[0].diff).contains("-x = 1", "+x = 3")
         assert_that((refined[0].input_tokens, refined[0].output_tokens)).is_equal_to(

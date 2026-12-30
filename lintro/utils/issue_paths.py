@@ -49,7 +49,7 @@ def selected_path(file: str, cwd: str | os.PathLike[str] | None) -> str:
     # A parent step traverses the symlink target. Resolve only that prefix.
     prefix, step, suffix = path.rpartition(f"{os.sep}..{os.sep}")
     if step:
-        path = os.path.join(os.path.realpath(prefix + step), suffix)
+        path = os.path.join(file_identity(prefix + step), suffix)
     return os.path.normpath(path)
 
 

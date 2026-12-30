@@ -365,7 +365,10 @@ async def _verify_and_refine(
             # A later refinement failure must not discard earlier responses.
             budget.record(sum(response_costs))
         if refined:
-            re_validation = validate_applied_fixes(refined)
+            re_validation = validate_applied_fixes(
+                refined,
+                workspace_root=workspace_root,
+            )
             if re_validation:
                 validation.verified += re_validation.verified
                 validation.unverified -= re_validation.verified

@@ -64,6 +64,30 @@ def _normalize_black_output(output: str) -> str:
     return strip_ansi_codes(output).replace("\r\n", "\n").replace("\r", "\n")
 
 
+def black_recheck_report(output: str) -> str:
+    """Discard verbose settings before parsing one native AI check.
+
+    Black prints all settings before discovering any files, and discovers
+    all inputs before reporting verdicts. A multiline value can itself
+    contain apparent discovery or verdict lines, so use the last discovery.
+    """
+    lines = _normalize_black_output(output).split("\n")
+    for start, line in enumerate(lines):
+        if line.startswith("Using configuration ") and _VERBOSE_METADATA.fullmatch(
+            line,
+        ):
+            for end in range(len(lines) - 1, start, -1):
+                if lines[end].startswith(
+                    "No Python files are present to be formatted.",
+                ):
+                    return ""
+                if re.fullmatch(r'Found input source: ".+"', lines[end]):
+                    return "\n".join(lines[:start] + lines[end:])
+            # Without discovery there is no trustworthy per-file report.
+            return "Black reported no input sources."
+    return output
+
+
 def black_verdict_output(output: str) -> str:
     """Remove verbose discovery and unchanged records from an AI recheck."""
     lines = _normalize_black_output(output).split("\n")

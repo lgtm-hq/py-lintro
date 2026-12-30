@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -150,7 +151,7 @@ def validate_applied_fixes(
     checks: dict[str, ToolResult | None] = {}
     for tool_name, suggestions in by_tool_suggestions.items():
         if tool_name != "unknown":
-            paths = {_recheck_input(s, workspace_root) for s in suggestions} - {""}
+            paths = set(_recheck_inputs(suggestions, workspace_root)) - {""}
             checks[tool_name] = (
                 run_tool_check(tool_name, sorted(paths)) if paths else None
             )
@@ -170,10 +171,12 @@ def _coverage_gap(
     path: str,
     code: str,
     requested: Counter[str],
-    inspected: set[str] | None,
+    inspected: set[str] | frozenset[str] | None,
     skipped: set[tuple[str, str]],
 ) -> str | None:
     """Withhold confirmation unless the answer covers this file and rule."""
+    if check.name == "ruff" and code == "FORMAT":
+        inspected = check.format_inspected_paths
     # Black records skipped E501 groups separately from formatter coverage.
     supplement = (
         check.name == "black" and code == "E501" and code in check.uninspected_codes
@@ -269,7 +272,7 @@ def _validate_suggestions(
         remaining_counts: Counter[IssueMatchKey] = Counter()
         original = originals.get(tool_name) if originals else None
         cwd = check.cwd or (original[0].cwd if original else None) or workspace_root
-        selections = [_recheck_input(s, workspace_root) for s in suggestions]
+        selections = _recheck_inputs(suggestions, workspace_root)
         inputs = (
             recheck_paths(*original, workspace_root) if original else set(selections)
         )
@@ -384,19 +387,21 @@ def _consume_matching_remaining_issue(
     return False
 
 
-def _recheck_input(suggestion: AIFixSuggestion, root: Path | None) -> str:
-    """Select the original input only while it names the fixed destination.
+def _recheck_inputs(
+    suggestions: Sequence[AIFixSuggestion],
+    root: Path | None,
+) -> list[str]:
+    """Resolve each distinct input once, never reusing answers across a tool call."""
+    resolve = cache(resolve_workspace_file)
 
-    Args:
-        suggestion: Applied fix.
-        root: Workspace boundary, when supplied.
+    @cache
+    def select(input_file: str, file: str) -> str:
+        """Reject unsafe or stale links that no longer name the fixed file."""
+        selected = selected_path(input_file, root)
+        if root is not None:
+            destination = resolve(file, root)
+            if destination is None or resolve(selected, root) != destination:
+                return ""
+        return selected
 
-    Returns:
-        An absolute selection or an empty string for an unsafe or stale link.
-    """
-    selected = selected_path(suggestion.input_file, root)
-    if root is not None:
-        destination = resolve_workspace_file(suggestion.file, root)
-        if destination is None or resolve_workspace_file(selected, root) != destination:
-            return ""
-    return selected
+    return [select(s.input_file, s.file) for s in suggestions]

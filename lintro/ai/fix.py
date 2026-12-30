@@ -32,6 +32,7 @@ from lintro.ai.fix_context import (
     ValidatedFile,
     build_fix_context,
     check_cache,
+    match_batch_selections,
     read_file_safely,
     validate_and_read_file,
 )
@@ -56,7 +57,6 @@ from lintro.ai.sanitize import (
 )
 from lintro.ai.secrets import redact_secrets
 from lintro.ai.token_budget import estimate_tokens
-from lintro.utils.issue_paths import selected_path
 
 if TYPE_CHECKING:
     from lintro.ai.providers.base import AIResponse, BaseAIProvider
@@ -637,9 +637,7 @@ async def generate_fixes(
             telemetry=telemetry,
         )
         if batch_result is not None:
-            for suggestion, issue in zip(batch_result, group, strict=True):
-                suggestion.selected_file = selected_path(issue.file, root)
-            suggestions.extend(batch_result)
+            suggestions.extend(match_batch_selections(batch_result, group, root))
             completed_count += len(group)
             progress_callback(completed_count, total_count)
         else:

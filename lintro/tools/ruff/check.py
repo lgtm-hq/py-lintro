@@ -379,7 +379,8 @@ def execute_ruff_check(
         if complete
         else None
     )
-    if coverage is not None and format_coverage is not None:
+    ai_coverage = tool.options.get("_ai_coverage", False)
+    if not ai_coverage and coverage is not None and format_coverage is not None:
         # A single file set can certify both capabilities only over their
         # intersection. Each native command can have different exclusions.
         coverage &= format_coverage
@@ -400,6 +401,7 @@ def execute_ruff_check(
         execution_failed=not complete,
         parse_failures_count=parse_failures,
         inspected_paths=coverage,
+        format_inspected_paths=format_coverage if ai_coverage else None,
         uninspected_codes=(
             frozenset({"FORMAT"}) if format_coverage is None else frozenset()
         ),

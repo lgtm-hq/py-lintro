@@ -19,6 +19,7 @@ from lintro.ai.fix_context import validate_and_read_file
 from lintro.ai.metadata.helpers import suggestion_to_payload
 from lintro.ai.models import AIFixSuggestion
 from lintro.ai.orchestrator import _resolve_issue_path
+from lintro.ai.pipeline import _verify_and_refine
 from lintro.ai.providers.base import AIResponse
 from lintro.ai.refinement import refine_unverified_fixes
 from lintro.ai.validation import validate_applied_fixes, verify_fixes
@@ -148,11 +149,16 @@ def test_workspace_escape_is_refused_before_reading(tmp_path: Path) -> None:
     assert_that(cache).is_empty()
 
 
-async def test_batch_keeps_each_directory_selection(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reordered", [False, True])
+async def test_batch_keeps_each_directory_selection(
+    tmp_path: Path,
+    reordered: bool,
+) -> None:
     """Generate once for a destination and retain each selected name.
 
     Args:
         tmp_path: Workspace root.
+        reordered: Return distinct codes in reverse order.
     """
     folder = tmp_path / "pkg"
     folder.mkdir()
@@ -161,10 +167,15 @@ async def test_batch_keeps_each_directory_selection(tmp_path: Path) -> None:
     target.write_text("x = 1\nx = 1\n")
     names = [tmp_path / "alias" / "a.py", target]
     issues = [
-        MockIssue(file=str(file), line=line, code="E501")
+        MockIssue(
+            file=str(file),
+            line=line,
+            code="F401" if reordered and file == target else "E501",
+        )
         for file in names
         for line in (1, 2)
     ]
+    replies = issues[::-1] if reordered else issues
     reply = AIResponse(
         model="mock",
         content=json.dumps(
@@ -172,10 +183,10 @@ async def test_batch_keeps_each_directory_selection(tmp_path: Path) -> None:
                 {
                     "original_code": "x = 1",
                     "suggested_code": "x = 2",
-                    "line": line,
-                    "code": "E501",
+                    "line": issue.line,
+                    "code": issue.code,
                 }
-                for line in (1, 2, 1, 2)
+                for issue in replies
             ],
         ),
     )
@@ -188,8 +199,11 @@ async def test_batch_keeps_each_directory_selection(tmp_path: Path) -> None:
     )
     assert_that(provider.calls).is_length(1)
     assert_that(fixes).is_length(len(issues))
-    assert_that({(fix.selected_file, fix.line) for fix in fixes}).is_equal_to(
-        {(issue.file, issue.line) for issue in issues},
+    assert_that([(fix.selected_file, fix.line, fix.code) for fix in fixes]).is_equal_to(
+        [
+            (issue.file, issue.line, issue.code)
+            for issue in sorted(replies, key=lambda item: item.line)
+        ],
     )
     assert_that({fix.file for fix in fixes}).is_equal_to({str(target)})
 
@@ -202,3 +216,60 @@ def test_annotations_target_diff_path(
     monkeypatch.chdir(tmp_path)
     fix = AIFixSuggestion(file="pkg/a.py", selected_file="al/a.py", line=3)
     assert_that(render_fixes_annotations([fix])).contains("file=pkg/a.py,line=3")
+
+
+async def test_refined_fix_rechecks_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ai_config: AIConfig,
+) -> None:
+    """A clean process-directory namesake cannot confirm a broken refinement."""
+    monkeypatch.chdir(tmp_path)
+    Path("a.py").write_text("x = 1\n")
+    root = tmp_path / "workspace"
+    root.mkdir()
+    target = root / "a.py"
+    target.write_text("x = 2\n")
+    issue = MockIssue(file="a.py", line=1, code="F401")
+    broken = ToolResult(
+        name="ruff",
+        success=False,
+        issues=[issue],
+        issues_count=1,
+        cwd=str(root),
+    )
+    clean = ToolResult(
+        name="ruff",
+        success=True,
+        inspected_paths=frozenset({str(tmp_path / "a.py")}),
+    )
+    fix = AIFixSuggestion(
+        file="a.py",
+        line=1,
+        code="F401",
+        tool_name="ruff",
+        original_code="x = 1",
+        suggested_code="x = 2",
+    )
+    tool = MagicMock()
+    tool.copy_for_execution.return_value = tool
+    tool.check.side_effect = lambda files, options: (
+        broken if str(target) in files else clean
+    )
+    with patch("lintro.tools.tool_manager.get_tool", return_value=tool):
+        result = await _verify_and_refine(
+            applied_suggestions=[fix],
+            by_tool={"ruff": (broken, [issue])},
+            provider=MockAIProvider(responses=[_response(3)]),
+            ai_config=ai_config,
+            logger=MagicMock(),
+            is_json=True,
+            workspace_root=root,
+            telemetry=MagicMock(),
+            budget=MagicMock(),
+        )
+    if result is None:
+        pytest.fail("No recheck")
+    assert_that(target.read_text()).is_equal_to("x = 3\n")
+    assert_that((result.verified, result.unverified)).is_equal_to((0, 1))
+    assert_that(tool.check.call_args.args[0]).is_equal_to([str(target)])

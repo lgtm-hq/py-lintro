@@ -250,6 +250,7 @@ async def refine_unverified_fixes(
                 continue
 
             refined_suggestion.tool_name = suggestion.tool_name
+            refined_suggestion.selected_file = suggestion.selected_file
             refined_suggestion.input_tokens = response.input_tokens
             refined_suggestion.output_tokens = response.output_tokens
             refined_suggestion.cost_estimate = response.cost_estimate

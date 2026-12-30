@@ -96,12 +96,16 @@ def _combine_checks(answers: list[tuple[dict[str, str], ToolResult]]) -> ToolRes
     # The first batch contains every destination. A later omission revokes
     # only that destination, never an unrelated file.
     covered = set(answers[0][0])
+    formatted = covered.copy()
     common = frozenset.intersection(*(r.uninspected_codes for _, r in answers))
     skipped: set[tuple[str, str]] = set()
     issues = []
     for batch, result in answers:
         measured = {file_identity(p, result.cwd) for p in result.inspected_paths or ()}
         covered.difference_update(batch.keys() - measured)
+        formatted.difference_update(
+            batch.keys() - (result.format_inspected_paths or ()),
+        )
         skipped.update(unmeasured_pairs(result.unmeasured_findings, result.cwd))
         for code in result.uninspected_codes - common:
             skipped.update((path, code) for path in batch)
@@ -118,6 +122,7 @@ def _combine_checks(answers: list[tuple[dict[str, str], ToolResult]]) -> ToolRes
         inspected_files=True if covered else None,
         findings_complete=all(r.findings_complete for _, r in answers),
         inspected_paths=frozenset(covered),
+        format_inspected_paths=frozenset(formatted),
         uninspected_codes=common,
         unmeasured_findings=frozenset(skipped),
     )
@@ -141,8 +146,9 @@ def _run_batch(tool_name: str, file_paths: list[str]) -> ToolResult | None:
         options: dict[str, object] = {}
         if tool_name == "ruff":
             options["_baseline_coverage"] = True
+            options["_ai_coverage"] = True
         if tool_name == "black":
-            tool.set_options(_baseline_coverage=True)
+            tool.set_options(_baseline_coverage=True, _ai_coverage=True)
         result = mark_refused_command(tool, tool.check(file_paths, options), fix=False)
         if tool_name == "black" and result.output:
             result = replace(result, output=black_verdict_output(result.output))
@@ -170,12 +176,12 @@ def recheck_paths(
         Absolute file names safe to check.
     """
     paths = absolute_paths_for_context(
-        file_paths=[issue.file for issue in issues if issue.file],
+        file_paths=list({issue.file for issue in issues if issue.file}),
         cwd=original.cwd or (str(workspace_root) if workspace_root else None),
     )
     return {
         path
-        for path in paths
+        for path in set(paths)
         if workspace_root is None or resolve_workspace_file(path, workspace_root)
     }
 
@@ -210,6 +216,7 @@ def rerun_tools(
     return rerun_results
 
 
+@remembering_real_paths()
 def apply_rerun_results(
     *,
     by_tool: dict[str, tuple[ToolResult, list[BaseIssue]]],

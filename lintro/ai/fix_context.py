@@ -8,6 +8,7 @@ constructing fix prompts with appropriate context sizing.
 from __future__ import annotations
 
 import threading
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -143,6 +144,28 @@ def validate_and_read_file(
         file_content,
         issue_file,
     )
+
+
+def match_batch_selections(
+    suggestions: list[AIFixSuggestion],
+    issues: list[BaseIssue],
+    root: Path,
+) -> list[AIFixSuggestion]:
+    """Match replies to the line and rule in the prompt, in order for ties."""
+    names: dict[tuple[int, str], deque[str]] = defaultdict(deque)
+    for issue in issues:
+        key = (issue.line, getattr(issue, "code", "") or "")
+        names[key].append(selected_path(issue.file, root))
+
+    # Older providers can omit a line or rule. Only infer an unmatched
+    # selection if every issue in the batch has the same input name.
+    inputs = {path for queue in names.values() for path in queue}
+    single = next(iter(inputs)) if len(inputs) == 1 else None
+    for fix in suggestions:
+        matches = names[(fix.line, fix.code)]
+        fix.selected_file = matches.popleft() if matches else single
+    # An ambiguous reply must not silently fall back to the write destination.
+    return [fix for fix in suggestions if fix.selected_file]
 
 
 def check_cache(
