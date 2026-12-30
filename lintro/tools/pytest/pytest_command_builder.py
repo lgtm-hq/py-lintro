@@ -199,21 +199,12 @@ def add_coverage_options(cmd: list[str], options: dict[str, Any]) -> None:
 
     # Add coverage XML report
     if coverage_xml:
-        # pytest-cov uses --cov-report=xml or --cov-report=xml:file
-        # (without .xml extension)
+        # pytest-cov uses --cov-report=xml or --cov-report=xml:file, and writes
+        # to that file name literally, so a custom path is passed unchanged
         if coverage_xml == "coverage.xml":
             cmd.append("--cov-report=xml")
         else:
-            # Custom file path (remove .xml extension for the flag)
-            xml_file = (
-                coverage_xml.replace(".xml", "")
-                if coverage_xml.endswith(".xml")
-                else coverage_xml
-            )
-            if xml_file:
-                cmd.extend(["--cov-report", f"xml:{xml_file}"])
-            else:
-                cmd.append("--cov-report=xml")
+            cmd.extend(["--cov-report", f"xml:{coverage_xml}"])
         logger.debug(f"Coverage XML report enabled: {coverage_xml}")
 
     # Add terminal coverage report with missing lines
