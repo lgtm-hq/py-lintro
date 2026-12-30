@@ -3,7 +3,7 @@
   "uv": "0.14.0",
   "bun": "1.4.5",
   "lintro": "0.195.0",
-  "app_digest": "sha256:013193827d5882aadaf29b4622acef26bbe70ecdaec35bb165606e0115997f18",
+  "app_digest": "sha256:d3f7bf015a08204b20a78984e50c4781bab7668fa3bfcdb60f897d4fd9169fa9",
   "ai_digest": "sha256:968a0d03ad94d75a53e22697b569d20fb0afbbf3bc930af44bd5c3763b39b58d",
   "claude": "2.1.318",
   "codex": "0.159.2",
