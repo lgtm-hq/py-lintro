@@ -44,6 +44,13 @@ Refuse promotion of a tools-image candidate built from a stale manifest.
 Usage:
   CANDIDATE_SHA=<sha> MAIN_SHA=<sha> \
     scripts/ci/check-tools-manifest-staleness.sh
+  CANDIDATE_SHA=<push-sha> GITHUB_REF_NAME=renovate/<branch> \
+    scripts/ci/check-tools-manifest-staleness.sh --candidate <main-sha>
+
+Before building or pinning, --candidate checks the pushed revision against
+the fetched branch tip and compares the unique merge base with fetched main.
+It requires full history and uses the complete default input list, without
+the promotion skips or overrides.
 
 Environment:
   CANDIDATE_SHA   Commit the candidate image was built from, possibly
@@ -144,19 +151,18 @@ summary() {
 	fi
 }
 
-if [[ "$force_publish" == "true" ]]; then
+if [[ "${1:-}" == "--candidate" ]]; then
+	main_sha="${2:-}"
+	MANIFEST_PATHS="$DEFAULT_MANIFEST_PATHS"
+elif [[ "$force_publish" == "true" ]]; then
 	message="Manifest staleness guard skipped: force_publish=true."
 	echo "$message"
 	summary "$message"
 	exit 0
-fi
-
-if [[ -z "$candidate_sha" ]]; then
+elif [[ -z "$candidate_sha" ]]; then
 	echo "Manifest staleness guard skipped: no CANDIDATE_SHA provided."
 	exit 0
-fi
-
-if [[ -z "$main_sha" ]]; then
+elif [[ -z "$main_sha" ]]; then
 	echo "MAIN_SHA is required when CANDIDATE_SHA is set" >&2
 	exit 2
 fi
@@ -171,19 +177,67 @@ if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" ||
 fi
 cd "$repo_root" || exit 2
 
-read -r -a manifest_paths <<<"$(echo "${MANIFEST_PATHS:-$DEFAULT_MANIFEST_PATHS}" | tr '\n' ' ')"
-
-if [[ ${#manifest_paths[@]} -eq 0 ]]; then
-	echo "MANIFEST_PATHS did not contain any paths" >&2
-	exit 2
-fi
-
 fail_closed() {
 	local message="$1"
 	echo "$message" >&2
 	summary "$message"
 	exit 1
 }
+
+refuse_candidate() {
+	local message="Cannot use tools candidate: $1. Rebase the Renovate branch on main and rebuild the candidate."
+	if [[ -n "${2:-}" ]]; then
+		message+=$'\nChanged manifest paths:\n'"$2"
+	fi
+	fail_closed "$message"
+}
+
+paths="${MANIFEST_PATHS:-$DEFAULT_MANIFEST_PATHS}"
+read -r -a manifest_paths <<<"${paths//$'\n'/ }"
+if [[ ${#manifest_paths[@]} -eq 0 ]]; then
+	echo "MANIFEST_PATHS did not contain any paths" >&2
+	exit 2
+fi
+
+if [[ "${1:-}" == "--candidate" ]]; then
+	# A rerun still carries the original push SHA. Never substitute the new
+	# branch tip for the revision the reusable build actually receives.
+	if [[ ! "$candidate_sha" =~ ^[0-9a-f]{40}$ || ! "$main_sha" =~ ^[0-9a-f]{40}$ ||
+		"${GITHUB_REF_NAME:-}" != renovate/* ]]; then
+		refuse_candidate "missing or invalid push SHA, main SHA or Renovate branch"
+	fi
+	if ! tip="$(git show-ref --verify --hash "refs/remotes/origin/$GITHUB_REF_NAME")" ||
+		! head="$(git rev-parse --verify HEAD)" ||
+		[[ "$head" != "$candidate_sha" || "$tip" != "$candidate_sha" ]]; then
+		refuse_candidate "push $candidate_sha is not the checked-out Renovate branch tip"
+	fi
+	if ! shallow="$(git rev-parse --is-shallow-repository)" || [[ "$shallow" != false ]] ||
+		! base="$(git merge-base --all "$candidate_sha" "$main_sha")" ||
+		[[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+		refuse_candidate "cannot establish a unique merge base with main ($main_sha) from full history"
+	fi
+
+	# Exclude the PR's own changes. A reverted main change leaves no drift.
+	if ! changed_paths="$(git diff --no-renames --name-only "$base" "$main_sha" -- "${manifest_paths[@]}")"; then
+		refuse_candidate "cannot compare manifest inputs at $base and $main_sha"
+	fi
+	if [[ -n "$changed_paths" ]]; then
+		refuse_candidate "main changed tool inputs between $base and $main_sha" "$changed_paths"
+	fi
+	# A path absent from both trees would produce an empty diff. Require
+	# every input on both sides, including the generator directory.
+	for revision in "$main_sha" "$candidate_sha"; do
+		for path in "${manifest_paths[@]}"; do
+			expected=blob
+			[[ "$path" == */ ]] && expected=tree
+			if ! kind="$(git cat-file -t "$revision:${path%/}")" || [[ "$kind" != "$expected" ]]; then
+				refuse_candidate "missing input $path at $revision"
+			fi
+		done
+	done
+	echo "No independent tool input changes on main ($main_sha) since $base for candidate $candidate_sha."
+	exit 0
+fi
 
 # resolve_commit <rev>
 #

@@ -21,7 +21,7 @@ setup() {
 	SEED="${BATS_TEST_TMPDIR}/seed"
 	mkdir -p "${SEED}/lintro/tools" "${SEED}/docker" \
 		"${SEED}/lintro_build/versions" "${SEED}/scripts/ci" \
-		"${SEED}/scripts/utils"
+		"${SEED}/scripts/utils/gitleaks"
 	cd "${SEED}" || return 1
 	git init --quiet --initial-branch=main .
 	git config user.email 'test@example.com'
@@ -36,6 +36,8 @@ setup() {
 	printf 'MANIFEST = "lintro/tools/manifest.json"\n' >lintro_build/versions/paths.py
 	printf 'print("generate")\n' >scripts/ci/generate-tool-versions.py
 	printf 'echo install\n' >scripts/utils/install-tools.sh
+	touch scripts/ci/generate-builtin-tool-index.py scripts/utils/install-semgrep.sh \
+		scripts/utils/utils.sh scripts/utils/gitleaks/{go.mod,go.sum,verify_imports.py}
 	printf 'unrelated\n' >README.md
 	git add -A
 	git commit --quiet -m 'base'
@@ -88,6 +90,141 @@ run_guard() {
 		GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-${BATS_TEST_TMPDIR}/summary}" \
 		"$@" \
 		"$SCRIPT"
+}
+
+# Reuse the pre-squash commits. Edit main in SEED and fetch both branches
+# into REPO as checkout does for each job, keeping the event SHA fixed.
+prepare_candidate() {
+	cd "$SEED" || return 1
+	git checkout --quiet -B main "$BASE_SHA"
+	git branch renovate/tool "$CANDIDATE_FULL"
+	git -C "$REPO" remote set-url origin "$SEED"
+	export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary"
+}
+
+run_candidate() {
+	cd "$REPO" || return 1
+	git fetch --quiet origin || return 1
+	git checkout --quiet --detach "$CANDIDATE_FULL" || return 1
+	env CANDIDATE_SHA="$CANDIDATE_FULL" GITHUB_REF_NAME=renovate/tool \
+		"$@" "$SCRIPT" --candidate "$(git rev-parse refs/remotes/origin/main)"
+}
+
+@test "candidate allows its own input changes plus unrelated main and digest changes" {
+	prepare_candidate
+	echo documentation >>README.md
+	echo pin >Dockerfile
+	git add -A
+	git commit --quiet -m unrelated
+	run run_candidate
+	assert_success
+	assert_output --partial "No independent tool input changes"
+}
+
+@test "candidate refuses overrides, dependency and mixed changes on main, then accepts a revert" {
+	prepare_candidate
+	for change in '{"devDependencies":{"prettier":"3.0.0"},"overrides":{"x":"1"}}' \
+		'{"devDependencies":{"prettier":"3.1.0"}}' \
+		'{"devDependencies":{"prettier":"3.1.0"},"overrides":{"x":"1"}}'; do
+		echo "$change" >package.json
+		git commit --quiet -am update
+		run run_candidate FORCE_PUBLISH=true MANIFEST_PATHS=README.md
+		assert_failure
+		assert_output --partial "package.json"
+		assert_output --partial "Rebase the Renovate branch on main and rebuild"
+	done
+	git checkout "$BASE_SHA" -- package.json
+	git commit --quiet -m revert
+	run run_candidate
+	assert_success
+}
+
+@test "fresh checkout catches drift during build, stale rerun fails and rebased candidate recovers" {
+	prepare_candidate
+	run run_candidate
+	assert_success
+	echo change >>lintro_build/versions/paths.py
+	echo change >>scripts/utils/install-tools.sh
+	git commit --quiet -am drift
+	run run_candidate
+	assert_failure
+	assert_output --partial "main changed tool inputs"
+	run cat "$GITHUB_STEP_SUMMARY"
+	assert_output --partial "lintro_build/versions/paths.py"
+	assert_output --partial "scripts/utils/install-tools.sh"
+
+	git rebase --quiet main renovate/tool
+	run run_candidate
+	assert_failure
+	assert_output --partial "not the checked-out Renovate branch tip"
+	CANDIDATE_FULL="$(git rev-parse HEAD)"
+	run run_candidate
+	assert_success
+}
+
+@test "candidate fails closed for missing push identity, tip, or watched input" {
+	prepare_candidate
+	run run_candidate CANDIDATE_SHA=
+	assert_failure
+	run run_candidate GITHUB_REF_NAME=renovate/missing
+	assert_failure
+	git checkout --quiet renovate/tool
+	git rm --quiet requirements-semgrep.txt
+	git commit --quiet -m missing
+	CANDIDATE_FULL="$(git rev-parse HEAD)"
+	run run_candidate
+	assert_failure
+	assert_output --partial "missing input requirements-semgrep.txt"
+}
+
+@test "candidate refuses disconnected histories even when the trees match" {
+	prepare_candidate
+	git update-ref refs/heads/main "$(git commit-tree -m detached "$CANDIDATE_FULL^{tree}")"
+	run run_candidate
+	assert_failure
+	assert_output --partial "unique merge base"
+}
+
+@test "candidate refuses a shallow checkout even with a visible merge base" {
+	prepare_candidate
+	git commit --quiet --allow-empty -m advance
+	git rebase --quiet main renovate/tool
+	CANDIDATE_FULL="$(git rev-parse HEAD)"
+	git -C "$REPO" fetch --quiet --depth=2 origin
+	assert_equal true "$(git -C "$REPO" rev-parse --is-shallow-repository)"
+	assert_equal "$(git rev-parse main)" "$(git -C "$REPO" merge-base "$CANDIDATE_FULL" origin/main)"
+	run run_candidate
+	assert_failure
+	assert_output --partial "full history"
+}
+
+@test "candidate refuses a failed git diff even with no paths on stdout" {
+	prepare_candidate
+	stub_bin="$BATS_TEST_TMPDIR/bin"
+	mkdir -p "$stub_bin"
+	cat >"$stub_bin/git" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == diff ]]; then exit 128; fi
+exec "$(command -v git)" "\$@"
+STUB
+	chmod +x "$stub_bin/git"
+	run run_candidate PATH="$stub_bin:$PATH"
+	assert_failure
+	assert_output --partial "cannot compare manifest inputs"
+}
+
+@test "candidate refuses criss-cross history with two best merge bases" {
+	prepare_candidate
+	tree="$(git rev-parse HEAD^{tree})"
+	other="$(git commit-tree -m other "$tree" -p "$BASE_SHA")"
+	left="$(git commit-tree -m left "$tree" -p "$CANDIDATE_FULL" -p "$other")"
+	right="$(git commit-tree -m right "$tree" -p "$other" -p "$CANDIDATE_FULL")"
+	git update-ref refs/heads/main "$left"
+	git update-ref refs/heads/renovate/tool "$right"
+	CANDIDATE_FULL="$right"
+	run run_candidate
+	assert_failure
+	assert_output --partial "unique merge base"
 }
 
 @test "check-tools-manifest-staleness.sh: --help exits 0" {
