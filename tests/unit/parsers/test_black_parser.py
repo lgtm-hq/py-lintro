@@ -11,6 +11,7 @@ from lintro.parsers.black.black_parser import (
     black_inspected_paths,
     black_recheck_report,
     black_report_parse_failures,
+    black_verdict_output,
     parse_black_output,
 )
 
@@ -45,7 +46,7 @@ def test_black_coverage_distinguishes_configuration_metadata_from_errors(
     assert inspected == (frozenset({str(file)}) if covered else None)
 
 
-@pytest.mark.parametrize("reason", ["Oh no! The required version `1` differs.", ""])
+@pytest.mark.parametrize("reason", ["The required version `1` differs!", ""])
 def test_recheck_without_discovery_keeps_only_the_reason(reason: str) -> None:
     """Settings never count as a report, but why Black stopped is kept.
 
@@ -54,7 +55,9 @@ def test_recheck_without_discovery_keeps_only_the_reason(reason: str) -> None:
     """
     settings = "Using configuration from project root.\nexclude: (?x)\nreformatted a.py"
 
-    report = black_recheck_report(f"{settings}\n\n{reason}\n")
+    last = f"Oh no! 💥 💔 💥 {reason}" if reason else ""
+
+    report = black_verdict_output(black_recheck_report(f"{settings}\n\n{last}\n"))
 
     assert_that(report).is_equal_to(reason or "Black reported no input sources.")
 

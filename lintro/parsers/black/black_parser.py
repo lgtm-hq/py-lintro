@@ -85,8 +85,8 @@ def black_recheck_report(output: str) -> str:
                     return "\n".join(lines[:start] + lines[end:])
             # Without discovery there is no trustworthy per-file report, only
             # the reason that Black gives last, such as the wrong version.
-            reason = output.strip().rpartition("\n")[2]
-            is_reason = reason.startswith("Oh no!")
+            _, stopped, reason = output.strip().rpartition("\nOh no! 💥 💔 💥 ")
+            is_reason = stopped and "\n" not in reason
             return reason if is_reason else "Black reported no input sources."
     return output
 
