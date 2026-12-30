@@ -105,6 +105,7 @@ def test_a_check_that_cannot_be_read_only_runs_nothing(
         ("#!/nonexistent/node", "node"),
         ("#!/usr/bin/env node", "node"),
         ("#!/opt/other/runtime", None),
+        ("#!/bin/sh", None),
     ],
 )
 def test_without_node_on_path_the_launcher_decides(
@@ -113,12 +114,14 @@ def test_without_node_on_path_the_launcher_decides(
     first_line: str,
     starts: str | None,
 ) -> None:
-    """A check that works through an absolute shebang is never skipped."""
+    """Only a named ``node`` is started, never a file that sits beside it."""
     node = tmp_path / "runtime" / "node"
     node.parent.mkdir()
     node.touch()
     executable = _install(tmp_path)
     executable.resolve().write_text(first_line.format(node=node) + "\n")
+    for launcher in (executable, executable.resolve()):
+        launcher.with_name("node").touch()
     monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
 
     command = read_only_command([str(executable)])

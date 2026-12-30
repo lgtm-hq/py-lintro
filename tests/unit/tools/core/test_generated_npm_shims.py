@@ -206,10 +206,11 @@ def test_pnpm_11_and_12_launchers_match_only_as_generated(
         text,
         text.replace("\nif [ -n", '\nbasedir_abs="/other"\nif [ -n', 1),
         '#!/bin/sh\nexec node  "$basedir_abs"/' + text.split('"$basedir_abs"/')[-1],
+        text.replace(f"../{package}/bin", f"..\\{package}/bin"),
     ):
         shim.write_text(launcher, encoding="utf-8")
         versions.append(resolve_npm_package_version(shim, "vue-tsc"))
 
     digest = hashlib.sha256(text.encode())
     assert_that(digest.hexdigest()).is_equal_to(_PNPM_DIGESTS[release])
-    assert_that(versions).is_equal_to([layouts.VUE_TSC_VERSION, None, None])
+    assert_that(versions).is_equal_to([layouts.VUE_TSC_VERSION, None, None, None])

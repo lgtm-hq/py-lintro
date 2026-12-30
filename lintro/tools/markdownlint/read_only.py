@@ -103,17 +103,18 @@ def _launcher_node(executable: str) -> str | None:
         executable: The installed launcher.
 
     Returns:
-        The absolute path its first line names, or the ``node`` a package
-        manager's shim looks for beside itself. A bare ``node`` when that file
-        does not exist, and None for any other interpreter.
+        The absolute path its first line names. A bare ``node`` when the
+        launcher would find none either, and None when that is not certain:
+        another interpreter, or a shell shim with a ``node`` beside it.
     """
     launcher = Path(executable).resolve()
     first = (read_head(launcher) or b"").split(b"\n", 1)[0].decode(errors="replace")
     named = re.fullmatch(r"#!\s*(/\S+/node)\s*", first)
-    if not named and first.startswith("#!") and not first.endswith((" node", "/sh")):
-        return None
-    node = Path(named[1]) if named else launcher.with_name("node")
-    return str(node) if node.is_file() else "node"
+    if named:
+        return named[1] if Path(named[1]).is_file() else "node"
+    beside = (Path(executable).with_name("node"), launcher.with_name("node"))
+    is_shim = first.endswith("/sh") and not any(path.exists() for path in beside)
+    return "node" if is_shim or first.endswith(" node") else None
 
 
 def read_only_command(command: Sequence[str]) -> list[str] | None:

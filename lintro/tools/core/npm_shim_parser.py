@@ -60,8 +60,9 @@ _QUOTED_PATH = r"""(?:"\$basedir_abs"/)?'[^'\n]+'"""
 _PLACEHOLDERS = {
     "{{SCRIPT}}": '(?P<script>[^"\\n]+)',
     "{{NODE_PATH}}": '[^"\\n$%`]+',
-    # pnpm 11 and 12 quote in single quotes, where the shell expands nothing.
-    "{{QUOTED_SCRIPT}}": "(?P<script>[^'\\n]+)",
+    # pnpm 11 and 12 quote in single quotes, where the shell expands nothing
+    # and a backslash is part of a name, not a separator.
+    "{{QUOTED_SCRIPT}}": r"(?P<script>[^'\\\n]+)",
     "{{QUOTED_PATHS}}": f"{_QUOTED_PATH}(?::{_QUOTED_PATH})*",
     # cmd-shim 4.3.0's unquoted ``@SET NODE_PATH=...``: path text only, so no
     # command separator, pipe, redirection or expansion can follow.
