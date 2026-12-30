@@ -294,8 +294,8 @@ class MarkdownlintPlugin(BaseToolPlugin):
         if FINISHED not in output:
             not_loaded = (
                 f"markdownlint checked nothing: {resolved[0]} did not load "
-                "lintro's read-only script, which needs Node.js to start the "
-                "tool and NODE_OPTIONS to reach it."
+                "lintro's read-only script. Install Node.js, or make the launcher "
+                "pass NODE_OPTIONS and its arguments on."
             )
             return incomplete_run_result(
                 name=self.definition.name,

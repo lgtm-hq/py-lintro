@@ -185,7 +185,8 @@ def version_probe_answered(
     Returns:
         True for status 0, and for status 2 of markdownlint-cli2's own help.
     """
-    is_help = command[-1] == "--help" and output.startswith("markdownlint-cli2 v")
+    # A preload of the user may print something first.
+    is_help = command[-1] == "--help" and "markdownlint-cli2 v" in output
     return returncode == 0 or (returncode == 2 and is_help)
 
 

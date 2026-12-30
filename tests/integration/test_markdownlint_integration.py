@@ -320,6 +320,35 @@ def test_user_node_options_apply_and_ours_go_no_further(
 
 
 @pytest.mark.markdownlint
+@pytest.mark.skipif(shutil.which("bun") is None, reason="needs Bun")
+def test_a_machine_with_only_bun_is_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``bun run lintro`` provides Bun as ``node`` (#3974)."""
+    launcher = shutil.which("markdownlint-cli2") or ""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/node").symlink_to(shutil.which("bun") or "")
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin{os.pathsep}/usr/bin{os.pathsep}/bin")
+    monkeypatch.setattr(
+        MarkdownlintPlugin,
+        "_get_markdownlint_command",
+        lambda *_args, **_kwargs: [launcher],
+    )
+    monkeypatch.setattr(
+        "lintro.plugins.execution_preparation.verify_tool_version",
+        lambda *_args, **_kwargs: None,
+    )
+    config = '{"fix": true, "globs": ["*.md"]}'
+    _write(tmp_path, {"package.json": "{}", _CONFIG: config, "a.md": _DIRTY})
+
+    result, found = _check(tmp_path, ["a.md"])
+
+    assert_that(found).described_as(str(result)).is_equal_to(["a.md"])
+    assert_that((tmp_path / "a.md").read_text(encoding="utf-8")).is_equal_to(_DIRTY)
+
+
+@pytest.mark.markdownlint
 def test_every_finding_reaches_a_pipe(tmp_path: Path) -> None:
     """The process ends only after its output is written (#3974)."""
     _write(tmp_path, {"package.json": "{}", "a.md": "# T\n" + "\nText \n" * 9000})

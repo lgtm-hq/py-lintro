@@ -867,7 +867,7 @@ def test_get_install_hints_semgrep_is_isolated() -> None:
     [
         (["tool", "--version"], 0, "tool 1.0", True),
         (["tool", "--version"], 2, "markdownlint-cli2 v0.25.0", False),
-        (["markdownlint-cli2", "--help"], 2, "markdownlint-cli2 v0.25.0 (x)", True),
+        (["markdownlint-cli2", "--help"], 2, "hi\nmarkdownlint-cli2 v0.25.0", True),
         (["markdownlint-cli2", "--help"], 1, "markdownlint-cli2 v0.25.0 (x)", False),
         (["markdownlint-cli2", "--help"], 2, "broken wrapper 5.7.9", False),
     ],

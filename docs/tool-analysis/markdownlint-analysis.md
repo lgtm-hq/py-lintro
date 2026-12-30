@@ -18,10 +18,11 @@ compares Lintro's wrapper with the upstream `markdownlint-cli2` behavior.
 ## Lintro Implementation Analysis
 
 A check never rewrites a file. Lintro starts the project's own launcher and uses
-`NODE_OPTIONS` to run the package's `main` function with fixing off, only the requested
-files selected and only the default output formatter. Project rules and exclusions
-apply. JavaScript configuration and custom rules run with your permissions. A custom
-wrapper must pass `NODE_OPTIONS` and its arguments on, or the check is refused.
+`NODE_OPTIONS` (`BUN_OPTIONS` with Bun) to run the package's `main` function with fixing
+off, only the requested files selected and only the default output formatter. Project
+rules and exclusions apply. JavaScript configuration and custom rules run with your
+permissions. A custom wrapper must pass `NODE_OPTIONS` and its arguments on, or the
+check is refused.
 
 ### ✅ Preserved Features
 

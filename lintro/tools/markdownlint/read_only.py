@@ -3,7 +3,8 @@
 The ``markdownlint-cli2`` binary obeys a project's ``"fix": true`` and extra
 ``"globs"``, and no flag turns fixing off. It only wraps the package's exported
 ``main``. So the project's own launcher is started exactly as resolved, and
-``NODE_OPTIONS`` makes Node load a script first that calls ``main`` as the
+``NODE_OPTIONS`` makes Node (``BUN_OPTIONS`` makes Bun, where that is
+``node``) load a script first that calls ``main`` as the
 binary does, but with the two controls the binary does not offer, and then
 ends the process. Output and exit codes are the same.
 
@@ -39,8 +40,11 @@ STOPPED: str = "markdownlint-cli2 stopped before it finished"
 #:   ``replace``, which here returns the glob as the configuration wrote it.
 #: - ``optionsOverride`` is merged last into every directory's options. Project
 #:   formatters may write a report, so only the package's default one runs.
-#: - Work the project's code left behind ends first, as with the binary. Then
-#:   everything is written and the process ends, so the binary cannot run.
+#: - Work the project's code left behind ends first, as with the binary (Bun
+#:   never says so while a script waits). Then everything is written and the
+#:   process ends, so the binary cannot run.
+#:
+#: A registry runner gets it on one line, so it holds no ``//`` comments.
 _SOURCE: str = r"""
 import fs from "node:fs";
 import path from "node:path";
@@ -50,7 +54,7 @@ import { format, stripVTControlCharacters } from "node:util";
 const load = (file) => import(pathToFileURL(file).href);
 const logMessage = (text) => console.log(stripVTControlCharacters(text));
 const logError = (text) => console.error(stripVTControlCharacters(text));
-const isPreload = import.meta.url.startsWith("data:");
+const isPreload = import.meta.url.includes("data:text/javascript");
 const targets = process.argv.slice(process.argv.indexOf("--help") + 1);
 const findManifest = () => {
   const folders = isPreload
@@ -65,10 +69,13 @@ const findManifest = () => {
 let manifest;
 try { manifest = findManifest(); } catch { manifest = undefined; }
 if (manifest) {
-  const inherited = process.env.NODE_OPTIONS ?? "";
-  const ours = isPreload ? inherited.lastIndexOf(" --import=data:") : -1;
-  if (ours > 0) process.env.NODE_OPTIONS = inherited.slice(0, ours);
-  else if (ours === 0) delete process.env.NODE_OPTIONS;
+  const added = { NODE_OPTIONS: " --import=data:", BUN_OPTIONS: " --preload=data:" };
+  for (const [name, option] of Object.entries(isPreload ? added : {})) {
+    const inherited = process.env[name] ?? "";
+    const ours = inherited.lastIndexOf(option);
+    if (ours > 0) process.env[name] = inherited.slice(0, ours);
+    else if (ours === 0) delete process.env[name];
+  }
   let code = 2;
   let isFinished = false;
   process.on("exit", () => {
@@ -105,12 +112,14 @@ if (manifest) {
   } catch (error) {
     logError(format("%O", error));
   }
-  await new Promise((done) => process.once("beforeExit", done));
+  if (!process.versions.bun) {
+    await new Promise((done) => process.once("beforeExit", done));
+  }
   logError("@FINISHED@");
   await new Promise((done) => process.stdout.write("", done));
   await new Promise((done) => process.stderr.write("", done));
   isFinished = true;
-  process.exit(code);
+  process.exit(code || process.exitCode);
 }
 """.replace("@STOPPED@", STOPPED).replace("@FINISHED@", FINISHED)
 
@@ -128,9 +137,12 @@ def read_only_command(command: Sequence[str]) -> tuple[list[str], dict[str, str]
     spec = registry_fallback_spec(command)
     if spec is None:
         source = base64.b64encode(_SOURCE.encode()).decode()
-        option = f" --import=data:text/javascript;base64,{source}"
-        user_options = os.environ.get("NODE_OPTIONS", "")
-        return [*command, "--help"], {"NODE_OPTIONS": user_options + option}
+        url = f"data:text/javascript;base64,{source}"
+        options = {"NODE_OPTIONS": "--import", "BUN_OPTIONS": "--preload"}
+        return [*command, "--help"], {
+            name: f"{os.environ.get(name, '')} {option}={url}"
+            for name, option in options.items()
+        }
     # npx removes preloads and Bun ignores them, so a registry runner starts
     # ``node`` on the script itself. npx's shape ends in the binary's name;
     # bunx's names only the spec, and bunx provides Bun as ``node`` on a machine
