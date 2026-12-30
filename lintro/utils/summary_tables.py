@@ -178,9 +178,6 @@ def _ran_status_label(result: ToolResult, action: Action) -> str:
         The coloured PASS or FAIL label.
     """
     outcome = result.outcome
-    if action == Action.TEST and _is_pytest(result.name) and result.pytest_summary:
-        failed = _safe_cast(result.pytest_summary, "failed", 0, int)
-        return _PASS_LABEL if failed == 0 else _FAIL_LABEL
     if action == Action.FIX:
         # A format run passes when it ran, whatever it fixed.
         return _PASS_LABEL if outcome.success else _FAIL_LABEL
@@ -434,7 +431,7 @@ def print_summary_table(
                             str(skipped_count),
                             str(total),
                             duration_str,
-                            "",  # Notes
+                            _notes_cell(_annotation_notes(result)),
                         ],
                     )
                     continue
@@ -456,7 +453,8 @@ def print_summary_table(
                     )
                     continue
 
-                # Non-pytest tool in test mode - show basic pass/fail
+                # No test counts to show - basic pass/fail, and why it is
+                # incomplete (a pytest run that timed out, for example)
                 status_display = _ran_status_label(result, action)
                 summary_data.append(
                     [
@@ -467,7 +465,7 @@ def print_summary_table(
                         "-",
                         "-",
                         "-",
-                        "",  # Notes
+                        _notes_cell([incomplete_note(result) or ""]),
                     ],
                 )
                 continue

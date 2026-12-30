@@ -13,6 +13,7 @@ from assertpy import assert_that
 from loguru import logger
 
 from lintro.enums.pytest_enums import PytestSpecialMode
+from lintro.models.core.subprocess_result import SubprocessResult
 from lintro.parsers.pytest.pytest_issue import PytestIssue
 from lintro.tools.pytest.definition import PYTEST_DEFAULT_TIMEOUT
 
@@ -273,23 +274,7 @@ def test_check_enforces_the_overridden_timeout_on_the_subprocess(
     Args:
         sample_pytest_plugin: The PytestPlugin instance to test.
     """
-    enforced: list[float | int | None] = []
-
-    def record_timeout(
-        cmd: list[str],
-        timeout: int | float | None = None,
-    ) -> tuple[bool, str]:
-        """Record the timeout the subprocess would be run under.
-
-        Args:
-            cmd: Command line built for the pytest subprocess.
-            timeout: Seconds allowed before the subprocess is killed.
-
-        Returns:
-            tuple[bool, str]: A successful, empty subprocess result.
-        """
-        enforced.append(timeout)
-        return True, "10 passed"
+    enforced: list[int | float | None] = []
 
     with (
         patch.object(
@@ -310,8 +295,8 @@ def test_check_enforces_the_overridden_timeout_on_the_subprocess(
         patch.object(sample_pytest_plugin, "_parse_output", return_value=[]),
         patch.object(
             sample_pytest_plugin,
-            "_run_subprocess",
-            new=record_timeout,
+            "_run_subprocess_result",
+            new=_record_subprocess_timeout(enforced),
         ),
     ):
         sample_pytest_plugin.check(["tests"], {"timeout": 600})
@@ -357,14 +342,14 @@ def test_check_timeout_message_uses_the_overridden_timeout(
 
 def _record_subprocess_timeout(
     sink: list[int | float | None],
-) -> Callable[..., tuple[bool, str]]:
-    """Build a ``_run_subprocess`` stand-in that records its timeout.
+) -> Callable[..., SubprocessResult]:
+    """Build a ``_run_subprocess_result`` stand-in that records its timeout.
 
     Args:
         sink: List the recorded timeout is appended to.
 
     Returns:
-        Callable[..., tuple[bool, str]]: Replacement for ``_run_subprocess``.
+        Callable[..., SubprocessResult]: Replacement for the runner.
     """
 
     def run(
@@ -372,7 +357,7 @@ def _record_subprocess_timeout(
         timeout: int | float | None = None,
         *args: object,
         **kwargs: object,
-    ) -> tuple[bool, str]:
+    ) -> SubprocessResult:
         """Record the timeout and report a clean run.
 
         Args:
@@ -382,10 +367,10 @@ def _record_subprocess_timeout(
             **kwargs: Ignored keyword arguments.
 
         Returns:
-            tuple[bool, str]: A successful, empty subprocess result.
+            SubprocessResult: A successful subprocess result.
         """
         sink.append(timeout)
-        return True, "10 passed"
+        return SubprocessResult(0, "10 passed", "", "10 passed")
 
     return run
 
@@ -438,7 +423,7 @@ def test_timeout_configured_through_set_options_reaches_the_subprocess(
         _configured_check(sample_pytest_plugin),
         patch.object(
             sample_pytest_plugin,
-            "_run_subprocess",
+            "_run_subprocess_result",
             new=_record_subprocess_timeout(enforced),
         ),
     ):
@@ -467,7 +452,7 @@ def _check_deadlines(
     warnings: list[str] = []
     record = _record_subprocess_timeout(enforced)
 
-    def run(cmd: list[str], timeout: int | float | None = None) -> tuple[bool, str]:
+    def run(cmd: list[str], timeout: int | float | None = None) -> SubprocessResult:
         commands.append(cmd)
         return record(cmd, timeout)
 
@@ -478,7 +463,7 @@ def _check_deadlines(
     try:
         with (
             _configured_check(plugin),
-            patch.object(plugin, "_run_subprocess", new=run),
+            patch.object(plugin, "_run_subprocess_result", new=run),
             patch(
                 "lintro.tools.pytest.pytest_command_builder.check_plugin_installed",
                 return_value=True,
@@ -637,7 +622,7 @@ def test_pytest_config_int_timeout_is_enforced_without_float_drift(
         _configured_check(sample_pytest_plugin),
         patch.object(
             sample_pytest_plugin,
-            "_run_subprocess",
+            "_run_subprocess_result",
             new=_record_subprocess_timeout(enforced),
         ),
     ):
@@ -868,7 +853,7 @@ def test_collection_subprocess_receives_the_invocation_timeout(
         timeout: int | float | None = None,
         *args: object,
         **kwargs: object,
-    ) -> tuple[bool, str]:
+    ) -> SubprocessResult:
         """Record the timeout each pytest subprocess runs under.
 
         Args:
@@ -878,10 +863,10 @@ def test_collection_subprocess_receives_the_invocation_timeout(
             **kwargs: Ignored keyword arguments.
 
         Returns:
-            tuple[bool, str]: A successful collection result.
+            A successful run.
         """
         timeouts.append(timeout)
-        return True, "collected 10 items"
+        return SubprocessResult(0, "collected 10 items", "", "collected 10 items")
 
     with (
         patch.object(sample_pytest_plugin, "_verify_tool_version", return_value=None),
@@ -891,7 +876,7 @@ def test_collection_subprocess_receives_the_invocation_timeout(
             return_value=["pytest"],
         ),
         patch.object(sample_pytest_plugin, "_parse_output", return_value=[]),
-        patch.object(sample_pytest_plugin, "_run_subprocess", new=record),
+        patch.object(sample_pytest_plugin, "_run_subprocess_result", new=record),
     ):
         sample_pytest_plugin.check(["tests"], {"timeout": 600})
 
