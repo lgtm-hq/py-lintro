@@ -21,6 +21,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.4] - 2026-12-30
+
+### Fixed
+
+- **core**: stop everything a tool started when it times out (#3983) (b368628)
+- **ai**: confirm a fix only when the recheck covered that file (#3984) (e35ccad)
+- **markdownlint**: never change files during a check (#3981) (afb4129)
+- **core**: keep the remaining count unknown when a recheck was declined (#3978)
+  (57b45cf)
+- **pytest**: fail the pytest row when pytest itself fails (#3979) (45ad1d8)
+
 ## [0.195.3] - 2026-12-30
 
 ### Changed
