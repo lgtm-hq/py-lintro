@@ -13,6 +13,8 @@ from assertpy import assert_that
 from tests.unit.workflow_wiring_helpers import (
     _BINARY_SIGNER_WORKFLOW,
     _BINARY_WORKFLOWS,
+    _LGTM_CI_NPM_DOWNLOAD_GATE_FLOOR,
+    _LGTM_CI_NPM_DOWNLOAD_GATE_TIMEOUT,
     _NPM_PACKAGE_ORDER,
     _NPM_SET_REUSABLE,
     _PUBLISH_BINARIES_WORKFLOW,
@@ -55,6 +57,75 @@ def test_publish_npm_calls_the_lgtm_ci_package_set_reusable() -> None:
     assert_that(caller["uses"]).is_equal_to("./.github/workflows/publish-npm.yml")
     assert_that(caller["permissions"]).is_equal_to(
         {"contents": "read", "id-token": "write", "attestations": "write"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "pin_prefix"),
+    [
+        pytest.param(
+            "publish-npm.yml",
+            f"uses: {_NPM_SET_REUSABLE}@",
+            id="tag-path-reusable",
+        ),
+        pytest.param(
+            "release-recover.yml",
+            "uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-recover.yml@",
+            id="recovery-reusable",
+        ),
+        pytest.param(
+            "release-recover.yml",
+            "tooling-ref: '",
+            id="recovery-tooling",
+        ),
+    ],
+)
+def test_npm_publish_paths_pin_the_platform_download_gate(
+    workflow_name: str,
+    pin_prefix: str,
+) -> None:
+    """Both live npm paths run an lgtm-ci release that has the gate (#2800).
+
+    npm serves packages in no fixed order, so publishing the launcher last did
+    not stop it from going live before its binaries. The gate sits in lgtm-ci's
+    ``publish-set.sh``. The tag path runs the script of its ``uses:`` pin, but
+    recovery runs the one ``tooling-ref`` checks out, so that pin counts too.
+
+    Args:
+        workflow_name: Workflow that holds the pin.
+        pin_prefix: Text directly before the pinned commit.
+    """
+    text = (_REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(
+        encoding="utf-8",
+    )
+    pins = re.findall(
+        rf"^\s+{re.escape(pin_prefix)}([0-9a-f]{{40}})'?\s+#\s*v(\d+)\.(\d+)\.(\d+)$",
+        text,
+        flags=re.MULTILINE,
+    )
+    assert_that(pins).described_as(f"{workflow_name}: {pin_prefix}").is_length(1)
+    commit, *version = pins[0]
+    assert_that(commit).is_equal_to(_canonical_lgtm_ci_pin())
+    assert_that(
+        tuple(int(part) for part in version) >= _LGTM_CI_NPM_DOWNLOAD_GATE_FLOOR,
+    ).described_as(
+        f"{workflow_name}: lgtm-ci v{'.'.join(version)} publishes the launcher "
+        "without waiting for the platform packages",
+    ).is_true()
+
+
+def test_publish_npm_leaves_time_for_the_platform_download_gate() -> None:
+    """A caller timeout must not cut the 20-minute gate short (#2800).
+
+    A cancelled job names no missing package. Recovery has no such knob: its
+    ``timeout-minutes`` input covers the resolve job, not the npm resume.
+    """
+    timeout = _publish_npm_jobs()["publish"]["with"].get(
+        "timeout-minutes",
+        _LGTM_CI_NPM_DOWNLOAD_GATE_TIMEOUT,
+    )
+    assert_that(timeout).is_greater_than_or_equal_to(
+        _LGTM_CI_NPM_DOWNLOAD_GATE_TIMEOUT,
     )
 
 

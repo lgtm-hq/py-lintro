@@ -133,10 +133,12 @@ reusable's own tests assert:
    packed file the manifest does not list, a digest mismatch or a missing attestation
    fails the job before the real `npm pack`.
 3. **Publish set**: the only step that writes to the registry. Platform packages first,
-   meta package last; `npm view` pre-check skips already-published versions;
-   `EPUBLISHCONFLICT` is an idempotent success; bounded exponential backoff on transient
-   Sigstore/5xx/429 errors only; auth failures (including npm's masked `E404`) are never
-   retried.
+   meta package last. The runner waits up to 20 minutes for the exact platform versions
+   and verifies the downloaded tarballs against their registry checksums. If any check
+   fails after retries, the job stops without changing the meta package (#2800). The
+   `npm view` pre-check skips already-published versions. `EPUBLISHCONFLICT` is an
+   idempotent success; bounded exponential backoff on transient Sigstore/5xx/429 errors
+   only; auth failures (including npm's masked `E404`) are never retried.
 4. **Verify published**: `npm view` per package must show `dist.attestations` and
    `dist.integrity` (bounded propagation retry); the meta package is installed from the
    registry into a scratch directory where `npm audit signatures` and the smoke command
@@ -210,18 +212,22 @@ download — and if it somehow did, `verify_release_binaries.sh` would refuse it
 
 ### Re-run behaviour
 
-A re-run over already-published packages is read-first (#2631, carried into the reusable
-unchanged): each package already on the registry is skipped, and its dist-tag is checked
-with `npm dist-tag ls` — when the requested tag already points at that version nothing
-is written, which matters because the publish-scoped OIDC token cannot run
-`npm dist-tag add` at all (npm/cli#8547). If the tag points elsewhere (drift), the
-reconcile write is attempted once, and when the registry refuses it the package gets a
-`::warning::` naming the expected and actual tags while the remaining packages still
-publish. The job exits non-zero only after every package has been processed and exposes
-`dist-tag-drift: true`, so a half-published release completes first and any leftover
-drift is repaired with classic auth:
-`npm dist-tag add @lgtm-hq/<package>@<version> <tag>`. Post-publish verification still
-runs on such a re-run, against whatever the registry now holds.
+A re-run skips versions that npm already has. Both the tag workflow and
+`release-recover.yml` still download and check all platform packages, even if the run
+skipped every platform publish. If any download check fails, the job stops before
+checking the skipped platforms' dist-tags or touching the meta package. Re-run the job
+once npm serves the package named in the error.
+
+After the downloads pass, the job checks the skipped packages' tags with
+`npm dist-tag ls` (#2631). A matching tag needs no write. If a tag points elsewhere, the
+job tries to correct it. The publish-scoped OIDC token cannot run `npm dist-tag add`
+(npm/cli#8547). A rejected write produces a warning with the expected and actual tags. A
+platform tag warning does not stop the launcher publish. Both workflows fail if tag
+drift remains. The tag workflow also reports `dist-tag-drift: true` from the reusable
+publish job. A successful re-run still verifies the published packages.
+
+To repair the tag with classic authentication, run
+`npm dist-tag add @lgtm-hq/<package>@<version> <tag>`.
 
 ### Verifying a published version by hand
 
