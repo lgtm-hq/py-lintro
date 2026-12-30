@@ -33,26 +33,21 @@ def left_unmeasured(
     path: str,
     issue: BaseIssue,
     *,
-    verify: ToolResult | None,
+    skipped: set[tuple[str, str]],
 ) -> bool:
     """Report whether the verify ``CHECK`` could not re-measure a finding.
 
     Args:
         path: Absolute path of the file the pre-fix finding names.
         issue: The pre-fix finding.
-        verify: The answered verify result, or ``None`` when it did not answer.
+        skipped: Canonical file and rule pairs the check left unmeasured.
 
     Returns:
         True when the check names this file and code as unmeasured, so the
         pre-fix finding stays as remaining beside the check's own findings.
     """
     code = getattr(issue, "code", None)
-    return (
-        verify is not None
-        and bool(path)
-        and isinstance(code, str)
-        and (path, code) in verify.unmeasured_findings
-    )
+    return bool(path) and isinstance(code, str) and (path, code) in skipped
 
 
 def superseded_by_verify(
