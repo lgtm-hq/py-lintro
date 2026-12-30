@@ -59,7 +59,7 @@ _CHILD = textwrap.dedent(
     subprocess.Popen(
         [sys.executable, "-c", script, lock, ready],
         start_new_session=mode == "escapes",
-        **({} if mode in ("holds-pipes", "escapes") else quiet),
+        **({} if mode in ("holds-pipes", "escapes", "leaves-one") else quiet),
     )
     if mode == "leaves-one":
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -89,7 +89,8 @@ class _Tree:
 
         Args:
             mode: ``holds-pipes``, ``quiet``, ``exits``, ``ignores-ctrl-c``,
-                ``leaves-one`` (only the grandchild ignores Ctrl-C) or
+                ``leaves-one`` (as ``holds-pipes``, but Ctrl-C ends only the
+                child) or
                 ``escapes`` (the grandchild holds the pipes from a session of
                 its own).
 

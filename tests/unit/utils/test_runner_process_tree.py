@@ -161,6 +161,31 @@ def test_a_signal_ends_lintro_and_the_tool(
         assert_that(lintro.returncode).is_equal_to(expected)
 
 
+def test_ctrl_c_while_a_finished_tool_is_cleaned_up_ends_the_rest(
+    tree: _Tree,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No moment is left at which a Ctrl-C is passed on but not acted on.
+
+    Args:
+        tree: Process tree whose child exits on its own.
+        monkeypatch: Presses Ctrl-C once cleanup has started.
+    """
+    end = process_tree._ProcessTree.end
+
+    def pressed(self: process_tree._ProcessTree, *, kill: bool) -> None:
+        # Signal 0 reaches nobody, as a Ctrl-C that the grandchild ignores.
+        process_tree._CtrlCRelay(lambda _signum, _frame: None)(0, None)
+        end(self, kill=kill)
+
+    monkeypatch.setattr(process_tree._ProcessTree, "end", pressed)
+
+    result = run_subprocess(tree.command("exits"), timeout=60)
+
+    assert_that(result.returncode).is_equal_to(0)
+    assert_that(tree.grandchild_alive()).is_false()
+
+
 def test_piped_stdin_without_input_is_empty() -> None:
     """A tool that reads stdin sees its end, as ``subprocess.run`` arranges."""
     result = run_subprocess(["/bin/cat"], timeout=60, stdin=subprocess.PIPE)

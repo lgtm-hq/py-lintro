@@ -326,7 +326,8 @@ class _ProcessTree:
         Args:
             deadline: :func:`time.monotonic` time to stop waiting.
             for_output: Also wait until no process holds the pipes, which a
-                descendant can do long after the child exited.
+                descendant can do long after the child exited. A Ctrl-C ends
+                that.
 
         Returns:
             False when the deadline passed first.
@@ -341,6 +342,7 @@ class _ProcessTree:
             if remaining <= 0:
                 return False
             reading = next((r for r in self.readers if r.is_alive()), None)
+            for_output = for_output and not self.interrupted
             if (reading is None or not for_output) and self._has_exited():
                 return time.monotonic() < deadline  # The check may be delayed.
             if waits_cancelled():
@@ -422,7 +424,10 @@ class _ProcessTree:
         exited = _until(self._has_exited, REAP_SECONDS)
         with _LOCK:
             # Together, so a signal handler never finds a tree whose child
-            # was just reaped by another thread.
+            # was just reaped by another thread. A Ctrl-C came before this, and
+            # what outlived the child ends here, or it finds no tree.
+            if self.interrupted:
+                self.kill()
             _RUNNING.discard(self)
             self.process.poll()
         if not exited:
@@ -761,8 +766,7 @@ def run_in_process_tree(
             tree.interrupt(hurry=lambda: bool(gate.pending))
             raise
         finally:
-            leftovers_end = request.end_leftovers or tree.interrupted
-            tree.end(kill=leftovers_end or not finished)
+            tree.end(kill=request.end_leftovers or not finished)
 
     # A character cut off by the kill must not replace the timeout.
     stdout, stderr = tree.output(errors if finished else "replace")
