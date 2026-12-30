@@ -79,6 +79,7 @@ from lintro.utils.gates import execute_gates
 from lintro.utils.incremental_record import finish_incremental_run
 from lintro.utils.npx_integrity import NpxIntegrityError
 from lintro.utils.output import OutputManager
+from lintro.utils.process_tree import killing_trees_on_termination
 from lintro.utils.refused_command import command_refusal, mark_refused_command
 from lintro.utils.run_options import is_retired_finding
 from lintro.utils.tool_snapshots import (
@@ -672,6 +673,7 @@ def _warn_retired_keys(diagnostics: list[dict[str, str]]) -> None:
             )
 
 
+@killing_trees_on_termination()
 def execute_run(
     *,
     ctx: RunContext,

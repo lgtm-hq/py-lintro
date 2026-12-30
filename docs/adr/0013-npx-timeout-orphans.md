@@ -85,6 +85,20 @@ child gets only what is left of it. Code lives in `await_settled` and `verified_
   lintro gains a supervisor process where a Linux subreaper would not affect library
   callers.
 
+## Update: lintro now ends what npx started (#3980)
+
+On macOS and Linux a tool started through the shared runner, npx tools included, now
+leads its own process group, which lintro ends on a timeout and on Ctrl-C, SIGTERM,
+SIGHUP or SIGQUIT. The statements above that lintro signals only `npx` and leaves signal
+handling unchanged no longer hold. The faults that ruled this out do not return:
+lintro's signal handler passes Ctrl-C on whichever thread runs the tool, and where it
+cannot, the tool stays in lintro's group. Only pytest, when another program starts it on
+a thread of its own, still misses Ctrl-C, as it did before. No process is found by name
+or by a pid that may have been reused: the group's id is the pid of a child not yet
+reaped. Waiting for unfinished installs stays, for a process that left the group. Side
+effects and exceptions are in
+[Troubleshooting](../troubleshooting.md#a-tool-cannot-ask-for-a-password-or-ignores-ctrl-z).
+
 ## References
 
 - [#3548](https://github.com/lgtm-hq/py-lintro/issues/3548): the issue and the owner

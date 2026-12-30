@@ -27,7 +27,12 @@ from lintro.utils.npx_call import (
     npx_shell_safe_command,
 )
 from lintro.utils.npx_integrity import NpxExit
-from lintro.utils.process_tree import requested_process_tree, run_in_process_tree
+from lintro.utils.process_tree import (
+    can_own_process_tree,
+    killing_process_tree,
+    requested_process_tree,
+    run_in_process_tree,
+)
 from lintro.utils.url_redaction import redact_argv, safe_preview
 
 if TYPE_CHECKING:
@@ -337,20 +342,21 @@ def _run_captured(
     # other call is made exactly as before.
     fds = handed_fds()
     extra: dict[str, Any] = {"pass_fds": fds} if fds else {}
+    # A plugin can insist on this, or ask for more (#3886).
+    tree_request = requested_process_tree()
+    if can_own_process_tree() or (tree_request is not None and input_bytes is None):
+        return run_in_process_tree(
+            cmd,
+            timeout=timeout,
+            request=tree_request,
+            errors=decode_errors,
+            input_bytes=input_bytes,
+            cwd=cwd,
+            env=env,
+            stdin=stdin,
+            **extra,
+        )
     if input_bytes is None:
-        # Only a tool that spawns processes of its own asks for this (#3886).
-        tree_request = requested_process_tree()
-        if tree_request is not None:
-            return run_in_process_tree(
-                cmd,
-                timeout=timeout,
-                request=tree_request,
-                errors=decode_errors,
-                cwd=cwd,
-                env=env,
-                stdin=stdin,
-                **extra,
-            )
         return subprocess.run(  # nosec B603 - args list, shell=False
             cmd,
             capture_output=True,
@@ -461,12 +467,16 @@ def run_subprocess(
                 decode_errors=decode_errors,
                 input_bytes=input_bytes,
             )
-            npx_exit.record(result.returncode, result.stderr)
+            # A streaming call has its stderr merged into stdout.
+            request = requested_process_tree()
+            merged = request is not None and request.on_line is not None
+            error_text = (result.stdout if merged else result.stderr) or ""
+            npx_exit.record(result.returncode, error_text)
 
         combined = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             # Scrub before cutting, so no part of a secret survives the cut.
-            stderr_preview = safe_preview(result.stderr or "", cmd, redact_urls)
+            stderr_preview = safe_preview(error_text, cmd, redact_urls)
             if stderr_preview:
                 logger.debug(
                     f"Subprocess {cmd[0]} exited with code {result.returncode}, "
@@ -560,6 +570,16 @@ def run_subprocess_streaming(
         SubprocessResult with the return code and captured output. ``stdout``
         holds the merged stream, ``stderr`` is empty.
     """
+    if can_own_process_tree():
+        with killing_process_tree(on_line=line_handler or (lambda _line: None)):
+            return run_subprocess(
+                cmd,
+                timeout,
+                cwd,
+                env,
+                decode_errors="replace",
+                redact_urls=redact_urls,
+            )
     validate_subprocess_command(cmd)
 
     cmd_str = " ".join(redact_argv(cmd[:5])) + ("..." if len(cmd) > 5 else "")

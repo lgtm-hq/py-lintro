@@ -17,7 +17,6 @@ import subprocess  # nosec B404 - TimeoutExpired only; scripts run via the execu
 import sys
 import threading
 import time
-import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -26,7 +25,6 @@ import pytest
 from assertpy import assert_that
 
 from lintro.models.core.subprocess_result import SubprocessResult
-from lintro.plugins import subprocess_executor
 from lintro.plugins.subprocess_executor import (
     run_subprocess,
     run_subprocess_streaming,
@@ -626,14 +624,12 @@ def test_a_warm_run_that_times_out_still_checks_its_entry(
 def test_an_interrupted_cold_install_is_removed(
     cache: Path,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ctrl-C during a cold install: the unfinished entry goes, npm lock too.
 
     Args:
         cache: Per-pin npm cache.
         tmp_path: Temporary directory provided by pytest.
-        monkeypatch: Interrupts the wait for npx's output.
     """
     pid_file = tmp_path / "npx.pid"
     npx = _fake_npx(
@@ -642,26 +638,11 @@ def test_an_interrupted_cold_install_is_removed(
         f"mv '{pid_file}.tmp' '{pid_file}'\nexec sleep 30\n",
     )
 
-    class _Interrupted(threading.Thread):
-        """A reader thread whose join is interrupted once npx is running."""
+    def press_ctrl_c() -> None:
+        _wait_for(pid_file)
+        os.kill(os.getpid(), signal.SIGINT)
 
-        def join(self, timeout: float | None = None) -> None:
-            """Wait for npx to start, then raise as Ctrl-C would.
-
-            Args:
-                timeout: Ignored.
-
-            Raises:
-                KeyboardInterrupt: Always.
-            """
-            _wait_for(pid_file)
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(
-        subprocess_executor,
-        "threading",
-        types.SimpleNamespace(Thread=_Interrupted),
-    )
+    threading.Thread(target=press_ctrl_c, daemon=True).start()
     try:
         with pytest.raises(KeyboardInterrupt):
             run_subprocess_streaming(_command(npx, cache), timeout=30.0)
@@ -835,16 +816,16 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
     writer: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lintro stops npx only; the next run waits out what npx started (#3548).
+    """The next run waits out a process that left npx's group (#3548).
 
-    The process keeps writing into the entry for a few seconds after the
-    timeout and after lintro removed it; by absolute path it recreates the
-    entry each time. A run started while it still writes goes through the
-    cache repair first, as a tool run does, then waits under the exclusive
-    install lock until the entry stops changing, removes it and installs
-    afresh. It succeeds, and no write lands while its tool runs. The fake npx
-    runs the package's entry point, so each call records whether a write
-    landed while it ran.
+    The process has a session of its own, so it keeps writing into the entry
+    for a few seconds after the timeout and after lintro removed it; by
+    absolute path it recreates the entry each time. A run started while it
+    still writes goes through the cache repair first, as a tool run does, then
+    waits under the exclusive install lock until the entry stops changing,
+    removes it and installs afresh. It succeeds, and no write lands while its
+    tool runs. The fake npx runs the package's entry point, so each call
+    records whether a write landed while it ran.
 
     Args:
         cache: Per-pin npm cache.
@@ -862,13 +843,15 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
     claimed, pid_file = tmp_path / "first", tmp_path / "writer.pid"
     done = tmp_path / "writer.done"
     script = _WRITERS[writer].format(entry=entry, writes=writes)
+    body = tmp_path / "writer.sh"
+    body.write_text(f"end=$(( $(date +%s) + 3 ))\n{script}\ntouch '{done}'\n")
+    escape = 'import os, sys; os.setsid(); os.execlp("sh", "sh", sys.argv[1])'
     count = f"$(grep -c . '{writes}')"
     npx = _fake_npx(
         tmp_path / "bin",
         f"if mkdir '{claimed}' 2>/dev/null; then\n"
         f"{_half_install(cache, bins=True)}"
-        "end=$(( $(date +%s) + 3 ))\n"
-        f"( {script}; touch '{done}' ) </dev/null >/dev/null 2>&1 &\n"
+        f"'{sys.executable}' -ISc '{escape}' '{body}' </dev/null >&- 2>&- &\n"
         f"echo $! > '{pid_file}'\nexec sleep 30\n"
         "fi\n"
         # Later calls install only what has no lockfile, as npx does, then
@@ -891,6 +874,7 @@ def test_an_install_script_that_outlives_the_timeout_does_not_refuse_the_next_ru
         again = _next_run(_command(npx, cache))
 
         assert_that(still_writing).is_true()
+        _wait_for(done)  # Nothing stopped it before its end.
         for result, calls_made in ((outcome, recorded), (again, _lines(calls))):
             assert_that(result).is_instance_of(SubprocessResult)
             assert_that(cast(SubprocessResult, result).returncode).is_zero()
@@ -935,34 +919,14 @@ def test_the_cache_wait_and_the_child_share_one_timeout(
     assert_that(elapsed).is_greater_than_or_equal_to(1.5).is_less_than(1.95)
 
 
-def _alive(pid: int) -> bool:
-    """Report whether a process exists, without signalling it.
-
-    Args:
-        pid: Process id.
-
-    Returns:
-        True while the process exists.
-    """
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def test_lintro_signals_only_npx_and_the_next_run_succeeds_beside_its_child(
+def test_a_timeout_ends_what_npx_started_and_the_next_run_succeeds(
     cache: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On a timeout only npx is stopped; a process it started is left alone.
+    """A process npx started writes nothing once lintro has reported (#3980).
 
-    The fake npx starts a long-running child and then hangs. After lintro's
-    timeout that child still runs: lintro signalled npx and nothing else
-    (#3548). The next run, with the child still running, succeeds.
+    The fake npx starts a child that writes without end, and then hangs.
 
     Args:
         cache: Per-pin npm cache.
@@ -975,11 +939,12 @@ def test_lintro_signals_only_npx_and_the_next_run_succeeds_beside_its_child(
     complete = tmp_path / "complete"
     staged.rename(complete)
     claimed, pid_file = tmp_path / "first", tmp_path / "child.pid"
+    written = tmp_path / "written"
     npx = _fake_npx(
         tmp_path / "bin",
         f"if mkdir '{claimed}' 2>/dev/null; then\n"
         f"{_half_install(cache, bins=True)}"
-        "sleep 60 </dev/null >/dev/null 2>&1 &\n"
+        f"(while echo >> '{written}'; do sleep 0.05; done) </dev/null >&- 2>&- &\n"
         f"echo $! > '{pid_file}'\nexec sleep 30\n"
         "fi\n"
         f"if [ ! -e '{entry}/package-lock.json' ]; then\n"
@@ -989,13 +954,11 @@ def test_lintro_signals_only_npx_and_the_next_run_succeeds_beside_its_child(
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             run_subprocess(_command(npx, cache), timeout=1.0)
-        child = int(pid_file.read_text(encoding="utf-8"))
+        size = written.stat().st_size
+        time.sleep(0.5)
+        assert_that(written.stat().st_size).is_equal_to(size)
 
-        child_survived = _alive(child)
         outcome = _next_run(_command(npx, cache))
-
-        assert_that(child_survived).is_true()
-        assert_that(_alive(child)).is_true()
         assert_that(outcome).is_instance_of(SubprocessResult)
         assert_that(cast(SubprocessResult, outcome).returncode).is_zero()
     finally:

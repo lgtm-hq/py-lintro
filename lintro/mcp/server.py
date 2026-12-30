@@ -357,4 +357,8 @@ def run_stdio_server(
     """
     import anyio
 
-    anyio.run(run_stdio_server_async, workspace, registry)
+    from lintro.utils.process_tree import killing_trees_on_termination
+
+    # Tools run in worker threads, which cannot handle a signal.
+    with killing_trees_on_termination():
+        anyio.run(run_stdio_server_async, workspace, registry)

@@ -19,6 +19,7 @@ from loguru import logger
 from lintro.plugins.discovery import discover_all_tools
 from lintro.plugins.registry import ToolRegistry
 from lintro.utils.path_utils import normalize_file_path_for_display
+from lintro.utils.process_tree import can_own_process_tree
 
 # Ensure stable docker builds under pytest-xdist by disabling BuildKit, which
 # can be flaky with concurrent builds/tags on some local setups.
@@ -27,6 +28,29 @@ os.environ.setdefault("DOCKER_BUILDKIT", "0")
 # Session-scoped tool discovery runs before function-scoped fixtures, so the
 # developer's real user-level global config must be excluded at import time.
 os.environ.setdefault("LINTRO_GLOBAL_CONFIG", "off")
+
+
+_REAL_SPAWNS = (subprocess.run, subprocess.Popen)
+
+
+@pytest.fixture(autouse=True)
+def _faked_spawns_are_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the shared runner on ``subprocess.run`` while a test replaces it.
+
+    Its default way would bypass the fake and start the real tool.
+
+    Args:
+        monkeypatch: Restores the runner afterwards.
+    """
+
+    def can_own() -> bool:
+        faked = (subprocess.run, subprocess.Popen) != _REAL_SPAWNS
+        return not faked and can_own_process_tree()
+
+    monkeypatch.setattr(
+        "lintro.plugins.subprocess_executor.can_own_process_tree",
+        can_own,
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
