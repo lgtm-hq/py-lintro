@@ -53,7 +53,7 @@ _CHILD = textwrap.dedent(
     import os, signal, subprocess, sys, time
 
     script, lock, ready, mode = sys.argv[1:]
-    if mode == "ignores-ctrl-c":
+    if mode in ("ignores-ctrl-c", "leaves-one"):  # Children inherit it.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     subprocess.Popen(
@@ -61,6 +61,8 @@ _CHILD = textwrap.dedent(
         start_new_session=mode == "escapes",
         **({} if mode in ("holds-pipes", "escapes") else quiet),
     )
+    if mode == "leaves-one":
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     while not os.path.exists(ready):
         time.sleep(0.01)
     print("spawned", flush=True)
@@ -86,7 +88,8 @@ class _Tree:
         """Build the child command.
 
         Args:
-            mode: ``holds-pipes``, ``quiet``, ``exits``, ``ignores-ctrl-c`` or
+            mode: ``holds-pipes``, ``quiet``, ``exits``, ``ignores-ctrl-c``,
+                ``leaves-one`` (only the grandchild ignores Ctrl-C) or
                 ``escapes`` (the grandchild holds the pipes from a session of
                 its own).
 

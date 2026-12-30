@@ -135,7 +135,8 @@ def test_a_signal_ends_lintro_and_the_tool(
     folder.mkdir()
     lintro = subprocess.Popen(  # nosec B603 - this interpreter, fixed script
         [sys.executable, "-c", _LINTRO, mode, str(folder), str(tree.ready)]
-        + tree.command("quiet"),
+        # Without lintro's help, Ctrl-C ends no more than the terminal reaches.
+        + tree.command("quiet" if mode == "library-thread" else "leaves-one"),
         start_new_session=True,
         stderr=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

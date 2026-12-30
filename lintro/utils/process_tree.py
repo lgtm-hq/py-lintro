@@ -32,7 +32,6 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import io
-import locale
 import os
 import signal
 import subprocess  # nosec B404 - subprocess used safely with shell=False
@@ -65,8 +64,6 @@ REAP_SECONDS: float = 5.0
 TASKKILL_SECONDS: float = 5.0
 
 _READ_BYTES: int = 65536
-#: What ``subprocess`` text mode decodes output as.
-_ENCODING: str = locale.getpreferredencoding(False)
 
 
 @dataclass(frozen=True)
@@ -208,7 +205,7 @@ class _PipeReader(threading.Thread):
                 for line in io.TextIOWrapper(self._pipe, errors="replace"):
                     if self._abandoned:
                         break
-                    self._chunks.append(line.encode(_ENCODING, "replace"))
+                    self._chunks.append(line.encode())
                     try:
                         if on_line is not None:
                             on_line(line.removesuffix("\n"))
@@ -236,8 +233,9 @@ class _PipeReader(threading.Thread):
             is left out.
         """
         data = io.BytesIO(b"".join(self._chunks))
-        text = io.TextIOWrapper(data, errors=errors).read()
-        return text if self._on_line is None else text.removesuffix("\n")
+        if self._on_line is not None:  # Decoded once already, by ``run``.
+            return data.getvalue().decode().removesuffix("\n")
+        return io.TextIOWrapper(data, errors=errors).read()
 
 
 class _ProcessTree:
@@ -259,6 +257,8 @@ class _ProcessTree:
         self.job: WindowsJob | None = None
         #: Set once the child was reaped elsewhere: its pid may be reused.
         self.ownership_lost = False
+        #: Set once a Ctrl-C was passed on: what outlives the child must end too.
+        self.interrupted = False
         self.readers: list[_PipeReader] = []
         with _LOCK:
             self.process: subprocess.Popen[bytes] = (
@@ -588,6 +588,7 @@ class _CtrlCRelay:
         """
         with _LOCK:
             for tree in list(_RUNNING):
+                tree.interrupted = True
                 tree._signal_group(signum)
         self.handler(signum, frame)
 
@@ -760,7 +761,8 @@ def run_in_process_tree(
             tree.interrupt(hurry=lambda: bool(gate.pending))
             raise
         finally:
-            tree.end(kill=request.end_leftovers or not finished)
+            leftovers_end = request.end_leftovers or tree.interrupted
+            tree.end(kill=leftovers_end or not finished)
 
     # A character cut off by the kill must not replace the timeout.
     stdout, stderr = tree.output(errors if finished else "replace")
