@@ -109,21 +109,18 @@ def test_timeout_ends_everything_a_tool_started(
 
 
 @pytest.mark.parametrize(
-    ("mode", "signum"),
+    ("mode", "name"),  # By name: Windows, which skips this, has no SIGQUIT.
     [
-        *product(
-            ["sequential", "pool", "watch"],
-            [signal.SIGINT, signal.SIGTERM, signal.SIGQUIT],
-        ),
-        ("library-thread", signal.SIGINT),
-        ("pid-1", signal.SIGTERM),
+        *product(["sequential", "pool", "watch"], ["SIGINT", "SIGTERM", "SIGQUIT"]),
+        ("library-thread", "SIGINT"),
+        ("pid-1", "SIGTERM"),
     ],
 )
 def test_a_signal_ends_lintro_and_the_tool(
     tree: _Tree,
     tmp_path: Path,
     mode: str,
-    signum: signal.Signals,
+    name: str,
 ) -> None:
     """The keys reach the terminal's foreground group, SIGTERM lintro alone.
 
@@ -131,8 +128,9 @@ def test_a_signal_ends_lintro_and_the_tool(
         tree: Process tree the tool spawns.
         tmp_path: Parent of the watched directory.
         mode: How the stand-in for lintro runs the tool.
-        signum: The signal.
+        name: The signal.
     """
+    signum = signal.Signals[name]
     folder = tmp_path / "watched"
     folder.mkdir()
     lintro = subprocess.Popen(  # nosec B603 - this interpreter, fixed script

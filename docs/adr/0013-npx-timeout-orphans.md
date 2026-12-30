@@ -92,10 +92,11 @@ leads its own process group, which lintro ends on a timeout and on Ctrl-C, SIGTE
 SIGHUP or SIGQUIT. The statements above that lintro signals only `npx` and leaves signal
 handling unchanged no longer hold. The faults that ruled this out do not return:
 lintro's signal handler passes Ctrl-C on whichever thread runs the tool, and where it
-cannot, the tool stays in lintro's group. No process is found by name or by a pid that
-may have been reused: the group's id is the pid of a child not yet reaped. Waiting for
-unfinished installs stays, for a process that left the group. Side effects and
-exceptions are in
+cannot, the tool stays in lintro's group. Only pytest, when another program starts it on
+a thread of its own, still misses Ctrl-C, as it did before. No process is found by name
+or by a pid that may have been reused: the group's id is the pid of a child not yet
+reaped. Waiting for unfinished installs stays, for a process that left the group. Side
+effects and exceptions are in
 [Troubleshooting](../troubleshooting.md#a-tool-cannot-ask-for-a-password-or-ignores-ctrl-z).
 
 ## References
