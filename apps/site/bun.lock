@@ -9,7 +9,7 @@
         "@astrojs/sitemap": "^3.7.7",
         "@fontsource-variable/jetbrains-mono": "^6.0.0",
         "@fontsource-variable/sora": "^6.0.0",
-        "@lgtm-hq/turbo-themes": "0.44.124",
+        "@lgtm-hq/turbo-themes": "0.44.125",
         "astro": "7.5.3",
         "rehype-parse": "^9.0.1",
         "sanitize-html": "^2.18.2",
@@ -29,7 +29,7 @@
         "prettier-plugin-astro": "1.1.2",
         "rehype": "13.0.2",
         "rehype-stringify": "10.0.1",
-        "sax": "2.0.0",
+        "sax": "2.0.1",
         "typescript": "6.0.3",
         "vitest": "5.1.2",
         "yaml": "2.9.1",
@@ -230,7 +230,7 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@lgtm-hq/turbo-themes": ["@lgtm-hq/turbo-themes@0.44.124", "", { "bin": { "turbo-themes": "bin/turbo-themes.js" } }, "sha512-ObkERjXafNaGWhY6i0dXtOEBHcdx56x9eJEAvzX/bsFkz7WNgsr39+nki0q+hZh1hBVX6leXwd7Dr2ISshVe0Q=="],
+    "@lgtm-hq/turbo-themes": ["@lgtm-hq/turbo-themes@0.44.125", "", { "bin": { "turbo-themes": "bin/turbo-themes.js" } }, "sha512-9lxppTdo8d5rG0G17wMy0PtPJUHRYSPsGHmE0iyC+g8nScoD0yw+HJhKkjAvsP1zWeS/Ook715aVgl/2dTPbuA=="],
 
     "@lhci/cli": ["@lhci/cli@0.18.0", "", { "dependencies": { "@lhci/utils": "0.18.0", "chrome-launcher": "^1.2.3", "compression": "^1.8.2", "debug": "^4.4.3", "express": "^4.22.3", "inquirer": "^8.2.7", "lighthouse": "13.9.0", "open": "^8.4.2", "proxy-agent": "^8.0.2", "yargs": "^15.4.1", "yargs-parser": "^13.1.2" }, "bin": { "lhci": "src/cli.js" } }, "sha512-Y6774RbOx1Dj5sNSt5GDaJAuJySTJOeqM4ec/4kKqpBh79VCXEbv2a+vSg/+A7qIGOd5wJIjXOshw7SH7CezCQ=="],
 
@@ -1176,7 +1176,7 @@
 
     "satteri": ["satteri@0.11.7", "", { "dependencies": { "@types/estree-jsx": "^1.0.5", "@types/hast": "^3.0.5", "@types/mdast": "^4.0.4", "@types/unist": "^3.0.3" }, "optionalDependencies": { "@bruits/satteri-android-arm64": "0.11.7", "@bruits/satteri-darwin-arm64": "0.11.7", "@bruits/satteri-darwin-x64": "0.11.7", "@bruits/satteri-freebsd-x64": "0.11.7", "@bruits/satteri-linux-arm64-gnu": "0.11.7", "@bruits/satteri-linux-arm64-musl": "0.11.7", "@bruits/satteri-linux-x64-gnu": "0.11.7", "@bruits/satteri-linux-x64-musl": "0.11.7", "@bruits/satteri-wasm32-wasi": "0.11.7", "@bruits/satteri-win32-arm64-msvc": "0.11.7", "@bruits/satteri-win32-x64-msvc": "0.11.7" } }, "sha512-xDOSxkc1ew3z3IovIjmsqJaVHRXTGYJkPvx0LL/U6o90km8kSU+pmrZVvnWd5creJeE0UnvMEienlkPuYQdJaA=="],
 
-    "sax": ["sax@2.0.0", "", {}, "sha512-/uNnF3CshqWeVUk22AKAqN8GSYZL0zUX8dO1IB3GaR+cBHQjCMf41GoQWXX0HIKvUK4AxLhcsY6EYxOVxSzIfg=="],
+    "sax": ["sax@2.0.1", "", {}, "sha512-3EGFTcmUfMSr5kv7XkRjsSAGgSza416ZQltLa777RtdT3vQeOO9FIisJzqe/u9dE3/MgFUg9uG5j7T+rHnJrvA=="],
 
     "semver": ["semver@7.8.6", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="],
 

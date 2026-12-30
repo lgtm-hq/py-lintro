@@ -92,7 +92,7 @@ env:
   # digest so the pinned release is readable and Renovate has a version to
   # bump (see the customManager in renovate.json).
   LINTRO_FORK_FALLBACK_IMAGE: >-
-    ghcr.io/lgtm-hq/py-lintro:0.195.1@sha256:ba3f12983fe6cf3da890076476aad9bacb41b3840675aaab5303d84c1c3787d0
+    ghcr.io/lgtm-hq/py-lintro:0.195.2@sha256:013193827d5882aadaf29b4622acef26bbe70ecdaec35bb165606e0115997f18
 
 jobs:
   # Required-check-safe replacement for on.<event>.paths (see header
@@ -138,7 +138,7 @@ jobs:
         id: detect
         if: github.event_name == 'pull_request'
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
         with:
           # Pipeline relevance is NOT decided here (#1369): the resolve
           # step below computes it deny-by-default from the changed-file
@@ -578,7 +578,7 @@ jobs:
       needs.changes.outputs.lint-scope != 'changed' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -945,7 +945,7 @@ jobs:
       needs.dogfooding-lint.result == 'failure' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -1120,7 +1120,7 @@ jobs:
       github.event.pull_request.head.repo.fork == false &&
       github.event.pull_request.draft == false
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
     permissions:
       contents: read
       pull-requests: write # post lintro results as PR comment
@@ -1153,7 +1153,7 @@ jobs:
         github.event.pull_request.draft == false
       )
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
     permissions:
       contents: read
     with:
@@ -1252,7 +1252,7 @@ jobs:
           github.event_name == 'pull_request'
         continue-on-error: true
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@78ec905389d93b8f0140e724b392b1362bf1f535 # v0.131.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
         with:
           file: security-audit-comment.txt
           marker: security-audit-report
