@@ -23,6 +23,7 @@ from watchdog.observers import Observer
 
 from lintro.config.watch_config import DEFAULT_DEBOUNCE_MS
 from lintro.utils.path_filtering import should_exclude_path
+from lintro.utils.process_tree import killing_trees_on_termination
 from lintro.utils.tool_utils import VENV_PATTERNS
 from lintro.watch.debouncer import Debouncer
 
@@ -252,6 +253,7 @@ def _event_path(raw: str | bytes) -> str:
     return raw
 
 
+@killing_trees_on_termination()
 def watch_paths(
     paths: list[str],
     *,

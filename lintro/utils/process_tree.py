@@ -4,7 +4,9 @@
 test runner's own subprocesses survive as orphans. A plugin that spawns such a
 tool makes its call inside :func:`killing_process_tree`, and the child then
 owns its tree: a session of its own on POSIX, whose process group can be
-signalled, and a Job Object on Windows (:mod:`lintro.utils.windows_job`).
+signalled, and a Job Object on Windows (:mod:`lintro.utils.windows_job`). The
+shared runner does the same for every tool :func:`can_own_process_tree` allows
+(#3980).
 
 On POSIX a descendant that calls ``setsid()`` (or moves to another process
 group) is no longer in that group. It is not killed, and nothing here waits
@@ -21,7 +23,8 @@ Three rules keep the cleanup sound:
   from outside, which blocks on Windows for as long as the read does.
 
 A child in its own session no longer receives the signals sent to lintro's
-process group (Ctrl-C, a CI runner's ``SIGTERM``), so they are passed on here.
+process group (Ctrl-C, a CI runner's ``SIGTERM``), so they are passed on here,
+by the signal handler itself: it reaches a tool whichever thread runs it.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import io
+import locale
 import os
 import signal
 import subprocess  # nosec B404 - subprocess used safely with shell=False
@@ -61,6 +65,8 @@ REAP_SECONDS: float = 5.0
 TASKKILL_SECONDS: float = 5.0
 
 _READ_BYTES: int = 65536
+#: What ``subprocess`` text mode decodes output as.
+_ENCODING: str = locale.getpreferredencoding(False)
 
 
 @dataclass(frozen=True)
@@ -71,10 +77,13 @@ class ProcessTreeRequest:
         deadline: :func:`time.monotonic` time by which they must be done.
         end_leftovers: Whether processes that outlive a finished child are
             ended too.
+        on_line: Called from another thread with each line of output as it
+            arrives. Stderr is then merged into stdout.
     """
 
     deadline: float | None = None
     end_leftovers: bool = False
+    on_line: Callable[[str], None] | None = None
 
 
 _REQUESTED: ContextVar[ProcessTreeRequest | None] = ContextVar(
@@ -88,6 +97,7 @@ def killing_process_tree(
     *,
     deadline: float | None = None,
     end_leftovers: bool = False,
+    on_line: Callable[[str], None] | None = None,
 ) -> Iterator[None]:
     """Make captured text-mode calls in this block own their process tree.
 
@@ -98,6 +108,8 @@ def killing_process_tree(
         deadline: :func:`time.monotonic` time by which the calls must be done.
             Being absolute, it also covers the work before the spawn.
         end_leftovers: Also end processes that outlive a finished child.
+        on_line: Called with each line of output; see
+            :class:`ProcessTreeRequest`. Not inherited by a nested block.
 
     Yields:
         None: Context in which :func:`requested_process_tree` is set.
@@ -109,7 +121,7 @@ def killing_process_tree(
             deadline = (
                 outer.deadline if deadline is None else min(outer.deadline, deadline)
             )
-    token = _REQUESTED.set(ProcessTreeRequest(deadline, end_leftovers))
+    token = _REQUESTED.set(ProcessTreeRequest(deadline, end_leftovers, on_line))
     try:
         yield
     finally:
@@ -171,20 +183,33 @@ def _is_zombie(pid: int) -> bool:
 class _PipeReader(threading.Thread):
     """Collects one output pipe in the background and closes it at its end."""
 
-    def __init__(self, pipe: IO[bytes]) -> None:
+    def __init__(
+        self,
+        pipe: IO[bytes],
+        on_line: Callable[[str], None] | None = None,
+    ) -> None:
         """Take over *pipe*.
 
         Args:
             pipe: Unbuffered pipe, used by this thread alone from now on.
+            on_line: Called with each line as it arrives, without its newline.
         """
         super().__init__(name="lintro-pipe-reader", daemon=True)
         self._pipe = pipe
+        self._on_line = on_line
         self._chunks: list[bytes] = []
         self._abandoned = False
 
     def run(self) -> None:
         """Read until every writer has closed the pipe."""
         with contextlib.suppress(OSError), self._pipe:
+            if self._on_line is not None:
+                for line in io.TextIOWrapper(self._pipe, errors="replace"):
+                    if self._abandoned:
+                        break
+                    self._chunks.append(line.encode(_ENCODING, "replace"))
+                    self._on_line(line.removesuffix("\n"))
+                return
             while chunk := self._pipe.read(_READ_BYTES):
                 if self._abandoned:
                     break
@@ -232,12 +257,11 @@ class _ProcessTree:
                 subprocess.Popen(  # nosec B603 - args list, shell=False
                     cmd,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
                     bufsize=0,
                     start_new_session=not on_windows,
                     # It must not start anything before the job owns it.
                     creationflags=CREATE_SUSPENDED if on_windows else 0,
-                    **popen_kwargs,
+                    **{"stderr": subprocess.PIPE, **popen_kwargs},
                 )
             )
             _RUNNING.add(self)
@@ -276,11 +300,15 @@ class _ProcessTree:
             self.ownership_lost = True
             return True
 
-    def read_output(self) -> None:
-        """Start collecting stdout and stderr."""
+    def read_output(self, on_line: Callable[[str], None] | None = None) -> None:
+        """Start collecting stdout and stderr.
+
+        Args:
+            on_line: Called with each line of output as it arrives.
+        """
         for pipe in (self.process.stdout, self.process.stderr):
             if pipe is not None:
-                reader = _PipeReader(pipe)
+                reader = _PipeReader(pipe, on_line)
                 reader.start()
                 self.readers.append(reader)
 
@@ -315,16 +343,14 @@ class _ProcessTree:
                 reading.join(min(POLL_SECONDS, remaining))
 
     def interrupt(self, hurry: Callable[[], bool]) -> None:
-        """Pass a Ctrl-C on to the group and give the child a moment to exit.
+        """Give the child a moment to exit after a Ctrl-C.
 
-        Windows delivers Ctrl-C to the child itself, which shares lintro's
-        console.
+        It has had the Ctrl-C already, from :class:`_CtrlCRelay` or, on
+        Windows, from the console it shares with lintro.
 
         Args:
             hurry: Whether to stop waiting, because of another Ctrl-C.
         """
-        if sys.platform != "win32":
-            self._signal_group(signal.SIGINT)
         _until(
             lambda: hurry() or self._has_exited(),
             INTERRUPT_GRACE_SECONDS,
@@ -401,10 +427,10 @@ class _ProcessTree:
             errors: The ``errors`` handler, or None for strict decoding.
 
         Returns:
-            Stdout and stderr.
+            Stdout and stderr, which is empty when merged into stdout.
         """
-        stdout, stderr = (reader.text(errors) for reader in self.readers)
-        return stdout, stderr
+        stdout, *stderr = (reader.text(errors) for reader in self.readers)
+        return stdout, "".join(stderr)
 
 
 #: Trees that are running now, in any thread.
@@ -534,6 +560,51 @@ class _SignalGate:
         self._held = True
 
 
+@dataclass(frozen=True)
+class _CtrlCRelay:
+    """Sends a Ctrl-C to every running tree, then to the handler it wraps.
+
+    Attributes:
+        handler: The handler that was installed, which still decides what the
+            Ctrl-C does to lintro.
+    """
+
+    handler: Callable[[int, FrameType | None], Any]
+
+    def __call__(self, signum: int, frame: FrameType | None) -> None:
+        """Pass the signal on.
+
+        Args:
+            signum: ``SIGINT``.
+            frame: The interrupted frame.
+        """
+        with _LOCK:
+            for tree in list(_RUNNING):
+                tree._signal_group(signum)
+        self.handler(signum, frame)
+
+
+def can_own_process_tree() -> bool:
+    """Report whether a tool started now may leave lintro's process group.
+
+    It may where lintro is sure to pass Ctrl-C on. Python runs handlers in the
+    main thread only, so another thread needs the main thread to be inside
+    :func:`killing_trees_on_termination`. Elsewhere, as in a library caller's
+    own thread, the terminal must keep reaching the tool directly.
+
+    Returns:
+        True when it may. Always False on Windows, where this is untested.
+    """
+    if sys.platform == "win32":
+        return False
+    ctrl_c = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is threading.main_thread():
+        return callable(ctrl_c) or ctrl_c is signal.SIG_IGN
+    return signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL and (
+        isinstance(ctrl_c, _CtrlCRelay) or ctrl_c is signal.SIG_IGN
+    )
+
+
 @contextlib.contextmanager
 def killing_trees_on_termination() -> Iterator[None]:
     """Kill running trees if ``SIGTERM`` or ``SIGHUP`` would end lintro.
@@ -542,6 +613,7 @@ def killing_trees_on_termination() -> Iterator[None]:
     which is the one place Python allows a handler to be installed, so a
     parallel dispatch enters this on behalf of its workers. The signal is
     raised again once the trees are gone, so lintro still dies from it.
+    Ctrl-C keeps its handler, behind a :class:`_CtrlCRelay`.
 
     Yields:
         None: Context during which the handlers are installed.
@@ -565,24 +637,42 @@ def killing_trees_on_termination() -> Iterator[None]:
             signal.signal(signum, signal.SIG_DFL)
             signal.raise_signal(signum)
 
-    replaced: list[signal.Signals] = []
+    replaced: list[tuple[signal.Signals, Any]] = []
     try:
         for signum in (signal.SIGTERM, signal.SIGHUP):
             if signal.getsignal(signum) is signal.SIG_DFL:
                 # Noted first: a Ctrl-C in between must not leak the handler.
-                replaced.append(signum)
+                replaced.append((signum, signal.SIG_DFL))
                 signal.signal(signum, handle)
+        ctrl_c = signal.getsignal(signal.SIGINT)
+        if callable(ctrl_c) and not isinstance(ctrl_c, _CtrlCRelay):
+            replaced.append((signal.SIGINT, ctrl_c))
+            signal.signal(signal.SIGINT, _CtrlCRelay(ctrl_c))
         yield
     finally:
         interrupted = False
         while replaced:
             try:
-                signal.signal(replaced[-1], signal.SIG_DFL)
+                signal.signal(*replaced[-1])
                 replaced.pop()
             except KeyboardInterrupt:
                 interrupted = True
         if interrupted:
             raise KeyboardInterrupt
+
+
+def _feed(pipe: IO[bytes], data: bytes) -> None:
+    """Write *data* to a child's stdin and close it.
+
+    Args:
+        pipe: Unbuffered pipe, used by the calling thread alone.
+        data: What the child reads.
+    """
+    # The child may exit, or be killed, without reading all of it.
+    with contextlib.suppress(OSError), pipe:
+        view = memoryview(data)
+        while view:
+            view = view[pipe.write(view) :]
 
 
 def run_in_process_tree(
@@ -591,6 +681,7 @@ def run_in_process_tree(
     timeout: float,
     request: ProcessTreeRequest | None = None,
     errors: str | None = None,
+    input_bytes: bytes | None = None,
     **popen_kwargs: Any,
 ) -> subprocess.CompletedProcess[str]:
     """Run *cmd* capturing text output, killing its whole tree if stopped.
@@ -606,6 +697,7 @@ def run_in_process_tree(
             allow more, and what to do with leftovers.
         errors: The ``errors`` handler for decoding output, or None for
             strict decoding.
+        input_bytes: What the command reads from stdin, if anything.
         **popen_kwargs: Further :class:`subprocess.Popen` arguments.
 
     Returns:
@@ -624,6 +716,10 @@ def run_in_process_tree(
         deadline = min(deadline, request.deadline)
     if waits_cancelled():
         raise RuntimeError(f"Interrupted before running {cmd[0]}")
+    if input_bytes is not None:
+        popen_kwargs["stdin"] = subprocess.PIPE
+    if request.on_line is not None:
+        popen_kwargs["stderr"] = subprocess.STDOUT
 
     with killing_trees_on_termination(), _SignalGate() as gate:
         with _LOCK:
@@ -636,7 +732,13 @@ def run_in_process_tree(
             # Two levels: a signal that raises before ``hold`` takes effect
             # has closed the gate itself, and still meets the outer handlers.
             try:
-                tree.read_output()
+                tree.read_output(request.on_line)
+                if input_bytes is not None and tree.process.stdin is not None:
+                    threading.Thread(
+                        target=_feed,
+                        args=(tree.process.stdin, input_bytes),
+                        daemon=True,
+                    ).start()
                 gate.open()
                 finished = tree.wait(
                     deadline,
