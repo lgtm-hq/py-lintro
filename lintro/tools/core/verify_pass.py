@@ -99,7 +99,12 @@ from lintro.tools.core.verify_survivors import (
 )
 from lintro.utils.check_answered import check_answered
 from lintro.utils.file_cache import FingerprintSnapshot, snapshot_fingerprints
-from lintro.utils.issue_paths import file_identity, respell_findings, unmeasured_pairs
+from lintro.utils.issue_paths import (
+    file_identity,
+    remembering_real_paths,
+    respell_findings,
+    unmeasured_pairs,
+)
 from lintro.utils.path_filtering import (
     setup_exclude_patterns,
     walk_files_with_excludes,
@@ -1315,6 +1320,7 @@ def _fold_one(
     )
 
 
+@remembering_real_paths()
 def fold_verify_results(
     *,
     mutation_results: list[ToolResult],

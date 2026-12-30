@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import os
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol, TypeVar
 
 
@@ -17,12 +19,33 @@ class _Located(Protocol):
 
 FindingT = TypeVar("FindingT", bound=_Located)
 
+_REMEMBERED: ContextVar[dict[str, str] | None] = ContextVar(
+    "remembered_real_paths",
+    default=None,
+)
+
+
+@contextmanager
+def remembering_real_paths() -> Iterator[None]:
+    """Resolve each path once inside the block, where no link may change.
+
+    Yields:
+        None: Context in which :func:`file_identity` reuses its answers.
+    """
+    token = _REMEMBERED.set({})
+    try:
+        yield
+    finally:
+        _REMEMBERED.reset(token)
+
 
 def selected_path(file: str, cwd: str | os.PathLike[str] | None) -> str:
     """Anchor a tool input without following aliases used for exclusions."""
     if not file:
         return ""
-    path = os.path.join(os.getcwd(), cwd or "", file)
+    path = os.path.join(cwd or "", file)
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
     # A parent step traverses the symlink target. Resolve only that prefix.
     prefix, step, suffix = path.rpartition(f"{os.sep}..{os.sep}")
     if step:
@@ -32,7 +55,15 @@ def selected_path(file: str, cwd: str | os.PathLike[str] | None) -> str:
 
 def file_identity(file: str, cwd: str | os.PathLike[str] | None = None) -> str:
     """Identify a file in its producer's directory, preserving absent names."""
-    return os.path.realpath(os.path.join(cwd or os.getcwd(), file)) if file else ""
+    if not file:
+        return ""
+    path = os.path.join(cwd or os.getcwd(), file)
+    remembered = _REMEMBERED.get()
+    if remembered is None:
+        return os.path.realpath(path)
+    if path not in remembered:
+        remembered[path] = os.path.realpath(path)
+    return remembered[path]
 
 
 def unmeasured_pairs(
@@ -64,15 +95,15 @@ def respell_findings(
             selected_path(issue.file, known_cwd)
         ] = issue.file
     reported: dict[str, set[str]] = defaultdict(set)
-    for issue in findings:
-        reported[file_identity(issue.file, source)].add(
-            selected_path(issue.file, source),
-        )
+    places = [
+        (file_identity(issue.file, source), selected_path(issue.file, source))
+        for issue in findings
+    ]
+    for key, path in places:
+        reported[key].add(path)
 
     result: list[FindingT] = []
-    for issue in findings:
-        key = file_identity(issue.file, source)
-        path = selected_path(issue.file, source)
+    for issue, (key, path) in zip(findings, places, strict=True):
         choices = names[key]
         if len(choices) == len(reported[key]) == 1:
             name = next(iter(choices.values()))
