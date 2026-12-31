@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "uv": "0.14.0",
-  "bun": "1.4.5",
-  "lintro": "0.195.0",
-  "app_digest": "sha256:d3f7bf015a08204b20a78984e50c4781bab7668fa3bfcdb60f897d4fd9169fa9",
-  "ai_digest": "sha256:968a0d03ad94d75a53e22697b569d20fb0afbbf3bc930af44bd5c3763b39b58d",
+  "bun": "1.5.0",
+  "lintro": "0.196.0",
+  "app_digest": "sha256:403da431d22e3cb46aca172d7c3665e17d3f27b051a85acb273807755723e905",
+  "ai_digest": "sha256:e21a0df0a9f4acf40e6319f228b8384ab382e50c179694f00057e5dc2f67a8c3",
   "claude": "2.1.318",
   "codex": "0.159.2",
   "cursor": "2026.07.23-e383d2b",
   "@commitlint/cli": "21.3.0",
   "@commitlint/config-conventional": "21.3.0",
   "uv_linux_x86_64_sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
-  "bun_linux_x86_64_sha256": "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
+  "bun_linux_x86_64_sha256": "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e"
 }
