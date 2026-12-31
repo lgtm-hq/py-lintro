@@ -151,3 +151,14 @@ Each row says where it moves, following the classification in
 The two gate settings are not tool options, so they do not belong under `tools.<name>`.
 Until #1747 gives them a home, `lintro/utils/duplicate_code.py` and
 `lintro/utils/module_size.py` keep reading them from `pyproject.toml`.
+
+## Where settings live
+
+The configuration files at the top of the repository decide: `.lintro-config.yaml`,
+`pyproject.toml` and the tools' own files. That is where people look, and it makes a
+local run the same as one in CI.
+
+A script or workflow only adds what depends on where it runs, such as the name of an
+image or the format of a report. It never repeats or overrides a setting that a
+configuration file can hold. When a setting really has to differ in CI, the workflow
+says why.

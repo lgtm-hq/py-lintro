@@ -114,7 +114,7 @@ jobs:
       # but do not spend a minute retrying each denied request (#3933).
       extra-args: '--no-npx-fetch-retries'
       coverage: true
-      coverage-threshold: 80
+      # The floor is fail_under in pyproject.toml. pytest-cov applies it.
       upload-coverage: true
       draft-pr-skip: true
       # Hard-false: see file-header note on #2108 / interpolated job names.

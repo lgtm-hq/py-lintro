@@ -82,6 +82,7 @@ tools:
   # fewer jobs keep them rare, so the gate's output stays stable. Every rule
   # still runs.
   semgrep:
+    timeout: 600
     jobs: 2
 
   # Ruff - Python linter and formatter (config in pyproject.toml [tool.ruff])
@@ -91,6 +92,7 @@ tools:
   # Black - Python formatter (uses enforce.line_length)
   black:
     enabled: true
+    timeout: 120 # the default of 30 s is too short for this repository (#2352)
 
   # Prettier - Multi-language formatter (defaults above or .prettierrc)
   prettier:
@@ -107,6 +109,7 @@ tools:
   # Bandit - Security linter (config in pyproject.toml [tool.bandit])
   bandit:
     enabled: true
+    timeout: 300 # 120 s ran out repeatedly on main (#3090, #3086)
 
   # Hadolint - Dockerfile linter (defaults above or .hadolint.yaml)
   hadolint:
@@ -119,6 +122,7 @@ tools:
   # Pydoclint - Python docstring linter
   pydoclint:
     enabled: true
+    timeout: 120
 
   # Import-linter - Python import contracts (config in pyproject.toml
   # [tool.importlinter]; the contract set is empty for now, see #2290)
@@ -131,6 +135,18 @@ tools:
   # carries the R0801 ratchet baseline (#2293).
   pylint:
     enabled: true
+
+  # Mypy - Type checker (config in pyproject.toml [tool.mypy])
+  mypy:
+    timeout: 120
+
+  # Gitleaks - Secret scanner (config in .gitleaks.toml)
+  gitleaks:
+    timeout: 120 # the default of 60 s is too short here (#2206)
+
+  # Typos - Spelling
+  typos:
+    timeout: 120
 
   # Pytest - Test runner (config in pyproject.toml [tool.pytest.ini_options])
   pytest:

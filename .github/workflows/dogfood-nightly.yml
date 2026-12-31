@@ -130,10 +130,8 @@ jobs:
       job-name: '🌙 Nightly Dogfooding Lint'
       # Same startup protection as docker-ci; metrics stay auto (#2521).
       semgrep-enable-version-check: '0'
-      # black:timeout=120: the 30s default timed out on the full repo (#2352).
-      # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
-        pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+        osv_scanner:check_suppressions=false
       egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
@@ -175,10 +173,8 @@ jobs:
     with:
       job-name: '🌙 Nightly Dogfooding Lint (retry)'
       semgrep-enable-version-check: '0'
-      # black:timeout=120: the 30s default timed out on the full repo (#2352).
-      # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
       lintro-tool-options: >-
-        pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+        osv_scanner:check_suppressions=false
       egress-policy: block
       # No CI build in this workflow: lint main with the image resolve-image
       # resolved for this run (#2602). Never a literal here — a hand-edited
@@ -344,10 +340,8 @@ jobs:
         id: skips
         env:
           # Same tool coverage as dogfood-full so skip behaviour matches.
-          # black:timeout=120: the 30s default timed out on the full repo (#2352).
-          # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
           TOOL_OPTIONS: >-
-            pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+            osv_scanner:check_suppressions=false
           # The same resolved image dogfood-full lints with (#2602).
           LINTRO_IMAGE: ${{ needs.resolve-image.outputs.image }}
           # Absorb a probe_timeout only when dogfood-full reported a verdict
@@ -471,10 +465,8 @@ jobs:
         id: skips
         env:
           # Same tool coverage as dogfood-full so skip behaviour matches.
-          # black:timeout=120: the 30s default timed out on the full repo (#2352).
-          # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
           TOOL_OPTIONS: >-
-            pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+            osv_scanner:check_suppressions=false
           # The same resolved image dogfood-full lints with (#2602).
           LINTRO_IMAGE: ${{ needs.resolve-image.outputs.image }}
           # Absorb a probe_timeout only when dogfood-full reported a verdict
