@@ -14,13 +14,16 @@ from lintro.tools.pytest.addopts_coverage import (
     config_addopts_enable_coverage,
 )
 from lintro.tools.pytest.collection import get_cpu_count
-from lintro.tools.pytest.markers import MissingPluginsError, collect_tests_once
+from lintro.tools.pytest.markers import collect_tests_once
 from lintro.tools.pytest.pytest_command_builder import (
-    MISSING_PLUGINS,
-    resolve_test_timeout,
+    PYTEST_FACTS,
+    MissingXdistError,
+    asks_for_workers,
+    pytest_facts,
     resolve_workers,
 )
 from lintro.tools.pytest.pytest_config import PytestConfiguration
+from lintro.tools.pytest.settings_probe import settings_probe
 
 if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
@@ -49,9 +52,8 @@ class PytestExecutor:
     ) -> int:
         """Prepare test execution by collecting tests.
 
-        Without pytest-xdist the tests run one after another: ``workers`` is
-        then set to ``"0"`` in ``options``, which also gets the names of the
-        missing plugins.
+        ``options`` also gets what pytest says about itself meanwhile: which
+        plugins it has and what the project sets.
 
         Args:
             target_files: Files or directories to test.
@@ -64,29 +66,21 @@ class PytestExecutor:
             int: Total number of available tests.
 
         Raises:
-            MissingPluginsError: If the user asked for parallel tests and
+            MissingXdistError: If the user asked for parallel tests and
                 pytest-xdist is missing.
         """
-        plugins = {
-            "pytest-xdist": resolve_workers(options) != "0",
-            "pytest-timeout": resolve_test_timeout(options) is not None,
-        }
-        wanted = [name for name, is_wanted in plugins.items() if is_wanted]
-        try:
-            return collect_tests_once(
+        with settings_probe() as probe:
+            total_available_tests = collect_tests_once(
                 self.tool,
                 target_files,
                 timeout=timeout,
-                plugins=wanted,
+                probe=probe,
             )
-        except MissingPluginsError as error:
-            missing = error.plugins
-            if "pytest-xdist" in missing:
-                if options.get("workers") is not None or options.get("parallel_preset"):
-                    raise
-                options["workers"] = "0"
-        options[MISSING_PLUGINS] = missing
-        return collect_tests_once(self.tool, target_files, timeout=timeout)
+            facts = probe.facts()
+        options[PYTEST_FACTS] = facts
+        if facts.has_xdist is False and asks_for_workers(options):
+            raise MissingXdistError
+        return total_available_tests
 
     def execute_tests(
         self,
@@ -134,17 +128,16 @@ class PytestExecutor:
             options = self.config.get_options_dict()
 
         # Get worker configuration
-        workers = options.get("workers")
+        workers = resolve_workers(options)
         parallel_preset = options.get("parallel_preset")
         if parallel_preset:
             worker_display = f"{parallel_preset} preset"
-        elif workers == "auto" or workers is None:
-            cpu_count = get_cpu_count()
-            worker_display = f"auto ({cpu_count} CPUs)"
-        elif workers and str(workers) != "0":
-            worker_display = str(workers)
+        elif workers is None and pytest_facts(options).workers is not None:
+            worker_display = f"{pytest_facts(options).workers} (set by the project)"
+        elif workers == "auto":
+            worker_display = f"auto ({get_cpu_count()} CPUs)"
         else:
-            worker_display = "disabled"
+            worker_display = "disabled" if workers in (None, "0") else workers
 
         # Get coverage configuration. Coverage may be enabled either by lintro's
         # own options or by ``--cov`` flags declared in the project's pytest

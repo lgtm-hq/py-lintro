@@ -188,21 +188,21 @@ run_tests() {
 	export UV_LINK_MODE=${UV_LINK_MODE:-copy}
 
 	# Determine pytest worker count.
-	# Default to "auto" (uses os.cpu_count(), respects cgroup CPU limits in Docker).
+	# Lintro's default uses all CPUs (respects cgroup CPU limits in Docker).
 	# Override with LINTRO_PYTEST_WORKERS=0 to force serial execution.
 	# Historical note: Docker parallel was previously disabled due to execnet /dev/shm
 	# exhaustion (fixed via shm_size in docker-compose.yml) and Docker build contention
 	# (mitigated by DOCKER_BUILDKIT=0 in conftest.py and docker-compose.yml).
-	local workers="${LINTRO_PYTEST_WORKERS:-auto}"
+	local workers="${LINTRO_PYTEST_WORKERS:-}"
 
 	# Build lintro tst arguments
 	local tst_args=("$TEST_PATH")
 
-	# Deadlines (#3808): timeout bounds the whole run, test_timeout one test.
+	# Deadline of the whole run (#3808). The one for each test is pytest's own
+	# `timeout` in pyproject.toml, which Lintro leaves alone (#4011).
 	# The Docker integration suite took 331-571s across 11 CI runs on 4 CPUs
 	# (2026-12-22), so 900s leaves at least 36% headroom over the slowest.
-	# test_timeout matches pytest's own `timeout` in pyproject.toml.
-	local tool_opts="pytest:coverage_report=True,pytest:coverage_html=htmlcov,pytest:coverage_xml=coverage.xml,pytest:timeout=900,pytest:test_timeout=120"
+	local tool_opts="pytest:coverage_report=True,pytest:coverage_html=htmlcov,pytest:coverage_xml=coverage.xml,pytest:timeout=900"
 
 	# Add verbose flag if requested
 	if [ "$VERBOSE" = "1" ] || [ "${1:-}" = "--verbose" ] || [ "${1:-}" = "-v" ]; then
@@ -211,8 +211,9 @@ run_tests() {
 		tool_opts="${tool_opts},pytest:verbose=True"
 	fi
 
-	# Always pass workers to ensure explicit control via LINTRO_PYTEST_WORKERS
-	tool_opts="${tool_opts},pytest:workers=${workers}"
+	if [ -n "$workers" ]; then
+		tool_opts="${tool_opts},pytest:workers=${workers}"
+	fi
 
 	# Coverage floor. The project floor in [tool.coverage.report] fail_under is
 	# calibrated against the full unit suite, so a run that exercises only a

@@ -15,6 +15,7 @@ from lintro.tools.pytest.collection import (
 from lintro.tools.pytest.coverage_source import (
     resolve_coverage_sources,
 )
+from lintro.tools.pytest.settings_probe import PytestFacts
 from lintro.utils.option_paths import option_path_value
 
 if TYPE_CHECKING:
@@ -24,8 +25,12 @@ if TYPE_CHECKING:
 PYTEST_TEST_MODE_ENV: str = "LINTRO_TEST_MODE"
 PYTEST_TEST_MODE_VALUE: str = "1"
 
-#: Internal option: plugins that the pytest running the tests does not have.
-MISSING_PLUGINS: str = "_missing_plugins"
+#: Internal option: what the pytest that runs the tests says about itself.
+PYTEST_FACTS: str = "_pytest_facts"
+
+
+class MissingXdistError(Exception):
+    """The user asked for parallel tests and pytest has no pytest-xdist."""
 
 
 def build_base_command(tool: "PytestPlugin") -> list[str]:
@@ -54,8 +59,8 @@ def add_verbosity_options(cmd: list[str], options: dict[str, Any]) -> None:
         cmd.append("-v")
 
     # Add traceback format
-    tb_format = options.get("tb", "short")
-    cmd.extend(["--tb", tb_format])
+    if "tb" in options or not pytest_facts(options).sets_traceback:
+        cmd.extend(["--tb", options.get("tb", "short")])
 
     # Add maxfail only if specified
     # Note: We default to None to avoid stopping early and run all tests
@@ -100,7 +105,10 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
         # Only if user didn't explicitly disable it
         # (junitxml_explicit True but falsy value)
         auto_junitxml = options.get("auto_junitxml", True)
-        if not junitxml_explicit and auto_junitxml:
+        own_report = pytest_facts(options).report
+        if own_report and not junitxml_explicit:
+            auto_junitxml_path = own_report
+        elif not junitxml_explicit and auto_junitxml:
             cmd.extend(["--junitxml", "report.xml"])
             auto_junitxml_path = "report.xml"
             logger.debug("Auto-enabled junitxml=report.xml to capture skipped tests")
@@ -114,16 +122,44 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
     return auto_junitxml_path
 
 
-def resolve_workers(options: dict[str, Any]) -> str:
-    """Resolve how many pytest-xdist workers a run uses.
+def pytest_facts(options: dict[str, Any]) -> PytestFacts:
+    """Return what pytest said about itself.
 
     Args:
         options: Options dictionary.
 
     Returns:
-        str: Worker count for ``-n``, or ``"0"`` for a run without the plugin.
+        PytestFacts: The facts; empty ones when pytest was not asked.
     """
-    # Priority: parallel_preset > workers > default (auto)
+    facts = options.get(PYTEST_FACTS)
+    return facts if isinstance(facts, PytestFacts) else PytestFacts()
+
+
+def asks_for_workers(options: dict[str, Any]) -> bool:
+    """Tell whether the user asked Lintro for parallel tests.
+
+    Args:
+        options: Options dictionary.
+
+    Returns:
+        bool: True for ``workers`` other than 0 and for ``parallel_preset``.
+    """
+    workers = options.get("workers")
+    is_number_given = workers is not None and str(workers or "0") != "0"
+    return is_number_given or bool(options.get("parallel_preset"))
+
+
+def resolve_workers(options: dict[str, Any]) -> str | None:
+    """Resolve how many pytest-xdist workers Lintro asks for.
+
+    Args:
+        options: Options dictionary.
+
+    Returns:
+        str | None: Worker count for ``-n``. None to add nothing, because the
+            project decides or pytest does not have the plugin.
+    """
+    # Priority: parallel_preset > workers > the project > default (auto)
     workers = options.get("workers")
     parallel_preset = options.get("parallel_preset")
     if parallel_preset:
@@ -132,10 +168,13 @@ def resolve_workers(options: dict[str, Any]) -> str:
         logger.debug(
             f"Using parallel preset '{parallel_preset}' -> workers={workers}",
         )
-    # Default to auto if not explicitly disabled (workers=0 or workers="0")
-    if workers is None:
-        workers = "auto"
-    return str(workers or "0")
+    facts = pytest_facts(options)
+    if workers is not None:
+        return str(workers or "0")
+    is_left_out = (
+        facts.is_silent or facts.has_xdist is False or facts.workers is not None
+    )
+    return None if is_left_out else "auto"
 
 
 def add_parallel_options(cmd: list[str], options: dict[str, Any]) -> None:
@@ -146,7 +185,10 @@ def add_parallel_options(cmd: list[str], options: dict[str, Any]) -> None:
         options: Options dictionary.
     """
     workers = resolve_workers(options)
-    if workers != "0":
+    # Turning workers off takes an option only where the project turns them on.
+    if workers == "0" and pytest_facts(options).workers is None:
+        return
+    if workers is not None:
         cmd.extend(["-n", workers])
 
 
@@ -239,19 +281,6 @@ def add_test_mode_options(cmd: list[str]) -> None:
         cmd.append("--strict-config")
 
 
-def resolve_test_timeout(options: dict[str, Any]) -> object:
-    """Resolve the deadline that pytest-timeout sets for each test.
-
-    Args:
-        options: Options dictionary.
-
-    Returns:
-        object: The deadline in seconds, or None for a run without one.
-    """
-    timeout = options.get("test_timeout")
-    return options.get("timeout") if timeout is None else timeout
-
-
 def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     """Add plugin-specific options to command.
 
@@ -263,19 +292,26 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     # Only add timeout arguments if pytest has the pytest-timeout plugin
     # ``test_timeout`` is the per-test deadline; ``timeout`` bounds the whole run
     # and doubles as the per-test deadline only when ``test_timeout`` is unset.
-    timeout = resolve_test_timeout(options)
-    if timeout is not None:
-        if "pytest-timeout" not in options.get(MISSING_PLUGINS, ()):
-            cmd.extend(["--timeout", str(timeout)])
-            # Default timeout method to 'signal' if not specified
-            timeout_method = options.get("timeout_method", "signal")
-            cmd.extend(["--timeout-method", timeout_method])
-            logger.debug(f"Timeout enabled: {timeout}s (method: {timeout_method})")
-        else:
-            logger.warning(
-                "pytest does not load the pytest-timeout plugin, so single tests "
-                "have no time limit. The limit for the whole run still applies.",
-            )
+    # The project's own deadline comes before the run's.
+    facts = pytest_facts(options)
+    timeout = options.get("test_timeout")
+    timeout_method = options.get("timeout_method")
+    if timeout is None and not facts.sets_timeout and not facts.is_silent:
+        timeout = options.get("timeout")
+    if timeout is not None and facts.has_timeout is False:
+        logger.warning(
+            "pytest does not load the pytest-timeout plugin, so single tests "
+            "have no time limit. The limit for the whole run still applies.",
+        )
+    elif timeout is not None:
+        cmd.extend(["--timeout", str(timeout)])
+        # Default timeout method to 'signal' if not specified
+        if timeout_method is None and not facts.sets_timeout_method:
+            timeout_method = "signal"
+        logger.debug(f"Timeout enabled: {timeout}s (method: {timeout_method})")
+    has_deadline = timeout is not None or facts.sets_timeout or facts.is_silent
+    if has_deadline and timeout_method is not None and facts.has_timeout is not False:
+        cmd.extend(["--timeout-method", timeout_method])
 
     # Add pytest-rerunfailures options
     reruns = options.get("reruns")

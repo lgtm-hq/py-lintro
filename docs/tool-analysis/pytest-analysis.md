@@ -192,6 +192,11 @@ Features** are recently added capabilities that extend the baseline functionalit
 - **Note:** Uses the pytest-xdist plugin (must be installed separately). Without it,
   tests run one after another. Asking for parallel tests with `workers` or
   `parallel_preset` then fails and names the plugin
+- **Project settings win over Lintro's defaults:** when `addopts` or `PYTEST_ADDOPTS`
+  sets the number of workers (`-n`), the traceback style (`--tb`) or a JUnit report, or
+  when the project sets a `timeout` for each test, Lintro adds nothing of its own. The
+  options `workers`, `parallel_preset`, `tb`, `junitxml` and `test_timeout` in Lintro
+  still win over the project
 - **Presets:**
   - `auto`: Uses all available CPU cores
   - `small`: 2 workers (for small test suites)
@@ -215,11 +220,11 @@ Features** are recently added capabilities that extend the baseline functionalit
 **pytest-timeout integration** - Run and per-test timeouts
 
 - **Usage:** `lintro test --tool-options pytest:timeout=900,pytest:test_timeout=300`
-- **`timeout`:** deadline for the whole run; also the per-test deadline when
-  `test_timeout` is unset. Test collection and execution share it, and on expiry pytest
-  is stopped together with the processes it spawned (on macOS and Linux, except a
-  process that called `setsid()` to leave pytest's process group). Processes started
-  while collecting are stopped when collection ends
+- **`timeout`:** deadline for the whole run; also the per-test deadline when neither
+  `test_timeout` nor the project's own pytest configuration sets one. Test collection
+  and execution share it, and on expiry pytest is stopped together with the processes it
+  spawned (on macOS and Linux, except a process that called `setsid()` to leave pytest's
+  process group). Processes started while collecting are stopped when collection ends
 - **`test_timeout`:** deadline for each test
 - **Note:** Requires pytest-timeout plugin to be installed
 - **Options:** `timeout_method` (signal/thread, default: signal)
