@@ -273,8 +273,8 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
             logger.debug(f"Timeout enabled: {timeout}s (method: {timeout_method})")
         else:
             logger.warning(
-                "pytest-timeout plugin not installed; timeout option ignored. "
-                "Install with: pip install pytest-timeout",
+                "pytest does not load the pytest-timeout plugin, so single tests "
+                "have no time limit. The limit for the whole run still applies.",
             )
 
     # Add pytest-rerunfailures options

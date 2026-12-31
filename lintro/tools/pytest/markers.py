@@ -18,10 +18,11 @@ if TYPE_CHECKING:
 _VERSION_SECONDS: int = 30
 
 #: Options that ask a plugin for nothing. pytest rejects each one when it does
-#: not have the plugin.
+#: not have the plugin. Projects define a ``--timeout`` of their own, so that one
+#: proves nothing.
 _PROBES: dict[str, str] = {
     "pytest-xdist": "-n0",
-    "pytest-timeout": "--timeout=0",
+    "pytest-timeout": "--timeout-method=signal",
 }
 
 
@@ -41,19 +42,21 @@ class MissingPluginsError(Exception):
 def describe_pytest(tool: PytestPlugin) -> tuple[str, dict[str, str] | None]:
     """Ask the pytest that runs the tests for its version and plugins.
 
-    It need not be the pytest of Lintro's own environment (#3998).
+    It need not be the pytest of Lintro's own environment (#3998). The project's
+    settings are left out, so the answer is what is installed there.
 
     Args:
         tool: PytestTool instance that runs pytest.
 
     Returns:
         tuple[str, dict[str, str] | None]: What pytest says about itself, and
-            the version of each third-party plugin it loads. None instead when
+            the version of each third-party plugin it has. None instead when
             pytest failed, and the text is then its message.
     """
     success, output = tool._run_subprocess(
-        [*tool._get_executable_command(tool_name="pytest"), "-VV"],
+        [*tool._get_executable_command(tool_name="pytest"), "-VV", "-o", "addopts="],
         _VERSION_SECONDS,
+        env={"PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": ""},
     )
     text = strip_ansi_codes(output or "").strip()
     if not success:

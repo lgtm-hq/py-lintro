@@ -220,7 +220,48 @@ def test_a_missing_timeout_plugin_is_no_obstacle_either(
 
     assert_that(code).described_as(text).is_equal_to(0)
     assert_that(result["success"]).is_true()
-    assert_that(text).contains("pytest-timeout plugin not installed")
+    assert_that(text).contains("does not load the pytest-timeout plugin")
+
+
+def test_a_projects_own_timeout_option_is_not_the_plugin(
+    without_both: Path,
+    tmp_path: Path,
+) -> None:
+    """A project may define ``--timeout`` for something else.
+
+    Args:
+        without_both: Scripts directory of an environment without both plugins.
+        tmp_path: Temporary directory for the sample suite.
+    """
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_addoption(parser):\n"
+        "    parser.addoption('--timeout', type=int)\n",
+    )
+    start = [str(without_both / "python"), "-m", "lintro"]
+    code, text, _ = _lintro_test(tmp_path, "", start)
+
+    assert_that(code).described_as(text).is_equal_to(0)
+
+
+def test_installed_plugins_are_found_whatever_the_project_loads(tmp_path: Path) -> None:
+    """The question is what is installed, not what the settings load.
+
+    Args:
+        tmp_path: Temporary directory for the sample suite.
+    """
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p no:timeout --wrong\n")
+    start = [sys.executable, "-m", "lintro"]
+    options = "pytest:required_plugins=pytest-timeout"
+    code, text, result = _lintro_test(
+        tmp_path,
+        options,
+        start,
+        None,
+        ("--check-plugins",),
+    )
+
+    assert_that(code).described_as(text).is_equal_to(0)
+    assert_that(result["output"]).contains("Installed plugins (1)", "pytest-timeout")
 
 
 def test_the_plugin_modes_describe_the_pytest_that_runs_the_tests(
