@@ -1,3 +1,3 @@
 """Lintro - unified lint and format CLI, with optional AI review and an MCP server."""
 
-__version__ = "0.195.5"
+__version__ = "0.196.0"
