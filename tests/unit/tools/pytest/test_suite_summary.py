@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 from assertpy import assert_that
 
-from lintro.models.core.suite_summary import SuiteSummary
 from lintro.parsers.base_parser import strip_ansi_codes
 from lintro.parsers.pytest import (
     extract_pytest_summary,
     parse_pytest_text_output,
 )
 from lintro.parsers.pytest.format_parsers import parse_pytest_junit_xml
+from lintro.parsers.suite_summary import SuiteSummary
 from lintro.tools.pytest.formatters import process_test_summary
 
 _REPO_ROOT = Path(__file__).parents[4]

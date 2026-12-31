@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import re
 
-from lintro.models.core.suite_summary import SuiteSummary
 from lintro.parsers.base_parser import strip_ansi_codes
+from lintro.parsers.suite_summary import SuiteSummary
 
 _COUNT: str = r"\d+ [^\d\s,][^,\n]*?"
 #: pytest's closing line, such as ``== 1 failed, 2 passed in 0.12s ==``.
