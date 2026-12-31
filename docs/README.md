@@ -37,7 +37,8 @@ default.
 ## Contribute to Lintro
 
 - [Contributing Guide](contributing.md) and [Style Guide](style-guide.md)
-- [Adding a New Tool](contributing/adding-a-new-tool.md) and [Plugins](plugins.md)
+- [Adding a New Tool](contributing/adding-a-new-tool.md),
+  [Rules for Wrapping a Tool](contributing/wrapping-tools.md) and [Plugins](plugins.md)
 - [Testing Guide](testing.md) and [Release Validation Runbook](release-validation.md)
 - [Self-Use Documentation](lintro-self-use.md): how Lintro lints itself
 

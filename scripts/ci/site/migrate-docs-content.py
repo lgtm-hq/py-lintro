@@ -175,6 +175,14 @@ DOC_SPECS: tuple[DocSpec, ...] = (
         "Adding a tool",
         "develop",
     ),
+    DocSpec(
+        "contributing/wrapping-tools.md",
+        "contribute",
+        "wrapping-tools",
+        11,
+        "Rules for wrapping a tool",
+        "develop",
+    ),
     DocSpec("testing.md", "contribute", "testing", 20, "Testing", "develop"),
     DocSpec(
         "release-validation.md",

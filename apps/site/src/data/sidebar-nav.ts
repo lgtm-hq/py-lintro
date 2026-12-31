@@ -113,6 +113,7 @@ export const NAV_GROUP_BY_ID: Partial<Record<string, string>> = {
   'tools/trivy': 'security',
   'tools/trufflehog': 'security',
   'contribute/adding-a-new-tool': 'develop',
+  'contribute/wrapping-tools': 'develop',
   'contribute/testing': 'develop',
   'contribute/plugins': 'develop',
   'contribute/style-guide': 'standards',
