@@ -78,8 +78,8 @@ BUILDER_IMAGES: dict[str, str] = {
         "@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a"
     ),
     "arm64": (
-        "quay.io/pypa/manylinux_2_28_aarch64:2026.12.26-1"
-        "@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671"
+        "quay.io/pypa/manylinux_2_28_aarch64:2026.12.31-1"
+        "@sha256:457de0f08c04a2e0ad0949feb63463c9793f112da2c169fdb8d224c9b5ea7627"
     ),
 }
 
