@@ -55,7 +55,8 @@ def test_process_test_summary_with_failures(
         issues=failed_issues,
         total_available_tests=10,
     )
-    assert_that(summary["failed"]).is_equal_to(2)
+    # pytest said "1 failed". The issue with status ERROR is not a failure.
+    assert_that(summary["failed"]).is_equal_to(1)
 
 
 # =============================================================================

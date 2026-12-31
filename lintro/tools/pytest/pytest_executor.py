@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from lintro.parsers.pytest.summary_extractor import has_closing_line
 from lintro.tools.pytest.addopts_coverage import (
     config_addopts_enable_coverage,
 )
@@ -81,6 +82,9 @@ class PytestExecutor:
     ) -> tuple[bool, str, int]:
         """Execute pytest tests and parse output.
 
+        What pytest says last is its verdict, so when it ran to its end stderr
+        comes before that. When it broke off, stderr explains more.
+
         Args:
             cmd: Command to execute.
             timeout: Seconds to allow the subprocess before killing it. When
@@ -91,7 +95,10 @@ class PytestExecutor:
             Tuple[bool, str, int]: Tuple of (success, output, return_code).
         """
         result = self.tool._run_subprocess_result(cmd, timeout)
-        return (result.success, result.output, result.returncode)
+        output = result.output
+        if result.stderr and has_closing_line(result.stdout):
+            output = f"{result.stderr.rstrip()}\n{result.stdout}"
+        return (result.success, output, result.returncode)
 
     def display_run_config(
         self,

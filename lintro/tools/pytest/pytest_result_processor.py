@@ -118,6 +118,8 @@ class PytestResultProcessor:
 
         reason = describe_exit_status(return_code, bool(failed_issues))
         notes = [reason] if reason else []
+        other = summary_data.get("other", {})
+        notes += [f"{count} {outcome}" for outcome, count in other.items()]
         if no_outcome := summary_data.get("no_outcome"):
             notes.append(f"{no_outcome} collected test(s) have no reported outcome")
         output_text = build_output_with_failures(

@@ -58,6 +58,17 @@ NO_FILES_NOTE: str = NO_FILES_REASON
 TOOLS_PASSED_ROW: str = "Tools Passed"
 TOOLS_NOT_RUN_ROW: str = "Tools Not Run"
 
+#: Columns with test counts and where a result's test summary holds each.
+_TEST_COUNTS: dict[str, str] = {
+    "Passed": "passed",
+    "Failed": "failed",
+    "Error": "error",
+    "Skipped": "skipped",
+    "XFailed": "xfailed",
+    "XPassed": "xpassed",
+    "Total": "total",
+}
+
 # ANSI color codes — only emit when stdout is a terminal
 _USE_COLOR = sys.stdout.isatty()
 _GREEN = "\033[92m" if _USE_COLOR else ""
@@ -245,7 +256,8 @@ def _not_run_row(
     Returns:
         ``NOT RUN``, a dash in every count column and the notes.
     """
-    count_columns = {Action.TEST: 5, Action.FIX: 4}.get(action, 1)
+    test_columns = len(_TEST_COUNTS) + 1  # The last one is the duration.
+    count_columns = {Action.TEST: test_columns, Action.FIX: 4}.get(action, 1)
     notes = _notes_cell([reason, *_annotation_notes(result)])
     return [tool_display, _NOT_RUN_LABEL, *(["-"] * count_columns), notes]
 
@@ -397,11 +409,7 @@ def print_summary_table(
                         [
                             tool_display,
                             _non_run_status_label(result),
-                            "-",
-                            "-",
-                            "-",
-                            "-",
-                            "-",
+                            *["-"] * (len(_TEST_COUNTS) + 1),
                             f"{_YELLOW}{skip_reason}{_RESET}" if skip_reason else "",
                         ],
                     )
@@ -410,11 +418,11 @@ def print_summary_table(
                 pytest_summary = result.pytest_summary
                 if pytest_summary:
                     # Use pytest summary data for more detailed display
-                    passed = _safe_cast(pytest_summary, "passed", 0, int)
-                    failed = _safe_cast(pytest_summary, "failed", 0, int)
-                    skipped_count = _safe_cast(pytest_summary, "skipped", 0, int)
+                    counts = [
+                        str(_safe_cast(pytest_summary, key, 0, int))
+                        for key in _TEST_COUNTS.values()
+                    ]
                     duration = _safe_cast(pytest_summary, "duration", 0.0, float)
-                    total = _safe_cast(pytest_summary, "total", 0, int)
 
                     status_display = _ran_status_label(result, action)
 
@@ -426,10 +434,7 @@ def print_summary_table(
                         [
                             tool_display,
                             status_display,
-                            str(passed),
-                            str(failed),
-                            str(skipped_count),
-                            str(total),
+                            *counts,
                             duration_str,
                             _notes_cell(_annotation_notes(result)),
                         ],
@@ -443,11 +448,7 @@ def print_summary_table(
                         [
                             tool_display,
                             _non_run_status_label(result),
-                            "-",
-                            "-",
-                            "-",
-                            "-",
-                            "-",
+                            *["-"] * (len(_TEST_COUNTS) + 1),
                             f"{_YELLOW}{skip_reason}{_RESET}" if skip_reason else "",
                         ],
                     )
@@ -460,11 +461,7 @@ def print_summary_table(
                     [
                         tool_display,
                         status_display,
-                        "-",
-                        "-",
-                        "-",
-                        "-",
-                        "-",
+                        *["-"] * (len(_TEST_COUNTS) + 1),
                         _notes_cell([incomplete_note(result) or ""]),
                     ],
                 )
@@ -660,10 +657,7 @@ def print_summary_table(
             headers = [
                 "Tool",
                 "Status",
-                "Passed",
-                "Failed",
-                "Skipped",
-                "Total",
+                *_TEST_COUNTS,
                 "Duration",
                 "Notes",
             ]

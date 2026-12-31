@@ -59,10 +59,25 @@ configure pytest's reports; they are separate from Lintro's own output format.
 
 pytest's exit status decides the result: any status other than 0 is a **FAIL**, even
 when every test passed, for example after a missed coverage threshold. The row names the
-status in words, and the end of pytest's own output follows as quoted lines. Collected
-tests that were deselected or never ran are noted as having no reported outcome (JSON:
-`no_outcome`), not counted as skipped. When a project hook or `pytest.exit` makes pytest
-return 0, Lintro follows it.
+status in words, and the end of pytest's own output follows as quoted lines. When a
+project hook or `pytest.exit` makes pytest return 0, Lintro follows it.
+
+The counts are pytest's own, and no outcome is turned into another one. The table and
+`test_summary` in the JSON output show them separately:
+
+| Column    | JSON      | Meaning                                                   |
+| --------- | --------- | --------------------------------------------------------- |
+| `Passed`  | `passed`  | The test passed                                           |
+| `Failed`  | `failed`  | The test failed                                           |
+| `Error`   | `error`   | Something outside the test broke, such as a fixture       |
+| `Skipped` | `skipped` | The test was skipped                                      |
+| `XFailed` | `xfailed` | The test was expected to fail, and did                    |
+| `XPassed` | `xpassed` | The test was expected to fail, but passed                 |
+| `Notes`   | `other`   | Any other outcome under pytest's name, such as deselected |
+
+A test that passes and then breaks in teardown is in both `Passed` and `Error`, as in
+pytest. Collected tests that never ran are noted as having no reported outcome (JSON:
+`no_outcome`), not counted as skipped.
 
 **Configuration Options:**
 

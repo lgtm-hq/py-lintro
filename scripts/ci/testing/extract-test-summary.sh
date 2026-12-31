@@ -104,6 +104,29 @@ extract_count() {
 	echo "0"
 }
 
+# table_cell - Read one number from a row of lintro's result table
+#
+# Args:
+#   $1: Header row, or empty when the output has none
+#   $2: Result row
+#   $3: Column name
+#   $4: Field to read without a header row (0 for none)
+#
+# Returns: The number, or nothing when the column is missing
+table_cell() {
+	printf '%s\n%s\n' "$1" "$2" | awk -F'|' -v name="$3" -v field="$4" '
+		NR == 1 && NF {
+			field = 0
+			for (i = 1; i <= NF; i++) {
+				cell = $i
+				gsub(/^ +| +$/, "", cell)
+				if (cell == name) field = i
+			}
+		}
+		NR == 2 && field { gsub(/[^0-9.]/, "", $field); print $field }
+	'
+}
+
 # Parse arguments
 INPUT_FILE="${1:-}"
 OUTPUT_FILE="${2:-test-summary.json}"
@@ -127,14 +150,16 @@ else
 	LINTRO_LINE=$(echo "$OUTPUT" | grep -E '^\|.*pytest' | tail -1 || echo "")
 
 	if [ -n "$LINTRO_LINE" ]; then
-		# Parse lintro table format (pipe-separated columns)
-		# Columns: Tool | Status | Passed | Failed | Skipped | Total | Duration
-		PASSED=$(echo "$LINTRO_LINE" | awk -F'|' '{gsub(/[^0-9]/, "", $4); print $4}')
-		FAILED=$(echo "$LINTRO_LINE" | awk -F'|' '{gsub(/[^0-9]/, "", $5); print $5}')
-		SKIPPED=$(echo "$LINTRO_LINE" | awk -F'|' '{gsub(/[^0-9]/, "", $6); print $6}')
-		TOTAL=$(echo "$LINTRO_LINE" | awk -F'|' '{gsub(/[^0-9]/, "", $7); print $7}')
-		DURATION=$(echo "$LINTRO_LINE" | awk -F'|' '{gsub(/[^0-9.]/, "", $8); print $8}')
-		ERRORS="0"
+		# Parse lintro table format (pipe-separated columns), by column name
+		LINTRO_HEADER=$(echo "$OUTPUT" | grep -E '^\|.*Passed.*Failed' | tail -1 || true)
+		PASSED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Passed" 4)
+		FAILED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Failed" 5)
+		SKIPPED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Skipped" 6)
+		TOTAL=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Total" 7)
+		DURATION=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Duration" 8)
+		ERRORS=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Error" 0)
+		XFAILED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "XFailed" 0)
+		XPASSED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "XPassed" 0)
 	else
 		# Fallback: Extract counts from standard pytest output format
 		# Uses extract_count helper to handle format variations (plugins, etc.)
@@ -188,6 +213,8 @@ PASSED=$(validate_numeric "$PASSED")
 FAILED=$(validate_numeric "$FAILED")
 SKIPPED=$(validate_numeric "$SKIPPED")
 ERRORS=$(validate_numeric "$ERRORS")
+XFAILED=$(validate_numeric "${XFAILED:-0}")
+XPASSED=$(validate_numeric "${XPASSED:-0}")
 TOTAL=$(validate_numeric "$TOTAL")
 DURATION=$(validate_numeric "$DURATION")
 COVERAGE_PERCENTAGE=$(validate_numeric "$COVERAGE_PERCENTAGE")
@@ -206,6 +233,8 @@ cat >"$OUTPUT_FILE" <<EOF
     "failed": $FAILED,
     "skipped": $SKIPPED,
     "errors": $ERRORS,
+    "xfailed": $XFAILED,
+    "xpassed": $XPASSED,
     "total": $TOTAL,
     "duration": $DURATION
   },

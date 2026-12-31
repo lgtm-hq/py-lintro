@@ -12,6 +12,7 @@ import subprocess  # nosec B404 - subprocess is used to drive the tool/CLI under
 import tempfile
 from pathlib import Path
 
+import pytest
 from assertpy import assert_that
 
 # Compute repo root from this test file location (tests/scripts/test_*.py -> repo root)
@@ -85,17 +86,41 @@ tests/test_qux.py ................                                       [100%]
         assert_that(summary["tests"]["duration"]).is_equal_to(12.34)
 
 
-def test_extract_from_lintro_table_format() -> None:
-    """Extract test summary from lintro table format output.
-
-    Note: The pattern supports both emoji and non-emoji formats
-    (e.g., '| 🧪 pytest' or '| pytest').
-    """
-    lintro_output = """
+@pytest.mark.parametrize(
+    ("lintro_output", "more"),
+    [
+        (
+            """
 | Tool | Status | Passed | Failed | Skipped | Total | Duration |
 |------|--------|--------|--------|---------|-------|----------|
 | pytest | PASS | 150 | 0 | 5 | 155 | 45.67s |
-"""
+""",
+            (0, 0, 0),
+        ),
+        (
+            """
+| Tool | Status | Passed | Failed | Error | Skipped | XFailed | XPassed | Total | Duration | Notes |
+|------|--------|--------|--------|-------|---------|---------|---------|-------|----------|-------|
+| 🧪 pytest | FAIL | 150 | 0 | 2 | 5 | 1 | 3 | 155 | 45.67s | 4 deselected |
+""",
+            (2, 1, 3),
+        ),
+    ],
+    ids=["before-0.195.5", "every-outcome"],
+)
+def test_extract_from_lintro_table_format(
+    lintro_output: str,
+    more: tuple[int, int, int],
+) -> None:
+    """Extract test summary from lintro table format output, by column name.
+
+    Note: The pattern supports both emoji and non-emoji formats
+    (e.g., '| 🧪 pytest' or '| pytest').
+
+    Args:
+        lintro_output: Table as lintro prints it.
+        more: Expected errors, expected failures and unexpected passes.
+    """
     with tempfile.TemporaryDirectory() as tmpdir:
         input_file = Path(tmpdir) / "test-output.log"
         output_file = Path(tmpdir) / "test-summary.json"
@@ -115,7 +140,11 @@ def test_extract_from_lintro_table_format() -> None:
         assert_that(summary["tests"]["passed"]).is_equal_to(150)
         assert_that(summary["tests"]["failed"]).is_equal_to(0)
         assert_that(summary["tests"]["skipped"]).is_equal_to(5)
+        assert_that(
+            tuple(summary["tests"][key] for key in ("errors", "xfailed", "xpassed")),
+        ).is_equal_to(more)
         assert_that(summary["tests"]["total"]).is_equal_to(155)
+        assert_that(summary["tests"]["duration"]).is_equal_to(45.67)
 
 
 def test_extract_with_coverage_xml() -> None:
