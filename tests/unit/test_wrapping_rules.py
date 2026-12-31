@@ -16,6 +16,8 @@ _FOLDERS = ("lintro/tools", "lintro/parsers")
 _OWN_ENVIRONMENT = ("importlib.metadata", "importlib.util", "pkg_resources", "pkgutil")
 #: Calls that write to stdout, and the argument that sends them elsewhere.
 _PRINTS = {"print": "file", "echo": "err", "secho": "err"}
+#: Values of those arguments that still mean stdout.
+_STDOUT = ("sys.stdout", "None", "False")
 
 
 def _own_environment_lookups(tree: ast.AST) -> list[int]:
@@ -54,7 +56,10 @@ def _prints_to_stdout(tree: ast.AST) -> list[int]:
             continue
         name = ast.unparse(node.func)
         redirect = _PRINTS.get(name.removeprefix("click."))
-        is_redirected = any(keyword.arg == redirect for keyword in node.keywords)
+        is_redirected = any(
+            keyword.arg == redirect and ast.unparse(keyword.value) not in _STDOUT
+            for keyword in node.keywords
+        )
         if name == "sys.stdout.write" or (redirect and not is_redirected):
             lines.append(node.lineno)
     return lines
@@ -97,6 +102,8 @@ def test_code_for_tools_follows_the_rule(rule: str) -> None:
         ("rule-9-keeps-documents-clean", "print('x')", True),
         ("rule-9-keeps-documents-clean", "click.echo('x')", True),
         ("rule-9-keeps-documents-clean", "sys.stdout.write('x')", True),
+        ("rule-9-keeps-documents-clean", "print('x', file=sys.stdout)", True),
+        ("rule-9-keeps-documents-clean", "click.echo('x', err=False)", True),
         ("rule-9-keeps-documents-clean", "print('x', file=sys.stderr)", False),
         ("rule-9-keeps-documents-clean", "click.echo('x', err=True)", False),
     ],
