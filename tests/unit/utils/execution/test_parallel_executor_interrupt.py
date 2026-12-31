@@ -175,6 +175,7 @@ class _WaitingTool:
     def __init__(self) -> None:
         """Start with no wait begun."""
         self.waiting = threading.Event()
+        self.recorded = threading.Event()
         self.woken: list[bool] = []
         self.definition = type("Definition", (), {"name": "waiting"})()
 
@@ -190,6 +191,7 @@ class _WaitingTool:
         """
         self.waiting.set()
         self.woken.append(pause(_LONG))
+        self.recorded.set()
         return ToolResult(name="waiting", success=False)
 
 
@@ -224,6 +226,9 @@ def test_ctrl_c_stops_a_parallel_run_whose_worker_waits(
     presser.join(timeout=10)
 
     assert_that(ended).is_less_than(_LONG / 3)
+    # Ctrl-C can land while the pool is still registering a worker, and its
+    # shutdown then returns a moment before that worker is done (#4018).
+    assert_that(tool.recorded.wait(timeout=_LONG / 3)).is_true()
     assert_that(tool.woken).contains(True)
     # Nothing outlives the interrupted run: a later wait sleeps in full.
     assert_that(waits_cancelled()).is_false()
