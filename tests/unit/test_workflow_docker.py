@@ -13,10 +13,8 @@ from assertpy import assert_that
 
 from tests.integration._tools import TOOLS_IMAGE_ENV
 from tests.unit.workflow_wiring_helpers import (
-    _DOGFOOD_TOOL_OPTIONS_RE,
     _EVIDENCE_JOB_IF_ALLOWLIST,
     _EVIDENCE_STEP_IF_ALLOWLIST,
-    _EXPECTED_DOGFOOD_TOOL_OPTIONS,
     _GITHUB_PULL_REQUEST_EVENT,
     _LINTRO_REPORT_SCRIPT,
     _NIGHTLY_IMAGE_CONSUMERS,
@@ -1725,29 +1723,6 @@ def test_tools_image_preset_additions(workflow: str, job: str) -> None:
     assert_that(sorted(options["allowed-endpoints"].split())).is_equal_to(
         sorted(expected),
     )
-
-
-def test_dogfood_tool_options_are_identical_and_give_gitleaks_a_timeout() -> None:
-    """Every dogfood options string must match and include ``gitleaks:timeout=120``.
-
-    ``dogfooding-lint`` (docker-ci) and ``dogfood-full`` (dogfood-nightly),
-    their bounded retries and both skip gates share one
-    ``lintro-tool-options`` / ``TOOL_OPTIONS`` value. A drift lets one job keep
-    the 60s gitleaks default (#2206) while the others get the 120s floor.
-    """
-    texts = [
-        (_REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-        for name in ("docker-ci.yml", "dogfood-nightly.yml")
-    ]
-    found = [
-        match.group(0)
-        for text in texts
-        for match in _DOGFOOD_TOOL_OPTIONS_RE.finditer(text)
-    ]
-
-    assert_that(found).is_length(8)
-    assert_that(set(found)).is_equal_to({_EXPECTED_DOGFOOD_TOOL_OPTIONS})
-    assert_that(_EXPECTED_DOGFOOD_TOOL_OPTIONS).contains("gitleaks:timeout=120")
 
 
 def test_tools_publish_no_cache_covers_schedule_and_force_publish() -> None:

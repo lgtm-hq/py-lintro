@@ -23,6 +23,9 @@ from lintro.utils.execution.tool_configuration import ToolsToRunResult
 from lintro.utils.output import OutputManager
 from lintro.utils.tool_executor import run_lint_tools_simple
 
+# The tools are stubs, so this repository's own settings must not reach them.
+pytestmark = pytest.mark.usefixtures("without_repo_config")
+
 
 @dataclass
 class FakeToolDefinition:

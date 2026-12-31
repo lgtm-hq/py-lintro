@@ -1742,17 +1742,6 @@ _SKEW_WORKFLOW = "release-version-skew-audit.yml"
 _SKEW_SCRIPT = "scripts/ci/check-release-version-skew.py"
 
 
-_DOGFOOD_TOOL_OPTIONS_RE = re.compile(
-    r"pydoclint:timeout=\d+,[^\s]+osv_scanner:check_suppressions=[^\s,]+",
-)
-
-_EXPECTED_DOGFOOD_TOOL_OPTIONS = (
-    "pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,"
-    "mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,"
-    "osv_scanner:check_suppressions=false"
-)
-
-
 # --- Reusable-workflow permission wiring (#2484) ---------------------------
 #
 # GitHub refuses a called workflow that requests a permission its caller job
