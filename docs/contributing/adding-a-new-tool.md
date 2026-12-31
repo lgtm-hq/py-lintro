@@ -9,6 +9,8 @@ guides.
 
 **Read first:**
 
+- [Rules for Wrapping a Tool](wrapping-tools.md) — what Lintro may and may not do with a
+  tool
 - [Contributing Guide](../contributing.md) — conventional commits, DCO sign-off, merge
   discipline
 - [Style Guide](../style-guide.md) — code conventions, type hints, docstrings
