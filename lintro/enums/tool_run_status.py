@@ -66,6 +66,8 @@ class ToolRunStatus(StrEnum):
             nothing, or it declined. :func:`tool_run_status` cannot see that
             state (this layer may not import the result model); the caller
             sets it (#3579).
+        PARTIAL: The tool ran and reported no issues, but said itself that it
+            could not check everything. The caller sets it too (#3989).
     """
 
     PASSED = auto()
@@ -75,6 +77,7 @@ class ToolRunStatus(StrEnum):
     TIMED_OUT = auto()
     ERRORED = auto()
     NOT_RUN = auto()
+    PARTIAL = auto()
 
 
 def tool_run_status(*, result: ToolOutcome, issue_count: int) -> ToolRunStatus:

@@ -16,6 +16,8 @@ class ToolResultStatus(StrEnum):
         UNKNOWN: Capability could not be determined (no snapshot or no version).
         NOT_RUN: The tool checked no file: its file discovery matched
             nothing, or it declined. Not a pass and not a skip (#3579).
+        PARTIAL: The tool ran and found nothing, but said itself that it could
+            not check everything (#3989). It does not fail the run.
     """
 
     OK = auto()
@@ -25,3 +27,4 @@ class ToolResultStatus(StrEnum):
     UNKNOWN = auto()
     # Appended last so every earlier value keeps its position.
     NOT_RUN = auto()
+    PARTIAL = auto()

@@ -26,7 +26,9 @@ from lintro.utils.result_reason import (
     NO_FILES_REASON,
     incomplete_note,
     incomplete_reason,
+    is_partial,
     not_run_reason,
+    partial_note,
     residual_unknown_detail,
 )
 from lintro.utils.tool_metadata import get_ai_count, tool_notes
@@ -57,6 +59,8 @@ NO_FILES_NOTE: str = NO_FILES_REASON
 # Passed" counts only tools that checked something and gave a full verdict.
 TOOLS_PASSED_ROW: str = "Tools Passed"
 TOOLS_NOT_RUN_ROW: str = "Tools Not Run"
+#: Tools that passed, but said themselves that they left something out (#3989).
+TOOLS_PARTIAL_ROW: str = "Tools Partly Checked"
 
 #: Columns with test counts and where a result's test summary holds each.
 _TEST_COUNTS: dict[str, str] = {
@@ -78,6 +82,7 @@ _RESET = "\033[0m" if _USE_COLOR else ""
 
 _PASS_LABEL: str = f"{_GREEN}✅ PASS{_RESET}"
 _FAIL_LABEL: str = f"{_RED}❌ FAIL{_RESET}"
+_PARTIAL_LABEL: str = f"{_YELLOW}⚠️  PARTIAL{_RESET}"
 _NOT_RUN_LABEL: str = f"{_YELLOW}⏸️  NOT RUN{_RESET}"
 
 
@@ -176,7 +181,7 @@ def _is_pytest(tool_name: str) -> bool:
 
 
 def _ran_status_label(result: ToolResult, action: Action) -> str:
-    """Return the PASS or FAIL label for a tool that ran.
+    """Return the PASS, PARTIAL or FAIL label for a tool that ran.
 
     The one place the summary table decides PASS, so the TOTALS count of
     passed tools cannot disagree with the rows.
@@ -186,19 +191,21 @@ def _ran_status_label(result: ToolResult, action: Action) -> str:
         action: The action being performed.
 
     Returns:
-        The coloured PASS or FAIL label.
+        The coloured label.
     """
     outcome = result.outcome
-    if action == Action.FIX:
-        # A format run passes when it ran, whatever it fixed.
-        return _PASS_LABEL if outcome.success else _FAIL_LABEL
-    clean = outcome.success and outcome.issues_count == 0
-    return _PASS_LABEL if clean else _FAIL_LABEL
+    # A format run passes when it ran, whatever it fixed.
+    clean = outcome.success and (action == Action.FIX or outcome.issues_count == 0)
+    if not clean:
+        return _FAIL_LABEL
+    # What a format run left over is a finding, which PARTIAL never hides.
+    is_gap = is_partial(result) and outcome.issues_count == 0
+    return _PARTIAL_LABEL if is_gap else _PASS_LABEL
 
 
 @dataclass(frozen=True)
 class ToolStatusCounts:
-    """How many tools the summary table shows as PASS and as NOT RUN.
+    """How many tools the summary table shows with each of these labels.
 
     Attributes:
         passed: Tools shown as PASS that gave a complete verdict. A NOT RUN
@@ -206,17 +213,20 @@ class ToolStatusCounts:
             Notes say the result is incomplete (#3579).
         not_run: Tools shown as NOT RUN: file discovery matched nothing, or
             the tool declined to check anything.
+        partial: Tools shown as PARTIAL: no findings, but the tool said that it
+            could not check everything.
     """
 
     passed: int
     not_run: int
+    partial: int = 0
 
 
 def count_tool_statuses(
     tool_results: Sequence[ToolResult],
     action: Action,
 ) -> ToolStatusCounts:
-    """Count the tools the summary table shows as PASS and as NOT RUN.
+    """Count the tools the summary table shows as PASS, NOT RUN and PARTIAL.
 
     Args:
         tool_results: The run's tool results.
@@ -225,18 +235,18 @@ def count_tool_statuses(
     Returns:
         The counts, decided by the same rules as the table's rows.
     """
-    passed = 0
     not_run = 0
+    labels: list[str] = []
     for result in tool_results:
         if not_run_reason(result) is not None:
             not_run += 1
-        elif (
-            not _is_result_skipped(result)[0]
-            and incomplete_reason(result) is None
-            and _ran_status_label(result, action) == _PASS_LABEL
-        ):
-            passed += 1
-    return ToolStatusCounts(passed=passed, not_run=not_run)
+        elif not _is_result_skipped(result)[0] and incomplete_reason(result) is None:
+            labels.append(_ran_status_label(result, action))
+    return ToolStatusCounts(
+        passed=labels.count(_PASS_LABEL),
+        not_run=not_run,
+        partial=labels.count(_PARTIAL_LABEL),
+    )
 
 
 def _not_run_row(
@@ -281,11 +291,13 @@ def _annotation_notes(result: ToolResult) -> list[str]:
         result: One tool's result.
 
     Returns:
-        The suppression count note followed by the tool's own notes, without
-        repeats; empty entries are left for :func:`_notes_cell` to drop.
+        What was not fully checked, the suppression count note and the tool's
+        own notes, without repeats; empty entries are left for
+        :func:`_notes_cell` to drop.
     """
     metadata = result.metadata
     return [
+        partial_note(result) or "",
         _suppression_note(metadata),
         *dict.fromkeys(note["summary"] for note in tool_notes(metadata)),
     ]
@@ -770,6 +782,8 @@ def print_totals_table(
             rows.append(["Affected Files", affected_files])
         if tool_counts is not None:
             rows.append([TOOLS_PASSED_ROW, tool_counts.passed])
+            if tool_counts.partial:
+                rows.append([TOOLS_PARTIAL_ROW, tool_counts.partial])
             if tool_counts.not_run:
                 rows.append([TOOLS_NOT_RUN_ROW, tool_counts.not_run])
 

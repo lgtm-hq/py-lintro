@@ -71,9 +71,6 @@ _MESSAGE_LIMIT: int = 200
 #: ``core_error`` from ``time.fixpoint_timeouts`` has no ``rule_id``.
 _FIXPOINT_RULES = re.compile(r"\[rules: (?P<count>\d+), first: (?P<first>[^\]]+)\]")
 
-#: What to try when fixpoint timeouts show up.
-_FIXPOINT_ADVICE: str = "try semgrep:jobs=1"
-
 
 @dataclass(frozen=True)
 class SemgrepError:
@@ -374,21 +371,18 @@ def _fixpoint_notes(fixpoints: FixpointTimeouts) -> list[ToolNote]:
         files = len({entry.path for entry in entries if entry.path})
         notes.append(
             ToolNote(
-                summary=(
-                    f"{len(entries)} fixpoint timeout(s) in {files} file(s); "
-                    f"taint analysis was cut short there ({_FIXPOINT_ADVICE})"
-                ),
+                summary=f"taint analysis of {len(entries)} function(s) cut short",
                 message="\n".join(
                     [
                         f"Semgrep cut short the taint analysis of {len(entries)} "
                         f"function(s) in {files} file(s); other rules and "
                         "functions still ran:",
                         *_entry_lines(entries, text=fixpoint_text),
-                        "These timeouts depend on machine load. Running Semgrep "
-                        "with fewer parallel jobs (semgrep:jobs 1 or 2) makes "
-                        "them rare. They do not fail the run, and acknowledged "
-                        "findings stay suppressed, but the baseline is not "
-                        "written or pruned from this scan.",
+                        "Semgrep gives each function a short, fixed time, so this "
+                        "depends on the size of the function and on machine load. "
+                        "Splitting the function helps. It does not fail the run, "
+                        "and acknowledged findings stay suppressed, but the "
+                        "baseline is not written or pruned from this scan.",
                     ],
                 ),
             ),

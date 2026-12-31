@@ -50,6 +50,7 @@ from lintro.models.core.tool_outcome import (
 from lintro.models.core.tool_result import ToolResult
 from lintro.parsers.base_issue import BaseIssue
 from lintro.utils.result_reason import NO_FILES_REASON
+from lintro.utils.tool_metadata import DIAGNOSTICS_KEY, tool_diagnostics
 
 __all__ = [
     "REPORT_FIX_FILES_METADATA_KEY",
@@ -87,8 +88,10 @@ _SKIP: Final[frozenset[str]] = frozenset({"skipped"})
 _UNAVAILABLE: Final[frozenset[str]] = frozenset({"unavailable"})
 #: File discovery matched nothing, so the tool checked no file (#3579).
 _NOT_RUN: Final[frozenset[str]] = frozenset({"not_run"})
+#: No findings, but the tool said it could not check everything (#3989).
+_PARTIAL: Final[frozenset[str]] = frozenset({"partial"})
 _STATUSES: Final[frozenset[str]] = (
-    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE | _NOT_RUN
+    _CLEAN | _FINDINGS | _INCOMPLETE | _SKIP | _UNAVAILABLE | _NOT_RUN | _PARTIAL
 )
 
 #: Residual reason used when the report names none.
@@ -278,7 +281,7 @@ def _contradiction(
         if skip and not success:
             return "claims to be skipped but reports failure"
         return None
-    if status in _CLEAN | _NOT_RUN and (not success or has_issues):
+    if status in _CLEAN | _NOT_RUN | _PARTIAL and (not success or has_issues):
         return f"has status {status!r} but reports failure or findings"
     if status in _FINDINGS and success and not has_issues:
         return f"has status {status!r} but reports success and no findings"
@@ -420,12 +423,14 @@ def report_tool_result(
         )
     lead = _lead(name, problem=problem, status=status)
     unlisted = bool(fix_row and remaining and not listed)
+    gaps = tool_diagnostics(entry)
     return ToolResult(
         name=name,
         success=success and not incomplete and problem is None,
         issues_count=remaining if unlisted and remaining else len(listed),
         issues=list(listed),
-        metadata=(
+        metadata=({DIAGNOSTICS_KEY: gaps} if gaps else {})
+        | (
             {
                 REPORT_NOTE_METADATA_KEY: (
                     f"fix report: {remaining} issue(s) remain after the fix; "
@@ -448,4 +453,5 @@ def report_tool_result(
             else None
         ),
         parse_failures_count=parse_failures,
+        partial_coverage=bool(_typed(entry, "partial_coverage", bool)),
     )

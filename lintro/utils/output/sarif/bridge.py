@@ -17,7 +17,7 @@ from lintro.enums.tool_result_status import ToolResultStatus
 from lintro.utils.findings import Finding, finding_from_issue
 from lintro.utils.json_output import status_for_tool_result
 from lintro.utils.output.sarif.document import StandardIssue
-from lintro.utils.result_reason import verdict_gap
+from lintro.utils.result_reason import is_partial, verdict_gap
 from lintro.utils.tool_metadata import tool_diagnostics
 
 if TYPE_CHECKING:
@@ -81,7 +81,7 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
         gap = verdict_gap(result)
         if gap is not None:
             status = status_for_tool_result(result)
-            if not result.success:
+            if not result.success and not is_partial(result):
                 level = "error"
             elif status == ToolResultStatus.NOT_RUN:
                 level = "note"
@@ -94,9 +94,8 @@ def execution_notifications(all_results: list[ToolResult]) -> list[dict[str, Any
                     "properties": {"tool": result.name, "status": str(status)},
                 },
             )
-        diagnostic_level = (
-            "error" if gap is not None and not result.success else "warning"
-        )
+        is_failing = gap is not None and not is_partial(result) and not result.success
+        diagnostic_level = "error" if is_failing else "warning"
         notifications.extend(
             _diagnostic_notification(
                 entry,
