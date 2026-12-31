@@ -311,7 +311,7 @@ jobs:
     name: Publish npm package set
     needs: [stage, smoke]
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-npm-set.yml@cb1e72832766e57d03440b666c40aba5cb6d3111 # v0.132.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-npm-set.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
     permissions:
       # read: checkout of this repository inside the reusable
       contents: read
