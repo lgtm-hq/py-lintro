@@ -171,7 +171,9 @@ def test_table_and_json_report_the_same_verdict(case: _Case, tmp_path: Path) -> 
     assert_that(text).contains(case.quote)
 
     report = _lintro_test(tmp_path / "json", case, "--output-format", "json")
-    result = json.loads(report.stdout[report.stdout.index("{") :])["results"][0]
+    # The whole of stdout is the document (#3994).
+    result = json.loads(report.stdout)["results"][0]
+    assert_that(report.stderr).contains("[LINTRO] Tests: ")
     summary = next(
         json.loads(line)
         for line in result["output"].splitlines()
@@ -185,3 +187,30 @@ def test_table_and_json_report_the_same_verdict(case: _Case, tmp_path: Path) -> 
     ).is_equal_to(case.counts)
     assert_that(summary.get("no_outcome", 0)).is_equal_to(case.no_outcome)
     assert_that(result["output"]).contains(case.reason, case.quote)
+
+
+@pytest.mark.parametrize(
+    ("output_format", "first_line"),
+    [("csv", "tool,issues_count,"), ("markdown", "# Lintro Report")],
+)
+def test_a_document_on_stdout_starts_with_its_own_first_line(
+    tmp_path: Path,
+    output_format: str,
+    first_line: str,
+) -> None:
+    """The line that describes the run is on stderr (#3994).
+
+    Args:
+        tmp_path: Directory for the sample project.
+        output_format: Format of the document.
+        first_line: Start of its first line.
+    """
+    run = _lintro_test(
+        tmp_path,
+        _Case(_PASSING, (1, 0, 0, 1)),
+        "--output-format",
+        output_format,
+    )
+
+    assert_that(run.stdout).starts_with(first_line)
+    assert_that(run.stderr).contains("[LINTRO] Tests: 1")
