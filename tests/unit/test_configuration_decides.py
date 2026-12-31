@@ -12,13 +12,13 @@ from assertpy import assert_that
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A time limit for one tool. The limit of a whole pytest run is not allowed in
 #: the configuration of Lintro, so a script has to bring it.
-_LIMIT = re.compile(r"\b(?!pytest:)[a-z_-]+:timeout=\d+")
+_LIMIT = re.compile(r"\b(?!pytest:)[a-z_-]+:\s*timeout\s*=\s*\d+")
 
 
 def test_no_script_or_workflow_brings_a_time_limit_for_a_tool() -> None:
     """CI and local runs use the limits of the configuration."""
     files = [
-        *(_REPO_ROOT / ".github").rglob("*.yml"),
+        *(_REPO_ROOT / ".github").rglob("*.y*ml"),
         *(_REPO_ROOT / "scripts").rglob("*.sh"),
         _REPO_ROOT / "justfile",
         _REPO_ROOT / "docker-compose.yml",

@@ -42,7 +42,7 @@ install:
 # Run all tests with coverage (runs mypy first)
 test: mypy
     @echo "Running tests with coverage..."
-    ./scripts/local/run-tests.sh tests
+    uv run lintro tst tests/ --tool-options pytest:coverage_report=True,pytest:coverage_html=htmlcov,pytest:coverage_xml=coverage.xml,pytest:timeout=600
     @echo "Coverage reports generated:"
     @echo "  - Terminal: displayed above"
     @echo "  - HTML: htmlcov/index.html"

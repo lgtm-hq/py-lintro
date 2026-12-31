@@ -52,7 +52,7 @@ setup_python_env() {
 	echo -e "${BLUE}Setting up Python environment...${NC}"
 
 	# Check if we're running in Docker
-	if [ -n "$RUNNING_IN_DOCKER" ]; then
+	if [ -n "${RUNNING_IN_DOCKER:-}" ]; then
 		echo -e "${YELLOW}Running in Docker environment${NC}"
 		# The host bind mount can mask the image venv; rebuild it if missing or invalid.
 		cd /app
