@@ -112,14 +112,15 @@ def add_output_options(cmd: list[str], options: dict[str, Any]) -> str | None:
     return auto_junitxml_path
 
 
-def add_parallel_options(cmd: list[str], options: dict[str, Any]) -> None:
-    """Add parallel execution options to command.
+def resolve_workers(options: dict[str, Any]) -> str:
+    """Resolve how many pytest-xdist workers a run uses.
 
     Args:
-        cmd: Command list to modify.
         options: Options dictionary.
+
+    Returns:
+        str: Worker count for ``-n``, or ``"0"`` for a run without the plugin.
     """
-    # Add pytest-xdist parallel execution
     # Priority: parallel_preset > workers > default (auto)
     workers = options.get("workers")
     parallel_preset = options.get("parallel_preset")
@@ -132,8 +133,19 @@ def add_parallel_options(cmd: list[str], options: dict[str, Any]) -> None:
     # Default to auto if not explicitly disabled (workers=0 or workers="0")
     if workers is None:
         workers = "auto"
-    if workers and str(workers) != "0":
-        cmd.extend(["-n", str(workers)])
+    return str(workers or "0")
+
+
+def add_parallel_options(cmd: list[str], options: dict[str, Any]) -> None:
+    """Add parallel execution options to command.
+
+    Args:
+        cmd: Command list to modify.
+        options: Options dictionary.
+    """
+    workers = resolve_workers(options)
+    if workers != "0":
+        cmd.extend(["-n", workers])
 
 
 def add_coverage_options(cmd: list[str], options: dict[str, Any]) -> None:

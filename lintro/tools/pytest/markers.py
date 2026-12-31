@@ -13,6 +13,14 @@ if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
 
 
+#: Asks pytest-xdist for no workers. pytest rejects it without the plugin.
+_NO_WORKERS: str = "-n0"
+
+
+class MissingXdistError(Exception):
+    """The pytest that runs the tests does not have pytest-xdist."""
+
+
 def check_plugin_installed(plugin_name: str) -> bool:
     """Check if a pytest plugin is installed.
 
@@ -119,6 +127,8 @@ def collect_tests_once(
     tool: PytestPlugin,
     target_files: list[str],
     timeout: int | float | None = None,
+    *,
+    needs_xdist: bool = False,
 ) -> int:
     """Collect tests and return total count.
 
@@ -131,9 +141,15 @@ def collect_tests_once(
             These are passed directly to pytest --collect-only.
         timeout: Seconds to allow the collection subprocess. ``None`` leaves
             the tool to fall back to its persisted options.
+        needs_xdist: Whether the tests are to run in parallel. pytest itself
+            then says whether it can, because it need not be the pytest of
+            Lintro's own environment (#3995).
 
     Returns:
         int: Total number of tests found. Returns 0 if collection fails.
+
+    Raises:
+        MissingXdistError: If ``needs_xdist`` and pytest-xdist is not loaded.
 
     Examples:
         >>> tool = PytestTool(...)
@@ -148,12 +164,17 @@ def collect_tests_once(
         collect_cmd = tool._get_executable_command(tool_name="pytest")
         collect_cmd.append("--collect-only")
         collect_cmd.append("-q")  # Quiet mode for faster collection
+        if needs_xdist:
+            collect_cmd.append(_NO_WORKERS)
         collect_cmd.extend(target_files)
 
         logger.debug(f"Collecting tests with command: {' '.join(collect_cmd)}")
 
         success, output = tool._run_subprocess(collect_cmd, timeout)
         if not success:
+            rejected = re.search(r"error: unrecognized arguments: (.*)", output or "")
+            if needs_xdist and rejected and _NO_WORKERS in rejected[1].split():
+                raise MissingXdistError
             # Log the failure with output to aid debugging
             output_preview = output[:500] if output else "(no output)"
             logger.warning(
