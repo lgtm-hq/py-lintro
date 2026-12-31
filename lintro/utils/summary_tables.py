@@ -256,7 +256,8 @@ def _not_run_row(
     Returns:
         ``NOT RUN``, a dash in every count column and the notes.
     """
-    count_columns = {Action.TEST: 5, Action.FIX: 4}.get(action, 1)
+    test_columns = len(_TEST_COUNTS) + 1  # The last one is the duration.
+    count_columns = {Action.TEST: test_columns, Action.FIX: 4}.get(action, 1)
     notes = _notes_cell([reason, *_annotation_notes(result)])
     return [tool_display, _NOT_RUN_LABEL, *(["-"] * count_columns), notes]
 

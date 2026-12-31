@@ -325,6 +325,45 @@ def test_pytest_with_summary(
     assert_that(combined).contains("Duration")
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"pytest_summary": {"passed": 1, "total": 1, "duration": 0.1}},
+        {"skipped": True, "skip_reason": "why"},
+        {"timed_out": True, "success": False, "output": "why"},
+        {"inspected_files": False, "output": "why"},
+    ],
+    ids=["ran", "skipped", "timed-out", "not-run"],
+)
+def test_every_row_of_the_test_table_has_all_columns(
+    console_capture: tuple[Callable[[str], None], list[str]],
+    tool_result_factory: Callable[..., ToolResult],
+    state: dict[str, object],
+) -> None:
+    """A note is always under Notes, whatever happened to the run (#3997).
+
+    Args:
+        console_capture: Mock console output capture.
+        tool_result_factory: Factory for creating ToolResult instances.
+        state: Fields of the pytest result.
+    """
+    capture, output = console_capture
+    fields = {"name": "pytest", "success": True, "issues_count": 0, **state}
+
+    print_summary_table(capture, Action.TEST, [tool_result_factory(**fields)])
+
+    header, row = (
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in "\n".join(output).splitlines()
+        if line.startswith("|")
+    )
+    assert_that(header[-1]).is_equal_to("Notes")
+    assert_that(row).is_length(len(header))
+    if "pytest_summary" not in state:
+        assert_that(row[2:-1]).is_equal_to(["-"] * (len(header) - 3))
+        assert_that(row[-1]).is_not_equal_to("-")
+
+
 def test_timed_out_pytest_run_says_why(
     console_capture: tuple[Callable[[str], None], list[str]],
 ) -> None:
