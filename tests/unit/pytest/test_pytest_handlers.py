@@ -69,12 +69,14 @@ class FakePytestPlugin:
         self,
         cmd: list[str],
         timeout: float | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[bool, str]:
         """Run subprocess and return success/output.
 
         Args:
             cmd: Command to execute.
             timeout: Seconds the command may run.
+            env: Environment variables for the command.
 
         Returns:
             Tuple of (success, output).
@@ -525,6 +527,7 @@ def test_handler_exception_handling(
     def raise_error(
         cmd: list[str],
         timeout: float | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[bool, str]:
         raise RuntimeError("Subprocess error")
 
