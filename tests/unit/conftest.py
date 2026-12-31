@@ -207,3 +207,28 @@ def ai_config_project(
 
     yield _write
     clear_config_cache()
+
+
+@pytest.fixture
+def without_repo_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
+    """Run the test from an empty directory, away from this checkout's config.
+
+    For tests that replace the tools with stubs: what this repository sets for
+    its own tools must not decide whether they pass.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Restores the working directory afterwards.
+
+    Yields:
+        None: The config is unloaded again after the test.
+    """
+    from lintro.config.config_loader import clear_config_cache
+
+    monkeypatch.chdir(tmp_path)
+    clear_config_cache()
+    yield
+    clear_config_cache()
