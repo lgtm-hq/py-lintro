@@ -12,7 +12,7 @@ from assertpy import assert_that
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A time limit for one tool. The limit of a whole pytest run is not allowed in
 #: the configuration of Lintro, so a script has to bring it.
-_LIMIT = re.compile(r"\b(?!pytest:)[a-z_-]+:\s*timeout\s*=\s*\d+")
+_LIMIT = re.compile(r"\b(?!pytest\b)[a-z_-]+\s*:\s*timeout\s*=\s*\d+")
 
 
 def test_no_script_or_workflow_brings_a_time_limit_for_a_tool() -> None:
@@ -45,3 +45,26 @@ def test_the_configuration_has_a_time_limit_for_slow_tools(tool: str) -> None:
     text = (_REPO_ROOT / ".lintro-config.yaml").read_text(encoding="utf-8")
 
     assert_that(yaml.safe_load(text)["tools"][tool]).contains_key("timeout")
+
+
+@pytest.mark.parametrize(
+    ("text", "is_found"),
+    [
+        ("--tool-options black:timeout=120", True),
+        ("ruff:x=1,black : timeout = 1", True),
+        ("pytest:timeout=900", False),
+        ("pytest : timeout = 900", False),
+        ("timeout: 120", False),
+    ],
+)
+def test_the_guard_sees_every_spelling_lintro_accepts(
+    text: str,
+    is_found: bool,
+) -> None:
+    """A guard that finds nothing proves nothing by itself.
+
+    Args:
+        text: Text as it can stand in a script.
+        is_found: Whether the guard must object.
+    """
+    assert_that(bool(_LIMIT.search(text))).is_equal_to(is_found)
