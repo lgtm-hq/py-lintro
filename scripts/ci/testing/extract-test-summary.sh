@@ -158,6 +158,8 @@ else
 		TOTAL=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Total" 7)
 		DURATION=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Duration" 8)
 		ERRORS=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "Error" 0)
+		XFAILED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "XFailed" 0)
+		XPASSED=$(table_cell "$LINTRO_HEADER" "$LINTRO_LINE" "XPassed" 0)
 	else
 		# Fallback: Extract counts from standard pytest output format
 		# Uses extract_count helper to handle format variations (plugins, etc.)
@@ -211,6 +213,8 @@ PASSED=$(validate_numeric "$PASSED")
 FAILED=$(validate_numeric "$FAILED")
 SKIPPED=$(validate_numeric "$SKIPPED")
 ERRORS=$(validate_numeric "$ERRORS")
+XFAILED=$(validate_numeric "${XFAILED:-0}")
+XPASSED=$(validate_numeric "${XPASSED:-0}")
 TOTAL=$(validate_numeric "$TOTAL")
 DURATION=$(validate_numeric "$DURATION")
 COVERAGE_PERCENTAGE=$(validate_numeric "$COVERAGE_PERCENTAGE")
@@ -229,6 +233,8 @@ cat >"$OUTPUT_FILE" <<EOF
     "failed": $FAILED,
     "skipped": $SKIPPED,
     "errors": $ERRORS,
+    "xfailed": $XFAILED,
+    "xpassed": $XPASSED,
     "total": $TOTAL,
     "duration": $DURATION
   },

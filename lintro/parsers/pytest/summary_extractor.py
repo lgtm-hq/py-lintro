@@ -10,7 +10,7 @@ import re
 from lintro.models.core.suite_summary import SuiteSummary
 from lintro.parsers.base_parser import strip_ansi_codes
 
-_COUNT: str = r"\d+ [a-z][a-z ]*"
+_COUNT: str = r"\d+ [^\d\s,][^,\n]*?"
 #: pytest's closing line, such as ``== 1 failed, 2 passed in 0.12s ==``.
 _CLOSING_LINE: re.Pattern[str] = re.compile(
     rf"^=*\s*({_COUNT}(?:, {_COUNT})*|no tests ran) in ([\d.]+)s\b",
@@ -24,6 +24,18 @@ _OUTCOMES: tuple[str, ...] = (
     "xfailed",
     "xpassed",
 )
+
+
+def has_closing_line(output: str) -> bool:
+    """Tell whether pytest ran to its end and said so.
+
+    Args:
+        output: Standard output of pytest.
+
+    Returns:
+        bool: Whether pytest's closing line is in the output.
+    """
+    return _CLOSING_LINE.search(strip_ansi_codes(output)) is not None
 
 
 def extract_pytest_summary(output: str) -> SuiteSummary:
@@ -53,7 +65,7 @@ def extract_pytest_summary(output: str) -> SuiteSummary:
 
     counts, seconds = closing[-1]
     summary.duration = float(seconds)
-    for number, name in re.findall(r"(\d+) ([a-z ]+)", counts):
+    for number, name in re.findall(r"(\d+) ([^,]+)", counts):
         outcome = "error" if name == "errors" else name
         if outcome in _OUTCOMES:
             setattr(summary, outcome, int(number))

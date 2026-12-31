@@ -18,6 +18,9 @@ from lintro.tools.pytest.coverage_processor import (
 )
 from lintro.utils.quoting import QUOTE_PREFIX, clean_line
 
+#: Outcomes that pytest counts besides those of the tests themselves.
+_NOT_TESTS: tuple[str, ...] = ("rerun", "subtests")
+
 
 def process_test_summary(
     output: str,
@@ -39,8 +42,9 @@ def process_test_summary(
 
     if summary == SuiteSummary():
         # pytest printed no counts, as in its quietest mode.
-        summary.failed = sum(issue.test_status == "FAILED" for issue in issues)
-        summary.error = sum(issue.test_status == "ERROR" for issue in issues)
+        for outcome in ("failed", "error", "skipped", "xfailed"):
+            found = [i for i in issues if i.test_status == outcome.upper()]
+            setattr(summary, outcome, len(found))
 
     # Tests that exist but have no outcome in pytest's summary, because they
     # never ran. They are not skips (#3975).
@@ -51,7 +55,11 @@ def process_test_summary(
         + summary.skipped
         + summary.xfailed
         + summary.xpassed
-        + summary.other.get("deselected", 0)
+        + sum(
+            count
+            for outcome, count in summary.other.items()
+            if not outcome.startswith(_NOT_TESTS)
+        )
     )
     no_outcome = max(0, total_available_tests - collected_tests)
 

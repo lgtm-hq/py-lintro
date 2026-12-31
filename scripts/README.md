@@ -430,6 +430,8 @@ Extracts test results from pytest output and generates a JSON summary for PR com
     "failed": 2,
     "skipped": 5,
     "errors": 0,
+    "xfailed": 0,
+    "xpassed": 0,
     "total": 107,
     "duration": 12.34
   },

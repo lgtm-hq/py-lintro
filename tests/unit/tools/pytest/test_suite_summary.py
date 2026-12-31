@@ -20,7 +20,10 @@ from lintro.tools.pytest.formatters import process_test_summary
 
 _REPO_ROOT = Path(__file__).parents[4]
 #: One test for each outcome, and one that passes, prints counts and then breaks.
-_SUITE = """import pytest
+_SUITE = """import os
+import sys
+
+import pytest
 
 
 @pytest.fixture
@@ -48,6 +51,8 @@ def test_errors(broken):
 
 def test_passes_then_errors(breaks_later):
     print("9 passed, 8 failed, 7 errors in 6.0s")
+    with open(os.dup(sys.__stderr__.fileno()), "w") as stderr:
+        stderr.write("91 failed, 92 errors in 3.40s\\n")
 
 
 @pytest.mark.skip(reason="later")
@@ -90,7 +95,9 @@ def _run(project: Path, *arguments: str) -> str:
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COV", "PYTEST"))}
     env["PYTHONPATH"] = str(_REPO_ROOT)
-    env["PYTEST_ADDOPTS"] = "-p no:randomly --deselect tests/test_s.py::test_left_out"
+    env["PYTEST_ADDOPTS"] = (
+        "-s -p no:randomly --deselect tests/test_s.py::test_left_out"
+    )
     run = subprocess.run(  # nosec B603 - fixed argv list; no shell
         [sys.executable, "-m", *arguments],
         cwd=project,
@@ -159,10 +166,10 @@ def test_counts_are_those_of_a_plain_pytest_run(tmp_path: Path) -> None:
             SuiteSummary(failed=1, passed=2, duration=65.0),
         ),
         (
-            "1 passed, 4 subtests passed, 2 rerun in 0.20s",
+            "1 passed, 4 subtests passed, 2 rerun, 3 custom-status in 0.20s",
             SuiteSummary(
                 passed=1,
-                other={"subtests passed": 4, "rerun": 2},
+                other={"subtests passed": 4, "rerun": 2, "custom-status": 3},
                 duration=0.2,
             ),
         ),
@@ -195,4 +202,14 @@ def test_without_a_closing_line_parsed_issues_keep_their_outcome() -> None:
     assert_that([issue.test_status for issue in issues]).is_equal_to(
         ["FAILED", "ERROR", "SKIPPED", "XFAILED"],
     )
-    assert_that((summary["failed"], summary["error"])).is_equal_to((1, 1))
+    assert_that(
+        [summary[key] for key in ("failed", "error", "skipped", "xfailed")],
+    ).is_equal_to([1, 1, 1, 1])
+
+
+def test_unknown_outcomes_are_outcomes_but_reruns_are_not() -> None:
+    """Of five collected tests, only the one that never ran has no outcome."""
+    closing = "2 passed, 1 deselected, 1 quarantined, 3 rerun in 0.10s"
+    summary = process_test_summary(closing, [], total_available_tests=5)
+
+    assert_that(summary["no_outcome"]).is_equal_to(1)

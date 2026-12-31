@@ -87,7 +87,7 @@ tests/test_qux.py ................                                       [100%]
 
 
 @pytest.mark.parametrize(
-    ("lintro_output", "errors"),
+    ("lintro_output", "more"),
     [
         (
             """
@@ -95,7 +95,7 @@ tests/test_qux.py ................                                       [100%]
 |------|--------|--------|--------|---------|-------|----------|
 | pytest | PASS | 150 | 0 | 5 | 155 | 45.67s |
 """,
-            0,
+            (0, 0, 0),
         ),
         (
             """
@@ -103,12 +103,15 @@ tests/test_qux.py ................                                       [100%]
 |------|--------|--------|--------|-------|---------|---------|---------|-------|----------|-------|
 | 🧪 pytest | FAIL | 150 | 0 | 2 | 5 | 1 | 3 | 155 | 45.67s | 4 deselected |
 """,
-            2,
+            (2, 1, 3),
         ),
     ],
     ids=["before-0.195.5", "every-outcome"],
 )
-def test_extract_from_lintro_table_format(lintro_output: str, errors: int) -> None:
+def test_extract_from_lintro_table_format(
+    lintro_output: str,
+    more: tuple[int, int, int],
+) -> None:
     """Extract test summary from lintro table format output, by column name.
 
     Note: The pattern supports both emoji and non-emoji formats
@@ -116,7 +119,7 @@ def test_extract_from_lintro_table_format(lintro_output: str, errors: int) -> No
 
     Args:
         lintro_output: Table as lintro prints it.
-        errors: Expected number of errors.
+        more: Expected errors, expected failures and unexpected passes.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         input_file = Path(tmpdir) / "test-output.log"
@@ -137,7 +140,9 @@ def test_extract_from_lintro_table_format(lintro_output: str, errors: int) -> No
         assert_that(summary["tests"]["passed"]).is_equal_to(150)
         assert_that(summary["tests"]["failed"]).is_equal_to(0)
         assert_that(summary["tests"]["skipped"]).is_equal_to(5)
-        assert_that(summary["tests"]["errors"]).is_equal_to(errors)
+        assert_that(
+            tuple(summary["tests"][key] for key in ("errors", "xfailed", "xpassed")),
+        ).is_equal_to(more)
         assert_that(summary["tests"]["total"]).is_equal_to(155)
         assert_that(summary["tests"]["duration"]).is_equal_to(45.67)
 
