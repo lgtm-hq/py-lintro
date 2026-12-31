@@ -295,6 +295,7 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     # The project's own deadline comes before the run's.
     facts = pytest_facts(options)
     timeout = options.get("test_timeout")
+    timeout_method = options.get("timeout_method")
     if timeout is None and not facts.sets_timeout and not facts.is_silent:
         timeout = options.get("timeout")
     if timeout is not None and facts.has_timeout is False:
@@ -305,12 +306,12 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     elif timeout is not None:
         cmd.extend(["--timeout", str(timeout)])
         # Default timeout method to 'signal' if not specified
-        timeout_method = options.get("timeout_method")
         if timeout_method is None and not facts.sets_timeout_method:
             timeout_method = "signal"
-        if timeout_method is not None:
-            cmd.extend(["--timeout-method", timeout_method])
         logger.debug(f"Timeout enabled: {timeout}s (method: {timeout_method})")
+    has_deadline = timeout is not None or facts.sets_timeout
+    if has_deadline and timeout_method is not None and facts.has_timeout is not False:
+        cmd.extend(["--timeout-method", timeout_method])
 
     # Add pytest-rerunfailures options
     reruns = options.get("reruns")

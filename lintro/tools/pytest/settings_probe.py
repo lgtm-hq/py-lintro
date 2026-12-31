@@ -34,14 +34,16 @@ def pytest_configure(config):
     if report:
         report = os.path.abspath(os.path.expanduser(os.path.expandvars(report)))
     workers = getattr(option, "numprocesses", None)
-    style = getattr(option, "tbstyle", "auto")
+    # "auto" is also the default, so look whether somebody wrote it.
+    given = list(config.getini("addopts"))
+    given += os.environ.get("PYTEST_ADDOPTS", "").split()
     facts = {
         "has_xdist": hasattr(option, "numprocesses"),
         "has_timeout": has_timeout,
         "workers": None if workers is None else str(workers),
         "sets_timeout": has_timeout and is_set("timeout"),
         "sets_timeout_method": has_timeout and is_set("timeout_method"),
-        "sets_traceback": style != "auto",
+        "sets_traceback": any(a.startswith("--tb") for a in given),
         "report": report or None,
     }
     with open(os.path.join(os.path.dirname(__file__), "facts.json"), "w") as file:

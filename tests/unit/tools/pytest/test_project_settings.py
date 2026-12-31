@@ -168,6 +168,24 @@ def test_the_project_sets_the_time_limit_of_a_test(tmp_path: Path, line: str) ->
     assert_that(text).contains("Timeout")
 
 
+def test_every_other_setting_reaches_the_tests(tmp_path: Path) -> None:
+    """A style that equals pytest's default counts, and Lintro's method is used.
+
+    Args:
+        tmp_path: Directory for the sample project.
+    """
+    source = (
+        "def test_a(request):\n"
+        "    option = request.config.option\n"
+        "    assert (option.tbstyle, option.timeout_method) == ('auto', 'thread')\n"
+    )
+    config = {"pytest.ini": "[pytest]\naddopts = --tb=auto\ntimeout = 50\n"}
+    extra = ("--tool-options", "pytest:timeout_method=thread,pytest:workers=0")
+    code, text = _lintro_test(tmp_path, source, config, "tests", *extra)
+
+    assert_that(code).described_as(text).is_equal_to(0)
+
+
 def test_the_projects_own_report_is_complete(tmp_path: Path) -> None:
     """The report holds the test run, not the empty collection before it.
 
