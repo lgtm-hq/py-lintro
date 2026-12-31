@@ -283,3 +283,41 @@ def test_the_plugin_modes_describe_the_pytest_that_runs_the_tests(
 
     assert_that(code).described_as(text).is_equal_to(1)
     assert_that(result["output"]).contains("Missing plugins (1)", "pytest-timeout")
+
+
+@pytest.mark.parametrize(
+    ("options", "code", "said"),
+    [
+        ("pytest:workers=2", 1, "parallel tests need the pytest-xdist plugin"),
+        ("pytest:test_timeout=10", 0, "does not load the pytest-timeout plugin"),
+    ],
+    ids=["workers", "timeout"],
+)
+def test_a_pytest_that_cannot_load_the_probe_still_names_missing_plugins(
+    without_both: Path,
+    tmp_path: Path,
+    options: str,
+    code: int,
+    said: str,
+) -> None:
+    """A launcher with ``-E`` ignores PYTHONPATH, so Lintro's plugin is not found.
+
+    Args:
+        without_both: Scripts directory of an environment without both plugins.
+        tmp_path: Temporary directory for the sample suite.
+        options: Tool options of the run.
+        code: Expected exit code.
+        said: Expected text.
+    """
+    launcher = tmp_path / "bin" / "pytest"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        f"#!{without_both / 'python'} -E\nimport pytest\n"
+        "raise SystemExit(pytest.main())\n",
+    )
+    launcher.chmod(0o755)
+    start = [sys.executable, "-c", _OUTSIDE]
+    actual, text, _ = _lintro_test(tmp_path, options, start, launcher.parent)
+
+    assert_that(actual).described_as(text).is_equal_to(code)
+    assert_that(text).contains(said)

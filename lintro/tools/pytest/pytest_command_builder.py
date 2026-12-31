@@ -309,7 +309,7 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
         if timeout_method is None and not facts.sets_timeout_method:
             timeout_method = "signal"
         logger.debug(f"Timeout enabled: {timeout}s (method: {timeout_method})")
-    has_deadline = timeout is not None or facts.sets_timeout
+    has_deadline = timeout is not None or facts.sets_timeout or facts.is_silent
     if has_deadline and timeout_method is not None and facts.has_timeout is not False:
         cmd.extend(["--timeout-method", timeout_method])
 

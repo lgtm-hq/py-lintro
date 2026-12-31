@@ -186,6 +186,31 @@ def test_every_other_setting_reaches_the_tests(tmp_path: Path) -> None:
     assert_that(code).described_as(text).is_equal_to(0)
 
 
+@pytest.mark.parametrize(
+    ("given", "style"),
+    [("-k 'not --tb'", "short"), ("'--tb=long'", "long"), ("--tb line", "line")],
+    ids=["look-alike", "quoted", "apart"],
+)
+def test_the_traceback_style_is_read_as_pytest_reads_it(
+    tmp_path: Path,
+    given: str,
+    style: str,
+) -> None:
+    """Text that only looks like the option is not one.
+
+    Args:
+        tmp_path: Directory for the sample project.
+        given: Value of ``PYTEST_ADDOPTS``.
+        style: Expected style in the test run.
+    """
+    source = (
+        f"def test_a(request):\n    assert request.config.option.tbstyle == {style!r}\n"
+    )
+    code, text = _lintro_test(tmp_path, source, {}, variables={"PYTEST_ADDOPTS": given})
+
+    assert_that(code).described_as(text).is_equal_to(0)
+
+
 def test_the_projects_own_report_is_complete(tmp_path: Path) -> None:
     """The report holds the test run, not the empty collection before it.
 

@@ -92,7 +92,8 @@ def collect_tests_once(
         )
         if not success:
             if probe is not None and PROBE_MODULE in (output or ""):
-                # This pytest cannot import it. The tests matter more.
+                # This pytest cannot import it, but can still list its plugins.
+                probe.answer_with_plugins(describe_pytest(tool)[1])
                 return collect_tests_once(tool, target_files, timeout)
             # Log the failure with output to aid debugging
             output_preview = output[:500] if output else "(no output)"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -20,6 +20,7 @@ PROBE_MODULE: str = "lintro_settings_probe"
 _SOURCE: str = """
 import json
 import os
+import shlex
 
 
 def pytest_configure(config):
@@ -36,14 +37,14 @@ def pytest_configure(config):
     workers = getattr(option, "numprocesses", None)
     # "auto" is also the default, so look whether somebody wrote it.
     given = list(config.getini("addopts"))
-    given += os.environ.get("PYTEST_ADDOPTS", "").split()
+    given += shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
     facts = {
         "has_xdist": hasattr(option, "numprocesses"),
         "has_timeout": has_timeout,
         "workers": None if workers is None else str(workers),
         "sets_timeout": has_timeout and is_set("timeout"),
         "sets_timeout_method": has_timeout and is_set("timeout_method"),
-        "sets_traceback": any(a.startswith("--tb") for a in given),
+        "sets_traceback": any(a.split("=")[0] == "--tb" for a in given),
         "report": report or None,
     }
     with open(os.path.join(os.path.dirname(__file__), "facts.json"), "w") as file:
@@ -56,7 +57,7 @@ class PytestFacts:
     """What the pytest that runs the tests says, before Lintro adds anything.
 
     Attributes:
-        is_silent: Whether pytest was asked and did not answer.
+        is_silent: Whether pytest did not say what the project sets.
         has_xdist: Whether it has pytest-xdist; None when it did not say.
         has_timeout: Whether it has pytest-timeout; None when it did not say.
         workers: Number of workers the project sets.
@@ -104,6 +105,20 @@ class Probe:
         """
         paths = [str(self.folder), os.environ.get("PYTHONPATH", "")]
         return {"PYTHONPATH": os.pathsep.join(path for path in paths if path)}
+
+    def answer_with_plugins(self, plugins: Collection[str] | None) -> None:
+        """Answer for a pytest that refused the plugin.
+
+        Args:
+            plugins: Names of the plugins it has, or None when unknown.
+        """
+        if plugins is not None:
+            facts = {
+                "is_silent": True,
+                "has_xdist": "pytest-xdist" in plugins,
+                "has_timeout": "pytest-timeout" in plugins,
+            }
+            (self.folder / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
 
     def facts(self) -> PytestFacts:
         """Read what pytest said.
