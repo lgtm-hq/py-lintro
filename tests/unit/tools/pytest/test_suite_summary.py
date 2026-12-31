@@ -14,7 +14,10 @@ from assertpy import assert_that
 
 from lintro.models.core.suite_summary import SuiteSummary
 from lintro.parsers.base_parser import strip_ansi_codes
-from lintro.parsers.pytest import extract_pytest_summary
+from lintro.parsers.pytest import (
+    extract_pytest_summary,
+    parse_pytest_text_output,
+)
 from lintro.parsers.pytest.format_parsers import parse_pytest_junit_xml
 from lintro.tools.pytest.formatters import process_test_summary
 
@@ -205,6 +208,19 @@ def test_without_a_closing_line_parsed_issues_keep_their_outcome() -> None:
     assert_that(
         [summary[key] for key in ("failed", "error", "skipped", "xfailed")],
     ).is_equal_to([1, 1, 1, 1])
+
+
+def test_a_plugins_own_ending_leaves_failures_to_the_parsed_tests() -> None:
+    """With pytest-sugar's ending, a printed closing line is not believed."""
+    output = (
+        "FAILED tests/test_s.py::test_a - AssertionError\n"
+        "9 passed, 8 failed in 6.00s\n\n"
+        "Results (0.02s):\n       1 failed\n         - tests/test_s.py:1 test_a\n"
+    )
+    issues = parse_pytest_text_output(output)
+    summary = process_test_summary(output, issues, total_available_tests=1)
+
+    assert_that((summary["failed"], summary["error"])).is_equal_to((1, 0))
 
 
 def test_unknown_outcomes_are_outcomes_but_reruns_are_not() -> None:

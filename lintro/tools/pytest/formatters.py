@@ -10,9 +10,9 @@ from typing import Any
 
 from loguru import logger
 
-from lintro.models.core.suite_summary import SuiteSummary
 from lintro.parsers.pytest.pytest_issue import PytestIssue
 from lintro.parsers.pytest.pytest_parser import extract_pytest_summary
+from lintro.parsers.pytest.summary_extractor import has_closing_line
 from lintro.tools.pytest.coverage_processor import (
     parse_coverage_summary,
 )
@@ -40,11 +40,13 @@ def process_test_summary(
     # Extract summary statistics
     summary = extract_pytest_summary(output)
 
-    if summary == SuiteSummary():
-        # pytest printed no counts, as in its quietest mode.
-        for outcome in ("failed", "error", "skipped", "xfailed"):
-            found = [i for i in issues if i.test_status == outcome.upper()]
-            setattr(summary, outcome, len(found))
+    if not has_closing_line(output):
+        # Counts found elsewhere in the output are a guess. Parsed tests are not.
+        statuses = [issue.test_status for issue in issues]
+        summary.failed = statuses.count("FAILED")
+        summary.error = statuses.count("ERROR")
+        summary.skipped = statuses.count("SKIPPED") or summary.skipped
+        summary.xfailed = statuses.count("XFAILED") or summary.xfailed
 
     # Tests that exist but have no outcome in pytest's summary, because they
     # never ran. They are not skips (#3975).
