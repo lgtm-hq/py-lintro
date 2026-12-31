@@ -835,23 +835,28 @@ A timed-out tool reports:
   detected _before_ the timeout (for example the pre-fix check of a `format` run) are
   still reported.
 
-Every per-tool object also includes `status`, one of `ok`, `failed`, `skipped`,
-`unavailable` or `not_run` (see `lintro.enums.tool_result_status.ToolResultStatus`).
-`not_run` means the tool checked no file: its file discovery matched nothing, or it
-declined after discovery and said it inspected no file (`ToolResult.inspected_files` set
-to `false`, as import-linter does without configuration). It is not a pass and not a
-skip, and it does not fail the run. Such a tool keeps `success: true`, `skipped: false`
-and `issues_count: 0`, carries `not_run_reason` (`no files matched`, or the tool's own
-reason for declining), and is named in `summary.not_run_tools`. Incomplete evidence
-wins: a result that also could not be fully parsed keeps `incomplete: true` (alongside
-its existing `ok`/`failed` status), never `not_run`, so consumers must check
-`incomplete` before treating `status: "ok"` as a clean pass. For complete runs,
-`status: "ok"` never covers a tool that said it checked nothing. A result whose coverage
-is unknown (a plugin that leaves `inspected_files` unset) still reads `ok`. Missing
-binaries set `status: unavailable` and `unavailable: true`; they are not a lint failure
-unless `execution.strict_missing_tools` (or `--strict-missing-tools`) is enabled, which
-also reports a below-minimum tool as `unavailable` instead of `skipped`.
-`lintro list-tools` table output has a matching Status column.
+Every per-tool object also includes `status`, one of `ok`, `partial`, `failed`,
+`skipped`, `unavailable` or `not_run` (see
+`lintro.enums.tool_result_status.ToolResultStatus`). `partial` means the tool found
+nothing, but said itself that it could not check everything. The summary table shows
+`PARTIAL`, the run does not fail because of it, and `diagnostics` names each gap. Today
+only Semgrep reports this. With findings the status is `failed`, as always;
+`partial_coverage: true` marks the gap in both cases. `not_run` means the tool checked
+no file: its file discovery matched nothing, or it declined after discovery and said it
+inspected no file (`ToolResult.inspected_files` set to `false`, as import-linter does
+without configuration). It is not a pass and not a skip, and it does not fail the run.
+Such a tool keeps `success: true`, `skipped: false` and `issues_count: 0`, carries
+`not_run_reason` (`no files matched`, or the tool's own reason for declining), and is
+named in `summary.not_run_tools`. Incomplete evidence wins: a result that also could not
+be fully parsed keeps `incomplete: true` (alongside its existing `ok`/`failed` status),
+never `not_run`, so consumers must check `incomplete` before treating `status: "ok"` as
+a clean pass. For complete runs, `status: "ok"` never covers a tool that said it checked
+nothing. A result whose coverage is unknown (a plugin that leaves `inspected_files`
+unset) still reads `ok`. Missing binaries set `status: unavailable` and
+`unavailable: true`; they are not a lint failure unless `execution.strict_missing_tools`
+(or `--strict-missing-tools`) is enabled, which also reports a below-minimum tool as
+`unavailable` instead of `skipped`. `lintro list-tools` table output has a matching
+Status column.
 
 A per-tool object may carry `metadata.notes`: things to know about a complete result
 that are neither findings nor a failure. Each note is an object with `summary` (a few
@@ -3235,23 +3240,23 @@ change from run to run. Semgrep reports such a timeout only in its profiling dat
 analysis of that one function for the rules the entry names; other rules and other
 functions still ran. Lintro reads these entries and, in either mode:
 
-- shows a note such as
-  `1 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there (try semgrep:jobs=1)`
-  in the Notes column, and under Semgrep's output one line per timeout with the file,
-  the function's line and the rules Semgrep names (`2 rules, first: <rule id>`);
-- adds one `diagnostics` entry per timeout to the JSON (`path`, `line`, `type`,
-  `message`);
+- shows `PARTIAL` instead of `PASS`, with a note such as
+  `not fully checked: src/app.py:12; taint analysis of 1 function(s) cut short` in the
+  Notes column, and under Semgrep's output one line per timeout with the file, the
+  function's line and the rules Semgrep names (`2 rules, first: <rule id>`);
+- sets `status: partial` in the JSON when there are no findings, and adds one
+  `diagnostics` entry per timeout (`path`, `line`, `type`, `message`);
 - writes and prunes nothing in the fingerprint baseline from the scan, while findings
   already acknowledged stay suppressed;
 - does not fail the run: pass or fail comes from the findings, and `--exit-code-detail`
   never gives 3 for a fixpoint timeout alone.
 
-Running Semgrep with fewer parallel jobs (`semgrep:jobs` 1 or 2) makes these timeouts
-rare. Because a scan with fixpoint timeouts is not accepted into the baseline, a
-baseline write on a loaded machine can be refused; retry it with fewer jobs. The
-profiling data is not a stable Semgrep contract: if lintro cannot read it, it adds a
-note saying the fixpoint timeouts could not be read, keeps the scan out of the baseline,
-and does not fail.
+Splitting a large function helps. Fewer parallel jobs (`semgrep:jobs`) can help on a
+busy machine, but not for a function that is too large even with one job. Because a scan
+with fixpoint timeouts is not accepted into the baseline, a baseline write can be
+refused. The profiling data is not a stable Semgrep contract: if lintro cannot read it,
+it adds a note saying the fixpoint timeouts could not be read, keeps the scan out of the
+baseline, and does not fail.
 
 With `incomplete: fail`, the default, a scan with any other coverage loss fails:
 
@@ -3264,11 +3269,11 @@ With `incomplete: fail`, the default, a scan with any other coverage loss fails:
   the first 20 under the reason, and SARIF records each as a notification at its file;
 - the run exits 1, or 3 under `--exit-code-detail` (no usable verdict).
 
-With `incomplete: warn`, the findings alone decide pass or fail. The reason still shows:
-as a `coverage warning` in the Notes column, as a note under Semgrep's output and in
-`metadata.notes`, and the `diagnostics` stay in the JSON. A crash, an invalid rule or
-config, an unreadable report and a directory-scoped pack that could not see some files
-stay failures under `warn`.
+With `incomplete: warn`, the findings alone decide pass or fail, and a scan without
+findings shows `PARTIAL`. The reason still shows: as a `coverage warning` in the Notes
+column, as a note under Semgrep's output and in `metadata.notes`, and the `diagnostics`
+stay in the JSON. A crash, an invalid rule or config, an unreadable report and a
+directory-scoped pack that could not see some files stay failures under `warn`.
 
 In neither mode is the scan complete, so `lintro baseline create`, `update` and `prune`
 refuse it. An existing baseline still suppresses its acknowledged findings under `warn`
