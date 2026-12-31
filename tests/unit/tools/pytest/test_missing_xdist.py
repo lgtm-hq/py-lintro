@@ -1,4 +1,4 @@
-"""Real ``lintro test`` runs with a pytest that has no pytest-xdist (#3995)."""
+"""Real ``lintro test`` runs with a pytest that lacks plugins (#3995, #3998)."""
 
 from __future__ import annotations
 
@@ -23,21 +23,20 @@ _OUTSIDE = "import sys; sys.prefix = sys.base_prefix; from lintro.cli import cli
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="links and a POSIX script")
 
 
-@pytest.fixture(scope="module")
-def without_xdist(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Build a virtual environment with everything installed here but xdist.
+def _environment(root: Path, *left_out: str) -> Path:
+    """Build a virtual environment with almost everything installed here.
 
     Args:
-        tmp_path_factory: Pytest fixture for temporary directories.
+        root: Empty directory for the environment.
+        *left_out: Prefixes of the files and folders to leave out.
 
     Returns:
         Directory that holds the environment's ``python`` and ``pytest``.
     """
-    root = tmp_path_factory.mktemp("without-xdist")
     venv.create(root, symlinks=True)
     packages = Path(sysconfig.get_path("purelib", vars={"base": str(root)}))
     for entry in Path(sysconfig.get_path("purelib")).iterdir():
-        if not entry.name.startswith(("xdist", "pytest_xdist")):
+        if not entry.name.startswith(left_out):
             (packages / entry.name).symlink_to(entry)
     scripts = root / "bin"
     launcher = scripts / "pytest"
@@ -48,11 +47,40 @@ def without_xdist(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return scripts
 
 
+@pytest.fixture(scope="module")
+def without_xdist(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build an environment without pytest-xdist.
+
+    Args:
+        tmp_path_factory: Pytest fixture for temporary directories.
+
+    Returns:
+        Directory that holds the environment's ``python`` and ``pytest``.
+    """
+    root = tmp_path_factory.mktemp("without-xdist")
+    return _environment(root, "xdist", "pytest_xdist")
+
+
+@pytest.fixture(scope="module")
+def without_both(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build an environment without pytest-xdist and pytest-timeout.
+
+    Args:
+        tmp_path_factory: Pytest fixture for temporary directories.
+
+    Returns:
+        Directory that holds the environment's ``python`` and ``pytest``.
+    """
+    root = tmp_path_factory.mktemp("without-both")
+    return _environment(root, "xdist", "pytest_xdist", "pytest_timeout")
+
+
 def _lintro_test(
     project: Path,
     options: str,
     start: list[str],
     search_path: Path | None = None,
+    extra: tuple[str, ...] = (),
 ) -> tuple[int, str, dict[str, object]]:
     """Run ``lintro test`` on a suite whose test records its worker.
 
@@ -61,6 +89,7 @@ def _lintro_test(
         options: Value for ``--tool-options``; empty for none.
         start: Command that starts Lintro.
         search_path: Directory to put first on PATH.
+        extra: More arguments.
 
     Returns:
         Exit code, printed text without colours, and the pytest result.
@@ -79,7 +108,7 @@ def _lintro_test(
     if search_path is not None:
         environment["PATH"] = f"{search_path}{os.pathsep}{environment['PATH']}"
     report = project / "report.json"
-    command = [*start, "test", "tests", "--output-format", "json"]
+    command = [*start, "test", "tests", *extra, "--output-format", "json"]
     command += ["--output", str(report)]
     if options:
         command += ["--tool-options", options]
@@ -171,3 +200,86 @@ def test_tests_still_run_in_parallel_with_the_plugin(tmp_path: Path) -> None:
 
     assert_that(code).described_as(text).is_equal_to(0)
     assert_that((tmp_path / "worker.txt").read_text()).starts_with("gw")
+
+
+@pytest.mark.parametrize("options", ["", "pytest:workers=0"], ids=["unset", "off"])
+def test_a_missing_timeout_plugin_is_no_obstacle_either(
+    without_both: Path,
+    tmp_path: Path,
+    options: str,
+) -> None:
+    """Lintro's own environment has pytest-timeout, the pytest on PATH does not.
+
+    Args:
+        without_both: Scripts directory of an environment without both plugins.
+        tmp_path: Temporary directory for the sample suite.
+        options: Tool options of the run.
+    """
+    start = [sys.executable, "-c", _OUTSIDE]
+    code, text, result = _lintro_test(tmp_path, options, start, without_both)
+
+    assert_that(code).described_as(text).is_equal_to(0)
+    assert_that(result["success"]).is_true()
+    assert_that(text).contains("does not load the pytest-timeout plugin")
+
+
+def test_a_projects_own_timeout_option_is_not_the_plugin(
+    without_both: Path,
+    tmp_path: Path,
+) -> None:
+    """A project may define ``--timeout`` for something else.
+
+    Args:
+        without_both: Scripts directory of an environment without both plugins.
+        tmp_path: Temporary directory for the sample suite.
+    """
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_addoption(parser):\n"
+        "    parser.addoption('--timeout', type=int)\n",
+    )
+    start = [str(without_both / "python"), "-m", "lintro"]
+    code, text, _ = _lintro_test(tmp_path, "", start)
+
+    assert_that(code).described_as(text).is_equal_to(0)
+
+
+def test_installed_plugins_are_found_whatever_the_project_loads(tmp_path: Path) -> None:
+    """The question is what is installed, not what the settings load.
+
+    Args:
+        tmp_path: Temporary directory for the sample suite.
+    """
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -p no:timeout --wrong\nrequired_plugins = not-there>=1\n",
+    )
+    start = [sys.executable, "-m", "lintro"]
+    options = "pytest:required_plugins=pytest-timeout"
+    code, text, result = _lintro_test(
+        tmp_path,
+        options,
+        start,
+        None,
+        ("--check-plugins",),
+    )
+
+    assert_that(code).described_as(text).is_equal_to(0)
+    assert_that(result["output"]).contains("Installed plugins (1)", "pytest-timeout")
+
+
+def test_the_plugin_modes_describe_the_pytest_that_runs_the_tests(
+    without_both: Path,
+    tmp_path: Path,
+) -> None:
+    """Plugins that only Lintro's own environment has are not listed.
+
+    Args:
+        without_both: Scripts directory of an environment without both plugins.
+        tmp_path: Temporary directory for the sample suite.
+    """
+    start = [sys.executable, "-c", _OUTSIDE]
+    extra = ("--check-plugins",)
+    options = "pytest:required_plugins=pytest-timeout"
+    code, text, result = _lintro_test(tmp_path, options, start, without_both, extra)
+
+    assert_that(code).described_as(text).is_equal_to(1)
+    assert_that(result["output"]).contains("Missing plugins (1)", "pytest-timeout")

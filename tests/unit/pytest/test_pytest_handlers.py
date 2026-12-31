@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from assertpy import assert_that
@@ -25,6 +24,15 @@ class FakeToolDefinition:
     """Fake ToolDefinition for testing."""
 
     name: str = "pytest"
+
+
+#: What ``pytest -VV`` prints with two plugins, and without any.
+_VERSION = "This is pytest version 9.2.0, imported from /env/pytest/__init__.py"
+_PLUGINS = (
+    f"{_VERSION}\nregistered third-party plugins:\n"
+    "  pytest-cov-4.0.0 at /env/pytest_cov/plugin.py\n"
+    "  pytest-mock-3.10.0 at /env/pytest_mock/__init__.py\n"
+)
 
 
 class FakePytestPlugin:
@@ -61,12 +69,14 @@ class FakePytestPlugin:
         self,
         cmd: list[str],
         timeout: float | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[bool, str]:
         """Run subprocess and return success/output.
 
         Args:
             cmd: Command to execute.
             timeout: Seconds the command may run.
+            env: Environment variables for the command.
 
         Returns:
             Tuple of (success, output).
@@ -87,53 +97,36 @@ def fake_pytest_plugin() -> FakePytestPlugin:
 # Tests for handle_list_plugins
 
 
-@patch("lintro.tools.pytest.pytest_handlers.list_installed_plugins")
-@patch("lintro.tools.pytest.pytest_handlers.get_pytest_version_info")
 def test_list_plugins_with_results(
-    mock_version: MagicMock,
-    mock_plugins: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """List installed plugins with version info.
 
     Args:
-        mock_version: Mock for pytest version info.
-        mock_plugins: Mock for installed plugins list.
         fake_pytest_plugin: The fake pytest plugin instance to test.
     """
-    mock_version.return_value = "pytest 7.0.0"
-    mock_plugins.return_value = [
-        {"name": "pytest-cov", "version": "4.0.0"},
-        {"name": "pytest-mock", "version": "3.10.0"},
-    ]
+    fake_pytest_plugin._subprocess_output = _PLUGINS
 
     result = handle_list_plugins(fake_pytest_plugin)  # type: ignore[arg-type]
 
     assert_that(result.success).is_true()
     assert_that(result.issues_count).is_equal_to(0)
     assert_that(result.output).is_not_none()
-    assert_that(result.output).is_not_none().contains("pytest 7.0.0")
+    assert_that(result.output).is_not_none().contains("pytest version 9.2.0")
     assert_that(result.output).is_not_none().contains("Installed pytest plugins (2)")
     assert_that(result.output).is_not_none().contains("pytest-cov (4.0.0)")
     assert_that(result.output).is_not_none().contains("pytest-mock (3.10.0)")
 
 
-@patch("lintro.tools.pytest.pytest_handlers.list_installed_plugins")
-@patch("lintro.tools.pytest.pytest_handlers.get_pytest_version_info")
 def test_list_plugins_no_plugins(
-    mock_version: MagicMock,
-    mock_plugins: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """Show message when no plugins found.
 
     Args:
-        mock_version: Mock for the version check function.
-        mock_plugins: Mock for the plugins listing function.
         fake_pytest_plugin: Fixture providing a FakePytestPlugin instance.
     """
-    mock_version.return_value = "pytest 7.0.0"
-    mock_plugins.return_value = []
+    fake_pytest_plugin._subprocess_output = _VERSION
 
     result = handle_list_plugins(fake_pytest_plugin)  # type: ignore[arg-type]
 
@@ -145,18 +138,15 @@ def test_list_plugins_no_plugins(
 # Tests for handle_check_plugins
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
 def test_check_all_plugins_installed(
-    mock_check: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """All required plugins are installed.
 
     Args:
-        mock_check: Mock for the plugin installation check function.
         fake_pytest_plugin: Fixture providing a FakePytestPlugin instance.
     """
-    mock_check.return_value = True
+    fake_pytest_plugin._subprocess_output = _PLUGINS
 
     result = handle_check_plugins(fake_pytest_plugin, "pytest-cov,pytest-mock")  # type: ignore[arg-type]
 
@@ -168,18 +158,15 @@ def test_check_all_plugins_installed(
     assert_that(result.output).is_not_none().contains("pytest-mock")
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
 def test_check_missing_plugins(
-    mock_check: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """Some required plugins are missing.
 
     Args:
-        mock_check: Mock for the plugin installation check function.
         fake_pytest_plugin: Fixture providing a FakePytestPlugin instance.
     """
-    mock_check.side_effect = lambda p: p == "pytest-cov"
+    fake_pytest_plugin._subprocess_output = _PLUGINS
 
     result = handle_check_plugins(fake_pytest_plugin, "pytest-cov,pytest-xdist")  # type: ignore[arg-type]
 
@@ -192,18 +179,15 @@ def test_check_missing_plugins(
     assert_that(result.output).is_not_none().contains("pip install")
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
 def test_check_all_plugins_missing(
-    mock_check: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """All required plugins are missing.
 
     Args:
-        mock_check: Mock for the plugin installation check function.
         fake_pytest_plugin: Fixture providing a FakePytestPlugin instance.
     """
-    mock_check.return_value = False
+    fake_pytest_plugin._subprocess_output = _VERSION
 
     result = handle_check_plugins(fake_pytest_plugin, "pytest-cov,pytest-xdist")  # type: ignore[arg-type]
 
@@ -238,18 +222,15 @@ def test_check_plugins_invalid_input(
     assert_that(result.success).is_false()
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
 def test_check_plugins_with_whitespace(
-    mock_check: MagicMock,
     fake_pytest_plugin: FakePytestPlugin,
 ) -> None:
     """Handle whitespace in plugin list.
 
     Args:
-        mock_check: Mock for the plugin installation check function.
         fake_pytest_plugin: Fixture providing a FakePytestPlugin instance.
     """
-    mock_check.return_value = True
+    fake_pytest_plugin._subprocess_output = _PLUGINS
 
     result = handle_check_plugins(fake_pytest_plugin, " pytest-cov , pytest-mock ")  # type: ignore[arg-type]
 
@@ -546,6 +527,7 @@ def test_handler_exception_handling(
     def raise_error(
         cmd: list[str],
         timeout: float | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[bool, str]:
         raise RuntimeError("Subprocess error")
 

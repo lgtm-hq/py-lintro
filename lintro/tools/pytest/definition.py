@@ -27,7 +27,7 @@ from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
 from lintro.tools.core.incomplete_run import incomplete_run_result
-from lintro.tools.pytest.markers import MissingXdistError
+from lintro.tools.pytest.markers import MissingPluginsError
 from lintro.tools.pytest.option_kinds import (
     PYTEST_CLI_ONLY_REASONS,
     PYTEST_RUN_OPTIONS,
@@ -548,7 +548,7 @@ class PytestPlugin(BaseToolPlugin):
                 cmd,
                 initial_count=0,
             )
-        except MissingXdistError:
+        except MissingPluginsError:
             return incomplete_run_result(
                 name=self.definition.name,
                 reason=(

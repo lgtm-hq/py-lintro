@@ -14,14 +14,39 @@ from loguru import logger
 
 from lintro.models.core.tool_outcome import Checked, ToolOutcome
 from lintro.models.core.tool_result import ToolResult
-from lintro.tools.pytest.markers import (
-    check_plugin_installed,
-    get_pytest_version_info,
-    list_installed_plugins,
-)
+from lintro.tools.core.incomplete_run import incomplete_run_result
+from lintro.tools.pytest.markers import describe_pytest
 
 if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
+
+
+def _canonical_name(name: str) -> str:
+    """Spell a package name the one way that all its spellings share.
+
+    Args:
+        name: Name of a Python package.
+
+    Returns:
+        str: The name in lower case, with single hyphens.
+    """
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _failed_description(tool: "PytestPlugin", message: str) -> ToolResult:
+    """Report that pytest could not describe itself.
+
+    Args:
+        tool: PytestTool instance.
+        message: What pytest said.
+
+    Returns:
+        ToolResult: The failed result.
+    """
+    return incomplete_run_result(
+        name=tool.definition.name,
+        reason=f"pytest could not list its plugins: {message or 'no output'}",
+    )
 
 
 def handle_list_plugins(tool: "PytestPlugin") -> ToolResult:
@@ -33,14 +58,15 @@ def handle_list_plugins(tool: "PytestPlugin") -> ToolResult:
     Returns:
         ToolResult: Results with plugin list.
     """
-    plugins = list_installed_plugins()
-    version_info = get_pytest_version_info()
+    version_info, plugins = describe_pytest(tool)
+    if plugins is None:
+        return _failed_description(tool, version_info)
 
     output_lines = [version_info, ""]
     if plugins:
         output_lines.append(f"Installed pytest plugins ({len(plugins)}):")
-        for plugin in plugins:
-            output_lines.append(f"  - {plugin['name']} ({plugin['version']})")
+        for name, version in sorted(plugins.items()):
+            output_lines.append(f"  - {name} ({version})")
     else:
         output_lines.append("No pytest plugins found.")
 
@@ -78,9 +104,13 @@ def handle_check_plugins(
     plugin_list = [p.strip() for p in required_plugins.split(",") if p.strip()]
     missing_plugins: list[str] = []
     installed_plugins: list[str] = []
+    message, plugins = describe_pytest(tool)
+    if plugins is None:
+        return _failed_description(tool, message)
+    loaded = {_canonical_name(name) for name in plugins}
 
     for plugin in plugin_list:
-        if check_plugin_installed(plugin):
+        if _canonical_name(plugin) in loaded:
             installed_plugins.append(plugin)
         else:
             missing_plugins.append(plugin)
