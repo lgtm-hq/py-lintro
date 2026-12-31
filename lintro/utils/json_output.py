@@ -315,7 +315,8 @@ def serialize_tool_result(
         and ``residual_unknown`` (with its reason) when set,
         ``fixed``/``remaining`` in FIX mode, ``incomplete`` and
         ``incomplete_reason`` for an incomplete result, ``diagnostics`` when
-        the tool reported any, normalized ``metadata`` when present, and
+        the tool reported any, ``test_summary`` with a test runner's own
+        counts, normalized ``metadata`` when present, and
         ``issues`` when any exist. ``status`` names the execution verdict;
         unavailable results also carry ``unavailable: true`` and
         ``unavailable_reason`` separately from deliberate skip evidence, plus
@@ -380,6 +381,8 @@ def serialize_tool_result(
     if action == Action.FIX and isinstance(execution, Unavailable):
         data.update(net_resolved=None, fixed=None, remaining=None)
     data.update(_incomplete_fields(result))
+    summary = result.pytest_summary
+    data.update({"test_summary": summary} if summary else {})
     metadata = result.metadata
     if metadata:
         normalized_metadata = normalize_tool_metadata(metadata)

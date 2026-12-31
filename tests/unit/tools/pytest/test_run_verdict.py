@@ -164,10 +164,13 @@ def test_table_and_json_report_the_same_verdict(case: _Case, tmp_path: Path) -> 
     text = strip_ansi_codes(table.stdout)
     row = next(line for line in text.splitlines() if line.startswith("| 🧪 pytest"))
     cells = [cell.strip() for cell in row.strip("|").split("|")]
+    header = next(line for line in text.splitlines() if line.startswith("| Tool"))
+    names = [name.strip() for name in header.strip("|").split("|")]
+    columns = [names.index(n) for n in ("Passed", "Failed", "Skipped", "Total")]
     assert_that(table.returncode == 0).is_equal_to(passes)
     assert_that(cells[1]).ends_with("PASS" if passes else "FAIL")
-    assert_that(tuple(map(int, cells[2:6]))).is_equal_to(case.counts)
-    assert_that(cells[7]).contains(case.reason)
+    assert_that(tuple(int(cells[i]) for i in columns)).is_equal_to(case.counts)
+    assert_that(cells[-1]).contains(case.reason)
     assert_that(text).contains(case.quote)
 
     report = _lintro_test(tmp_path / "json", case, "--output-format", "json")

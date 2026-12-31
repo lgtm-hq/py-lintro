@@ -383,7 +383,12 @@ def parse_pytest_junit_xml(output: str) -> list[PytestIssue]:
                         line=line,
                         test_name=test_name,
                         message=message,
-                        test_status="SKIPPED",
+                        # pytest files an expected failure under this tag too.
+                        test_status=(
+                            "XFAILED"
+                            if skip.get("type") == "pytest.xfail"
+                            else "SKIPPED"
+                        ),
                         duration=duration,
                         node_id=node_id,
                     ),

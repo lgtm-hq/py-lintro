@@ -17,7 +17,6 @@ from lintro.parsers.pytest.format_parsers import (
     parse_pytest_junit_xml,
     parse_pytest_text_output,
 )
-from lintro.parsers.pytest.models import PytestSummary
 from lintro.parsers.pytest.pytest_issue import PytestIssue
 from lintro.parsers.pytest.summary_extractor import extract_pytest_summary
 
@@ -48,7 +47,6 @@ def parse_pytest_output(
 
 __all__ = [
     "PytestIssue",
-    "PytestSummary",
     "_parse_json_test_item",
     "extract_pytest_summary",
     "parse_pytest_json_output",
