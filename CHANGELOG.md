@@ -21,6 +21,28 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.196.0] - 2026-12-31
+
+### Added
+
+- **core**: show PARTIAL when a tool could not check everything (#4008) (4cf01ff)
+
+### Changed
+
+- **contributing**: add rules for wrapping a tool or test runner (#4009) (6c8294c)
+- **deps**: update quay.io/pypa/manylinux_2_28_x86_64 docker tag to 2026.12.31-1 (patch)
+  (#4021) (a17fcca)
+- **deps**: update quay.io/pypa/manylinux_2_28_aarch64 docker tag to 2026.12.31-1
+  (patch) (#4020) (1b3ab77)
+- **execution**: wait for the worker in the Ctrl+C test (#4019) (36e9c8e)
+- **deps**: update dependency glob to 15.0.17 (patch) (#3993) (bc6e146)
+- **config**: let the configuration decide, not scripts and workflows (#4016) (4cc8424)
+- **deps**: update lgtm-ci to v0.133.0 (#4012) (bda45b8)
+
+### Fixed
+
+- **pytest**: keep what the project sets for pytest (#4013) (45aee01)
+
 ## [0.195.5] - 2026-12-31
 
 ### Changed

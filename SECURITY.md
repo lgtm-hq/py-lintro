@@ -8,8 +8,8 @@ Currently supporting the latest stable version:
 
 | Version | Supported |
 | ------- | --------- |
-| 0.195.x | ✅        |
-| < 0.195 | ❌        |
+| 0.196.x | ✅        |
+| < 0.196 | ❌        |
 
 <!-- markdownlint-enable MD060 -->
 
