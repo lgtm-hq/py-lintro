@@ -192,6 +192,11 @@ Features** are recently added capabilities that extend the baseline functionalit
 - **Note:** Uses the pytest-xdist plugin (must be installed separately). Without it,
   tests run one after another. Asking for parallel tests with `workers` or
   `parallel_preset` then fails and names the plugin
+- **Project settings win over Lintro's defaults:** when `addopts` or `PYTEST_ADDOPTS`
+  sets the number of workers (`-n`), the traceback style (`--tb`) or a JUnit report, or
+  when the project sets a `timeout` for each test, Lintro adds nothing of its own. The
+  options `workers`, `parallel_preset`, `tb`, `junitxml` and `test_timeout` in Lintro
+  still win over the project
 - **Presets:**
   - `auto`: Uses all available CPU cores
   - `small`: 2 workers (for small test suites)

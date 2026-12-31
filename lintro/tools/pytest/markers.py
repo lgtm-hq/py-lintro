@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from lintro.parsers.base_parser import strip_ansi_codes
+from lintro.tools.pytest.settings_probe import PROBE_MODULE, Probe
 
 if TYPE_CHECKING:
     from lintro.tools.pytest.definition import PytestPlugin
@@ -17,27 +17,6 @@ if TYPE_CHECKING:
 
 #: Longest wait for pytest to describe itself.
 _VERSION_SECONDS: int = 30
-
-#: Options that ask a plugin for nothing. pytest rejects each one when it does
-#: not have the plugin. Projects define a ``--timeout`` of their own, so that one
-#: proves nothing.
-_PROBES: dict[str, str] = {
-    "pytest-xdist": "-n0",
-    "pytest-timeout": "--timeout-method=signal",
-}
-
-
-class MissingPluginsError(Exception):
-    """The pytest that runs the tests does not have these plugins."""
-
-    def __init__(self, plugins: frozenset[str]) -> None:
-        """Keep the names.
-
-        Args:
-            plugins: Names of the missing plugins.
-        """
-        super().__init__(", ".join(sorted(plugins)))
-        self.plugins = plugins
 
 
 def describe_pytest(tool: PytestPlugin) -> tuple[str, dict[str, str] | None]:
@@ -71,7 +50,7 @@ def collect_tests_once(
     target_files: list[str],
     timeout: int | float | None = None,
     *,
-    plugins: Collection[str] = (),
+    probe: Probe | None = None,
 ) -> int:
     """Collect tests and return total count.
 
@@ -84,15 +63,10 @@ def collect_tests_once(
             These are passed directly to pytest --collect-only.
         timeout: Seconds to allow the collection subprocess. ``None`` leaves
             the tool to fall back to its persisted options.
-        plugins: Plugins that the run is to use, of those in ``_PROBES``. pytest
-            itself then says whether it has them, because it need not be the
-            pytest of Lintro's own environment (#3995, #3998).
+        probe: Plugin that lets pytest describe its settings meanwhile.
 
     Returns:
         int: Total number of tests found. Returns 0 if collection fails.
-
-    Raises:
-        MissingPluginsError: If pytest does not have some of ``plugins``.
 
     Examples:
         >>> tool = PytestTool(...)
@@ -105,18 +79,21 @@ def collect_tests_once(
         collect_cmd = tool._get_executable_command(tool_name="pytest")
         collect_cmd.append("--collect-only")
         collect_cmd.append("-q")  # Quiet mode for faster collection
-        collect_cmd.extend(_PROBES[plugin] for plugin in plugins)
+        if probe is not None:
+            collect_cmd.extend(probe.arguments)
         collect_cmd.extend(target_files)
 
         logger.debug(f"Collecting tests with command: {' '.join(collect_cmd)}")
 
-        success, output = tool._run_subprocess(collect_cmd, timeout)
+        success, output = tool._run_subprocess(
+            collect_cmd,
+            timeout,
+            env=probe.environment if probe is not None else None,
+        )
         if not success:
-            rejected = re.search(r"error: unrecognized arguments: (.*)", output or "")
-            options = rejected[1].split() if rejected else []
-            missing = frozenset(name for name in plugins if _PROBES[name] in options)
-            if missing:
-                raise MissingPluginsError(missing)
+            if probe is not None and PROBE_MODULE in (output or ""):
+                # This pytest cannot import it. The tests matter more.
+                return collect_tests_once(tool, target_files, timeout)
             # Log the failure with output to aid debugging
             output_preview = output[:500] if output else "(no output)"
             logger.warning(
