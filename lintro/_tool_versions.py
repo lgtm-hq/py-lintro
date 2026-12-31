@@ -112,7 +112,7 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.DOTENV_LINTER: "4.0.0",
     ToolName.GITLEAKS: "8.30.1",
     ToolName.GOLANGCI_LINT: "2.16.0",
-    ToolName.HADOLINT: "2.17.0",
+    ToolName.HADOLINT: "2.20.0",
     ToolName.OSV_SCANNER: "2.8.1",
     ToolName.RUSTC: "1.101.0",
     # Bundled with the rustc toolchain — bump only alongside rustc (#2205).
@@ -121,9 +121,9 @@ TOOL_VERSIONS: dict[ToolName | str, str] = {
     ToolName.SHFMT: "3.15.0",
     ToolName.TAPLO: "0.10.0",
     ToolName.TRIVY: "0.77.0",
-    ToolName.TRUFFLEHOG: "3.100.2",
+    ToolName.TRUFFLEHOG: "3.101.0",
     ToolName.TYPOS: "1.53.0",
-    ToolName.VALE: "3.33.1",
+    ToolName.VALE: "3.33.2",
 }
 
 _NPM_PACKAGE_TO_TOOL: dict[str, ToolName] = {
