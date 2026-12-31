@@ -97,13 +97,13 @@ def test_semgrep_fixpoint_timeout_reaches_the_result(
     for text in (run.summary, body):
         assert_that(text).contains(
             "**Notes**",
-            "- `semgrep`: `1 fixpoint timeout(s) in 1 file(s); taint analysis",
+            "- `semgrep`: `taint analysis of 1 function(s) cut short",
             "- `semgrep`: `big.py:1` `Fixpoint timeout` `Fixpoint timeout while",
         )
         assert_that(text).does_not_contain("Skipped or incomplete")
     assert_that(_stopped(run.log)).contains(
         "semgrep: note: Semgrep cut short the taint analysis of 1 function(s)",
-        "These timeouts depend on machine load.",
+        "Splitting the function helps.",
         "semgrep: big.py:1: Fixpoint timeout: Fixpoint timeout while performing",
     )
 

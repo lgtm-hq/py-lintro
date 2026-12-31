@@ -105,7 +105,7 @@ PROBE_TIMEOUT = "probe_timeout"
 
 # Statuses that prove a tool ran and returned a verdict. ``skipped`` and
 # ``unavailable`` are not verdicts, and a row with no status is not evidence.
-VERDICT_STATUSES: frozenset[str] = frozenset({"ok", "failed"})
+VERDICT_STATUSES: frozenset[str] = frozenset({"ok", "partial", "failed"})
 
 # Prefix of the machine-readable lines the CI wrapper copies to GITHUB_OUTPUT.
 GATE_OUTPUT_PREFIX = "gate-output: "

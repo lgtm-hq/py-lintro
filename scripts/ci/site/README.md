@@ -61,9 +61,10 @@ branch”).
 The `site-quality.yml` build job runs lgtm-ci's `run-lighthouse` action on the built
 site with [`apps/site/lighthouserc.json`](../../../apps/site/lighthouserc.json): the
 home page, getting started, the tool catalog and the config builder must score at least
-95 for accessibility, best practices and SEO, and 90 for performance. LHCI serves
-`dist/` itself, so the audit makes no network calls. Reproduce locally after a `/`-base
-build:
+95 for accessibility, best practices and SEO, and 90 for performance. Each page is
+measured three times and the median counts, because the first page starts with a cold
+browser. LHCI serves `dist/` itself, so the audit makes no network calls. Reproduce
+locally after a `/`-base build:
 
 ```bash
 ASTRO_BASE=/ ./scripts/ci/site/build.sh

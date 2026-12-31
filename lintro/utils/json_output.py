@@ -32,7 +32,11 @@ from lintro.models.core.tool_outcome import (
 )
 from lintro.models.core.tool_result import DURATION_PRECISION, ToolResult
 from lintro.utils.execution.exit_codes import unknown_residual_tool_names
-from lintro.utils.result_reason import incomplete_reason, not_run_reason
+from lintro.utils.result_reason import (
+    incomplete_reason,
+    is_partial,
+    not_run_reason,
+)
 from lintro.utils.tool_metadata import (
     NOTES_KEY,
     normalize_tool_metadata,
@@ -59,7 +63,9 @@ def status_for_tool_result(
         Stable JSON status for the execution outcome. A tool that checked no
         file (:func:`~lintro.utils.result_reason.not_run_reason`: its file
         discovery matched nothing, or it declined) is ``not_run``, never
-        ``ok`` (#3579). Incomplete evidence wins over ``not_run``.
+        ``ok`` (#3579). Incomplete evidence wins over ``not_run``. A clean
+        result of a tool that said it could not check everything is
+        ``partial`` (#3989).
     """
     if not_run_reason(result) is not None:
         return ToolResultStatus.NOT_RUN
@@ -71,10 +77,10 @@ def status_for_tool_result(
             return ToolResultStatus.SKIPPED
         case _:
             count = outcome.issues_count if issue_count is None else issue_count
+            if count or not outcome.success:
+                return ToolResultStatus.FAILED
             return (
-                ToolResultStatus.OK
-                if outcome.success and not count
-                else ToolResultStatus.FAILED
+                ToolResultStatus.PARTIAL if is_partial(result) else ToolResultStatus.OK
             )
 
 
@@ -198,14 +204,18 @@ def _incomplete_fields(result: ToolResult) -> dict[str, Any]:
 
     Returns:
         ``incomplete: true`` and ``incomplete_reason`` for an incomplete
-        result, and ``diagnostics`` when the tool reported any. Like the
-        other collections, an empty ``diagnostics`` list is left out.
+        result, ``partial_coverage: true`` when the tool said it could not
+        check everything, with or without findings, and ``diagnostics`` when
+        the tool reported any. Like the other collections, an empty
+        ``diagnostics`` list is left out.
     """
     data: dict[str, Any] = {}
     reason = incomplete_reason(result)
     if reason is not None:
         data["incomplete"] = True
         data["incomplete_reason"] = reason
+    if is_partial(result):
+        data["partial_coverage"] = True
     diagnostics = tool_diagnostics(result.metadata)
     if diagnostics:
         data["diagnostics"] = diagnostics

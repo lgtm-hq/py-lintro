@@ -128,10 +128,7 @@ _FIXPOINT = {
 }
 
 #: The Notes column text for that one timeout.
-_FIXPOINT_SUMMARY = (
-    "1 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there "
-    "(try semgrep:jobs=1)"
-)
+_FIXPOINT_SUMMARY = "taint analysis of 1 function(s) cut short"
 
 
 def _report(name: str) -> dict[str, Any]:
@@ -523,10 +520,10 @@ def test_fixpoint_timeouts_never_fail_the_run(
             "other rules and functions still ran:",
             "  big.py:1: taint analysis of the function here was cut short "
             "(1 rule, first: taint-demo)",
-            "These timeouts depend on machine load. Running Semgrep with fewer "
-            "parallel jobs (semgrep:jobs 1 or 2) makes them rare. They do not "
-            "fail the run, and acknowledged findings stay suppressed, but "
-            "the baseline is not written or pruned from this scan.",
+            "Semgrep gives each function a short, fixed time, so this depends on "
+            "the size of the function and on machine load. Splitting the function "
+            "helps. It does not fail the run, and acknowledged findings stay "
+            "suppressed, but the baseline is not written or pruned from this scan.",
         ],
     )
     assert_that(baseline_incomplete_reason(result)).is_not_none()
@@ -671,8 +668,7 @@ def test_two_timeouts_in_one_file_read_apart(
 
     [note] = _notes(result)
     assert_that(note["summary"]).is_equal_to(
-        "2 fixpoint timeout(s) in 1 file(s); taint analysis was cut short there "
-        "(try semgrep:jobs=1)",
+        "taint analysis of 2 function(s) cut short",
     )
     assert_that(note["message"].splitlines()[1:3]).is_equal_to(
         [
@@ -698,7 +694,7 @@ def test_summary_table_shows_fixpoint_timeouts(
     semgrep_plugin: SemgrepPlugin,
     tmp_path: Path,
 ) -> None:
-    """The Notes column counts the timeouts and says what to try.
+    """The row reads PARTIAL and names the function (#3989).
 
     Args:
         semgrep_plugin: Plugin under test.
@@ -714,9 +710,9 @@ def test_summary_table_shows_fixpoint_timeouts(
     print_summary_table(lambda text: rows.append(text), Action.CHECK, [result])
 
     table = " ".join(" ".join(rows).replace("|", " ").split())
-    assert_that(table).contains("PASS")
-    assert_that(table).contains("1 fixpoint timeout(s) in 1 file(s)")
-    assert_that(table).contains("(try semgrep:jobs=1)")
+    assert_that(table).contains("PARTIAL", "not fully checked: big.py:1;")
+    assert_that(table).contains(_FIXPOINT_SUMMARY)
+    assert_that(table).does_not_contain("PASS")
 
 
 def test_reason_counts_files_and_unplaced_parts_apart() -> None:
@@ -914,7 +910,8 @@ def test_sarif_locates_each_diagnostic(
             ],
         },
     )
-    assert_that(notifications).is_length(2 if mode == "fail" else 1)
+    # One for the result as a whole (#3989), one for the gap.
+    assert_that([entry["level"] for entry in notifications]).is_equal_to([level] * 2)
 
 
 def _batched_scan(

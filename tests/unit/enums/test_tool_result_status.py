@@ -17,6 +17,7 @@ def test_tool_result_status_values() -> None:
     assert_that(ToolResultStatus.SKIPPED).is_equal_to("skipped")
     assert_that(ToolResultStatus.UNAVAILABLE).is_equal_to("unavailable")
     assert_that(ToolResultStatus.UNKNOWN).is_equal_to("unknown")
+    assert_that(ToolResultStatus.PARTIAL).is_equal_to("partial")
 
 
 def test_status_for_tool_result_precedence() -> None:

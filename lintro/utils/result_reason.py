@@ -29,6 +29,7 @@ from __future__ import annotations
 from lintro.models.core.tool_outcome import Checked, Skipped, matched_no_files
 from lintro.models.core.tool_result import ToolResult
 from lintro.utils.quoting import quote_first_line
+from lintro.utils.tool_metadata import diagnostic_location, tool_diagnostics
 
 __all__ = [
     "DECLINED_REASON",
@@ -36,7 +37,9 @@ __all__ = [
     "NO_FILES_REASON",
     "incomplete_note",
     "incomplete_reason",
+    "is_partial",
     "not_run_reason",
+    "partial_note",
     "skipped_reason",
     "unavailable_reason",
     "verdict_gap",
@@ -94,6 +97,44 @@ def incomplete_reason(result: ToolResult) -> str | None:
         line = quote_first_line(result.output, limit=_QUOTE_LIMIT)
         return _with_detail("failed with no findings", line)
     return None
+
+
+def is_partial(result: ToolResult) -> bool:
+    """Whether the tool itself said that it did not check everything (#3989).
+
+    A tool reports that by setting ``partial_coverage`` and naming each gap as a
+    diagnostic. Without a named gap, Lintro would only be guessing.
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        True for a sound result with a gap, whether or not it has findings.
+        An incomplete result is no verdict at all, so it is not partial.
+    """
+    return (
+        result.partial_coverage
+        and bool(tool_diagnostics(result.metadata))
+        and incomplete_reason(result) is None
+    )
+
+
+def partial_note(result: ToolResult) -> str | None:
+    """Name what a tool said it did not fully check (#3989).
+
+    Args:
+        result: One tool's result.
+
+    Returns:
+        ``"not fully checked: <first place> and <n> more"``, or None for a
+        result that is not partial (:func:`is_partial`).
+    """
+    if not is_partial(result):
+        return None
+    first, *others = tool_diagnostics(result.metadata)
+    place = diagnostic_location(first).removesuffix(": ") or str(first["message"])
+    more = f" and {len(others)} more" if others else ""
+    return f"not fully checked: {quote_first_line(place, limit=_QUOTE_LIMIT)}{more}"
 
 
 #: Leads the summary table's note for an incomplete result (#3612).
@@ -232,7 +273,8 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
         ``(headline, reason)``: the headline says the tool was skipped, did
         not run or did not complete; the reason is the skip reason, the
         unavailable reason in full, :func:`incomplete_reason`, or
-        :func:`not_run_reason` for a tool that checked no file (#3579).
+        :func:`not_run_reason` for a tool that checked no file (#3579), or
+        :func:`partial_note` for a tool that could not check everything (#3989).
         Incomplete evidence comes before NOT RUN. None for a complete result.
     """
     skipped = skipped_reason(result)
@@ -250,7 +292,10 @@ def verdict_gap(result: ToolResult) -> tuple[str, str] | None:
         )
         return headline, f"Reason: {reason}"
     why_not_run = not_run_reason(result)
-    if why_not_run is None:
+    if why_not_run is not None:
+        headline = f"{result.name} did not run, so nothing was checked."
+        return headline, f"Reason: {why_not_run}"
+    note = partial_note(result)
+    if note is None:
         return None
-    headline = f"{result.name} did not run, so nothing was checked."
-    return headline, f"Reason: {why_not_run}"
+    return f"{result.name} could not check everything.", f"{note[0].upper()}{note[1:]}."

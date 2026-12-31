@@ -21,6 +21,20 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+## [0.195.5] - 2026-12-31
+
+### Changed
+
+- **deps**: update linting tools (#3927) (39b9c12)
+
+### Fixed
+
+- **ci**: judge page speed by the median of three measurements (#4007) (5ebaaaa)
+- **pytest**: ask the pytest that runs the tests for its plugins (#4005) (860af4d)
+- **pytest**: report test results in the test runner's own terms (#4000) (e47fe25)
+- **pytest**: keep JSON, CSV and Markdown output of a test run clean (#4003) (1ad438c)
+- **pytest**: run tests when pytest-xdist is not installed (#3999) (12ba3fa)
+
 ## [0.195.4] - 2026-12-30
 
 ### Fixed
