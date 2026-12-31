@@ -174,7 +174,9 @@ Features** are recently added capabilities that extend the baseline functionalit
 - ✅ **Basic support** - Workers option available (`pytest:workers=auto|N`)
 - ✅ **Parallel execution presets** - Preset options available
   (`pytest:parallel_preset=small|medium|large|auto`)
-- **Note:** Uses pytest-xdist plugin (must be installed separately)
+- **Note:** Uses the pytest-xdist plugin (must be installed separately). Without it,
+  tests run one after another. Asking for parallel tests with `workers` or
+  `parallel_preset` then fails and names the plugin
 - **Presets:**
   - `auto`: Uses all available CPU cores
   - `small`: 2 workers (for small test suites)
