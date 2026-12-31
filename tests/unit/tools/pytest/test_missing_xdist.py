@@ -249,7 +249,9 @@ def test_installed_plugins_are_found_whatever_the_project_loads(tmp_path: Path) 
     Args:
         tmp_path: Temporary directory for the sample suite.
     """
-    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p no:timeout --wrong\n")
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -p no:timeout --wrong\nrequired_plugins = not-there>=1\n",
+    )
     start = [sys.executable, "-m", "lintro"]
     options = "pytest:required_plugins=pytest-timeout"
     code, text, result = _lintro_test(

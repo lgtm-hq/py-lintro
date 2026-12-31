@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING
@@ -54,7 +55,7 @@ def describe_pytest(tool: PytestPlugin) -> tuple[str, dict[str, str] | None]:
             pytest failed, and the text is then its message.
     """
     success, output = tool._run_subprocess(
-        [*tool._get_executable_command(tool_name="pytest"), "-VV", "-o", "addopts="],
+        [*tool._get_executable_command(tool_name="pytest"), "-VV", "-c", os.devnull],
         _VERSION_SECONDS,
         env={"PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": ""},
     )
