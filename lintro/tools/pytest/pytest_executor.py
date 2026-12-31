@@ -157,4 +157,5 @@ class PytestExecutor:
             f"Coverage: {coverage_display} | "
             f"Path: {paths_display}"
         )
-        click.echo(click.style(f"[LINTRO] {config_line}", fg="cyan"))
+        # Not on stdout, which may hold a JSON or CSV document.
+        click.echo(click.style(f"[LINTRO] {config_line}", fg="cyan"), err=True)

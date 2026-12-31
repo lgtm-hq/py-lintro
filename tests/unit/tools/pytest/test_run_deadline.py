@@ -232,7 +232,7 @@ def test_nothing_started_by_collection_survives_a_timeout(
 
     assert_that(result.timed_out).is_true()
     assert_that((tmp_path / "executed").exists()).is_true()
-    assert_that(capsys.readouterr().out).contains("Tests: 3 ")
+    assert_that(capsys.readouterr().err).contains("Tests: 3 ")
     sleeper = int((tmp_path / "sleeper").read_text())
     limit = time.monotonic() + 5
     while _alive(sleeper) and time.monotonic() < limit:

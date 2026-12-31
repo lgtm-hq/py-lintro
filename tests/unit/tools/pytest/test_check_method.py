@@ -831,7 +831,7 @@ def test_run_config_banner_reflects_the_invocation_options(
             "execute_tests",
             return_value=(True, "10 passed", 0),
         ),
-        patch("click.echo", side_effect=lambda text: banners.append(str(text))),
+        patch("click.echo", side_effect=lambda text, **_: banners.append(str(text))),
     ):
         sample_pytest_plugin.check(["tests"], {"workers": 0})
 

@@ -170,7 +170,7 @@ def test_banner_reports_enabled_when_addopts_force_coverage(
 
     executor.display_run_config(total_tests=1, target_files=["."])
 
-    banner = capsys.readouterr().out
+    banner = capsys.readouterr().err
     assert_that(banner).contains("Coverage: enabled")
     assert_that(banner).does_not_contain("Coverage: disabled")
 
@@ -197,7 +197,7 @@ def test_banner_reports_disabled_without_coverage_config(
 
     executor.display_run_config(total_tests=1, target_files=["."])
 
-    banner = capsys.readouterr().out
+    banner = capsys.readouterr().err
     assert_that(banner).contains("Coverage: disabled")
 
 
@@ -237,7 +237,7 @@ def test_banner_reports_enabled_for_zero_coverage_threshold(
 
     executor.display_run_config(total_tests=1, target_files=["."])
 
-    banner = capsys.readouterr().out
+    banner = capsys.readouterr().err
     assert_that(banner).contains("Coverage: enabled")
 
 
