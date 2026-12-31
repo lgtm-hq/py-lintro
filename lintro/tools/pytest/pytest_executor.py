@@ -13,7 +13,8 @@ from lintro.tools.pytest.addopts_coverage import (
     config_addopts_enable_coverage,
 )
 from lintro.tools.pytest.collection import get_cpu_count
-from lintro.tools.pytest.markers import collect_tests_once
+from lintro.tools.pytest.markers import MissingXdistError, collect_tests_once
+from lintro.tools.pytest.pytest_command_builder import resolve_workers
 from lintro.tools.pytest.pytest_config import PytestConfiguration
 
 if TYPE_CHECKING:
@@ -38,27 +39,40 @@ class PytestExecutor:
     def prepare_test_execution(
         self,
         target_files: list[str],
+        options: dict[str, Any],
         timeout: int | float | None = None,
     ) -> int:
         """Prepare test execution by collecting tests.
 
+        Without pytest-xdist the tests run one after another: ``workers`` is
+        then set to ``"0"`` in ``options``.
+
         Args:
             target_files: Files or directories to test.
+            options: Effective options for this invocation.
             timeout: Seconds to allow the collection subprocess. Collection is
                 part of the invocation, so it runs under the same timeout the
                 test run itself is held to.
 
         Returns:
             int: Total number of available tests.
-        """
-        # Collect tests to get total count
-        total_available_tests = collect_tests_once(
-            self.tool,
-            target_files,
-            timeout=timeout,
-        )
 
-        return total_available_tests
+        Raises:
+            MissingXdistError: If the user asked for parallel tests and
+                pytest-xdist is missing.
+        """
+        try:
+            return collect_tests_once(
+                self.tool,
+                target_files,
+                timeout=timeout,
+                needs_xdist=resolve_workers(options) != "0",
+            )
+        except MissingXdistError:
+            if options.get("workers") is not None or options.get("parallel_preset"):
+                raise
+        options["workers"] = "0"
+        return collect_tests_once(self.tool, target_files, timeout=timeout)
 
     def execute_tests(
         self,

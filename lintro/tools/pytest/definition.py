@@ -26,6 +26,8 @@ from lintro.models.core.tool_result import ToolResult
 from lintro.plugins.base import BaseToolPlugin
 from lintro.plugins.protocol import RUN, ToolDefinition
 from lintro.plugins.registry import register_tool
+from lintro.tools.core.incomplete_run import incomplete_run_result
+from lintro.tools.pytest.markers import MissingXdistError
 from lintro.tools.pytest.option_kinds import (
     PYTEST_CLI_ONLY_REASONS,
     PYTEST_RUN_OPTIONS,
@@ -35,6 +37,7 @@ from lintro.tools.pytest.output import (
     load_pytest_config,
 )
 from lintro.tools.pytest.pytest_command_builder import (
+    build_base_command,
     build_check_command,
 )
 from lintro.tools.pytest.pytest_config import PytestConfiguration
@@ -456,15 +459,8 @@ class PytestPlugin(BaseToolPlugin):
                 f"({timeout_val}s); the run deadline will expire first",
             )
 
-        cmd, auto_junitxml_path = build_check_command(
-            self,
-            target_files,
-            fix=False,
-            options=merged_options,
-        )
-
-        logger.debug(f"Running pytest with command: {' '.join(cmd)}")
-        logger.debug(f"Target files: {target_files}")
+        # Named by an error that comes before the full command is known.
+        cmd = [*build_base_command(self), *target_files]
 
         # Prepare test execution using executor
         try:
@@ -480,8 +476,17 @@ class PytestPlugin(BaseToolPlugin):
             with killing_process_tree(deadline=run_deadline, end_leftovers=True):
                 total_available_tests = self.executor.prepare_test_execution(
                     target_files,
+                    merged_options,
                     timeout=timeout_val,
                 )
+            # After collection, which tells whether tests can run in parallel.
+            cmd, auto_junitxml_path = build_check_command(
+                self,
+                target_files,
+                fix=False,
+                options=merged_options,
+            )
+            logger.debug(f"Running pytest with command: {' '.join(cmd)}")
 
             # Display run configuration summary
             self.executor.display_run_config(
@@ -542,6 +547,14 @@ class PytestPlugin(BaseToolPlugin):
                 timeout_val,
                 cmd,
                 initial_count=0,
+            )
+        except MissingXdistError:
+            return incomplete_run_result(
+                name=self.definition.name,
+                reason=(
+                    "parallel tests need the pytest-xdist plugin. Install it, "
+                    "or remove the workers and parallel_preset options."
+                ),
             )
         except (OSError, ValueError, RuntimeError) as e:
             return self.error_handler.handle_execution_error(e, cmd)
