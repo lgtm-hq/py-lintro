@@ -92,7 +92,7 @@ env:
   # digest so the pinned release is readable and Renovate has a version to
   # bump (see the customManager in renovate.json).
   LINTRO_FORK_FALLBACK_IMAGE: >-
-    ghcr.io/lgtm-hq/py-lintro:0.195.2@sha256:013193827d5882aadaf29b4622acef26bbe70ecdaec35bb165606e0115997f18
+    ghcr.io/lgtm-hq/py-lintro:0.196.0@sha256:403da431d22e3cb46aca172d7c3665e17d3f27b051a85acb273807755723e905
 
 jobs:
   # Required-check-safe replacement for on.<event>.paths (see header
