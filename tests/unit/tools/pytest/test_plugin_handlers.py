@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from assertpy import assert_that
 
@@ -19,6 +19,15 @@ from lintro.tools.pytest.pytest_handlers import (
 
 if TYPE_CHECKING:
     pass
+
+
+#: What ``pytest -VV`` prints with two plugins, and without any.
+_VERSION = "This is pytest version 9.2.0, imported from /env/pytest/__init__.py"
+_PLUGINS = (
+    f"{_VERSION}\nregistered third-party plugins:\n"
+    "  pytest-cov-4.0.0 at /env/pytest_cov/plugin.py\n"
+    "  pytest-mock-3.10.0 at /env/pytest_mock/__init__.py\n"
+)
 
 
 def _make_mock_tool(name: str = "pytest") -> MagicMock:
@@ -41,49 +50,24 @@ def _make_mock_tool(name: str = "pytest") -> MagicMock:
 # =============================================================================
 
 
-@patch("lintro.tools.pytest.pytest_handlers.get_pytest_version_info")
-@patch("lintro.tools.pytest.pytest_handlers.list_installed_plugins")
-def test_handle_list_plugins_with_plugins(
-    mock_list: MagicMock,
-    mock_version: MagicMock,
-) -> None:
-    """handle_list_plugins lists installed plugins.
-
-    Args:
-        mock_list: Mock for list_installed_plugins.
-        mock_version: Mock for get_pytest_version_info.
-    """
-    mock_version.return_value = "pytest 7.4.0"
-    mock_list.return_value = [
-        {"name": "pytest-cov", "version": "4.1.0"},
-        {"name": "pytest-mock", "version": "3.11.1"},
-    ]
+def test_handle_list_plugins_with_plugins() -> None:
+    """handle_list_plugins lists installed plugins."""
     mock_tool = _make_mock_tool()
+    mock_tool._run_subprocess.return_value = (True, _PLUGINS)
 
     result = handle_list_plugins(mock_tool)
 
     assert_that(result.success).is_true()
-    assert_that(result.output).is_not_none().contains("pytest 7.4.0")
+    assert_that(result.output).is_not_none().contains("pytest version 9.2.0")
     assert_that(result.output).is_not_none().contains("Installed pytest plugins (2):")
-    assert_that(result.output).is_not_none().contains("pytest-cov (4.1.0)")
-    assert_that(result.output).is_not_none().contains("pytest-mock (3.11.1)")
+    assert_that(result.output).is_not_none().contains("pytest-cov (4.0.0)")
+    assert_that(result.output).is_not_none().contains("pytest-mock (3.10.0)")
 
 
-@patch("lintro.tools.pytest.pytest_handlers.get_pytest_version_info")
-@patch("lintro.tools.pytest.pytest_handlers.list_installed_plugins")
-def test_handle_list_plugins_no_plugins(
-    mock_list: MagicMock,
-    mock_version: MagicMock,
-) -> None:
-    """handle_list_plugins handles no plugins case.
-
-    Args:
-        mock_list: Mock for list_installed_plugins.
-        mock_version: Mock for get_pytest_version_info.
-    """
-    mock_version.return_value = "pytest 7.4.0"
-    mock_list.return_value = []
+def test_handle_list_plugins_no_plugins() -> None:
+    """handle_list_plugins handles no plugins case."""
     mock_tool = _make_mock_tool()
+    mock_tool._run_subprocess.return_value = (True, _VERSION)
 
     result = handle_list_plugins(mock_tool)
 
@@ -96,15 +80,10 @@ def test_handle_list_plugins_no_plugins(
 # =============================================================================
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
-def test_handle_check_plugins_all_installed(mock_check: MagicMock) -> None:
-    """handle_check_plugins reports all installed.
-
-    Args:
-        mock_check: Mock for check_plugin_installed.
-    """
-    mock_check.return_value = True
+def test_handle_check_plugins_all_installed() -> None:
+    """handle_check_plugins reports all installed."""
     mock_tool = _make_mock_tool()
+    mock_tool._run_subprocess.return_value = (True, _PLUGINS)
 
     result = handle_check_plugins(mock_tool, "pytest-cov, pytest-mock")
 
@@ -113,15 +92,10 @@ def test_handle_check_plugins_all_installed(mock_check: MagicMock) -> None:
     assert_that(result.issues_count).is_equal_to(0)
 
 
-@patch("lintro.tools.pytest.pytest_handlers.check_plugin_installed")
-def test_handle_check_plugins_some_missing(mock_check: MagicMock) -> None:
-    """handle_check_plugins reports missing plugins.
-
-    Args:
-        mock_check: Mock for check_plugin_installed.
-    """
-    mock_check.side_effect = [True, False]
+def test_handle_check_plugins_some_missing() -> None:
+    """handle_check_plugins reports missing plugins."""
     mock_tool = _make_mock_tool()
+    mock_tool._run_subprocess.return_value = (True, _PLUGINS)
 
     result = handle_check_plugins(mock_tool, "pytest-cov, pytest-missing")
 
@@ -129,6 +103,21 @@ def test_handle_check_plugins_some_missing(mock_check: MagicMock) -> None:
     assert_that(result.output).is_not_none().contains("Missing plugins (1)")
     assert_that(result.output).is_not_none().contains("pytest-missing")
     assert_that(result.issues_count).is_equal_to(1)
+
+
+def test_plugins_are_not_reported_missing_when_pytest_fails() -> None:
+    """A pytest that cannot start says why, for both plugin modes."""
+    mock_tool = _make_mock_tool()
+    mock_tool._run_subprocess.return_value = (False, "error: bad addopts")
+
+    for result in (
+        handle_list_plugins(mock_tool),
+        handle_check_plugins(mock_tool, "pytest-cov"),
+    ):
+        assert_that(result.success).is_false()
+        assert_that(result.output).contains("could not list its plugins")
+        assert_that(result.output).contains("bad addopts")
+        assert_that(result.output).does_not_contain("Missing plugins")
 
 
 def test_handle_check_plugins_no_plugins_specified() -> None:

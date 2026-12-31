@@ -13,8 +13,12 @@ from lintro.tools.pytest.addopts_coverage import (
     config_addopts_enable_coverage,
 )
 from lintro.tools.pytest.collection import get_cpu_count
-from lintro.tools.pytest.markers import MissingXdistError, collect_tests_once
-from lintro.tools.pytest.pytest_command_builder import resolve_workers
+from lintro.tools.pytest.markers import MissingPluginsError, collect_tests_once
+from lintro.tools.pytest.pytest_command_builder import (
+    MISSING_PLUGINS,
+    resolve_test_timeout,
+    resolve_workers,
+)
 from lintro.tools.pytest.pytest_config import PytestConfiguration
 
 if TYPE_CHECKING:
@@ -45,7 +49,8 @@ class PytestExecutor:
         """Prepare test execution by collecting tests.
 
         Without pytest-xdist the tests run one after another: ``workers`` is
-        then set to ``"0"`` in ``options``.
+        then set to ``"0"`` in ``options``, which also gets the names of the
+        missing plugins.
 
         Args:
             target_files: Files or directories to test.
@@ -58,20 +63,28 @@ class PytestExecutor:
             int: Total number of available tests.
 
         Raises:
-            MissingXdistError: If the user asked for parallel tests and
+            MissingPluginsError: If the user asked for parallel tests and
                 pytest-xdist is missing.
         """
+        plugins = {
+            "pytest-xdist": resolve_workers(options) != "0",
+            "pytest-timeout": resolve_test_timeout(options) is not None,
+        }
+        wanted = [name for name, is_wanted in plugins.items() if is_wanted]
         try:
             return collect_tests_once(
                 self.tool,
                 target_files,
                 timeout=timeout,
-                needs_xdist=resolve_workers(options) != "0",
+                plugins=wanted,
             )
-        except MissingXdistError:
-            if options.get("workers") is not None or options.get("parallel_preset"):
-                raise
-        options["workers"] = "0"
+        except MissingPluginsError as error:
+            missing = error.plugins
+            if "pytest-xdist" in missing:
+                if options.get("workers") is not None or options.get("parallel_preset"):
+                    raise
+                options["workers"] = "0"
+        options[MISSING_PLUGINS] = missing
         return collect_tests_once(self.tool, target_files, timeout=timeout)
 
     def execute_tests(

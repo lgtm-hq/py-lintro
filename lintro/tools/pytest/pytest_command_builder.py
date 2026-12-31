@@ -15,7 +15,6 @@ from lintro.tools.pytest.collection import (
 from lintro.tools.pytest.coverage_source import (
     resolve_coverage_sources,
 )
-from lintro.tools.pytest.markers import check_plugin_installed
 from lintro.utils.option_paths import option_path_value
 
 if TYPE_CHECKING:
@@ -24,6 +23,9 @@ if TYPE_CHECKING:
 # Constants for pytest configuration
 PYTEST_TEST_MODE_ENV: str = "LINTRO_TEST_MODE"
 PYTEST_TEST_MODE_VALUE: str = "1"
+
+#: Internal option: plugins that the pytest running the tests does not have.
+MISSING_PLUGINS: str = "_missing_plugins"
 
 
 def build_base_command(tool: "PytestPlugin") -> list[str]:
@@ -237,6 +239,19 @@ def add_test_mode_options(cmd: list[str]) -> None:
         cmd.append("--strict-config")
 
 
+def resolve_test_timeout(options: dict[str, Any]) -> object:
+    """Resolve the deadline that pytest-timeout sets for each test.
+
+    Args:
+        options: Options dictionary.
+
+    Returns:
+        object: The deadline in seconds, or None for a run without one.
+    """
+    timeout = options.get("test_timeout")
+    return options.get("timeout") if timeout is None else timeout
+
+
 def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
     """Add plugin-specific options to command.
 
@@ -245,14 +260,12 @@ def add_plugin_options(cmd: list[str], options: dict[str, Any]) -> None:
         options: Options dictionary.
     """
     # Add pytest-timeout options if timeout is specified
-    # Only add timeout arguments if pytest-timeout plugin is installed
+    # Only add timeout arguments if pytest has the pytest-timeout plugin
     # ``test_timeout`` is the per-test deadline; ``timeout`` bounds the whole run
     # and doubles as the per-test deadline only when ``test_timeout`` is unset.
-    timeout = options.get("test_timeout")
-    if timeout is None:
-        timeout = options.get("timeout")
+    timeout = resolve_test_timeout(options)
     if timeout is not None:
-        if check_plugin_installed("pytest-timeout"):
+        if "pytest-timeout" not in options.get(MISSING_PLUGINS, ()):
             cmd.extend(["--timeout", str(timeout)])
             # Default timeout method to 'signal' if not specified
             timeout_method = options.get("timeout_method", "signal")

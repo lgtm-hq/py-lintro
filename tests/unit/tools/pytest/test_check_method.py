@@ -464,10 +464,6 @@ def _check_deadlines(
         with (
             _configured_check(plugin),
             patch.object(plugin, "_run_subprocess_result", new=run),
-            patch(
-                "lintro.tools.pytest.pytest_command_builder.check_plugin_installed",
-                return_value=True,
-            ),
         ):
             plugin.check(["tests"], options)
     finally:
@@ -795,10 +791,6 @@ def test_invalid_timeout_override_reaches_argv_as_the_default(
 
     with (
         _configured_check(sample_pytest_plugin),
-        patch(
-            "lintro.tools.pytest.pytest_command_builder.check_plugin_installed",
-            return_value=True,
-        ),
         patch.object(
             sample_pytest_plugin.executor,
             "execute_tests",
@@ -944,10 +936,6 @@ def test_none_override_falls_through_to_the_persisted_timeout(
 
     with (
         _configured_check(sample_pytest_plugin),
-        patch(
-            "lintro.tools.pytest.pytest_command_builder.check_plugin_installed",
-            return_value=True,
-        ),
         patch.object(
             sample_pytest_plugin.executor,
             "execute_tests",
