@@ -1141,6 +1141,8 @@ jobs:
     # yamllint disable-line rule:line-length
     uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
     permissions:
+      # The coming lgtm-ci release lists the run's artifacts (lgtm-ci#2188).
+      actions: read
       contents: read
     with:
       job-name: '🛠️ Lintro Code Quality'
