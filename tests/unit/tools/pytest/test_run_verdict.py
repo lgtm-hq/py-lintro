@@ -206,7 +206,10 @@ def test_a_document_on_stdout_starts_with_its_own_first_line(
         first_line: Start of its first line.
     """
     run = _lintro_test(
-        tmp_path, _Case(_PASSING, (1, 0, 0, 1)), "--output-format", output_format
+        tmp_path,
+        _Case(_PASSING, (1, 0, 0, 1)),
+        "--output-format",
+        output_format,
     )
 
     assert_that(run.stdout).starts_with(first_line)
