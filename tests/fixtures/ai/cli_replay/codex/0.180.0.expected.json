@@ -1,0 +1,8 @@
+{
+  "content": "pong",
+  "cost_estimate": 0.042153,
+  "input_tokens": 14026,
+  "model": "gpt-6.3-astra",
+  "output_tokens": 5,
+  "session_id": null
+}
