@@ -138,7 +138,7 @@ jobs:
         id: detect
         if: github.event_name == 'pull_request'
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
         with:
           # Pipeline relevance is NOT decided here (#1369): the resolve
           # step below computes it deny-by-default from the changed-file
@@ -578,7 +578,7 @@ jobs:
       needs.changes.outputs.lint-scope != 'changed' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -933,7 +933,7 @@ jobs:
       needs.dogfooding-lint.result == 'failure' &&
       needs.docker-build.result == 'success'
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -1106,7 +1106,7 @@ jobs:
       github.event.pull_request.head.repo.fork == false &&
       github.event.pull_request.draft == false
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       contents: read
       pull-requests: write # post lintro results as PR comment
@@ -1139,7 +1139,7 @@ jobs:
         github.event.pull_request.draft == false
       )
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       # The coming lgtm-ci release lists the run's artifacts (lgtm-ci#2188).
       actions: read
@@ -1240,7 +1240,7 @@ jobs:
           github.event_name == 'pull_request'
         continue-on-error: true
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
         with:
           file: security-audit-comment.txt
           marker: security-audit-report

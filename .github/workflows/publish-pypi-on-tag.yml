@@ -94,7 +94,7 @@ jobs:
     name: Generate and verify SBOM
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-sbom.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     with:
       target: .
       target-type: dir
@@ -128,7 +128,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-build-python-dist.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       # read: checkout and build sdist/wheel (reusable-build-python-dist)
       contents: read
@@ -379,7 +379,7 @@ jobs:
       - name: Prepare PyPI upload
         id: prepare
         # yamllint disable-line rule:line-length
-        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+        uses: lgtm-hq/lgtm-ci/.github/actions/prepare-pypi-upload@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
         with:
           artifact-name: python-dist
           python-version: '3.14'
@@ -418,7 +418,7 @@ jobs:
     needs: [classify-tag, pypi-upload]
     if: ${{ !startsWith(github.ref_name, 'actions-v') }}
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-github-release.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       # write: create GitHub Release and upload the gated assets
       contents: write
@@ -848,7 +848,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lgtm-hq/lgtm-ci
-          ref: b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0 lgtm-hq/lgtm-ci
+          ref: b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1 lgtm-hq/lgtm-ci
           path: .lgtm-ci-tooling
           sparse-checkout: scripts/ci/
           persist-credentials: false
@@ -901,7 +901,7 @@ jobs:
       github.ref_type == 'tag' &&
       !startsWith(github.ref_name, 'actions-v')
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-release-failure-notifier.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       # The reusable requires this even when zero retries skip log checks.
       actions: read
