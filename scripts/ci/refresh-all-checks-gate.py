@@ -32,9 +32,9 @@ the canonical pin) keeps only the latest attempt of each job's check run, so
 the failed attempt 1 no longer counts. Re-running gate 41776692371 by hand did
 exactly that: "All 131 other check(s) passed".
 
-A ``pull_request`` gate is skipped once its PR has a newer head: the gate's
-concurrency group is per PR with ``cancel-in-progress``, so re-running the old
-head's gate would cancel the live one. A gate that fails in the same second as
+This handler skips a ``pull_request`` gate once its PR has a newer head.
+The shared handler for PR retries also isolates gate runs by commit through
+the gate workflow's concurrency group. A gate that fails in the same second as
 the recovery is not considered stale (one-second timestamps) and needs a human.
 
 Every gate is handled independently. A failed API call on one gate is
@@ -147,10 +147,8 @@ def is_stale_failed_gate(*, gate: dict[str, Any], head_sha: str, before: str) ->
 def pr_head_moved(*, repository: str, gate: dict[str, Any], gh: GhJson) -> bool:
     """Return whether a PR gate's pull request has moved past its head SHA.
 
-    ``all-checks-gate.yml`` groups PR runs per PR number with
-    ``cancel-in-progress``, so re-running an old head's gate would cancel the
-    live gate for the PR's current head. Push gates group per SHA and merge
-    queue gates per ref, so only ``pull_request`` runs need this check.
+    A non-PR retry can share a commit with a PR gate. Avoid spending a
+    runner on that gate when the PR has closed or moved to another commit.
 
     Args:
         repository: ``owner/name`` slug.
