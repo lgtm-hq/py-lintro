@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: PR - File Breakdown
+
+'on':
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: file-breakdown-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  file-breakdown:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-file-breakdown.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      egress-policy: block
+      egress-preset: github-minimal

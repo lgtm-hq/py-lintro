@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: Release - Pending Approval Reporter
+
+'on':
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions: {}
+
+# The reusable serializes issue updates per tracking key.
+jobs:
+  pypi:
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-pending-approval-reporter.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    with:
+      workflow: publish-pypi-on-tag.yml
+      environment: pypi
+      tracking-key: publish-pypi
+      egress-policy: block
+
+  npm:
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-pending-approval-reporter.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    with:
+      workflow: publish-npm.yml
+      environment: npm
+      tracking-key: publish-npm
+      egress-policy: block

@@ -71,6 +71,7 @@ HELPER_FILES = (
     "scripts/ci/lib/github/output.sh",
     "scripts/ci/lib/github/summary.sh",
     "scripts/ci/lib/github/format.sh",
+    "scripts/ci/lib/github/run-gh",
 )
 
 # Total time the fixture may spend fetching the helper, well under the
@@ -372,6 +373,8 @@ def _stage_tooling(*, tooling: Path, checkout: Path, ref: str) -> Path:
         target = tooling / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
+        if rel == "scripts/ci/lib/github/run-gh":
+            target.chmod(0o755)
     return tooling
 
 

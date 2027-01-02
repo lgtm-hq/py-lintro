@@ -571,6 +571,9 @@ _DELIBERATELY_UNWATCHED = frozenset(
         # before recovery. Do not give this safety gate a new automatic retry
         # budget; an operator diagnoses and reruns proven infra loss manually.
         "PR - All Checks Gate",
+        # The refresh handler already acts on a retry. Keep it out of the
+        # infra watcher so it cannot start another chain of retries.
+        "PR - Refresh All Checks Gate",
         # The watcher itself. Adding it to its own `workflows:` list would let
         # a failed rerun attempt trigger another rerun attempt.
         "Auto Rerun on Infra Failure",
@@ -1899,6 +1902,10 @@ _LGTM_CI_NUMBER_INPUTS: dict[str, frozenset[str]] = {
         },
     ),
     "reusable-build-python-dist.yml": frozenset({"artifact-retention-days"}),
+    "reusable-pending-approval-reporter.yml": frozenset({"threshold-minutes"}),
+    "reusable-publish-file-breakdown.yml": frozenset(
+        {"comment-history-limit", "max-rows"},
+    ),
     "reusable-release-failure-notifier.yml": frozenset({"max-reruns"}),
     "reusable-test-python.yml": frozenset({"coverage-threshold"}),
 }

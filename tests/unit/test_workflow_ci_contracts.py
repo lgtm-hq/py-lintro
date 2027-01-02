@@ -592,6 +592,83 @@ def test_githubapp_free_workflows_pin_a_meta_aware_harden_runner(
         ).is_true()
 
 
+def test_gate_refresh_covers_every_pr_workflow_once() -> None:
+    """Watch PR producers by display name without a self-trigger or a second writer."""
+    refresh = _load_workflow(name="all-checks-gate-rerun.yml")
+    job = refresh["jobs"]["refresh"]
+    gate = job["with"]["gate-workflow"]
+    assert_that(gate).is_equal_to("all-checks-gate.yml")
+    assert_that(_load_workflow(name=gate)["concurrency"]["group"]).contains(
+        "github.sha",
+    )
+    expected = []
+    for path in _workflow_paths():
+        workflow = _load_workflow(name=path.name)
+        if path.name != gate and {"pull_request", "pull_request_target"}.intersection(
+            workflow["on"],
+        ):
+            expected.append(workflow["name"])
+    trigger = refresh["on"]["workflow_run"]
+    assert_that(trigger["types"]).is_equal_to(["completed"])
+    assert_that(sorted(trigger["workflows"])).is_equal_to(sorted(expected))
+    assert_that(refresh).does_not_contain_key("concurrency")
+    assert_that(job["uses"]).ends_with(
+        f"/reusable-all-checks-gate-rerun.yml@{_canonical_lgtm_ci_pin()}",
+    )
+    assert_that(job["permissions"]).is_equal_to(
+        {"actions": "write", "contents": "read"},
+    )
+    condition = _normalize_github_expr(job["if"])
+    assert_that(condition).contains(
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.run_attempt > 1",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+    )
+    infra = _load_workflow(name="auto-rerun-on-infra-failure.yml")
+    other = _normalize_github_expr(infra["jobs"]["refresh-gate"]["if"])
+    for event in ("pull_request", "pull_request_target"):
+        assert_that(condition).contains(f"github.event.workflow_run.event == '{event}'")
+        assert_that(other).contains(f"github.event.workflow_run.event != '{event}'")
+
+
+def test_file_breakdown_only_comments_on_same_repo_prs() -> None:
+    """The comment writer needs no access to forks or other events."""
+    workflow = _load_workflow(name="file-breakdown.yml")
+    assert_that(set(workflow["on"])).is_equal_to({"pull_request"})
+    job = workflow["jobs"]["file-breakdown"]
+    assert_that(job["uses"]).ends_with(
+        f"/reusable-publish-file-breakdown.yml@{_canonical_lgtm_ci_pin()}",
+    )
+    assert_that(job["if"]).is_equal_to(
+        "github.event.pull_request.head.repo.full_name == github.repository",
+    )
+    assert_that(job["permissions"]).is_equal_to(
+        {"contents": "read", "pull-requests": "write"},
+    )
+    assert_that(job["with"]).is_equal_to(
+        {"egress-policy": "block", "egress-preset": "github-minimal"},
+    )
+
+
+def test_pending_approval_reports_track_separate_publishers() -> None:
+    """Each protected environment gets a distinct tracker and read-only run access."""
+    workflow = _load_workflow(name="pending-approval-reporter.yml")
+    assert_that(workflow["on"]).is_equal_to({"schedule": [{"cron": "17,47 * * * *"}]})
+    targets = {"pypi": "publish-pypi-on-tag.yml", "npm": "publish-npm.yml"}
+    assert_that(set(workflow["jobs"])).is_equal_to(set(targets))
+    for environment, filename in targets.items():
+        job = workflow["jobs"][environment]
+        assert_that(job["uses"]).ends_with(
+            f"/reusable-pending-approval-reporter.yml@{_canonical_lgtm_ci_pin()}",
+        )
+        assert_that(job["permissions"]).is_equal_to(
+            {"actions": "read", "contents": "read", "issues": "write"},
+        )
+        assert_that(job["with"]["workflow"]).is_equal_to(filename)
+        assert_that(job["with"]["environment"]).is_equal_to(environment)
+        assert_that(job["with"]["tracking-key"]).is_equal_to(f"publish-{environment}")
+
+
 def test_auto_rerun_covers_tag_publish_workflows() -> None:
     """Auto-rerun must watch publish workflows and not filter to main only.
 

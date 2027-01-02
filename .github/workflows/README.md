@@ -13,6 +13,13 @@ comments so Renovate can track digest updates. Policy is enforced by
 
 ## CI (main branch)
 
+- **all-checks-gate-rerun.yml** — Refreshes failed gates after a successful retry of a
+  same-repository PR check. The reusable serializes refreshes per gate and commit. The
+  gate groups runs by PR and commit so retrying an older head cannot cancel the current
+  gate. Other events keep their existing refresh in `auto-rerun-on-infra-failure.yml`.
+- **file-breakdown.yml** — Updates one comment with a grouped summary of changed files
+  on same-repository pull requests.
+
 - **test-ci.yml** — Python unit/component tests (3.11 + 3.14) via
   `reusable-test-python.yml`, plus the bats suites under `tests/bats` via
   `reusable-test-shell.yml` (`test-shell`, no coverage), plus the npm launcher's
@@ -106,6 +113,11 @@ comments so Renovate can track digest updates. Policy is enforced by
   the provider's error text is commented onto it.
 
 ## Release
+
+- **pending-approval-reporter.yml** — At minutes 17 and 47 each hour, checks PyPI tag
+  runs and standalone npm runs for approvals pending at least an hour. It files issues
+  without approving or cancelling deployments. The npm step inside a tag release belongs
+  to the PyPI workflow run and is outside the standalone npm report.
 
 - **release-version-pr.yml** — Opens version bump PR via
   `reusable-release-version-pr.yml` (Python ecosystem, no auto-merge, max minor). The
@@ -455,9 +467,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 ```
 
-Pull request runs share one group per PR and cancel the superseded head. Every push,
-`merge_group`, schedule or manual run gets its own group and is never cancelled or
-replaced. A group shared by all `main` pushes is wrong either way: with
+Pull request runs normally share one group per PR and cancel the superseded head. The
+aggregate gate includes the commit in its group so an older retry cannot cancel a newer
+head. Every push, `merge_group`, schedule or manual run gets its own group and is never
+cancelled or replaced. A group shared by all `main` pushes is wrong either way: with
 `cancel-in-progress` each merge cancels the previous commit's run, and without it the
 group still holds only one pending run, so a third merge replaces (cancels) the waiting
 one; `queue: max` avoids the cancellation but serialises a ~40-minute `docker-ci.yml`

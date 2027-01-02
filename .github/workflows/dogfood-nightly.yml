@@ -122,7 +122,7 @@ jobs:
     # Same reusable workflow and tool options as the docker-ci.yml full run
     # (dogfooding-lint) so nightly coverage matches the pre-merge gate.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -166,7 +166,7 @@ jobs:
         )
       )
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       contents: read
       packages: read # pull lintro-image from GHCR in reusable-quality-lint
@@ -590,7 +590,7 @@ jobs:
     # first failure opens `fix(ci): main workflow failed: dogfood-nightly`,
     # repeat failures comment on the open issue instead of piling up.
     # yamllint disable-line rule:line-length
-    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-main-failure-notifier.yml@b98b048800a7c1ce46d6efc5a452bb5b773393ef # v0.133.0
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-main-failure-notifier.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
     permissions:
       actions: read # read workflow/job metadata for the failure context
       contents: read # repository context for the issue body

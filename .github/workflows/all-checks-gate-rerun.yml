@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: PR - Refresh All Checks Gate
+
+'on':
+  workflow_run:
+    # Exclude the gate and this handler to prevent refresh loops.
+    workflows:
+      - AI - CLI Contract Tests
+      - AI Review - Dogfood
+      - Build - Lintro AI Tools Image
+      - Build - Lintro Tools Image
+      - CI - Binary Build
+      - CI - Check Action
+      - CI - Commit Message Action
+      - CI - Docker
+      - CI - Review Action
+      - CI - Tests
+      - PR - Auto Assign
+      - PR - Auto Label
+      - PR - File Breakdown
+      - Quality - Documentation Site
+      - Quality Check - Action Pinning Validation
+      - Quality Check - PR Title Validation
+      - Security - CodeQL Code Scanning
+      - Security - Dependency Review
+      - Security - Dependency Vulnerability Gate
+      - Testing - Built Package Validation
+    types: [completed]
+
+permissions: {}
+
+# The reusable serializes by gate and head. A workflow-level group would
+# let skipped first attempts displace a pending refresh.
+jobs:
+  refresh:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt > 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request_target')
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-all-checks-gate-rerun.yml@b01d84807b4e2fd5ee3bf4306c06ae5e97c79caa # v0.138.1
+    permissions:
+      actions: write
+      contents: read
+    with:
+      gate-workflow: all-checks-gate.yml
+      egress-policy: block
+      egress-preset: github-minimal
